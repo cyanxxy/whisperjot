@@ -30,6 +30,9 @@ import JotCore
 final class WarmEnginePool {
     private var spare: AudioCaptureEngine?
     private var buildingSpare = false
+    /// Bumped by refresh(). A build that finishes under an older generation was
+    /// started for a route that no longer exists, and is dropped on arrival.
+    private var generation = 0
 
     /// The engine for a session that is starting right now. Immediately begins
     /// building the next spare so back-to-back dictations stay warm.
@@ -50,20 +53,31 @@ final class WarmEnginePool {
         // would trigger the permission prompt out of nowhere.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         buildingSpare = true
+        let builtFor = generation
         Task.detached(priority: .utility) {
             let engine = AudioCaptureEngine()
             engine.prewarm()
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.buildingSpare = false
+                guard builtFor == self.generation else {
+                    // refresh() ran mid-build: start over for the route that is
+                    // actually there now.
+                    Log.audio.info("warm capture graph went stale mid-build — rebuilding")
+                    self.prewarmNext()
+                    return
+                }
                 self.spare = engine
             }
         }
     }
 
     /// Drop the spare (e.g. the input device changed under it) and build a fresh
-    /// one for the new route.
+    /// one for the new route. A build already in flight was started for the old
+    /// route: it is marked stale here and replaced the moment it lands, rather
+    /// than published as if it were fresh.
     func refresh() {
+        generation += 1
         spare = nil
         prewarmNext()
     }

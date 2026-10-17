@@ -951,22 +951,36 @@ final class DictationController {
     private func showBackgroundNotice(_ message: String, for seconds: TimeInterval, sound: EarconPlayer.Earcon?) {
         switch coordinator.state {
         case .idle, .done, .cancelled, .failed:
-            showNotice(message, for: seconds, sound: sound)
+            // A visible "Learned" toast carries the only Undo for that word —
+            // a background notice waits its turn rather than take it away.
+            if let remaining = learnedToastRemaining {
+                pendingNotice = (message, seconds, sound)
+                flushPendingNotice(after: remaining)
+            } else {
+                showNotice(message, for: seconds, sound: sound)
+            }
         default:
             pendingNotice = (message, seconds, sound)
         }
     }
 
-    private func flushPendingNotice() {
+    /// The default delay gives the terminal pill (success check / error chip)
+    /// its moment first.
+    private func flushPendingNotice(after delay: TimeInterval = 1.8) {
         guard let notice = pendingNotice else { return }
         pendingNotice = nil
-        // Give the terminal pill (success check / error chip) its moment first.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self else { return }
             switch self.coordinator.state {
             case .idle, .done, .cancelled, .failed:
-                self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+                if let remaining = self.learnedToastRemaining {
+                    // The learned toast went up meanwhile: after it, not over it.
+                    self.pendingNotice = self.pendingNotice ?? notice
+                    self.flushPendingNotice(after: remaining)
+                } else {
+                    self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+                }
             default:
                 // A new session started — re-queue for its end.
                 self.pendingNotice = self.pendingNotice ?? notice
@@ -1016,6 +1030,15 @@ final class DictationController {
     /// What Undo on the visible toast would remove.
     private var shownLearned: EditLearningCoordinator.Learned?
     private var learnedToastTask: Task<Void, Never>?
+    /// When the visible toast (and its Undo) is due to go.
+    private var learnedToastUntil = Date.distantPast
+
+    /// Time left on a "Learned" toast that is on screen right now, or nil.
+    private var learnedToastRemaining: TimeInterval? {
+        guard case .learned = hud.model.state else { return nil }
+        let remaining = learnedToastUntil.timeIntervalSinceNow
+        return remaining > 0 ? remaining : nil
+    }
 
     private func showLearned(_ learned: EditLearningCoordinator.Learned) {
         pendingLearned = learned
@@ -1048,6 +1071,7 @@ final class DictationController {
                     self.shownLearned = learned
                     self.learnedToastTask = nil
                     self.setPill(.learned(term: learned.headline, more: learned.entries.count - 1))
+                    self.learnedToastUntil = Date().addingTimeInterval(JotMotion.Dwell.learnedToast)
                     self.dismissAfter(JotMotion.Dwell.learnedToast)
                     return
                 }

@@ -63,10 +63,17 @@ public struct HotkeyRouter {
         // strand the session (reachable via any settings write re-applying
         // hotkey config mid-hold).
         guard key != newKey else { return .init() }
+        // A press of the OLD key in progress: its key-up will never match the
+        // new key, so the grammar would sit in .pressed for good — recording
+        // without end, and the new key's first press ignored as a duplicate
+        // down. End the press here, as if released now: a hold finalizes (the
+        // words are kept), a tap is a tap.
+        let wasDown = keyIsDown
         key = newKey
         processor.spaceLockMinimumHold = newKey.spaceLockMinimumHold
         keyIsDown = false
-        return .init()
+        guard wasDown || processor.isKeyHeld else { return .init() }
+        return processor.handle(.hotkeyUp, at: now)
     }
 
     /// The coordinator refused our .begin — the grammar's session is phantom.

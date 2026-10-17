@@ -208,6 +208,31 @@ final class HotkeyRouterTests: XCTestCase {
         XCTAssertFalse(router.keyUp(keyCode: esc).consume, "and so is its release")
     }
 
+    // MARK: Changing the dictation key mid-hold
+
+    func testRekeyMidHoldEndsThePressAndKeepsTheWords() {
+        fn(true, at: 0)
+        let fx = router.setKey(.rightOption, at: 2)
+        XCTAssertEqual(fx.intents, [.finalize], "the old key's up will never match again")
+        XCTAssertFalse(router.processor.isSessionActive)
+        XCTAssertFalse(fn(false, at: 2.5).consume, "fn is no longer ours")
+        let rightOpt = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
+        XCTAssertEqual(router.flagsChanged(keyCode: 61, flags: rightOpt, at: 3).effects.intents, [.begin])
+    }
+
+    func testRekeyAppliesTheNewKeysSpaceRule() {
+        router = HotkeyRouter(key: .fn)
+        _ = router.setKey(.rightCommand, at: 0)
+        XCTAssertEqual(router.processor.spaceLockMinimumHold, HotkeyTuning.modifierSpaceLockDelay)
+    }
+
+    func testSameKeyReapplyMidHoldChangesNothing() {
+        fn(true, at: 0)
+        XCTAssertEqual(router.setKey(.fn, at: 1).intents, [])
+        XCTAssertTrue(router.processor.isKeyHeld)
+        XCTAssertEqual(fn(false, at: 2).effects.intents, [.finalize])
+    }
+
     func testEscDuringSessionIsConsumedAndCancels() {
         fn(true, at: 0)
         let d = keyDown(esc, at: 0.5)

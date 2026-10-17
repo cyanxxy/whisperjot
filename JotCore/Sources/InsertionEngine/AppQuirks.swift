@@ -55,4 +55,12 @@ public enum AppQuirks {
         "com.linear",
         "com.figma.Desktop",
     ]
+
+    /// AppKit panels that run in their own process but sit on the host app's
+    /// window. Focus inside one reports the service's pid, not the target's —
+    /// without this, typing a filename into a Save sheet read as "you switched
+    /// apps". Accepted only while the target is still frontmost.
+    public static let hostedViewServices: Set<String> = [
+        "com.apple.appkit.xpc.openAndSavePanelService",
+    ]
 }

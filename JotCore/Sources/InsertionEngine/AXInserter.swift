@@ -14,6 +14,7 @@
 
 import AppKit
 import ApplicationServices
+import Darwin
 import Foundation
 
 /// Tier 1: direct Accessibility insertion at the cursor — no clipboard involved.
@@ -80,8 +81,13 @@ public enum AXInserter {
         if let targetPID {
             var elementPID: pid_t = 0
             if AXUIElementGetPid(element, &elementPID) == .success, elementPID != targetPID {
-                Log.insertion.info("AXInserter: focused element belongs to a different app — chip, never blind paste")
-                return .focusElsewhere
+                let owner = bundleIdentifier(ofPID: elementPID)
+                let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                if !ownsFocus(elementOwnerBundleID: owner, frontmostPID: frontPID, targetPID: targetPID) {
+                    Log.insertion.info("AXInserter: focused element belongs to a different app — chip, never blind paste")
+                    return .focusElsewhere
+                }
+                Log.insertion.info("AXInserter: focus is in a view service hosted by the target — treating as the target")
             }
         }
 
@@ -140,6 +146,18 @@ public enum AXInserter {
     }
 
     // MARK: - Decisions (pure, unit-tested)
+
+    /// Focus belongs to someone other than the target pid. Still the target
+    /// if it's one of AppKit's out-of-process panels (the save panel runs in
+    /// its own process but is a sheet on the target's window) AND the target
+    /// is still frontmost — a view service can't be frontmost itself, and
+    /// another app's panel would have made THAT app frontmost.
+    static func ownsFocus(elementOwnerBundleID: String?, frontmostPID: pid_t?, targetPID: pid_t) -> Bool {
+        guard let elementOwnerBundleID, AppQuirks.hostedViewServices.contains(elementOwnerBundleID) else {
+            return false
+        }
+        return frontmostPID == targetPID
+    }
 
     /// The focused element couldn't be fetched. Ownership can still be proven
     /// from the focused application; if THAT fails too, only force-paste apps
@@ -206,5 +224,23 @@ public enum AXInserter {
             return nil
         }
         return pid
+    }
+
+    /// XPC view services aren't always registered as running applications,
+    /// so fall back to the bundle that contains the executable.
+    private static func bundleIdentifier(ofPID pid: pid_t) -> String? {
+        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
+            return id
+        }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        var url = URL(fileURLWithPath: String(cString: buffer))
+        while url.pathComponents.count > 1 {
+            url.deleteLastPathComponent()
+            if ["xpc", "app", "appex"].contains(url.pathExtension) {
+                return Bundle(url: url)?.bundleIdentifier
+            }
+        }
+        return nil
     }
 }

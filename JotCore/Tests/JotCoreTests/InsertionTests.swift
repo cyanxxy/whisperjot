@@ -259,6 +259,27 @@ final class AXInserterDecisionTests: XCTestCase {
         XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: nil, targetPID: target, forcePaste: true), .notPossible)
     }
 
+    // MARK: View services (P2: Save panel is not "you switched apps")
+
+    func testSavePanelServiceCountsAsTheTargetWhileTargetIsFrontmost() {
+        XCTAssertTrue(AXInserter.ownsFocus(
+            elementOwnerBundleID: "com.apple.appkit.xpc.openAndSavePanelService",
+            frontmostPID: target, targetPID: target
+        ))
+    }
+
+    func testSavePanelServiceDoesNotCountWhenTargetIsNotFrontmost() {
+        XCTAssertFalse(AXInserter.ownsFocus(
+            elementOwnerBundleID: "com.apple.appkit.xpc.openAndSavePanelService",
+            frontmostPID: 7, targetPID: target
+        ))
+    }
+
+    func testLauncherPanelNeverCountsAsTheTarget() {
+        XCTAssertFalse(AXInserter.ownsFocus(elementOwnerBundleID: "com.raycast.macos", frontmostPID: target, targetPID: target))
+        XCTAssertFalse(AXInserter.ownsFocus(elementOwnerBundleID: nil, frontmostPID: target, targetPID: target))
+    }
+
     // MARK: SET / read-back (P2: no double insert)
 
     func testSetTimeoutIsUnverified() {

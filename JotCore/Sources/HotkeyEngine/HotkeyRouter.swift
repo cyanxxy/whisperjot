@@ -1,0 +1,116 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import CoreGraphics
+import Foundation
+
+/// The event tap's decision layer: which raw key events feed the grammar and
+/// which ones the tap swallows. Pulled out of the CGEventTap callback so every
+/// consume/pass-through rule is testable without a tap, a run loop, or
+/// Accessibility trust. `EventTapEngine` owns one under its lock and does only
+/// the CoreGraphics plumbing around it.
+///
+/// Pure and clock-free like `HotkeyProcessor`: callers pass timestamps.
+public struct HotkeyRouter {
+    /// What the tap should do with one event.
+    public struct Decision: Equatable, Sendable {
+        /// True ⇒ return nil from the tap (the event never reaches any app).
+        public var consume: Bool
+        public var effects: HotkeyProcessor.Effects
+
+        public static let pass = Decision(consume: false, effects: .init())
+    }
+
+    static let spaceKeyCode: Int64 = 49
+    static let escKeyCode: Int64 = 53
+
+    public private(set) var key: HotkeyKey
+    public private(set) var processor = HotkeyProcessor()
+    /// Edge detector for the configured key's flagsChanged stream.
+    public private(set) var keyIsDown = false
+    /// Set by the app while a session is in flight beyond the grammar's view
+    /// (transcribing/inserting, or UI-started hands-free) so Esc still cancels
+    /// (audit L8/L13 — the machine supported cancel, the tap never delivered it).
+    public var externalSessionActive = false
+
+    public init(key: HotkeyKey = .fn) {
+        self.key = key
+    }
+
+    public var doubleTapLockEnabled: Bool {
+        get { processor.doubleTapLockEnabled }
+        set { processor.doubleTapLockEnabled = newValue }
+    }
+
+    public mutating func setKey(_ newKey: HotkeyKey, at now: TimeInterval) -> HotkeyProcessor.Effects {
+        // Same key ⇒ keep keyIsDown: resetting the edge detector while the user
+        // is physically holding the key would swallow the coming key-up and
+        // strand the session (reachable via any settings write re-applying
+        // hotkey config mid-hold).
+        guard key != newKey else { return .init() }
+        key = newKey
+        keyIsDown = false
+        return .init()
+    }
+
+    /// The coordinator refused our .begin — the grammar's session is phantom.
+    public mutating func resetGrammar() {
+        processor.reset()
+    }
+
+    public mutating func doubleTapTimeout(at now: TimeInterval) -> HotkeyProcessor.Effects {
+        processor.handle(.doubleTapTimeout, at: now)
+    }
+
+    // MARK: - Events
+
+    public mutating func flagsChanged(keyCode: Int64, flags: CGEventFlags, at now: TimeInterval) -> Decision {
+        guard keyCode == key.keyCode else { return .pass }
+        let isDown = key.isDown(in: flags)
+        guard isDown != keyIsDown else { return .pass }
+        keyIsDown = isDown
+        let fx = processor.handle(isDown ? .hotkeyDown : .hotkeyUp, at: now)
+        return Decision(consume: true, effects: fx) // this key is ours
+    }
+
+    /// A non-synthetic key-down (the engine filters Jot's own tagged ⌘V first).
+    public mutating func keyDown(
+        keyCode: Int64, flags: CGEventFlags, isAutorepeat: Bool, at now: TimeInterval
+    ) -> Decision {
+        // Autorepeats are echoes, not intent: a key held down before the
+        // session started must not abort it, and repeated Space/Esc must not
+        // re-fire gestures (audit #14).
+        guard !isAutorepeat else { return .pass }
+        // Space while the dictation key is physically held = hands-free lock.
+        // Timing-free by construction — both keys are simply down together.
+        if keyCode == Self.spaceKeyCode, processor.isKeyHeld {
+            let fx = processor.handle(.spaceLock, at: now)
+            return Decision(consume: true, effects: fx) // the Space is a gesture, not typing
+        }
+        // Esc cancels grammar sessions AND externally-tracked ones
+        // (in-flight transcription, UI-started hands-free).
+        if keyCode == Self.escKeyCode, externalSessionActive, !processor.isSessionActive {
+            var fx = HotkeyProcessor.Effects()
+            fx.intents = [.cancel]
+            return Decision(consume: true, effects: fx)
+        }
+        guard processor.isSessionActive else { return .pass }
+        if keyCode == Self.escKeyCode {
+            let fx = processor.handle(.escDown, at: now)
+            return Decision(consume: true, effects: fx) // consume Esc only while dictating
+        }
+        let fx = processor.handle(.otherKeyDown, at: now)
+        return Decision(consume: false, effects: fx) // typing passes through
+    }
+}

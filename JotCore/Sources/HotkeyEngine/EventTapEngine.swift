@@ -42,14 +42,9 @@ public final class EventTapEngine {
     /// Called when the tap had to be revived (telemetry for the #1 field failure).
     public var onTapRevived: (() -> Void)?
 
-    private var key: HotkeyKey
     private let lock = NSLock()
-    private var processor = HotkeyProcessor()
-    private var keyIsDown = false
-    /// Set by the app while a session is in flight beyond the grammar's view
-    /// (transcribing/inserting, or UI-started hands-free) so Esc still cancels
-    /// (audit L8/L13 — the machine supported cancel, the tap never delivered it).
-    private var externalSessionActive = false
+    /// Every consume/pass decision lives here (pure, tested); guarded by `lock`.
+    private var router: HotkeyRouter
 
     private var tapThread: Thread?
     private var tapPort: CFMachPort?
@@ -59,7 +54,7 @@ public final class EventTapEngine {
     private var healthTimer: DispatchSourceTimer?
 
     public init(key: HotkeyKey = .fn) {
-        self.key = key
+        self.router = HotkeyRouter(key: key)
     }
 
     deinit {
@@ -68,33 +63,27 @@ public final class EventTapEngine {
 
     public func setKey(_ newKey: HotkeyKey) {
         lock.lock()
-        // Same key ⇒ keep keyIsDown: resetting the edge detector while the user
-        // is physically holding the key would swallow the coming key-up and
-        // strand the session (reachable via any settings write re-applying
-        // hotkey config mid-hold).
-        if key != newKey {
-            key = newKey
-            keyIsDown = false
-        }
+        let fx = router.setKey(newKey, at: ProcessInfo.processInfo.systemUptime)
         lock.unlock()
+        apply(fx)
     }
 
     public func setDoubleTapLockEnabled(_ enabled: Bool) {
         lock.lock()
-        processor.doubleTapLockEnabled = enabled
+        router.doubleTapLockEnabled = enabled
         lock.unlock()
     }
 
     /// The coordinator refused our .begin — the grammar's session is phantom.
     public func resetGrammar() {
         lock.lock()
-        processor.reset()
+        router.resetGrammar()
         lock.unlock()
     }
 
     public func setExternalSessionActive(_ active: Bool) {
         lock.lock()
-        externalSessionActive = active
+        router.externalSessionActive = active
         lock.unlock()
     }
 
@@ -168,7 +157,7 @@ public final class EventTapEngine {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         state = .running
-        Log.hotkey.info("EventTapEngine: tap running (key=\(self.key.rawValue, privacy: .public))")
+        Log.hotkey.info("EventTapEngine: tap running (key=\(self.currentKey.rawValue, privacy: .public))")
         CFRunLoopRun()
         Log.hotkey.info("EventTapEngine: run loop exited")
     }
@@ -189,24 +178,12 @@ public final class EventTapEngine {
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let now = ProcessInfo.processInfo.systemUptime
 
+        let decision: HotkeyRouter.Decision
         switch type {
         case .flagsChanged:
             lock.lock()
-            let configured = key
-            guard keyCode == configured.keyCode else {
-                lock.unlock()
-                return Unmanaged.passUnretained(event)
-            }
-            let isDown = configured.isDown(in: event.flags)
-            guard isDown != keyIsDown else {
-                lock.unlock()
-                return Unmanaged.passUnretained(event)
-            }
-            keyIsDown = isDown
-            let fx = processor.handle(isDown ? .hotkeyDown : .hotkeyUp, at: now)
+            decision = router.flagsChanged(keyCode: keyCode, flags: event.flags, at: now)
             lock.unlock()
-            apply(fx)
-            return nil // consume: this key is ours
 
         case .keyDown:
             // Our own synthetic events (the InsertionEngine's ⌘V) are tagged with a
@@ -214,46 +191,22 @@ public final class EventTapEngine {
             guard event.getIntegerValueField(.eventSourceUserData) != SyntheticEventTag.magic else {
                 return Unmanaged.passUnretained(event)
             }
-            // Autorepeats are echoes, not intent: a key held down before the
-            // session started must not abort it, and repeated Space/Esc must not
-            // re-fire gestures (audit #14).
-            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else {
-                return Unmanaged.passUnretained(event)
-            }
+            let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             lock.lock()
-            // Space while the dictation key is physically held = hands-free lock.
-            // Timing-free by construction — both keys are simply down together.
-            if keyCode == 49, processor.isKeyHeld {
-                let fx = processor.handle(.spaceLock, at: now)
-                lock.unlock()
-                apply(fx)
-                return nil // the Space is a gesture, not typing
-            }
-            // Esc cancels grammar sessions AND externally-tracked ones
-            // (in-flight transcription, UI-started hands-free).
-            if keyCode == 53, externalSessionActive, !processor.isSessionActive {
-                lock.unlock()
-                onIntent?(.cancel)
-                return nil
-            }
-            guard processor.isSessionActive else {
-                lock.unlock()
-                return Unmanaged.passUnretained(event)
-            }
-            if keyCode == 53 { // Esc
-                let fx = processor.handle(.escDown, at: now)
-                lock.unlock()
-                apply(fx)
-                return nil // consume Esc only while dictating
-            }
-            let fx = processor.handle(.otherKeyDown, at: now)
+            decision = router.keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now)
             lock.unlock()
-            apply(fx)
-            return Unmanaged.passUnretained(event) // typing passes through
 
         default:
             return Unmanaged.passUnretained(event)
         }
+        apply(decision.effects)
+        return decision.consume ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private var currentKey: HotkeyKey {
+        lock.lock()
+        defer { lock.unlock() }
+        return router.key
     }
 
     private func apply(_ fx: HotkeyProcessor.Effects) {
@@ -272,7 +225,7 @@ public final class EventTapEngine {
                 timer.setEventHandler { [weak self] in
                     guard let self else { return }
                     self.lock.lock()
-                    let fx = self.processor.handle(.doubleTapTimeout, at: ProcessInfo.processInfo.systemUptime)
+                    let fx = self.router.doubleTapTimeout(at: ProcessInfo.processInfo.systemUptime)
                     self.lock.unlock()
                     self.apply(fx)
                 }

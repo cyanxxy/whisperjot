@@ -27,9 +27,11 @@ import Foundation
 public struct InsertionCoordinator: TextInserting {
     private let paster: PasteInserter
 
+    /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
+    /// restore must be visible to the next paste, whoever starts it.
     @MainActor
     public init() {
-        self.paster = PasteInserter()
+        self.paster = .shared
     }
 
     @MainActor

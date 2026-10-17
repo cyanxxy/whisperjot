@@ -179,6 +179,7 @@ public final class EventTapEngine {
             if let tapPort {
                 CGEvent.tapEnable(tap: tapPort, enable: true)
                 Log.hotkey.warning("EventTapEngine: tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public) — re-enabled")
+                resyncKeyState()
                 onTapRevived?()
             }
             return Unmanaged.passUnretained(event)
@@ -247,6 +248,35 @@ public final class EventTapEngine {
         }
     }
 
+    // MARK: - Tap revival
+
+    /// After re-enabling the tap, reconcile the grammar with the keyboard as it
+    /// physically is — a key-up that happened while the tap was off never
+    /// reached us.
+    private func resyncKeyState() {
+        let key = currentKey
+        // Read outside the lock: it is a round-trip to the window server.
+        let physicallyDown = Self.isPhysicallyDown(key)
+        lock.lock()
+        guard router.key == key else { lock.unlock(); return } // re-keyed meanwhile
+        let wasHeld = router.keyIsDown
+        let fx = router.resync(keyPhysicallyDown: physicallyDown, at: ProcessInfo.processInfo.systemUptime)
+        let released = wasHeld && !router.keyIsDown
+        lock.unlock()
+        if released {
+            Log.hotkey.warning("EventTapEngine: \(key.rawValue, privacy: .public) released while the tap was off — synthesized key-up")
+        }
+        apply(fx)
+    }
+
+    /// The HID-level state, which our session tap's consumption never touches.
+    /// Either source saying "down" counts as down: a false "up" would cut off a
+    /// live hold mid-sentence, a false "down" merely waits for the real release.
+    private static func isPhysicallyDown(_ key: HotkeyKey) -> Bool {
+        if CGEventSource.keyState(.hidSystemState, key: CGKeyCode(key.keyCode)) { return true }
+        return key.isDown(in: CGEventSource.flagsState(.hidSystemState))
+    }
+
     // MARK: - Health polling
 
     private func startHealthTimer() {
@@ -257,6 +287,7 @@ public final class EventTapEngine {
             if !CGEvent.tapIsEnabled(tap: tapPort) {
                 CGEvent.tapEnable(tap: tapPort, enable: true)
                 Log.hotkey.warning("EventTapEngine: health poll found tap disabled — re-enabled")
+                self.resyncKeyState()
                 self.onTapRevived?()
             }
         }

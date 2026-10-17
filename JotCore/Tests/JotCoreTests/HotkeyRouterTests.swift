@@ -128,6 +128,38 @@ final class HotkeyRouterTests: XCTestCase {
         XCTAssertFalse(HotkeyKey.fn.hasOtherModifiers(in: [.maskSecondaryFn, .maskShift]), "Shift isn't a chord")
     }
 
+    // MARK: Tap revival — the key-up may have happened while the tap was off
+
+    func testRevivalSynthesizesMissedRelease() {
+        fn(true, at: 0)
+        // ...tap disabled; user releases fn; the event is lost...
+        XCTAssertEqual(router.resync(keyPhysicallyDown: false, at: 3).intents, [.finalize])
+        XCTAssertFalse(router.keyIsDown)
+        XCTAssertFalse(router.processor.isSessionActive, "recording must not run forever")
+        XCTAssertFalse(keyDown(space, at: 4).consume, "Space types again")
+        XCTAssertEqual(fn(true, at: 5).effects.intents, [.begin], "next press is a press, not a duplicate edge")
+    }
+
+    func testRevivalWithKeyStillHeldChangesNothing() {
+        fn(true, at: 0)
+        XCTAssertEqual(router.resync(keyPhysicallyDown: true, at: 3).intents, [])
+        XCTAssertTrue(router.processor.isKeyHeld)
+        XCTAssertEqual(fn(false, at: 4).effects.intents, [.finalize])
+    }
+
+    func testRevivalNeverSynthesizesAPress() {
+        XCTAssertEqual(router.resync(keyPhysicallyDown: true, at: 1).intents, [])
+        XCTAssertFalse(router.processor.isSessionActive)
+    }
+
+    func testRevivalAfterSpaceLockReleasesEdgeButKeepsLock() {
+        fn(true, at: 0)
+        keyDown(space, at: 0.5)
+        XCTAssertEqual(router.resync(keyPhysicallyDown: false, at: 3).intents, [])
+        XCTAssertTrue(router.processor.isSessionActive, "still hands-free")
+        XCTAssertEqual(fn(true, at: 5).effects.intents, [.finalize], "next press stops it")
+    }
+
     func testEscDuringSessionIsConsumedAndCancels() {
         fn(true, at: 0)
         let d = keyDown(esc, at: 0.5)

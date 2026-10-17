@@ -77,6 +77,20 @@ public struct HotkeyRouter {
         processor.sessionEnded(keyHeld: keyIsDown)
     }
 
+    /// The tap was off (disabled by timeout / user input) and has just been
+    /// re-enabled: events from the gap are gone for good. If the key-up was
+    /// among them, the grammar still thinks the key is held — recording runs
+    /// forever, the next Space is swallowed as a lock, and the next press is
+    /// mistaken for a duplicate edge and passes through. Feed the missing up.
+    /// A key-down missed in the gap is NOT synthesized: the user may be holding
+    /// the key for something else, and starting a recording on a guess is worse
+    /// than waiting for the next real press.
+    public mutating func resync(keyPhysicallyDown: Bool, at now: TimeInterval) -> HotkeyProcessor.Effects {
+        guard keyIsDown || processor.isKeyHeld, !keyPhysicallyDown else { return .init() }
+        keyIsDown = false
+        return processor.handle(.hotkeyUp, at: now)
+    }
+
     public mutating func doubleTapTimeout(at now: TimeInterval) -> HotkeyProcessor.Effects {
         processor.handle(.doubleTapTimeout, at: now)
     }

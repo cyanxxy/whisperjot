@@ -18,7 +18,9 @@ import Foundation
 public struct AudioCaptureResult: Equatable, Sendable {
     public var framesWritten: Int64
     public var durationSeconds: Double
-    /// Seconds-from-start positions where a device change may have left a seam.
+    /// Seconds-from-start positions where an engine rebuild left a seam — a mic
+    /// switch, or a configuration change on the same mic. Nothing was recorded
+    /// between the notice and the rebuilt engine's first buffer.
     public var gapMarkers: [Double]
     /// Peak metered level (same 0…1 scale as `onLevel`). Distinguishes "held the
     /// key in silence" from "spoke but transcription came back empty" (F9a vs F9b).

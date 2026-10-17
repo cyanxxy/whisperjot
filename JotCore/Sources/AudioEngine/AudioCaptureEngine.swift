@@ -437,15 +437,18 @@ public final class AudioCaptureEngine: AudioCapturing {
         case .rebuild(let deviceChanged):
             rebuildCount += 1
             let seam = Double(frames) / targetFormat.sampleRate
+            // Either way the engine was down from the notice until the rebuild
+            // starts, and nothing was recorded in between: the meta must show
+            // the hole, not just the device switch that is easy to notice.
+            withStateLock { gapMarkers.append(seam) }
             if deviceChanged {
-                // Mic switched mid-recording (AirPods connected/died): mark the seam,
-                // continue on the new default, keep appending to the same CAF.
+                // Mic switched mid-recording (AirPods connected/died): continue on
+                // the new default, keep appending to the same CAF.
                 sessionDevice = newDefault
-                withStateLock { gapMarkers.append(seam) }
                 onDeviceChange?("Mic changed — kept recording")
                 Log.audio.warning("AudioCaptureEngine: input device changed at \(seam, format: .fixed(precision: 2))s — continuing on new default")
             } else {
-                Log.audio.info("AudioCaptureEngine: config change on same device — rebuilding")
+                Log.audio.info("AudioCaptureEngine: config change on same device at \(seam, format: .fixed(precision: 2))s — rebuilding")
             }
             do {
                 try buildEngine(reason: "config-change", start: true, standDownIfStopping: true)

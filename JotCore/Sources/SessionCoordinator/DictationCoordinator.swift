@@ -380,8 +380,11 @@ public final class DictationCoordinator: ObservableObject {
             }
             return true
         } catch {
-            Log.audio.error("session setup failed: \(error)")
-            apply(.engineFailed(.audio))
+            // The only throw in here is the session folder: a full or read-only
+            // volume. "Mic didn't start" would send the user after the wrong
+            // problem (F22).
+            Log.session.error("session folder could not be created: \(error)")
+            apply(.engineFailed(.storage))
             capture = nil
             discardSessionArtifacts()
             self.session = nil
@@ -489,6 +492,10 @@ public final class DictationCoordinator: ObservableObject {
         guard case .recording = state else { return }
         Log.audio.error("sustained CAF write failures — finalizing with what we have (F22)")
         updateMeta { $0.errorCode = "disk_write" }
+        // F22: degrade loudly, never silently — the pill stopping on its own
+        // with no reason reads as a crash, and the next dictation would hit the
+        // same disk.
+        coachingHint = "Disk problem — dictating what was captured"
         finalizeSession()
     }
 

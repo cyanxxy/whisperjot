@@ -282,6 +282,36 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertNotNil(discarded)
     }
 
+    // F22: disk failures are the disk's fault, and the user must hear about them.
+
+    func testSessionFolderFailureIsStorageNotMic() {
+        // A regular FILE where the app-support root should be: every folder
+        // create under it fails, exactly as a full or read-only volume would.
+        try! FileManager.default.createDirectory(
+            at: sandbox.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        FileManager.default.createFile(atPath: sandbox.path, contents: Data())
+        let c = makeCoordinator()
+        XCTAssertFalse(c.handle(.begin))
+        XCTAssertEqual(c.state, .failed(.storage), "\"Mic didn't start\" is the wrong advice for a disk problem")
+        XCTAssertNil(c.activeSessionFolder)
+        XCTAssertFalse(capture.started, "no mic without somewhere to put the audio")
+    }
+
+    func testMidRecordingWriteFailureTellsTheUserAndKeepsWhatWasCaptured() async {
+        let c = makeCoordinator()
+        var updates: [SessionMeta] = []
+        c.onSessionUpdate = { meta, _ in updates.append(meta) }
+        c.handle(.begin)
+        await pump()
+        capture.onWriteFailure?()
+        await pump()
+        XCTAssertEqual(c.coachingHint, "Disk problem — dictating what was captured")
+        await settle()
+        XCTAssertEqual(c.state, .done(.inserted), "what made it to disk is still transcribed")
+        XCTAssertEqual(updates.last?.errorCode, "disk_write")
+    }
+
     func testTranscriptionAuthFailure() async {
         var t = FakeTranscription()
         t.result = .failure(.auth)

@@ -95,6 +95,11 @@ final class DictationStateMachineTests: XCTestCase {
         XCTAssertEqual(final, .failed(.noMicrophone))
     }
 
+    /// The session folder could not be created: a disk problem, not a mic one (F22).
+    func testSessionFolderFailureIsStorage() {
+        XCTAssertEqual(run([.hotkeyBegin, .engineFailed(.storage)]), .failed(.storage))
+    }
+
     func testTranscriptionFailureCarriesReason() {
         let final = run([.hotkeyBegin, .engineStarted, .finalize, .audioFinalized, .transcriptFailed(.auth)])
         XCTAssertEqual(final, .failed(.auth))

@@ -34,7 +34,7 @@ final class DictationController {
         reader: AXReadBack(),
         learner: EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
     )
-    private let transcriptionService: GeminiTranscriptionService
+    private let transcriptionService: RoutingTranscriptionService
     private let historyStore: HistoryStore?
     private var recoveryScanner: RecoveryScanner?
     private var retryQueue: RetryQueue?
@@ -102,7 +102,13 @@ final class DictationController {
     init() {
         KeychainStore.migrateDevKeyFileIfPresent()
         let client = GeminiClient(apiKey: { KeychainStore.loadAPIKey() })
-        let service = GeminiTranscriptionService(client: client)
+        let gemini = GeminiTranscriptionService(client: client)
+        // Meta is opt-in (Settings → Advanced); the router reads the choice
+        // per dictation, so a queued recording retries on the current one.
+        let meta = MetaTranscriptionService(
+            client: MetaClient(apiKey: { KeychainStore.loadAPIKey(.meta) }), gemini: gemini
+        )
+        let service = RoutingTranscriptionService(gemini: gemini, meta: meta)
         transcriptionService = service
         historyStore = try? HistoryStore.standard()
         coordinator = DictationCoordinator(
@@ -134,7 +140,7 @@ final class DictationController {
         // missing mic is an attention icon and a menu item that opens the
         // privacy pane, not the whole wizard at every launch.
         let completed = SettingsStore().hasCompletedOnboarding
-        return (!KeychainStore.hasAPIKey && !completed)
+        return (!SettingsStore().hasTranscriptionKey && !completed)
             || !AXIsProcessTrusted()
             || (AVCaptureDevice.authorizationStatus(for: .audio) != .authorized && !completed)
     }
@@ -275,7 +281,7 @@ final class DictationController {
     private func activateEngine() {
         if engine.start() {
             engineActive = true
-            if KeychainStore.hasAPIKey {
+            if SettingsStore().hasTranscriptionKey {
                 // A (possibly new) key is in place: clear a lingering auth /
                 // model-access attention icon. With no key, the derived status
                 // says exactly where to go.
@@ -314,7 +320,7 @@ final class DictationController {
             accessibilityTrusted: AXIsProcessTrusted(),
             engineActive: engineActive,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-            hasAPIKey: KeychainStore.hasAPIKey
+            hasAPIKey: SettingsStore().hasTranscriptionKey
         )
     }
 
@@ -470,9 +476,10 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey":
-            // Save and delete keep `hasAPIKey` current before they post this.
-            if KeychainStore.hasAPIKey {
+        case "apiKey", "transcriptionProvider":
+            // Save and delete keep `hasKey` current before they post this. A
+            // service switch asks the same question of the other service's key.
+            if SettingsStore().hasTranscriptionKey {
                 // A new key is the fix an auth / model-access icon asked for.
                 // If it is no better, the next dictation raises it again.
                 keyProblem = nil
@@ -1153,16 +1160,16 @@ final class DictationController {
 
     private static func copy(for failure: DictationFailure) -> String {
         switch failure {
-        case .network: return "Couldn't reach Gemini — saved to History"
+        case .network: return "Couldn't reach \(SettingsStore().transcriptionProvider.displayName) — saved to History"
         case .auth:
-            return !KeychainStore.hasAPIKey
-                ? "Add your Gemini API key in Settings — recording saved to History"
+            return !SettingsStore().hasTranscriptionKey
+                ? "Add your \(SettingsStore().transcriptionProvider.displayName) API key in Settings — recording saved to History"
                 : "API key isn't working — saved to History"
         case .modelAccess:
             // A 403/404 for the model: its name, an endpoint override or the
             // endpoint itself. Advanced holds all three; the key may be fine.
             return "\(MenuBarStatus.modelRefusedLine). Saved to History"
-        case .badRequest: return "Gemini rejected the request — saved to History"
+        case .badRequest: return "\(SettingsStore().transcriptionProvider.displayName) rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
         case .noMicrophone: return "No microphone found — connect one to dictate"
         case .quotaExhausted: return "Daily quota reached for your key — check Google AI Studio. Saved to History"

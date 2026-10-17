@@ -309,6 +309,7 @@ struct DictationPane: View {
     @State private var noiseHandling = SettingsStore().experimentalNoiseHandling
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
+    @State private var provider = SettingsStore().transcriptionProvider
 
     var body: some View {
         Form {
@@ -326,8 +327,13 @@ struct DictationPane: View {
                     .onChange(of: smartTranscription) { _, enabled in
                         settings.setSmartTranscription(enabled)
                     }
+                    .disabled(provider == .meta)
             } footer: {
-                Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
+                if provider == .meta {
+                    Text("Meta's Muse transcribes word for word — Smart transcription is a Gemini feature. Tone matching below still tidies the text if you've added a Gemini key.")
+                } else {
+                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
+                }
             }
 
             Section {
@@ -359,11 +365,13 @@ struct DictationPane: View {
                     // live cannot run alongside it. Disabling the control says so;
                     // leaving it tappable but inert is the exact silent no-op this
                     // app keeps writing comments about.
-                    .disabled(settings.usesLegacyTranscribeEndpoint)
+                    .disabled(settings.usesLegacyTranscribeEndpoint || provider == .meta)
             } header: {
                 Text("Experimental")
             } footer: {
-                if settings.usesLegacyTranscribeEndpoint {
+                if provider == .meta {
+                    Text("Live transcription streams to Gemini's Live API, so it is off while Meta transcribes.")
+                } else if settings.usesLegacyTranscribeEndpoint {
                     Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
@@ -386,6 +394,9 @@ struct DictationPane: View {
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
             if note.object as? String == "smartTranscription" {
                 smartTranscription = settings.smartTranscriptionEnabled
+            }
+            if note.object as? String == "transcriptionProvider" {
+                provider = settings.transcriptionProvider
             }
             if note.object as? String == "liveTranscription" {
                 liveTranscription = settings.liveTranscription
@@ -511,6 +522,8 @@ struct AdvancedPane: View {
 
     var body: some View {
         Form {
+            TranscriptionServiceSection()
+
             Section {
                 HStack {
                     SecureField("API key", text: $apiKey,
@@ -551,7 +564,7 @@ struct AdvancedPane: View {
             } header: {
                 Text("Gemini API key")
             } footer: {
-                Text("Stored in your Mac's Keychain and only ever sent to Google.")
+                Text("Stored in your Mac's Keychain and only ever sent to Google. With Meta transcribing, it is used only for tone matching.")
             }
 
             Section {
@@ -690,6 +703,127 @@ struct AdvancedPane: View {
         KeychainStore.deleteAPIKey(notify: true)
         apiKey = ""
         keyStatus = .missing
+    }
+}
+
+/// Which service transcribes, and the Meta key when Meta does. The Gemini key
+/// keeps its own section: it also carries the tone pass on either service.
+struct TranscriptionServiceSection: View {
+    private let settings = SettingsStore()
+    @State private var provider = SettingsStore().transcriptionProvider
+    @State private var metaKey = ""
+    @State private var metaStatus: AdvancedPane.KeyStatus = KeychainStore.hasKey(.meta) ? .stored : .missing
+
+    private var hasStoredMetaKey: Bool {
+        metaStatus == .stored || metaStatus == .valid || metaStatus == .savedOffline
+    }
+
+    var body: some View {
+        Section {
+            Picker("Transcribe with", selection: $provider) {
+                Text("Gemini 3.5 Transcribe").tag(SettingsStore.TranscriptionProvider.gemini)
+                Text("Meta Muse Voice Transcribe").tag(SettingsStore.TranscriptionProvider.meta)
+            }
+            .onChange(of: provider) { _, chosen in
+                guard chosen != settings.transcriptionProvider else { return }
+                settings.setTranscriptionProvider(chosen)
+            }
+            if provider == .meta {
+                HStack {
+                    SecureField("Meta API key", text: $metaKey,
+                                prompt: Text(hasStoredMetaKey ? "••••••••  (stored in Keychain)" : "Paste your Meta Model API key"))
+                        .font(JotUI.TypeScale.code)
+                    metaStatusBadge
+                }
+                if let note = metaNote {
+                    Text(note.text)
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(note.isError ? JotUI.Colors.error : .secondary)
+                }
+                HStack {
+                    Button("Save & Validate") { saveAndValidateMetaKey() }
+                        .disabled(metaKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if hasStoredMetaKey {
+                        Button("Remove Key…", role: .destructive) {
+                            KeychainStore.deleteAPIKey(account: .meta, notify: true)
+                            metaKey = ""
+                            metaStatus = .missing
+                        }
+                    }
+                    Spacer()
+                    Link("Get a key from Meta", destination: URL(string: "https://dev.meta.ai")!)
+                        .font(JotUI.TypeScale.labelSmall())
+                }
+            }
+        } header: {
+            Text("Transcription service")
+        } footer: {
+            if provider == .meta {
+                Text("Your recordings go to Meta's Model API (api.meta.ai) under your own key and Meta's terms. Muse transcribes word for word: Smart transcription and Live transcription are Gemini features and stay off while Meta is chosen. Tone matching still runs through Gemini if you've added a Gemini key.")
+            } else {
+                Text("Gemini transcribes your recordings. You can switch to Meta's Muse Voice Transcribe with your own Meta Model API key.")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            if note.object as? String == "transcriptionProvider" {
+                provider = settings.transcriptionProvider
+            }
+        }
+    }
+
+    private var metaNote: (text: String, isError: Bool)? {
+        switch metaStatus {
+        case .invalid:
+            return KeychainStore.hasKey(.meta)
+                ? ("That key didn't work — your saved key is unchanged.", true)
+                : ("Meta didn't accept that key.", true)
+        case .saveFailed:
+            return ("The key validated but couldn't be saved to your Keychain — try again.", true)
+        case .savedOffline:
+            return ("You look offline — key saved; it'll be checked on your first dictation.", false)
+        case .missing where KeychainStore.isSavedKeyUnreadable(.meta):
+            return ("This copy of Jot can't read the key an earlier one saved — paste it again.", false)
+        default:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var metaStatusBadge: some View {
+        switch metaStatus {
+        case .missing:
+            Image(systemName: "key.slash").foregroundStyle(.secondary)
+        case .stored, .savedOffline:
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+        case .validating:
+            ProgressView().controlSize(.small)
+        case .valid:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
+        case .invalid, .saveFailed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
+        }
+    }
+
+    /// Same rule as the Gemini key: a key the server REJECTED is never saved,
+    /// but a check that could not be performed must not wall the user out.
+    private func saveAndValidateMetaKey() {
+        let key = metaKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        metaStatus = .validating
+        Task {
+            let check = await MetaClient(apiKey: { key }).validateKey(config: MetaConfig())
+            switch check {
+            case .valid, .unreachable:
+                if KeychainStore.saveAPIKey(key, account: .meta) {
+                    metaKey = ""
+                    metaStatus = check == .valid ? .valid : .savedOffline
+                } else {
+                    metaStatus = .saveFailed
+                }
+            case .rejected:
+                metaStatus = .invalid
+            }
+        }
     }
 }
 

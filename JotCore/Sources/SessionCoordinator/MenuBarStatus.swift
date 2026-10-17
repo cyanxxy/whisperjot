@@ -31,7 +31,10 @@ public enum SetupGap: Equatable, Sendable {
         case .accessibility: return "Grant Accessibility to enable the dictation key"
         case .keyInactive: return "Finish setup to enable the dictation key"
         case .microphone: return "Allow microphone access in System Settings to dictate"
-        case .apiKey: return "Add your Gemini API key in Settings → Advanced"
+        case .apiKey:
+            // Names the service dictation is set to, so a Meta user is not
+            // sent to paste a Gemini key.
+            return "Add your \(SettingsStore().transcriptionProvider.displayName) API key in Settings → Advanced"
         }
     }
 

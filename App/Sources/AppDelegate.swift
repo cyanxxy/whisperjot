@@ -85,11 +85,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Cmd-Q mid-recording: finalize so the CAF is complete and the words are
     /// recoverable at next launch — never silently strand a live session.
+    /// The stop and meta write are async, so `.terminateNow` killed the process
+    /// before either ran. Wait for them (never for the network), capped so a
+    /// wedged audio engine can never block quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            dictationController?.prepareForTermination()
+            guard let controller = dictationController, controller.needsTerminationGrace else {
+                return .terminateNow
+            }
+            terminationReplied = false
+            Task { @MainActor [weak self] in
+                await controller.prepareForTermination()
+                self?.replyToTermination(timedOut: false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.terminationGrace) { [weak self] in
+                self?.replyToTermination(timedOut: true)
+            }
+            return .terminateLater
         }
-        return .terminateNow
+    }
+
+    /// Hard cap on the quit wait: a long HAL drain is ~hundreds of ms.
+    private static let terminationGrace: TimeInterval = 2
+    private var terminationReplied = false
+
+    private func replyToTermination(timedOut: Bool) {
+        guard !terminationReplied else { return }
+        terminationReplied = true
+        if timedOut {
+            Log.session.error("termination grace expired — quitting with the recording as-is")
+        }
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
     /// jot:// URL scheme — Raycast/Shortcuts automation + headless UI checks.

@@ -51,6 +51,12 @@ final class DictationStateMachineTests: XCTestCase {
         XCTAssertEqual(final, .cancelled)
     }
 
+    /// Legal on purpose — the coordinator then keeps or discards on the drained
+    /// engine's real duration, never on a guessed zero.
+    func testEscCancelsWhileFinalizing() {
+        XCTAssertEqual(run([.hotkeyBegin, .engineStarted, .finalize, .cancel]), .cancelled)
+    }
+
     func testCannotCancelDuringInsertion() {
         let inserting = run([.hotkeyBegin, .engineStarted, .finalize, .audioFinalized, .transcriptReady])
         XCTAssertEqual(inserting, .inserting)
@@ -87,6 +93,11 @@ final class DictationStateMachineTests: XCTestCase {
     func testWarmingEngineFailureCarriesHonestReason() {
         let final = run([.hotkeyBegin, .engineFailed(.noMicrophone)])
         XCTAssertEqual(final, .failed(.noMicrophone))
+    }
+
+    /// The session folder could not be created: a disk problem, not a mic one (F22).
+    func testSessionFolderFailureIsStorage() {
+        XCTAssertEqual(run([.hotkeyBegin, .engineFailed(.storage)]), .failed(.storage))
     }
 
     func testTranscriptionFailureCarriesReason() {

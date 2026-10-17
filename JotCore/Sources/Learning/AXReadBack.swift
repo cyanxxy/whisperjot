@@ -25,7 +25,8 @@ import Foundation
 /// Nonisolated on purpose: every call here is a cross-process round trip into
 /// someone else's app, and these async methods run off the main actor so a
 /// hung target stalls a background task, never the pill or the hotkey. Each
-/// message is also bounded by a short timeout, the same pattern as AXInserter.
+/// message to the target's element is also bounded by a short timeout, set on
+/// that element alone (see `focusedElement`).
 public struct AXReadBack: EditReading {
     /// Per AX message. Short: nothing is waiting on a learning read, and a
     /// target that slow is better skipped than queued behind.
@@ -107,8 +108,13 @@ public struct AXReadBack: EditReading {
     // MARK: - AX primitives
 
     private static func focusedElement() -> AXUIElement? {
+        // No timeout on `system`: on the system-wide element it is not this
+        // call's timeout, it is the PROCESS's default for every element, and
+        // AXInserter depends on that default being its 1.5s — a learner's 0.25s
+        // landing mid-insert would time out the user's words. This one query
+        // runs under that default; it is off the main actor, so a slow answer
+        // only delays learning. Everything after it is bounded per element.
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, messagingTimeout)
         var focusedRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
               let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {

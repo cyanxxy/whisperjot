@@ -83,6 +83,9 @@ public enum DictationState: Equatable, Sendable {
         default: return false
         }
     }
+
+    /// No session is running: idle, or the last one has ended.
+    public var isAtRest: Bool { self == .idle || isTerminal }
 }
 
 public enum DictationEvent: Equatable, Sendable {

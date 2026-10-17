@@ -100,7 +100,8 @@ final class DictationCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         transcription: FakeTranscription = FakeTranscription(),
         noiseHandling: Bool = false,
-        secureInput: Bool = false
+        secureInput: Bool = false,
+        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil }
     ) -> DictationCoordinator {
         capture = FakeCapture()
         inserter = FakeInserter()
@@ -118,7 +119,8 @@ final class DictationCoordinatorTests: XCTestCase {
             // Never read the host's real secure-input state: it is system-wide,
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
-            secureInputActive: { secureInput }
+            secureInputActive: { secureInput },
+            makeLiveSession: makeLiveSession
         )
         lastCoordinator = coordinator
         return coordinator
@@ -151,6 +153,46 @@ final class DictationCoordinatorTests: XCTestCase {
     }
 
     // MARK: Tests
+
+    /// A handshake that fails only after a beat — a socket to a slow host.
+    final class SlowFailingLive: LiveTranscribing, @unchecked Sendable {
+        let delayNanos: UInt64
+        init(delayNanos: UInt64) { self.delayNanos = delayNanos }
+        func begin() async throws {
+            try? await Task.sleep(nanoseconds: delayNanos)
+            throw URLError(.cannotConnectToHost)
+        }
+        nonisolated func enqueue(_ pcm: Data) {}
+        func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? { nil }
+        func abort() async {}
+        var partials: AsyncStream<String> { AsyncStream { $0.finish() } }
+    }
+
+    /// Session A's handshake failing after A ended must not switch live off
+    /// for session B, whose own socket is fine — B's words would be uploaded
+    /// all over again for nothing.
+    func testLateLiveFailureOfAnEndedSessionLeavesTheNextOnesLiveAlone() async {
+        let lateFailure = SlowFailingLive(delayNanos: 100_000_000)
+        let working = LiveFallbackTests.ScriptedLive(outcome: TranscriptionResult(
+            rawTranscript: "live words", cleanedTranscript: "Live words.", modelID: "live"
+        ))
+        var lives: [LiveTranscribing] = [lateFailure, working]
+        let c = makeCoordinator(makeLiveSession: { lives.isEmpty ? nil : lives.removeFirst() })
+
+        c.handle(.begin) // A: engine up, handshake under way
+        await pump()
+        c.handle(.cancel) // a blip — A is gone before its handshake answers
+        XCTAssertEqual(c.state, .cancelled)
+
+        c.handle(.begin) // B latches the working socket
+        await pump()
+        try? await Task.sleep(nanoseconds: 250_000_000) // A's handshake fails now
+        c.handle(.finalize)
+        await settle()
+
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(inserter.insertedText, "Live words.", "B's live result, not a batch re-upload")
+    }
 
     /// Releasing the key mid-word must not clip the ending: capture carries
     /// past key-up while speech is still present, then stops once it's quiet.

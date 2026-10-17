@@ -48,8 +48,6 @@ final class DictationController {
     private var slowTimer: Timer?
     private var dismissTask: Task<Void, Never>?
 
-    var onStatusChange: ((String) -> Void)?
-    var onStatusItemState: ((StatusItemController.VisualState) -> Void)?
     /// The derived menu-bar picture (icon + status line + setup/stop items).
     /// Everything this controller shows in the menu bar goes through here.
     var onMenuBarStatus: ((MenuBarStatus) -> Void)?
@@ -78,10 +76,13 @@ final class DictationController {
             )
             return nil
         }
-        guard let key = KeychainStore.loadAPIKey(), !key.isEmpty else { return nil }
+        // Presence from memory; the key itself is read by the transport when it
+        // connects, off the main actor. This runs between the key press and
+        // engine.start(), so a Keychain query here is latency before the mic.
+        guard KeychainStore.hasAPIKey else { return nil }
         let dictionary = DictionaryStore()
         let session = LiveTranscriptionSession(
-            transport: WebSocketTransport(apiKey: { key }),
+            transport: WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" }),
             setup: LiveSetup(
                 smart: settings.smartTranscriptionEnabled,
                 // The same terms the batch path biases with, so switching modes
@@ -133,7 +134,7 @@ final class DictationController {
         // missing mic is an attention icon and a menu item that opens the
         // privacy pane, not the whole wizard at every launch.
         let completed = SettingsStore().hasCompletedOnboarding
-        return (KeychainStore.loadAPIKey() == nil && !completed)
+        return (!KeychainStore.hasAPIKey && !completed)
             || !AXIsProcessTrusted()
             || (AVCaptureDevice.authorizationStatus(for: .audio) != .authorized && !completed)
     }
@@ -151,7 +152,10 @@ final class DictationController {
                 guard let self else { break }
                 let accepted = self.coordinator.handle(intent)
                 if !accepted, intent == .begin,
-                   HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: self.coordinator.state) {
+                   HotkeySessionSync.shouldResetGrammar(
+                       afterRefusedBeginIn: self.coordinator.state,
+                       handsFreePending: self.coordinator.isHandsFreePending
+                   ) {
                     // Refused begin (secure field / busy): the grammar armed a
                     // phantom session — snap it back or a Space-lock on it
                     // strands .locked and eats the next dictation. (Not during
@@ -271,7 +275,7 @@ final class DictationController {
     private func activateEngine() {
         if engine.start() {
             engineActive = true
-            if KeychainStore.loadAPIKey() != nil {
+            if KeychainStore.hasAPIKey {
                 // A (possibly new) key is in place: clear a lingering auth /
                 // model-access attention icon. With no key, the derived status
                 // says exactly where to go.
@@ -299,8 +303,8 @@ final class DictationController {
     /// The last `.auth` / `.modelAccess` failure — the toast lasts seconds, the
     /// broken key does not. Cleared by a dictation that lands or a new key.
     private var keyProblem: DictationFailure?
-    /// Recomputed only at rest, so a session's transitions don't each pay a
-    /// Keychain read.
+    /// Recomputed only at rest, so a session's transitions don't each pay
+    /// for the permission and key checks.
     private var lastGap: SetupGap?
     private var lastMenuBarStatus: MenuBarStatus?
     private var permissionPoll: Timer?
@@ -310,7 +314,7 @@ final class DictationController {
             accessibilityTrusted: AXIsProcessTrusted(),
             engineActive: engineActive,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-            hasAPIKey: KeychainStore.loadAPIKey() != nil
+            hasAPIKey: KeychainStore.hasAPIKey
         )
     }
 
@@ -319,11 +323,12 @@ final class DictationController {
     /// launch wiped the attention icon setup had just raised.
     private func refreshStatus(for state: DictationState? = nil) {
         let state = state ?? coordinator.state
-        switch state {
-        case .idle, .done, .cancelled, .failed:
+        // At rest by BOTH accounts. A key press publishes `.idle` on its way to
+        // `.warming`, and state reaches us a hop late — by the time that `.idle`
+        // lands the coordinator is already warming, and the mic's deferred
+        // start is queued behind this. Checks there are pure key-press latency.
+        if state.isAtRest, coordinator.state.isAtRest {
             lastGap = currentSetupGap()
-        default:
-            break
         }
         let status = MenuBarStatus.derive(
             state: state, gap: lastGap, keyProblem: keyProblem,
@@ -466,7 +471,11 @@ final class DictationController {
                 refreshStatus()
             }
         case "apiKey":
-            if KeychainStore.loadAPIKey() != nil {
+            // Save and delete keep `hasAPIKey` current before they post this.
+            if KeychainStore.hasAPIKey {
+                // A new key is the fix an auth / model-access icon asked for.
+                // If it is no better, the next dictation raises it again.
+                keyProblem = nil
                 // Covers the "I'll add it later" onboarding path, where the
                 // engine was never started: a key arriving in Settings must
                 // bring the whole app to life, not just flip a badge.
@@ -477,13 +486,23 @@ final class DictationController {
                 // the promise the queue made.
                 Task { await retryQueue?.drain(trigger: .apiKeyChanged) }
             } else {
-                onStatusChange?("Add your Gemini API key in Settings → Advanced")
-                onStatusItemState?(.attention)
+                // Through the one writer, never around it: painting the gap
+                // directly left refreshStatus's cache believing "Ready" was
+                // still on screen, so saving a key again was deduped and the
+                // menu stayed on "Add your Gemini API key" for good.
+                refreshStatus()
             }
         case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint":
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these
             // on Return/Apply, never per keystroke.)
+            // That is the fix a model-access icon pointed at — same rule as a
+            // new key clearing an auth one. A config that is still wrong
+            // raises it again on the next dictation or drain.
+            if keyProblem == .modelAccess {
+                keyProblem = nil
+                refreshStatus()
+            }
             Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
         default:
             break
@@ -514,11 +533,19 @@ final class DictationController {
         recoveryScanner = scanner
 
         let queue = RetryQueue(store: historyStore, transcription: transcriptionService)
+        queue.activeSessionFolder = { [weak self] in self?.coordinator.activeSessionFolder }
         queue.onDrained = { [weak self] count in
             let message = count == 1
                 ? "Your queued dictation is ready — it's in History"
                 : "\(count) queued dictations are ready — they're in History"
             self?.showBackgroundNotice(message, for: 4.0, sound: .success)
+        }
+        queue.onTranscriptionSucceeded = { [weak self] in
+            // A drained or retried row came back with words: whatever the
+            // attention icon was holding against the key or model is fixed.
+            guard let self, self.keyProblem != nil else { return }
+            self.keyProblem = nil
+            self.refreshStatus()
         }
         queue.onDrainBlocked = { [weak self] error in
             let message: String
@@ -581,6 +608,8 @@ final class DictationController {
                             self.showNotice("You're offline — try again when you're back. Your text is unchanged", for: 4.0, sound: nil)
                         case .busy:
                             self.showNotice("Already retrying your queued dictations…", for: 2.5, sound: nil)
+                        case .inFlight:
+                            self.showNotice("Still finishing this one — try again in a moment", for: 2.5, sound: nil)
                         case .failed:
                             self.showNotice("Retry didn't work — the row has the details", for: 3.0, sound: nil)
                         case .failedKeptText:
@@ -616,6 +645,12 @@ final class DictationController {
                     }
                     // Wiping history also forgets the paste-last buffer.
                     self.coordinator.clearLastResult()
+                    // …and what auto-learn was holding about those dictations:
+                    // the insertion it is still watching (it would re-read the
+                    // user's field for words they just deleted) and the
+                    // sightings and undo list built from them.
+                    self.learning.stop()
+                    LearningStore().reset()
                 }
             )
         }
@@ -755,8 +790,12 @@ final class DictationController {
         // and UI-started hands-free are "externally active" (audit L8/L13).
         // NOT .inserting: cancel is rejected there by design (the text exists),
         // so consuming Esc would just eat the user's keystroke for ~1s.
+        // .warming too: a UI-started hands-free session sits there until the
+        // engine is up, with no grammar session to own Esc. The router only
+        // falls back to this when the grammar is idle, so a held-key session's
+        // warming Esc still goes through the grammar exactly as before.
         switch state {
-        case .finalizing, .transcribing, .recording:
+        case .warming, .finalizing, .transcribing, .recording:
             engine.setExternalSessionActive(true)
         default:
             engine.setExternalSessionActive(false)
@@ -939,22 +978,36 @@ final class DictationController {
     private func showBackgroundNotice(_ message: String, for seconds: TimeInterval, sound: EarconPlayer.Earcon?) {
         switch coordinator.state {
         case .idle, .done, .cancelled, .failed:
-            showNotice(message, for: seconds, sound: sound)
+            // A visible "Learned" toast carries the only Undo for that word —
+            // a background notice waits its turn rather than take it away.
+            if let remaining = learnedToastRemaining {
+                pendingNotice = (message, seconds, sound)
+                flushPendingNotice(after: remaining)
+            } else {
+                showNotice(message, for: seconds, sound: sound)
+            }
         default:
             pendingNotice = (message, seconds, sound)
         }
     }
 
-    private func flushPendingNotice() {
+    /// The default delay gives the terminal pill (success check / error chip)
+    /// its moment first.
+    private func flushPendingNotice(after delay: TimeInterval = 1.8) {
         guard let notice = pendingNotice else { return }
         pendingNotice = nil
-        // Give the terminal pill (success check / error chip) its moment first.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self else { return }
             switch self.coordinator.state {
             case .idle, .done, .cancelled, .failed:
-                self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+                if let remaining = self.learnedToastRemaining {
+                    // The learned toast went up meanwhile: after it, not over it.
+                    self.pendingNotice = self.pendingNotice ?? notice
+                    self.flushPendingNotice(after: remaining)
+                } else {
+                    self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+                }
             default:
                 // A new session started — re-queue for its end.
                 self.pendingNotice = self.pendingNotice ?? notice
@@ -1004,6 +1057,15 @@ final class DictationController {
     /// What Undo on the visible toast would remove.
     private var shownLearned: EditLearningCoordinator.Learned?
     private var learnedToastTask: Task<Void, Never>?
+    /// When the visible toast (and its Undo) is due to go.
+    private var learnedToastUntil = Date.distantPast
+
+    /// Time left on a "Learned" toast that is on screen right now, or nil.
+    private var learnedToastRemaining: TimeInterval? {
+        guard case .learned = hud.model.state else { return nil }
+        let remaining = learnedToastUntil.timeIntervalSinceNow
+        return remaining > 0 ? remaining : nil
+    }
 
     private func showLearned(_ learned: EditLearningCoordinator.Learned) {
         pendingLearned = learned
@@ -1036,6 +1098,7 @@ final class DictationController {
                     self.shownLearned = learned
                     self.learnedToastTask = nil
                     self.setPill(.learned(term: learned.headline, more: learned.entries.count - 1))
+                    self.learnedToastUntil = Date().addingTimeInterval(JotMotion.Dwell.learnedToast)
                     self.dismissAfter(JotMotion.Dwell.learnedToast)
                     return
                 }
@@ -1092,13 +1155,13 @@ final class DictationController {
         switch failure {
         case .network: return "Couldn't reach Gemini — saved to History"
         case .auth:
-            return KeychainStore.loadAPIKey() == nil
+            return !KeychainStore.hasAPIKey
                 ? "Add your Gemini API key in Settings — recording saved to History"
                 : "API key isn't working — saved to History"
         case .modelAccess:
-            return SettingsStore().transcribeModelOverride != nil
-                ? "That model isn't available to your key — check Settings → Advanced. Saved to History"
-                : "Your key can't use the transcription model yet — recording saved to History"
+            // A 403/404 for the model: its name, an endpoint override or the
+            // endpoint itself. Advanced holds all three; the key may be fine.
+            return "\(MenuBarStatus.modelRefusedLine). Saved to History"
         case .badRequest: return "Gemini rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
         case .noMicrophone: return "No microphone found — connect one to dictate"

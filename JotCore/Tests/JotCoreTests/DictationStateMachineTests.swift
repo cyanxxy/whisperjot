@@ -138,4 +138,14 @@ final class DictationStateMachineTests: XCTestCase {
             }
         }
     }
+
+    func testAtRestMeansNoSessionIsRunning() {
+        for state in [DictationState.idle, .done(.inserted), .cancelled, .failed(.network)] {
+            XCTAssertTrue(state.isAtRest, "\(state)")
+        }
+        for state in [DictationState.warming, .recording(locked: false), .recording(locked: true),
+                      .finalizing, .transcribing, .inserting] {
+            XCTAssertFalse(state.isAtRest, "\(state)")
+        }
+    }
 }

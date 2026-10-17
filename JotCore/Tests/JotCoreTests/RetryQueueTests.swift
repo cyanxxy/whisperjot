@@ -383,6 +383,54 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertTrue(store.retryableRecords(failedCodes: ["auth"]).contains { $0.folder == row.path })
     }
 
+    /// A row with a transcript is visible while the coordinator is still
+    /// inserting it (status .transcribing). Retry there re-uploaded and raced
+    /// the coordinator's own .inserted write.
+    func testManualRetryRefusesARowStillBeingTranscribed() async throws {
+        let row = try makeRow(.transcribing, transcript: "on its way", age: -1)
+        let outcome = await makeQueue().retrySingle(record(row))
+        XCTAssertEqual(outcome, .inFlight)
+        XCTAssertEqual(stub.callCount, 0, "nothing may be sent for a row the coordinator still owns")
+        XCTAssertEqual(meta(row).status, .transcribing)
+    }
+
+    /// The coordinator's live folder is off limits whatever its meta says.
+    func testManualRetryRefusesTheActiveSessionsFolder() async throws {
+        let row = try makeRow(.failed, code: "network")
+        let queue = makeQueue()
+        queue.activeSessionFolder = { row }
+        let outcome = await queue.retrySingle(record(row))
+        XCTAssertEqual(outcome, .inFlight)
+        XCTAssertEqual(stub.callCount, 0)
+
+        queue.activeSessionFolder = { nil }
+        let later = await queue.retrySingle(record(row))
+        XCTAssertEqual(later, .recovered, "once the session lets go, Retry works")
+    }
+
+    // MARK: Proof the configuration works
+
+    /// The app clears a held auth / model-access icon on this, so it must mean
+    /// a request really came back with words.
+    func testTranscriptionSuccessIsReportedOnlyForARealRequest() async throws {
+        _ = try makeRow(.queuedForRetry, code: "offline", age: 900)
+        _ = try makeRow(.queuedForRetry, code: "offline", transcript: "already had words", age: 600)
+        let failing = try makeRow(.failed, code: "network", age: 60)
+        stub.answer(failing) { _ in throw TranscriptionError.network("http_503") }
+
+        let queue = makeQueue()
+        var successes = 0
+        queue.onTranscriptionSucceeded = { successes += 1 }
+        await queue.drain()
+        XCTAssertEqual(successes, 1, "a row recovered from its own text, or a failed send, proves nothing")
+
+        _ = await queue.retrySingle(record(failing))
+        XCTAssertEqual(successes, 1)
+        stub.answer(failing) { _ in TranscriptionResult(rawTranscript: "a", cleanedTranscript: "A.", modelID: "stub") }
+        _ = await queue.retrySingle(record(failing))
+        XCTAssertEqual(successes, 2, "a manual Retry that works counts too")
+    }
+
     // MARK: Deletion and retention (bugs 7, 8)
 
     /// Delete All while the upload is in flight: meta.write fails on the

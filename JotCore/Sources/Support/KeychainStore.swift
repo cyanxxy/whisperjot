@@ -44,10 +44,36 @@ public enum KeychainStore {
             var item: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &item)
             if status == errSecSuccess, let data = item as? Data {
-                return String(data: data, encoding: .utf8)
+                let key = String(data: data, encoding: .utf8)
+                recordPresence(key != nil)
+                return key
             }
         }
+        recordPresence(false)
         return nil
+    }
+
+    // MARK: - Presence, without a Keychain round trip
+
+    private static let presenceLock = NSLock()
+    private static var presence: Bool?
+
+    /// Whether a key is stored. Answered from memory after the first read:
+    /// the menu-bar status asks on every `.idle`, including the one a key press
+    /// publishes on its way to `.warming`, and SecItemCopyMatching (up to two
+    /// queries) on the main actor there put hundreds of ms between the press
+    /// and the mic. Every write goes through this type, so the cache is kept
+    /// true by `saveAPIKey` / `deleteAPIKey`; an edit made behind Jot's back in
+    /// Keychain Access is only seen at the next real read — which costs at
+    /// most a stale menu line, since the request itself reads the real key.
+    public static var hasAPIKey: Bool {
+        if let known = presenceLock.withLock({ presence }) { return known }
+        return loadAPIKey() != nil
+    }
+
+    /// nil forgets, so the next `hasAPIKey` reads the Keychain again.
+    static func recordPresence(_ present: Bool?) {
+        presenceLock.withLock { presence = present }
     }
 
     /// What SecItemUpdate changes on an existing item. Must NOT carry the
@@ -90,6 +116,8 @@ public enum KeychainStore {
                 // copy would only be shadowed — but a shadowed stale key is a
                 // trap the day the build loses its entitlement.
                 SecItemDelete(baseQuery(dataProtection: !dataProtection) as CFDictionary)
+                // Before the notification: its observers ask `hasAPIKey`.
+                recordPresence(true)
                 Log.permissions.info("KeychainStore: key saved (\(dataProtection ? "data-protection" : "login", privacy: .public) keychain)")
                 NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
                 return true
@@ -111,6 +139,8 @@ public enum KeychainStore {
             let status = SecItemDelete(baseQuery(dataProtection: dataProtection) as CFDictionary)
             deleted = deleted || status == errSecSuccess
         }
+        // Both copies are gone either way — nothing was there, or now isn't.
+        recordPresence(false)
         // Only user-initiated removal announces "key removed".
         if deleted, notify {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")

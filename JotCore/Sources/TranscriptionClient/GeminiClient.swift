@@ -36,6 +36,37 @@ public struct GeminiConfig: Sendable, Equatable {
         self.cleanupModel = cleanupModel
     }
 
+    /// Why a typed endpoint override can't be committed, or nil if it can
+    /// (blank = use the default). Stricter than "parses as a URL" on purpose:
+    /// the override receives the API key, so a half-typed host ("https://g")
+    /// or a clear-text scheme must never become live config.
+    public static func endpointOverrideProblem(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
+            return "Not a URL — start it with https://"
+        }
+        guard scheme == "https" else { return "Must start with https:// — your API key travels with every request" }
+        // A real host has a dot (or is localhost); "https://g" is a keystroke,
+        // not a destination.
+        guard let host = url.host, host.contains(".") || host == "localhost" else {
+            return "That URL has no usable host"
+        }
+        return nil
+    }
+
+    /// Why a typed model override can't be committed, or nil if it can.
+    /// The name is spliced into the request path on the legacy endpoint, so
+    /// whitespace and URL syntax are never part of a real model id.
+    public static func modelOverrideProblem(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
+        guard trimmed.unicodeScalars.allSatisfy(allowed.contains) else {
+            return "Model names are letters, digits, dots and dashes — no spaces or slashes"
+        }
+        return nil
+    }
 }
 
 public extension GeminiClient {

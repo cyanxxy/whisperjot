@@ -269,3 +269,28 @@ final class GeminiErrorMappingTests: XCTestCase {
         )
     }
 }
+
+/// Settings → Advanced commits an override only when it passes these. Saving
+/// on every keystroke made "gemini" or "https://g" live config: queued
+/// dictations failed permanently against the half-typed model, and the API
+/// key went to the half-typed host.
+final class GeminiOverrideValidationTests: XCTestCase {
+    func testEndpointOverride() {
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem(""), "blank means default")
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem("https://generativelanguage.googleapis.com"))
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem("  https://proxy.example.com/gemini  "))
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("https://"))
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("https://g"), "a half-typed host is not a host")
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("http://generativelanguage.googleapis.com"),
+                        "the API key must never travel in clear text")
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("generativelanguage.googleapis.com"))
+    }
+
+    func testModelOverride() {
+        XCTAssertNil(GeminiConfig.modelOverrideProblem(""))
+        XCTAssertNil(GeminiConfig.modelOverrideProblem("gemini-3.5-transcribe"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini 3.5"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("models/gemini-3.5"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini?x=1"))
+    }
+}

@@ -341,6 +341,11 @@ final class DictationController {
                 onStatusChange?("Add your Gemini API key in Settings → Advanced")
                 onStatusItemState?(.attention)
             }
+        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint":
+            // The only thing that can rescue rows that failed "model": the user
+            // changed the model, endpoint or transport. (Advanced commits these
+            // on Return/Apply, never per keystroke.)
+            Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
         default:
             break
         }

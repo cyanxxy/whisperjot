@@ -140,6 +140,14 @@ or team membership — `./scripts/build.sh` works as-is. To build under your own
 team instead: `./scripts/build.sh DEVELOPMENT_TEAM=XXXXXXXXXX`. Only release
 builds (`scripts/release.sh`) need a real Developer ID.
 
+Ad-hoc signing has one cost: macOS ties Keychain and Accessibility trust to the
+app's code signature, and an ad-hoc signature changes with every rebuild. So a
+fresh Debug build asks once for the stored API key ("Jot wants to use your
+confidential information" — choose **Always Allow**) and may need Accessibility
+re-granted in System Settings. Signed builds (`DEVELOPMENT_TEAM=…`) keep both
+across rebuilds, and move the key into the data-protection keychain, which never
+asks.
+
 ```
 App/            menu bar item, HUD pill, windows, design tokens, icon + sounds
 JotCore/        all engine logic, headless and testable

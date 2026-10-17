@@ -365,7 +365,7 @@ private struct APIKeyScreen: View {
     /// Replacing a key that is already stored — bug report: a user who saved a
     /// bad key had to UNINSTALL the app to get another chance at this screen.
     @State private var replacing = false
-    @State private var storedKeyExists = KeychainStore.loadAPIKey() != nil
+    @State private var storedKeyExists = KeychainStore.hasAPIKey
     private var showingField: Bool { !storedKeyExists || replacing }
 
     var body: some View {

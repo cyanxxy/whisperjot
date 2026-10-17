@@ -58,4 +58,43 @@ final class KeychainStoreTests: XCTestCase {
         KeychainStore.recordPresence(false)
         XCTAssertFalse(KeychainStore.hasAPIKey)
     }
+
+    /// The login keychain's ACL guards the SECRET only. A presence probe that
+    /// asked for data would raise the "wants to use your confidential
+    /// information" dialog on every menu-bar refresh of an ad-hoc build.
+    func testPresenceProbeNeverAsksForTheSecret() {
+        for dataProtection in [true, false] {
+            let query = KeychainStore.presenceQuery(dataProtection: dataProtection)
+            XCTAssertNil(query[kSecReturnData as String])
+            XCTAssertEqual(query[kSecReturnAttributes as String] as? Bool, true)
+            XCTAssertEqual(query[kSecAttrService as String] as? String, "com.ammaar.jot")
+        }
+        let secret = KeychainStore.secretQuery(dataProtection: false)
+        XCTAssertEqual(secret[kSecReturnData as String] as? Bool, true)
+    }
+
+    /// Once read (or saved), the secret is served from memory: a user who
+    /// answered the dialog with "Allow" rather than "Always Allow" was asked
+    /// again on every dictation.
+    func testSecretIsServedFromMemoryOnceKnown() {
+        defer { KeychainStore.recordPresence(nil) }
+        KeychainStore.remember(key: "k-123")
+        XCTAssertEqual(KeychainStore.loadAPIKey(), "k-123")
+        XCTAssertTrue(KeychainStore.hasAPIKey)
+        // Forgetting presence drops the secret with it — a stale copy must
+        // not outlive a delete.
+        KeychainStore.recordPresence(false)
+        XCTAssertFalse(KeychainStore.hasAPIKey)
+    }
+
+    /// A declined dialog is not "no key". Mistaking the two sent the user to
+    /// paste a key they already had, and the menu to "Add your API key".
+    func testDeniedStatusesAreNotMistakenForAbsence() {
+        XCTAssertTrue(KeychainStore.isAccessDenied(errSecUserCanceled))
+        XCTAssertTrue(KeychainStore.isAccessDenied(errSecAuthFailed))
+        XCTAssertTrue(KeychainStore.isAccessDenied(errSecInteractionNotAllowed))
+        XCTAssertFalse(KeychainStore.isAccessDenied(errSecItemNotFound))
+        XCTAssertFalse(KeychainStore.isAccessDenied(errSecMissingEntitlement))
+        XCTAssertFalse(KeychainStore.isAccessDenied(errSecSuccess))
+    }
 }

@@ -84,7 +84,7 @@ public enum LegacyMigration {
     /// The Gemini key re-homes to the new Keychain service; the old item is
     /// removed so nothing is left behind.
     private static func migrateKeychainKey() {
-        guard KeychainStore.loadAPIKey() == nil, let legacy = readLegacyKey() else { return }
+        guard !KeychainStore.hasAPIKey, let legacy = readLegacyKey() else { return }
         if KeychainStore.saveAPIKey(legacy) {
             deleteLegacyKey()
             Log.permissions.info("LegacyMigration: API key re-homed to the new Keychain service")

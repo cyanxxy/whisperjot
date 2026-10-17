@@ -140,10 +140,12 @@ final class DictationController {
             for await intent in intentStream {
                 guard let self else { break }
                 let accepted = self.coordinator.handle(intent)
-                if !accepted, intent == .begin {
+                if !accepted, intent == .begin,
+                   HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: self.coordinator.state) {
                     // Refused begin (secure field / busy): the grammar armed a
                     // phantom session — snap it back or a Space-lock on it
-                    // strands .locked and eats the next dictation.
+                    // strands .locked and eats the next dictation. (Not during
+                    // UI-started hands-free: there the press is the stop.)
                     self.engine.resetGrammar()
                 }
             }
@@ -715,6 +717,12 @@ final class DictationController {
             engine.setExternalSessionActive(true)
         default:
             engine.setExternalSessionActive(false)
+        }
+        // Capture ended without the grammar's say-so (pill stop, cap, engine
+        // death, disk, sleep): a grammar still .locked would eat every Esc and
+        // turn the next press into a stop that records nothing.
+        if HotkeySessionSync.shouldEndGrammarSession(from: previousState, to: state, live: coordinator.state) {
+            engine.sessionEnded()
         }
 
         // Background notices deferred during a live session flush once it ends.

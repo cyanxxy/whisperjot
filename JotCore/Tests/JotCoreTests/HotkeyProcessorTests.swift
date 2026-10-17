@@ -70,6 +70,29 @@ final class HotkeyProcessorTests: XCTestCase {
         XCTAssertEqual(send(.escDown, at: 2).intents, [.cancel])
     }
 
+    // MARK: Sided-modifier hotkey: a quick Space is a system chord
+
+    func testQuickSpaceWithModifierHotkeyIsAChordNotALock() {
+        processor.spaceLockMinimumHold = HotkeyTuning.modifierSpaceLockDelay
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: 0.1).intents, [.abortAccidental], "⌘Space = Spotlight")
+        XCTAssertEqual(send(.hotkeyUp, at: 0.2).intents, [], "the chord's release is inert")
+        XCTAssertFalse(processor.isSessionActive)
+    }
+
+    func testDeliberateSpaceWithModifierHotkeyLocks() {
+        processor.spaceLockMinimumHold = HotkeyTuning.modifierSpaceLockDelay
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: HotkeyTuning.modifierSpaceLockDelay).intents, [.lockIn])
+    }
+
+    func testFnSpaceLockStaysTimingFree() {
+        XCTAssertEqual(HotkeyKey.fn.spaceLockMinimumHold, 0)
+        processor.spaceLockMinimumHold = HotkeyKey.fn.spaceLockMinimumHold
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: 0.01).intents, [.lockIn])
+    }
+
     // MARK: Single short tap → coaching hint
 
     func testShortTapArmsTimerThenHints() {
@@ -203,6 +226,48 @@ final class HotkeyProcessorTests: XCTestCase {
         let up = send(.hotkeyUp, at: 0.1)
         XCTAssertEqual(up.intents, [.shortTapHint], "no pending window when lock is disabled")
         XCTAssertNil(up.armTimer)
+        XCTAssertFalse(processor.isSessionActive)
+    }
+
+    // MARK: Session ended elsewhere (pill stop, cap, engine death, sleep)
+
+    func testLockReleasedWhenSessionEndsElsewhere() {
+        send(.hotkeyDown, at: 0)
+        send(.spaceLock, at: 0.5)
+        send(.hotkeyUp, at: 0.8)
+        XCTAssertEqual(processor.sessionEnded(keyHeld: false).intents, [])
+        XCTAssertFalse(processor.isSessionActive, "a stale lock would keep eating Esc system-wide")
+        XCTAssertEqual(send(.hotkeyDown, at: 5).intents, [.begin], "next press starts, not stops")
+    }
+
+    func testLockReleasedWhileKeyStillHeldLeavesReleaseInert() {
+        send(.hotkeyDown, at: 0)
+        send(.spaceLock, at: 0.5)
+        processor.sessionEnded(keyHeld: true)
+        XCTAssertEqual(send(.hotkeyUp, at: 0.8).intents, [], "the Space-lock's own release")
+        XCTAssertEqual(send(.hotkeyDown, at: 2).intents, [.begin])
+    }
+
+    func testPendingSecondTapReleasedAndTimerDisarmed() {
+        processor.doubleTapLockEnabled = true
+        send(.hotkeyDown, at: 0)
+        send(.hotkeyUp, at: 0.1)
+        let fx = processor.sessionEnded(keyHeld: false)
+        XCTAssertTrue(fx.disarmTimer)
+        XCTAssertFalse(processor.isSessionActive)
+        XCTAssertEqual(send(.doubleTapTimeout, at: 0.6).intents, [], "no hint for a session that's gone")
+    }
+
+    func testHeldPressSurvivesSessionEnd() {
+        send(.hotkeyDown, at: 0)
+        processor.sessionEnded(keyHeld: true)
+        XCTAssertTrue(processor.isKeyHeld, "a physically held key is never broken")
+        XCTAssertEqual(send(.hotkeyUp, at: 1).intents, [.finalize])
+    }
+
+    func testPressWithKeyNoLongerDownIsDropped() {
+        send(.hotkeyDown, at: 0)
+        processor.sessionEnded(keyHeld: false)
         XCTAssertFalse(processor.isSessionActive)
     }
 

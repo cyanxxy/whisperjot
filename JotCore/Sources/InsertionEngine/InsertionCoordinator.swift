@@ -26,30 +26,53 @@ import Foundation
 ///   tier 3: text left on the clipboard, visible hint
 public struct InsertionCoordinator: TextInserting {
     private let paster: PasteInserter
+    private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
+    private let isSecureInputActive: @MainActor () -> Bool
+    private let frontmostPID: @MainActor () -> pid_t?
 
+    /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
+    /// restore must be visible to the next paste, whoever starts it.
     @MainActor
     public init() {
-        self.paster = PasteInserter()
+        self.init(
+            paster: .shared,
+            axInsert: { text, context in
+                await AXInserter.insert(text, targetPID: context.targetPID, bundleID: context.targetAppBundleID)
+            },
+            isSecureInputActive: { SecureInput.isActive },
+            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        )
+    }
+
+    init(
+        paster: PasteInserter,
+        axInsert: @escaping @MainActor (String, DictationContext) async -> AXInserter.Result,
+        isSecureInputActive: @escaping @MainActor () -> Bool,
+        frontmostPID: @escaping @MainActor () -> pid_t?
+    ) {
+        self.paster = paster
+        self.axInsert = axInsert
+        self.isSecureInputActive = isSecureInputActive
+        self.frontmostPID = frontmostPID
     }
 
     @MainActor
     public func insert(_ text: String, context: DictationContext) async -> InsertionOutcome {
         // Guard 2: secure input — the transcript stays in History only.
-        if SecureInput.isActive {
+        if isSecureInputActive() {
             Log.insertion.warning("secure input active at insert time — refusing (text in History only)")
             return .blockedSecureField
         }
 
         // Guard 1: is the user still where they started dictating?
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        if let expectedPID = context.targetPID, let frontmost, frontmost.processIdentifier != expectedPID {
-            Log.insertion.info("frontmost changed (\(context.targetAppName ?? "?", privacy: .private) → \(frontmost.localizedName ?? "?", privacy: .private)) — no blind paste")
+        if let expectedPID = context.targetPID, let front = frontmostPID(), front != expectedPID {
+            Log.insertion.info("frontmost changed (\(context.targetAppName ?? "?", privacy: .private) → pid \(front)) — no blind paste")
             paster.copyOnly(text)
             return .frontmostChanged
         }
 
         // Tier 1: AX direct insertion.
-        switch await AXInserter.insert(text, targetPID: context.targetPID, bundleID: context.targetAppBundleID) {
+        switch await axInsert(text, context) {
         case .landed:
             Log.insertion.info("inserted via AX")
             return .inserted
@@ -58,18 +81,34 @@ public struct InsertionCoordinator: TextInserting {
             // Same treatment as the frontmost-changed guard: chip, never blind.
             paster.copyOnly(text)
             return .frontmostChanged
+        case .secureField:
+            // A password field without system secure input — same refusal,
+            // same no-clipboard rule as guard 2.
+            return .blockedSecureField
+        case .unverified, .focusUnknown:
+            // The AX write may already have landed, or we can't say where the
+            // keys would go. Either way a ⌘V could be wrong; the clipboard +
+            // chip lets the user finish it if it didn't.
+            paster.copyOnly(text)
+            return .fellBackToClipboard
         case .notPossible:
             break
         }
 
         // Guard 1 re-check: the AX attempt takes up to ~350ms — a ⌘Tab in that
         // window would land the ⌘V in the wrong app (production pass 2).
-        if let expectedPID = context.targetPID,
-           let nowFront = NSWorkspace.shared.frontmostApplication,
-           nowFront.processIdentifier != expectedPID {
+        if let expectedPID = context.targetPID, let nowFront = frontmostPID(), nowFront != expectedPID {
             Log.insertion.info("frontmost changed during AX attempt — no blind paste")
             paster.copyOnly(text)
             return .frontmostChanged
+        }
+
+        // Guard 2 re-check, immediately before the clipboard write and ⌘V: a
+        // password prompt that came up during the AX attempt must not receive
+        // the transcript (nor the clipboard hold it).
+        if isSecureInputActive() {
+            Log.insertion.warning("secure input came on during AX attempt — refusing (text in History only)")
+            return .blockedSecureField
         }
 
         // Tier 2: guarded paste. Note: "true" means the ⌘V was POSTED — there is

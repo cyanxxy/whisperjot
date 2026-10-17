@@ -34,7 +34,11 @@ public enum SetupGap: Equatable, Sendable {
         case .apiKey:
             // Names the service dictation is set to, so a Meta user is not
             // sent to paste a Gemini key.
-            return "Add your \(SettingsStore().transcriptionProvider.displayName) API key in Settings → Advanced"
+            let provider = SettingsStore().transcriptionProvider
+            guard provider.keychainAccount != nil else {
+                return "Download the \(provider.displayName) model in Settings → Advanced"
+            }
+            return "Add your \(provider.displayName) API key in Settings → Advanced"
         }
     }
 
@@ -44,7 +48,8 @@ public enum SetupGap: Equatable, Sendable {
         case .accessibility: return "Open Accessibility Settings…"
         case .keyInactive: return "Continue Setup…"
         case .microphone: return "Open Microphone Settings…"
-        case .apiKey: return "Add API Key…"
+        case .apiKey:
+            return SettingsStore().transcriptionProvider.keychainAccount == nil ? "Download Model…" : "Add API Key…"
         }
     }
 

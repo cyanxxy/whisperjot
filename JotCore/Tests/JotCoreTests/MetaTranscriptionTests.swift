@@ -203,7 +203,7 @@ final class MetaTranscriptionTests: XCTestCase {
     // MARK: - Routing
 
     func testEachDictationGoesToTheServiceChosenAtThatMoment() async throws {
-        let router = RoutingTranscriptionService(gemini: Named(id: "gemini"), meta: Named(id: "meta"))
+        let router = RoutingTranscriptionService(gemini: Named(id: "gemini"), others: [.meta: Named(id: "meta")])
         let url = URL(fileURLWithPath: "/dev/null")
         var result = try await router.transcribe(audioURL: url, durationSeconds: 1, context: DictationContext())
         XCTAssertEqual(result.modelID, "gemini")

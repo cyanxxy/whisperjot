@@ -25,6 +25,10 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/Clipy/Sauce.git", from: "2.2.0"),
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", from: "2.0.0"),
+        // NVIDIA Parakeet TDT 0.6B v3 as CoreML on the Neural Engine, for the
+        // on-device transcription option. Apache-2.0; no telemetry; its only
+        // network use is the model download the user starts in Settings.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.7"),
     ],
     targets: [
         .target(
@@ -33,6 +37,7 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
                 "Sauce",
                 "KeyboardShortcuts",
+                .product(name: "FluidAudio", package: "FluidAudio"),
             ],
             path: "Sources"
         ),

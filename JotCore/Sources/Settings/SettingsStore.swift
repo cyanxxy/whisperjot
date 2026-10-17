@@ -234,33 +234,87 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "learnFromEdits")
     }
 
-    /// Live needs the interactions-era transport; the legacy escape hatch is a
-    /// different endpoint entirely. Rather than let the two contradict each other
-    /// silently, the hatch wins and live stands down. Live is Gemini's Live API,
-    /// so it stands down for any other transcription service too.
+    /// Live streams to the chosen service's own streaming API, so it runs only
+    /// where that exists. On Gemini it also needs the interactions-era
+    /// transport: the legacy escape hatch is a different endpoint entirely, and
+    /// rather than let the two contradict each other silently, the hatch wins.
     public var liveTranscriptionActive: Bool {
-        liveTranscription && !usesLegacyTranscribeEndpoint && transcriptionProvider == .gemini
+        guard liveTranscription, transcriptionProvider.supportsLive else { return false }
+        return transcriptionProvider != .gemini || !usesLegacyTranscribeEndpoint
     }
 
     /// Which service turns the recording into text.
     public enum TranscriptionProvider: String, Sendable, CaseIterable {
         /// Gemini 3.5 Transcribe — the product, and the default.
         case gemini
-        /// Meta's Muse Voice Transcribe on the Meta Model API. Opt-in, with its
-        /// own key. Word for word only: it has no smart mode.
+        /// Meta's Muse Voice Transcribe on the Meta Model API.
         case meta
+        /// Microsoft's MAI-Transcribe-2 on an Azure Speech resource; live is
+        /// MAI-Transcribe-2-Streaming.
+        case microsoft
+        /// ElevenLabs Scribe.
+        case elevenLabs
+        /// OpenAI GPT-Transcribe.
+        case openAI
+        /// xAI Grok Voice Transcribe 2.0; streams too.
+        case xai
+        /// NVIDIA Parakeet TDT 0.6B v3, on this Mac. No key, no network once
+        /// the model is downloaded.
+        case parakeet
 
-        public var keychainAccount: KeychainStore.Account {
+        /// The Keychain item holding this service's key; nil for a local model.
+        public var keychainAccount: KeychainStore.Account? {
             switch self {
             case .gemini: return .gemini
             case .meta: return .meta
+            case .microsoft: return .microsoft
+            case .elevenLabs: return .elevenLabs
+            case .openAI: return .openAI
+            case .xai: return .xai
+            case .parakeet: return nil
             }
         }
 
+        /// The company, for status lines ("Couldn't reach …").
         public var displayName: String {
             switch self {
             case .gemini: return "Gemini"
             case .meta: return "Meta Muse"
+            case .microsoft: return "Microsoft"
+            case .elevenLabs: return "ElevenLabs"
+            case .openAI: return "OpenAI"
+            case .xai: return "Grok"
+            case .parakeet: return "Parakeet"
+            }
+        }
+
+        /// The model, for the picker.
+        public var modelName: String {
+            switch self {
+            case .gemini: return "Gemini 3.5 Transcribe"
+            case .meta: return "Meta Muse Voice Transcribe"
+            case .microsoft: return "Microsoft MAI-Transcribe-2"
+            case .elevenLabs: return "ElevenLabs Scribe v2"
+            case .openAI: return "OpenAI GPT-Transcribe"
+            case .xai: return "xAI Grok Voice Transcribe 2.0"
+            case .parakeet: return "NVIDIA Parakeet TDT 0.6B v3 (on this Mac)"
+            }
+        }
+
+        /// Whether Live transcription has a streaming API to use here.
+        public var supportsLive: Bool {
+            switch self {
+            case .gemini, .microsoft, .xai: return true
+            case .meta, .elevenLabs, .openAI, .parakeet: return false
+            }
+        }
+
+        /// Whether the Smart transcription switch does anything here: the
+        /// service has its own filler-removing mode.
+        public var supportsSmart: Bool {
+            switch self {
+            case .gemini, .microsoft, .elevenLabs, .xai: return true
+            case .meta, .openAI, .parakeet: return false
             }
         }
     }
@@ -275,10 +329,34 @@ public struct SettingsStore: Sendable {
         Self.set(provider.rawValue, forKey: "transcriptionProvider")
     }
 
-    /// Whether the service dictation will use has a key. Every "is Jot set
-    /// up?" question asks this, not the Gemini key specifically.
+    /// Whether the service dictation will use is ready: its key is stored, or
+    /// for the local model, the model is on disk. Every "is Jot set up?"
+    /// question asks this, not the Gemini key specifically.
     public var hasTranscriptionKey: Bool {
-        KeychainStore.hasKey(transcriptionProvider.keychainAccount)
+        guard let account = transcriptionProvider.keychainAccount else {
+            return ParakeetModel.isInstalled
+        }
+        return KeychainStore.hasKey(account)
+    }
+
+    /// The Azure resource that serves MAI-Transcribe-2 — its name, which both
+    /// endpoints are built from. Not a secret; the key is in the Keychain.
+    public var microsoftResource: String {
+        Self.defaults.string(forKey: "microsoftResource") ?? ""
+    }
+
+    public func setMicrosoftResource(_ name: String) {
+        Self.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "microsoftResource")
+    }
+
+    /// The Foundry deployment name of MAI-Transcribe-2-Streaming, for Live.
+    public var microsoftStreamingDeployment: String {
+        let stored = Self.defaults.string(forKey: "microsoftStreamingDeployment")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return stored.flatMap { $0.isEmpty ? nil : $0 } ?? Microsoft.defaultStreamingDeployment
+    }
+
+    public func setMicrosoftStreamingDeployment(_ name: String) {
+        Self.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "microsoftStreamingDeployment")
     }
 
     // Raw override values for the Settings UI — panes must not duplicate the

@@ -29,7 +29,9 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     public static let endpoint =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
-    private let apiKey: @Sendable () -> String
+    /// Built at connect time, so the key is read off the main actor and only
+    /// when a session actually opens.
+    private let makeRequest: @Sendable () -> URLRequest
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
     /// Final. A transport is one socket for one dictation: once closed, its
@@ -37,8 +39,18 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     private var closed = false
     private let lock = NSLock()
 
-    public init(apiKey: @escaping @Sendable () -> String) {
-        self.apiKey = apiKey
+    /// Gemini's Live API: the key in a header, never in the query string.
+    public convenience init(apiKey: @escaping @Sendable () -> String) {
+        self.init(request: {
+            var request = URLRequest(url: URL(string: Self.endpoint)!)
+            request.setValue(apiKey(), forHTTPHeaderField: "x-goog-api-key")
+            return request
+        })
+    }
+
+    /// Any other service: its URL and its auth headers, as the dialect needs.
+    public init(request: @escaping @Sendable () -> URLRequest) {
+        self.makeRequest = request
         let config = URLSessionConfiguration.ephemeral
         // Fail fast rather than parking. `waitsForConnectivity` would leave an
         // offline dictation holding an unresolved connection for its whole
@@ -55,8 +67,7 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     /// later would stay open with nobody left to close it — and creating a task
     /// on an invalidated session is an exception, not an error.
     public func connect() async throws {
-        var request = URLRequest(url: URL(string: Self.endpoint)!)
-        request.setValue(apiKey(), forHTTPHeaderField: "x-goog-api-key")
+        let request = makeRequest()
         try lock.withLock {
             guard !closed else { throw URLError(.cancelled) }
             let task = session.webSocketTask(with: request)
@@ -69,6 +80,12 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         let task = lock.withLock { self.task }
         guard let task else { throw LiveError.setupTimedOut }
         try await task.send(.data(data))
+    }
+
+    public func sendText(_ text: String) async throws {
+        let task = lock.withLock { self.task }
+        guard let task else { throw LiveError.setupTimedOut }
+        try await task.send(.string(text))
     }
 
     public func receive() async throws -> Data {

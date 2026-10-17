@@ -76,11 +76,23 @@ final class DictationController {
             )
             return nil
         }
+        let dictionary = DictionaryStore()
+        let provider = settings.transcriptionProvider
+        if provider != .gemini {
+            // Each service's own streaming API (Microsoft, Grok); same rules —
+            // key presence from memory, the key itself read at connect.
+            guard let live = ProviderServices.liveSession(for: provider, vocabulary: dictionary.sanitizedVocabulary()) else {
+                return nil
+            }
+            return LiveTranscriber(
+                session: live.session, modelID: live.modelID,
+                replacementRules: { DictionaryStore().replacementRules() }
+            )
+        }
         // Presence from memory; the key itself is read by the transport when it
         // connects, off the main actor. This runs between the key press and
         // engine.start(), so a Keychain query here is latency before the mic.
         guard KeychainStore.hasAPIKey else { return nil }
-        let dictionary = DictionaryStore()
         let session = LiveTranscriptionSession(
             transport: WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" }),
             setup: LiveSetup(
@@ -103,12 +115,12 @@ final class DictationController {
         KeychainStore.migrateDevKeyFileIfPresent()
         let client = GeminiClient(apiKey: { KeychainStore.loadAPIKey() })
         let gemini = GeminiTranscriptionService(client: client)
-        // Meta is opt-in (Settings → Advanced); the router reads the choice
-        // per dictation, so a queued recording retries on the current one.
-        let meta = MetaTranscriptionService(
-            client: MetaClient(apiKey: { KeychainStore.loadAPIKey(.meta) }), gemini: gemini
+        // Every other service is opt-in (Settings → Advanced); the router reads
+        // the choice per dictation, so a queued recording retries on the
+        // current one.
+        let service = RoutingTranscriptionService(
+            gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
         )
-        let service = RoutingTranscriptionService(gemini: gemini, meta: meta)
         transcriptionService = service
         historyStore = try? HistoryStore.standard()
         coordinator = DictationCoordinator(
@@ -499,7 +511,7 @@ final class DictationController {
                 // menu stayed on "Add your Gemini API key" for good.
                 refreshStatus()
             }
-        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint":
+        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint", "microsoftResource":
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these
             // on Return/Apply, never per keystroke.)

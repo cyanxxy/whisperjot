@@ -1,0 +1,114 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import Foundation
+
+/// OpenAI's GPT-Transcribe: `POST https://api.openai.com/v1/audio/transcriptions`,
+/// from the speech-to-text guide and the Whisper migration cookbook as of
+/// 2026-10-18.
+public enum OpenAI {
+    public static let host = URL(string: "https://api.openai.com")!
+    public static let model = "gpt-transcribe"
+
+    /// A keyword that is not single-line, or holds `<` or `>`, rejects the
+    /// WHOLE request — so those never go out.
+    static func keywords(_ keywords: [String]) -> [String] {
+        keywords.filter { $0.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\r\n")) == nil }
+    }
+
+    /// `json` is the one response format documented for this model;
+    /// `temperature` is undocumented for it and left out. No `languages`:
+    /// automatic detection, as on every other path. WAV, because the guide's
+    /// format list (unlike the SDK's) leaves FLAC out — and ten minutes of
+    /// 16 kHz mono is 19 MB, inside the 25 MB cap.
+    static func formFields(keywords: [String]) -> [(name: String, value: String)] {
+        [("model", model), ("response_format", "json")] + Self.keywords(keywords).map { ("keywords[]", $0) }
+    }
+
+    /// The billing 429s do not clear by waiting; the rest do.
+    static let billingCodes: Set<String> = [
+        "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded", "organization_usage_limit_exceeded",
+    ]
+
+    static func errorInfo(from data: Data) -> (message: String?, type: String?, code: String?) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return (nil, nil, nil) }
+        return (error["message"] as? String, error["type"] as? String, error["code"] as? String)
+    }
+
+    static func httpError(status: Int, data: Data) -> TranscriptionError {
+        let info = errorInfo(from: data)
+        switch status {
+        case 401, 403:
+            return .auth
+        case 400, 413, 415, 422:
+            return .badRequest(info.message ?? "http_\(status)")
+        case 404:
+            return .modelUnavailable(model: model, detail: info.message)
+        case 429:
+            if billingCodes.contains(info.code ?? "") || info.type == "insufficient_quota" {
+                return .rateLimitedDaily
+            }
+            return .rateLimitedTransient
+        case 500...599:
+            return .network("http_\(status)")
+        default:
+            return .network(info.message ?? "http_\(status)")
+        }
+    }
+
+    static func extractText(from data: Data) throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = json["text"] as? String else {
+            throw TranscriptionError.network("unparseable transcribe response")
+        }
+        return text
+    }
+}
+
+public struct OpenAIEngine: TranscriptionEngine {
+    private let http: EngineHTTP
+
+    public init(apiKey: @escaping @Sendable () -> String?) {
+        self.http = EngineHTTP(auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] })
+    }
+
+    public var modelID: String { OpenAI.model }
+
+    public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        let wav = try WAVEncoder.encode(cafURL: cafURL)
+        var form = Multipart()
+        for field in OpenAI.formFields(keywords: keywords) { form.field(field.name, field.value) }
+        form.file("file", filename: "audio.wav", contentType: "audio/wav", data: wav)
+        let data = try await http.post(
+            OpenAI.host.appendingPathComponent("v1/audio/transcriptions"), multipart: form, deadline: deadline,
+            label: modelID, error: OpenAI.httpError
+        )
+        return try OpenAI.extractText(from: data)
+    }
+
+    /// The model resource: 200 means the key works AND can use the model.
+    public func validateKey() async -> GeminiClient.KeyCheck {
+        guard let (data, status) = await http.get(OpenAI.host.appendingPathComponent("v1/models/\(OpenAI.model)")) else {
+            return .unreachable
+        }
+        switch status {
+        case 200: return .valid
+        case 500...599: return .unreachable
+        case 404: return .rejected("This key can't use \(OpenAI.model)")
+        default: return .rejected(OpenAI.errorInfo(from: data).message)
+        }
+    }
+}

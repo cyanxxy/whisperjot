@@ -52,24 +52,36 @@ final class LiveFallbackTests: XCTestCase {
     /// real one against a scripted socket, because the reconciliation is the
     /// single check standing between a fluent partial transcript and the user's
     /// cursor.
-    private func makeTranscriber(script: [Data], ring: PCMRing = PCMRing())
+    private func makeTranscriber(script: [Data], afterEnd: [Data] = [], ring: PCMRing = PCMRing(),
+                                 stats: LiveStats? = nil)
         -> (LiveTranscriber, LiveTranscriptionSessionTests.FakeTransport) {
-        let transport = LiveTranscriptionSessionTests.FakeTransport(script: script)
+        let transport = LiveTranscriptionSessionTests.FakeTransport(script: script, afterEnd: afterEnd)
         let session = LiveTranscriptionSession(transport: transport, setup: LiveSetup(), ring: ring)
-        let transcriber = LiveTranscriber(session: session, modelID: "test-live", replacementRules: { [] })
+        let transcriber = LiveTranscriber(session: session, modelID: "test-live", replacementRules: { [] },
+                                          stats: stats ?? scratchStats())
         return (transcriber, transport)
+    }
+
+    /// Counters in a throwaway suite, so a test run never edits the real ones.
+    private func scratchStats() -> LiveStats {
+        LiveStats(defaults: UserDefaults(suiteName: "live-fallback-tests-\(UUID().uuidString)")!)
     }
 
     private func frame(_ object: [String: Any]) -> Data {
         try! JSONSerialization.data(withJSONObject: object)
     }
 
+    /// The server's last word for a turn: the final, then end-of-turn.
+    private func finalTurn(_ text: String) -> [Data] {
+        [frame(["serverContent": ["inputTranscription": ["text": text]]]),
+         LiveTranscriptionSessionTests.turnCompleteFrame()]
+    }
+
     /// A clean stream whose bytes reconcile is usable.
     func testCleanReconciledStreamIsUsable() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "Ship it Friday."]]]),
-        ])
+        ], afterEnd: finalTurn("Ship it Friday."))
         try await transcriber.begin()
         // 800 frames of audio = 1,600 bytes.
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))
@@ -83,8 +95,7 @@ final class LiveFallbackTests: XCTestCase {
     func testByteMismatchIsRejectedEvenWithCleanText() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "…by Friday."]]]),
-        ])
+        ], afterEnd: finalTurn("…by Friday."))
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))   // 800 frames streamed
         try await Task.sleep(nanoseconds: 150_000_000)
@@ -98,8 +109,7 @@ final class LiveFallbackTests: XCTestCase {
     func testMoreBytesThanFramesIsAlsoRejected() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "hello"]]]),
-        ])
+        ], afterEnd: finalTurn("hello"))
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 4_000))
         try await Task.sleep(nanoseconds: 150_000_000)
@@ -134,12 +144,12 @@ final class LiveFallbackTests: XCTestCase {
     func testReplacementRulesApplyToLiveText() async throws {
         let transport = LiveTranscriptionSessionTests.FakeTransport(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "send it to Amar"]]]),
-        ])
+        ], afterEnd: finalTurn("send it to Amar"))
         let session = LiveTranscriptionSession(transport: transport, setup: LiveSetup(), ring: PCMRing())
         let transcriber = LiveTranscriber(
             session: session, modelID: "test-live",
-            replacementRules: { [ReplacementEngine.Rule(wrong: "Amar", right: "Ammaar")] }
+            replacementRules: { [ReplacementEngine.Rule(wrong: "Amar", right: "Ammaar")] },
+            stats: scratchStats()
         )
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))

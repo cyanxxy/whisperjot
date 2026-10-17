@@ -25,8 +25,14 @@ public enum LiveEvent: Equatable, Sendable {
     /// This must never reach the cursor, History, or `rawTranscript`.
     case partial(String)
     /// Authoritative text for a finished speech segment. In SMART mode this is
-    /// already cleaned and formatted.
+    /// already cleaned and formatted. A turn may carry several of these, so one
+    /// arriving says nothing about whether more are coming — that is what
+    /// `turnComplete` is for.
     case final(String)
+    /// The server has finished the turn: every final for the audio in front of
+    /// `activityEnd` has been sent. Until this arrives, the finals in hand may be
+    /// only a prefix of the transcript, and a prefix reads exactly like a whole.
+    case turnComplete
     /// The server is closing the session — the 10-minute cap, or its own reasons.
     case goAway
     /// An error envelope. Terminal for the session.
@@ -103,40 +109,83 @@ public enum LiveProtocol {
         (try? JSONSerialization.data(withJSONObject: ["realtimeInput": ["activityEnd": [:] as [String: Any]]])) ?? Data()
     }
 
-    /// Decodes one server frame.
+    /// Decodes one server frame into everything it says, in the order it must be
+    /// acted on.
     ///
-    /// Returns nil for anything unrecognised. That is deliberate: an unknown
-    /// message is not a reason to tear down a session that is otherwise
+    /// Returns an empty array for anything unrecognised. That is deliberate: an
+    /// unknown message is not a reason to tear down a session that is otherwise
     /// transcribing someone's sentence, and the fallback to the batch path is
     /// reserved for failures that actually cost words.
     ///
-    /// Order matters. `interimInputTranscription` is checked before
-    /// `inputTranscription` because a single frame may carry both, and treating
-    /// an interim as final is the one mistake in this file that puts speculative
-    /// text on the user's cursor.
-    public static func decode(_ data: Data) -> LiveEvent? {
+    /// A frame is a bag of fields, not one message, so this returns all of them.
+    /// Returning the first match is how a frame carrying both an interim and a
+    /// final lost the final: the interim went to the HUD and the authoritative
+    /// text went nowhere. The order is final, then interim, then end of turn,
+    /// then goAway — the final must be in hand before the turn is declared over,
+    /// and the interim is only ever display. The two never mix: they come from
+    /// different keys, and reading an interim as final is the one mistake in
+    /// this file that puts speculative text on the user's cursor.
+    public static func decode(_ data: Data) -> [LiveEvent] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return nil
+            return []
         }
         if root["setupComplete"] != nil || root["setup_complete"] != nil {
-            return .setupComplete
+            return [.setupComplete]
         }
         if let error = root["error"] as? [String: Any] {
             let message = error["message"] as? String ?? "unknown live error"
-            return .failed(message)
+            return [.failed(message)]
         }
-        let content = (root["serverContent"] ?? root["server_content"]) as? [String: Any]
-        if let content {
-            if content["goAway"] != nil || content["go_away"] != nil { return .goAway }
-            if let text = transcriptText(content, "interimInputTranscription", "interim_input_transcription") {
-                return .partial(text)
-            }
+        var events: [LiveEvent] = []
+        var goAway = root["goAway"] != nil || root["go_away"] != nil
+        if let content = (root["serverContent"] ?? root["server_content"]) as? [String: Any] {
             if let text = transcriptText(content, "inputTranscription", "input_transcription") {
-                return .final(text)
+                events.append(.final(text))
             }
+            if let text = transcriptText(content, "interimInputTranscription", "interim_input_transcription") {
+                events.append(.partial(text))
+            }
+            // Either flag ends the turn. The Live API documents both as "the
+            // model is done", and which one a transcription-only model sends is
+            // not something any recorded frame pins down.
+            if flag(content, "turnComplete", "turn_complete")
+                || flag(content, "generationComplete", "generation_complete") {
+                events.append(.turnComplete)
+            }
+            if content["goAway"] != nil || content["go_away"] != nil { goAway = true }
         }
-        if root["goAway"] != nil || root["go_away"] != nil { return .goAway }
-        return nil
+        // Last, so whatever the same frame delivered is recorded first.
+        if goAway { events.append(.goAway) }
+        return events
+    }
+
+    /// Joins a turn's finals into one transcript.
+    ///
+    /// No recorded frame pins down their shape: they may be whole segments
+    /// ("Ship it." / "Then go.") or incremental fragments that carry their own
+    /// leading space (" Ship", " it"). Both must come out as ordinary prose, so a
+    /// space is added at a boundary only when neither side already has one and
+    /// the next piece does not open with punctuation that belongs to the word
+    /// before it. Whitespace inside a piece — SMART mode's own line breaks — is
+    /// left exactly as the model wrote it.
+    static func joinFinals(_ finals: [String]) -> String {
+        var joined = ""
+        for piece in finals where !piece.isEmpty {
+            if let last = joined.last, let first = piece.first,
+               !last.isWhitespace, !first.isWhitespace, !attachesLeft(first) {
+                joined += " "
+            }
+            joined += piece
+        }
+        return joined.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func attachesLeft(_ c: Character) -> Bool {
+        ".,!?;:)]}…%".contains(c)
+    }
+
+    private static func flag(_ content: [String: Any], _ camel: String, _ snake: String) -> Bool {
+        ((content[camel] ?? content[snake]) as? Bool) == true
     }
 
     /// Accepts both camelCase and snake_case because the two documented clients

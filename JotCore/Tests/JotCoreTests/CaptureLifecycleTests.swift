@@ -133,4 +133,36 @@ final class CaptureLifecycleTests: XCTestCase {
         XCTAssertEqual(decide(rebuildsSoFar: 4), .rebuild(deviceChanged: false))
         XCTAssertEqual(decide(rebuildsSoFar: 5), .giveUp)
     }
+
+    // MARK: - Callbacks
+
+    /// The coordinator reassigns `onLevel` on main while the tap thread reads it
+    /// ~10 times a second. Unsynchronized, that is a retain/release race on the
+    /// closure — rare, and a crash when it lands. Smoke test only: it cannot
+    /// prove the absence of a race, but it hammers exactly that pattern
+    /// (constructing the engine touches no audio hardware), and without the lock
+    /// it reports data races under `./scripts/test.sh --sanitize=thread`.
+    func testCallbacksSurviveConcurrentReassignment() {
+        let engine = AudioCaptureEngine()
+        let calls = ManagedAtomicCounter()
+        DispatchQueue.concurrentPerform(iterations: 2_000) { index in
+            if index.isMultiple(of: 2) {
+                engine.onLevel = { _ in calls.increment() }
+                engine.onEngineDied = { _ in calls.increment() }
+            } else {
+                engine.onLevel?(0.5)
+                engine.onEngineDied?("test")
+            }
+        }
+        engine.onLevel?(0.5)
+        XCTAssertGreaterThan(calls.value, 0)
+    }
+}
+
+/// Just enough of a counter for the smoke test above.
+private final class ManagedAtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }

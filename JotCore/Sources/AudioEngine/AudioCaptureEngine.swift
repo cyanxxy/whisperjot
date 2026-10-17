@@ -36,10 +36,30 @@ import Foundation
 /// moment; that race once left a rebuilt engine (and the mic indicator) running
 /// after the session had ended.
 public final class AudioCaptureEngine: AudioCapturing {
-    public var onLevel: ((Float) -> Void)?
-    public var onDeviceChange: ((String) -> Void)?
-    public var onWriteFailure: (() -> Void)?
-    public var onEngineDied: ((String) -> Void)?
+    // Assigned on main — `captureTrailingSpeech` reassigns onLevel mid-session —
+    // and read on the tap thread and the write queue, so every access goes
+    // through stateLock. A getter hands back a copy, and callers invoke that
+    // copy outside the lock: a callback that takes the lock must not deadlock.
+    public var onLevel: ((Float) -> Void)? {
+        get { withStateLock { levelCallback } }
+        set { withStateLock { levelCallback = newValue } }
+    }
+    public var onDeviceChange: ((String) -> Void)? {
+        get { withStateLock { deviceChangeCallback } }
+        set { withStateLock { deviceChangeCallback = newValue } }
+    }
+    public var onWriteFailure: (() -> Void)? {
+        get { withStateLock { writeFailureCallback } }
+        set { withStateLock { writeFailureCallback = newValue } }
+    }
+    public var onEngineDied: ((String) -> Void)? {
+        get { withStateLock { engineDiedCallback } }
+        set { withStateLock { engineDiedCallback = newValue } }
+    }
+    private var levelCallback: ((Float) -> Void)?
+    private var deviceChangeCallback: ((String) -> Void)?
+    private var writeFailureCallback: (() -> Void)?
+    private var engineDiedCallback: ((String) -> Void)?
 
     /// Set once per session in `start`, cleared by stop(); under stateLock. Never
     /// reassigned mid-session — see the note on `AudioCapturing.start`.
@@ -577,8 +597,9 @@ public final class AudioCaptureEngine: AudioCapturing {
         stateLock.lock()
         peakLevel = max(peakLevel, level)
         meteringDidRun = true
+        let callback = levelCallback
         stateLock.unlock()
-        onLevel?(level)
+        callback?(level)
     }
 
     /// RMS of channel 0, whatever the sample format. Returns nil only when the

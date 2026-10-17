@@ -47,4 +47,15 @@ final class KeychainStoreTests: XCTestCase {
         XCTAssertNil(login[kSecUseDataProtectionKeychain as String])
         XCTAssertNil(login[kSecAttrAccessible as String])
     }
+
+    /// The key-press path asks this on every `.idle`; it must be memory, not
+    /// SecItemCopyMatching. Recorded either way round, so the assertion holds
+    /// whether or not the machine running the suite has a real key stored.
+    func testPresenceIsAnsweredFromMemoryOnceKnown() {
+        defer { KeychainStore.recordPresence(nil) }
+        KeychainStore.recordPresence(true)
+        XCTAssertTrue(KeychainStore.hasAPIKey)
+        KeychainStore.recordPresence(false)
+        XCTAssertFalse(KeychainStore.hasAPIKey)
+    }
 }

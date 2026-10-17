@@ -76,10 +76,13 @@ final class DictationController {
             )
             return nil
         }
-        guard let key = KeychainStore.loadAPIKey(), !key.isEmpty else { return nil }
+        // Presence from memory; the key itself is read by the transport when it
+        // connects, off the main actor. This runs between the key press and
+        // engine.start(), so a Keychain query here is latency before the mic.
+        guard KeychainStore.hasAPIKey else { return nil }
         let dictionary = DictionaryStore()
         let session = LiveTranscriptionSession(
-            transport: WebSocketTransport(apiKey: { key }),
+            transport: WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" }),
             setup: LiveSetup(
                 smart: settings.smartTranscriptionEnabled,
                 // The same terms the batch path biases with, so switching modes
@@ -131,7 +134,7 @@ final class DictationController {
         // missing mic is an attention icon and a menu item that opens the
         // privacy pane, not the whole wizard at every launch.
         let completed = SettingsStore().hasCompletedOnboarding
-        return (KeychainStore.loadAPIKey() == nil && !completed)
+        return (!KeychainStore.hasAPIKey && !completed)
             || !AXIsProcessTrusted()
             || (AVCaptureDevice.authorizationStatus(for: .audio) != .authorized && !completed)
     }
@@ -269,7 +272,7 @@ final class DictationController {
     private func activateEngine() {
         if engine.start() {
             engineActive = true
-            if KeychainStore.loadAPIKey() != nil {
+            if KeychainStore.hasAPIKey {
                 // A (possibly new) key is in place: clear a lingering auth /
                 // model-access attention icon. With no key, the derived status
                 // says exactly where to go.
@@ -297,8 +300,8 @@ final class DictationController {
     /// The last `.auth` / `.modelAccess` failure — the toast lasts seconds, the
     /// broken key does not. Cleared by a dictation that lands or a new key.
     private var keyProblem: DictationFailure?
-    /// Recomputed only at rest, so a session's transitions don't each pay a
-    /// Keychain read.
+    /// Recomputed only at rest, so a session's transitions don't each pay
+    /// for the permission and key checks.
     private var lastGap: SetupGap?
     private var lastMenuBarStatus: MenuBarStatus?
     private var permissionPoll: Timer?
@@ -308,7 +311,7 @@ final class DictationController {
             accessibilityTrusted: AXIsProcessTrusted(),
             engineActive: engineActive,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-            hasAPIKey: KeychainStore.loadAPIKey() != nil
+            hasAPIKey: KeychainStore.hasAPIKey
         )
     }
 
@@ -317,11 +320,12 @@ final class DictationController {
     /// launch wiped the attention icon setup had just raised.
     private func refreshStatus(for state: DictationState? = nil) {
         let state = state ?? coordinator.state
-        switch state {
-        case .idle, .done, .cancelled, .failed:
+        // At rest by BOTH accounts. A key press publishes `.idle` on its way to
+        // `.warming`, and state reaches us a hop late — by the time that `.idle`
+        // lands the coordinator is already warming, and the mic's deferred
+        // start is queued behind this. Checks there are pure key-press latency.
+        if state.isAtRest, coordinator.state.isAtRest {
             lastGap = currentSetupGap()
-        default:
-            break
         }
         let status = MenuBarStatus.derive(
             state: state, gap: lastGap, keyProblem: keyProblem,
@@ -464,7 +468,8 @@ final class DictationController {
                 refreshStatus()
             }
         case "apiKey":
-            if KeychainStore.loadAPIKey() != nil {
+            // Save and delete keep `hasAPIKey` current before they post this.
+            if KeychainStore.hasAPIKey {
                 // Covers the "I'll add it later" onboarding path, where the
                 // engine was never started: a key arriving in Settings must
                 // bring the whole app to life, not just flip a badge.
@@ -1093,7 +1098,7 @@ final class DictationController {
         switch failure {
         case .network: return "Couldn't reach Gemini — saved to History"
         case .auth:
-            return KeychainStore.loadAPIKey() == nil
+            return !KeychainStore.hasAPIKey
                 ? "Add your Gemini API key in Settings — recording saved to History"
                 : "API key isn't working — saved to History"
         case .modelAccess:

@@ -135,6 +135,11 @@ public final class RetryQueue {
     /// The live session's folder (`DictationCoordinator.activeSessionFolder`).
     /// That row is the coordinator's until it lets go of it — see `retrySingle`.
     public var activeSessionFolder: @MainActor () -> URL? = { nil }
+    /// A row really was transcribed — a request went out and came back with
+    /// words (not a row merely recovered from text it already had). Proof the
+    /// key, model and endpoint all work: the app clears a held auth /
+    /// model-access attention icon on it.
+    public var onTranscriptionSucceeded: (() -> Void)?
 
     public init(
         store: HistoryStore,
@@ -447,6 +452,7 @@ public final class RetryQueue {
                 ?? 60,
             context: context
         )
+        onTranscriptionSucceeded?()
         meta.rawTranscript = result.rawTranscript
         meta.cleanedTranscript = result.cleanedTranscript
         meta.modelID = result.modelID

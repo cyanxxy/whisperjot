@@ -470,6 +470,9 @@ final class DictationController {
         case "apiKey":
             // Save and delete keep `hasAPIKey` current before they post this.
             if KeychainStore.hasAPIKey {
+                // A new key is the fix an auth / model-access icon asked for.
+                // If it is no better, the next dictation raises it again.
+                keyProblem = nil
                 // Covers the "I'll add it later" onboarding path, where the
                 // engine was never started: a key arriving in Settings must
                 // bring the whole app to life, not just flip a badge.
@@ -490,6 +493,13 @@ final class DictationController {
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these
             // on Return/Apply, never per keystroke.)
+            // That is the fix a model-access icon pointed at — same rule as a
+            // new key clearing an auth one. A config that is still wrong
+            // raises it again on the next dictation or drain.
+            if keyProblem == .modelAccess {
+                keyProblem = nil
+                refreshStatus()
+            }
             Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
         default:
             break
@@ -526,6 +536,13 @@ final class DictationController {
                 ? "Your queued dictation is ready — it's in History"
                 : "\(count) queued dictations are ready — they're in History"
             self?.showBackgroundNotice(message, for: 4.0, sound: .success)
+        }
+        queue.onTranscriptionSucceeded = { [weak self] in
+            // A drained or retried row came back with words: whatever the
+            // attention icon was holding against the key or model is fixed.
+            guard let self, self.keyProblem != nil else { return }
+            self.keyProblem = nil
+            self.refreshStatus()
         }
         queue.onDrainBlocked = { [weak self] error in
             let message: String

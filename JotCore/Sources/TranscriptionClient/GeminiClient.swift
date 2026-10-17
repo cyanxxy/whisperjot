@@ -195,9 +195,9 @@ public actor GeminiClient {
         deadline: TimeInterval,
         modelLabel: String,
         /// False when the model is named in the BODY rather than the URL path
-        /// (interactions). A 403/404 there is about the ENDPOINT, not the model,
-        /// so reporting "your key can't use this model" would send the user to
-        /// the wrong fix — especially since onboarding's preflight GETs the model
+        /// (interactions). A 403/404 there may be about the ENDPOINT, not the
+        /// model, so the error detail names both rather than "your key can't
+        /// use this model" alone — onboarding's preflight GETs the model
         /// resource and passes for exactly that user.
         modelIsInPath: Bool = true,
         isRetryAfter429: Bool = false
@@ -234,54 +234,111 @@ public actor GeminiClient {
         guard let http = response as? HTTPURLResponse else {
             throw TranscriptionError.network("non-http")
         }
-        switch http.statusCode {
-        case 200:
-            break
+        if http.statusCode == 200 { return data }
+        // F5: per-minute throttles carry a short retryDelay — honor it once.
+        if http.statusCode == 429, !isRetryAfter429,
+           let delay = Self.retryDelaySeconds(from: data, headers: http), delay <= 8 {
+            Log.transcription.info("GeminiClient: 429 with retryDelay \(delay, format: .fixed(precision: 1))s — waiting once")
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            return try await post(path: path, body: body, endpoint: endpoint, deadline: deadline,
+                                  modelLabel: modelLabel, modelIsInPath: modelIsInPath, isRetryAfter429: true)
+        }
+        let error = Self.httpError(status: http.statusCode, data: data,
+                                   modelLabel: modelLabel, modelIsInPath: modelIsInPath)
+        Log.transcription.error("GeminiClient: \(http.statusCode) on \(path, privacy: .public) (\(modelLabel, privacy: .public)) → \(String(describing: error), privacy: .private)")
+        throw error
+    }
+
+    /// Non-200 status + body → the error the rest of the app branches on. Pure,
+    /// so the mapping is pinned by canned bodies (GeminiErrorMappingTests).
+    ///
+    /// The status alone lies about key problems: a bad or expired key is 400
+    /// API_KEY_INVALID on this API (measured), and a blocked/suspended key is
+    /// 403. Both must be `.auth` — RetryQueue keeps rows queued behind an auth
+    /// wall and resumes on key change, but marks `.badRequest` rows permanently
+    /// failed, and the pill only points at the key for `.auth`.
+    static func httpError(status: Int, data: Data, modelLabel: String, modelIsInPath: Bool) -> TranscriptionError {
+        let info = errorInfo(from: data)
+        switch status {
         case 401:
-            throw TranscriptionError.auth
+            return .auth
+        case 400 where info.isKeyProblem, 403 where info.isKeyProblem:
+            return .auth
+        case 400:
+            // Permanent: malformed request — retrying is pointless.
+            return .badRequest(info.message ?? "http_\(status)")
         case 403, 404:
             // Key authenticated but this model is not available to it — gated,
             // renamed, or unknown. "Fix your key" would misdirect — name the
             // model instead.
-            let message = Self.errorMessage(from: data)
-            Log.transcription.error("GeminiClient: \(http.statusCode) on \(path, privacy: .public) (\(modelLabel, privacy: .public)) — \(message ?? "no detail", privacy: .private)")
             guard modelIsInPath else {
-                // The transcription endpoint itself is unreachable for this key.
-                // Retryable, and the copy points at the Advanced escape hatch
-                // rather than at a model the key demonstrably can reach.
-                throw TranscriptionError.network("interactions_unavailable_\(http.statusCode)")
+                // interactions names the model in the BODY, so this is a bad
+                // model name, an endpoint override that doesn't serve this
+                // surface, or the surface itself being unavailable to the key.
+                // All permanent until the user changes something in Advanced —
+                // the copy points at that escape hatch, and a model/endpoint
+                // change re-drains these rows. (It used to be `.network`, which
+                // kept the row spinning in the retry queue forever.)
+                let detail = info.message.map { "\($0) " } ?? ""
+                return .modelUnavailable(
+                    model: modelLabel,
+                    detail: "\(detail)(HTTP \(status) from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)"
+                )
             }
-            throw TranscriptionError.modelUnavailable(model: modelLabel, detail: message)
+            return .modelUnavailable(model: modelLabel, detail: info.message)
         case 429:
-            // F5: per-minute throttles carry a short retryDelay — honor it once.
-            if !isRetryAfter429, let delay = Self.retryDelaySeconds(from: data, headers: http), delay <= 8 {
-                Log.transcription.info("GeminiClient: 429 with retryDelay \(delay, format: .fixed(precision: 1))s — waiting once")
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                return try await post(path: path, body: body, endpoint: endpoint, deadline: deadline,
-                                      modelLabel: modelLabel, modelIsInPath: modelIsInPath, isRetryAfter429: true)
-            }
             // Only a real daily/hard quota is terminal; a per-minute throttle
             // (or an unparseable body) clears on its own and stays retryable.
             if let body = String(data: data, encoding: .utf8),
                let range = body.range(of: #""quotaId"\s*:\s*"[^"]*PerDay[^"]*""#, options: .regularExpression),
                !range.isEmpty {
-                throw TranscriptionError.rateLimitedDaily
+                return .rateLimitedDaily
             }
-            throw TranscriptionError.rateLimitedTransient
-        case 400:
-            // Permanent: malformed request — retrying is pointless.
-            let message = Self.errorMessage(from: data) ?? "http_\(http.statusCode)"
-            Log.transcription.error("GeminiClient: \(http.statusCode) — \(message, privacy: .private)")
-            throw TranscriptionError.badRequest(message)
+            return .rateLimitedTransient
         case 500...599:
-            throw TranscriptionError.network("http_\(http.statusCode)")
+            return .network("http_\(status)")
         default:
-            let message = Self.errorMessage(from: data) ?? "http_\(http.statusCode)"
-            Log.transcription.error("GeminiClient: \(http.statusCode) — \(message, privacy: .private)")
-            throw TranscriptionError.network(message)
+            return .network(info.message ?? "http_\(status)")
         }
+    }
 
-        return data
+    /// The parts of a google.rpc error body we classify on.
+    struct ErrorInfo: Equatable {
+        var message: String?
+        var status: String?
+        /// google.rpc.ErrorInfo `reason`s from `details`.
+        var reasons: [String]
+
+        /// Reasons that mean "this key, as a key, is unusable". Matching the
+        /// `API_KEY_` family covers INVALID (bad and expired), SERVICE_BLOCKED,
+        /// and the HTTP_REFERRER/IP_ADDRESS/…_BLOCKED restrictions.
+        static let keyReasons: Set<String> = ["CONSUMER_SUSPENDED", "SERVICE_DISABLED", "ACCESS_TOKEN_TYPE_UNSUPPORTED"]
+
+        var isKeyProblem: Bool {
+            if reasons.contains(where: { $0.hasPrefix("API_KEY_") || Self.keyReasons.contains($0) }) {
+                return true
+            }
+            // interactions sometimes sends only a message — no details, String
+            // code. Every observed key failure names the key in the message.
+            let lowered = message?.lowercased() ?? ""
+            return lowered.contains("api key") || lowered.contains("api_key")
+                || lowered.contains("unregistered callers")
+        }
+    }
+
+    /// Tolerates both envelopes (see `errorMessage(from:)`).
+    static func errorInfo(from data: Data) -> ErrorInfo {
+        let root = try? JSONSerialization.jsonObject(with: data)
+        let object = (root as? [String: Any]) ?? (root as? [[String: Any]])?.first
+        guard let error = object?["error"] as? [String: Any] else {
+            return ErrorInfo(message: nil, status: nil, reasons: [])
+        }
+        let details = error["details"] as? [[String: Any]] ?? []
+        return ErrorInfo(
+            message: error["message"] as? String,
+            status: error["status"] as? String,
+            reasons: details.compactMap { $0["reason"] as? String }
+        )
     }
 
     // MARK: - Interactions (native smart transcription)
@@ -364,14 +421,30 @@ public actor GeminiClient {
     /// (RETRYABLE) rather than `.badRequest` (terminal) on purpose: under
     /// never-lose-words the safe direction on an unrecognised string is keeping
     /// the row queued and recoverable, not marking it permanently failed.
+    ///
+    /// A failure whose reason can never change on a re-send (the key, or the
+    /// request itself) is classified as such: retrying those burned quota on
+    /// every drain and, before the queue stopped pausing on transient errors,
+    /// blocked every newer row behind them.
     static func mapInteractionStatus(_ status: String, json: [String: Any]) -> TranscriptionError {
-        let detail = (json["error"] as? [String: Any])?["message"] as? String ?? ""
+        let error = json["error"] as? [String: Any]
+        let detail = error?["message"] as? String ?? ""
         if status == "failed" || status == "error" {
             let lowered = detail.lowercased()
             if lowered.contains("safety") || lowered.contains("blocked") {
                 return .safetyBlocked
             }
             Log.transcription.error("interactions failed: \(detail, privacy: .private)")
+            if ErrorInfo(message: detail, status: nil, reasons: []).isKeyProblem {
+                return .auth
+            }
+            let code = error?["code"].map { "\($0)".lowercased() } ?? ""
+            let permanentCodes: Set<String> = ["400", "invalid_argument", "failed_precondition", "unimplemented"]
+            let permanentWords = ["invalid", "unsupported", "could not decode", "cannot decode",
+                                  "malformed", "too long", "exceeds"]
+            if permanentCodes.contains(code) || permanentWords.contains(where: lowered.contains) {
+                return .badRequest(detail.isEmpty ? "interaction_failed_\(code)" : detail)
+            }
             return .network("interaction_failed")
         }
         Log.transcription.error("interactions unexpected status \(status, privacy: .public)")

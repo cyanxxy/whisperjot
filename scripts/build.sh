@@ -18,8 +18,27 @@
 # Works on a clean clone with no Apple account: Debug signs ad-hoc, so no
 # certificate, team membership or provisioning profile is needed. To build
 # under your own team, pass it through: build.sh DEVELOPMENT_TEAM=XXXXXXXXXX
+#
+# Why you would: an ad-hoc signature is just the binary's hash, so every
+# rebuild is a new app to macOS. The login keychain asks for the API key again
+# (twice — decrypt, then the item's partition list) and the Accessibility
+# grant stops matching. A team-signed build is identified by team + bundle id,
+# which survives rebuilds: one "Always Allow", one Accessibility switch, done.
+# Any Apple ID works — a free Personal Team is enough (Xcode › Settings ›
+# Accounts).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+signing=()
+for arg in "$@"; do
+  if [[ "$arg" == DEVELOPMENT_TEAM=?* ]]; then
+    # project.yml pins Debug to ad-hoc ("-", Manual) so a clean clone builds
+    # without an account; a team alone never overrode that, and the build
+    # silently stayed ad-hoc. Command-line settings beat the config's.
+    signing=(CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" CODE_SIGNING_REQUIRED=YES
+             -allowProvisioningUpdates)
+  fi
+done
 
 xcodegen generate
 # Some corporate-managed git configs set safe.bareRepository=explicit, which
@@ -30,4 +49,4 @@ exec env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALU
     -scheme Jot \
     -configuration Debug \
     -destination 'platform=macOS,arch=arm64' \
-    -quiet "$@"
+    -quiet ${signing[@]+"${signing[@]}"} "$@"

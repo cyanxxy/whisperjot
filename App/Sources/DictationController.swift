@@ -1135,9 +1135,9 @@ final class DictationController {
                 ? "Add your Gemini API key in Settings — recording saved to History"
                 : "API key isn't working — saved to History"
         case .modelAccess:
-            return SettingsStore().transcribeModelOverride != nil
-                ? "That model isn't available to your key — check Settings → Advanced. Saved to History"
-                : "Your key can't use the transcription model yet — recording saved to History"
+            // A 403/404 for the model: its name, an endpoint override or the
+            // endpoint itself. Advanced holds all three; the key may be fine.
+            return "\(MenuBarStatus.modelRefusedLine). Saved to History"
         case .badRequest: return "Gemini rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
         case .noMicrophone: return "No microphone found — connect one to dictate"

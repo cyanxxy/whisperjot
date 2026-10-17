@@ -236,9 +236,49 @@ public struct SettingsStore: Sendable {
 
     /// Live needs the interactions-era transport; the legacy escape hatch is a
     /// different endpoint entirely. Rather than let the two contradict each other
-    /// silently, the hatch wins and live stands down.
+    /// silently, the hatch wins and live stands down. Live is Gemini's Live API,
+    /// so it stands down for any other transcription service too.
     public var liveTranscriptionActive: Bool {
-        liveTranscription && !usesLegacyTranscribeEndpoint
+        liveTranscription && !usesLegacyTranscribeEndpoint && transcriptionProvider == .gemini
+    }
+
+    /// Which service turns the recording into text.
+    public enum TranscriptionProvider: String, Sendable, CaseIterable {
+        /// Gemini 3.5 Transcribe — the product, and the default.
+        case gemini
+        /// Meta's Muse Voice Transcribe on the Meta Model API. Opt-in, with its
+        /// own key. Word for word only: it has no smart mode.
+        case meta
+
+        public var keychainAccount: KeychainStore.Account {
+            switch self {
+            case .gemini: return .gemini
+            case .meta: return .meta
+            }
+        }
+
+        public var displayName: String {
+            switch self {
+            case .gemini: return "Gemini"
+            case .meta: return "Meta Muse"
+            }
+        }
+    }
+
+    /// An unknown stored value (a newer build's provider) reads as Gemini, so a
+    /// downgrade never leaves dictation pointed at nothing.
+    public var transcriptionProvider: TranscriptionProvider {
+        Self.defaults.string(forKey: "transcriptionProvider").flatMap(TranscriptionProvider.init(rawValue:)) ?? .gemini
+    }
+
+    public func setTranscriptionProvider(_ provider: TranscriptionProvider) {
+        Self.set(provider.rawValue, forKey: "transcriptionProvider")
+    }
+
+    /// Whether the service dictation will use has a key. Every "is Jot set
+    /// up?" question asks this, not the Gemini key specifically.
+    public var hasTranscriptionKey: Bool {
+        KeychainStore.hasKey(transcriptionProvider.keychainAccount)
     }
 
     // Raw override values for the Settings UI — panes must not duplicate the

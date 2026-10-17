@@ -213,7 +213,9 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         }
     }
 
-    private func cleanupOrFallback(raw: String, context: DictationContext, config: GeminiConfig) async -> String {
+    /// Also the tone pass for other transcription services: it is a Gemini
+    /// call over text, whoever produced the transcript.
+    func cleanupOrFallback(raw: String, context: DictationContext, config: GeminiConfig) async -> String {
         let tone = PromptV1.toneCategory(forBundleID: context.targetAppBundleID)
         let dictionary = DictionaryStore()
         let prompt = PromptV1.cleanupPrompt(

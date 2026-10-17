@@ -52,8 +52,8 @@ listening until you actually stop.
 
 **It is private by architecture.** Your voice goes from your Mac straight to the
 Gemini API with *your* key. No middleman server, no account, no analytics, no
-screenshots, no keystroke logging — one network host, and you can read every
-line of the code that talks to it. See [PRIVACY.md](docs/PRIVACY.md).
+screenshots, no keystroke logging — one network host (Meta's instead, if you
+choose it), and you can read every line of the code that talks to it. See [PRIVACY.md](docs/PRIVACY.md).
 
 **Your jargon, spelled right.** Names and product terms go in the Dictionary and
 ride along with the audio, so the model hears "Kubernetes" instead of guessing
@@ -92,6 +92,13 @@ account.
 **Model:** Jot runs on Gemini's specialist transcription model,
 `gemini-3.5-transcribe`. Your key needs access to it; setup tells you up front if
 it does not, instead of failing on your first dictation.
+
+**Or Meta:** Settings → Advanced → Transcription service switches to Meta's
+[Muse Voice Transcribe](https://dev.meta.ai/docs/models) (`muse-voice-transcribe-1.0`)
+with your own Meta Model API key ($3 per 1,000 audio minutes at launch). Your
+Dictionary rides along as keywords. Muse transcribes word for word — Smart
+transcription and Live transcription are Gemini features and stay off — but
+tone matching still runs through Gemini if you also add a Gemini key.
 
 ## How it works
 

@@ -95,6 +95,17 @@ enum JotUI {
         static let xxxl: CGFloat = 40
     }
 
+    // MARK: - Pill HUD
+
+    enum Pill {
+        /// Full pill height (experience spec §1).
+        static let height: CGFloat = 48
+        /// Widest any pill may draw — the HUD panel is 600pt.
+        static let maxWidth: CGFloat = 560
+        /// Notices and error chips wrap to this many lines, then truncate.
+        static let messageLineLimit = 2
+    }
+
     // MARK: - Type (Google Sans Flex / Google Sans Code, variable axes)
 
     enum TypeScale {

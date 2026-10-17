@@ -33,6 +33,7 @@ final class StatusItemController: NSObject {
     private let onOpenSettings: () -> Void
     private let onStartHandsFree: () -> Void
     private let onOpenAbout: () -> Void
+    private let onFixSetup: () -> Void
     private var animationTimer: Timer?
     private var frameIndex = 0
     private var state: VisualState = .idle
@@ -42,7 +43,8 @@ final class StatusItemController: NSObject {
         onPasteLast: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onStartHandsFree: @escaping () -> Void,
-        onOpenAbout: @escaping () -> Void
+        onOpenAbout: @escaping () -> Void,
+        onFixSetup: @escaping () -> Void
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.onOpenHistory = onOpenHistory
@@ -50,6 +52,7 @@ final class StatusItemController: NSObject {
         self.onOpenSettings = onOpenSettings
         self.onStartHandsFree = onStartHandsFree
         self.onOpenAbout = onOpenAbout
+        self.onFixSetup = onFixSetup
         super.init()
 
         statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
@@ -71,9 +74,14 @@ final class StatusItemController: NSObject {
             statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: true)
         case .listening, .processing:
             let interval = newState == .listening ? 0.12 : 0.25
-            animationTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 self?.tickAnimation()
             }
+            // .common, not the default mode: an open menu runs the run loop in
+            // event-tracking mode, and a default-mode timer froze the glyph for
+            // exactly as long as the user was looking at it.
+            RunLoop.main.add(timer, forMode: .common)
+            animationTimer = timer
             tickAnimation()
         }
     }
@@ -133,9 +141,35 @@ final class StatusItemController: NSObject {
     // MARK: - Menu
 
     private var statusLine: NSMenuItem?
+    private var fixItem: NSMenuItem?
+    private var handsFreeItem: NSMenuItem?
+    private var canStop = false
 
     func setStatusLine(_ text: String) {
         statusLine?.title = text
+    }
+
+    /// The whole menu-bar picture in one call — icon, status line, the setup
+    /// shortcut and the start/stop item always agree with each other.
+    func apply(_ status: MenuBarStatus) {
+        switch status.icon {
+        case .idle: setState(.idle)
+        case .listening: setState(.listening)
+        case .processing: setState(.processing)
+        case .attention: setState(.attention)
+        }
+        setStatusLine(status.line)
+        if let gap = status.gap {
+            fixItem?.title = gap.fixTitle
+            fixItem?.isHidden = false
+        } else {
+            fixItem?.isHidden = true
+        }
+        // A running session is stopped from where it was started: the same
+        // item flips to Stop, so a hands-free session begun from this menu
+        // does not need the pill to end it.
+        canStop = status.canStop
+        handsFreeItem?.title = status.canStop ? "Stop Dictation" : "Start Hands-Free Dictation"
     }
 
     private func makeMenu() -> NSMenu {
@@ -146,10 +180,17 @@ final class StatusItemController: NSObject {
         statusLine = status
         menu.addItem(status)
 
+        let fix = NSMenuItem(title: "", action: #selector(fixSetup), keyEquivalent: "")
+        fix.target = self
+        fix.isHidden = true
+        fixItem = fix
+        menu.addItem(fix)
+
         menu.addItem(.separator())
 
         let handsFree = NSMenuItem(title: "Start Hands-Free Dictation", action: #selector(startHandsFree), keyEquivalent: "")
         handsFree.target = self
+        handsFreeItem = handsFree
         menu.addItem(handsFree)
 
         let pasteLast = NSMenuItem(title: "Paste Last Transcript", action: #selector(pasteLastTranscript), keyEquivalent: "")
@@ -195,7 +236,16 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func startHandsFree() {
-        onStartHandsFree()
+        if canStop {
+            // The pill's stop button path — finalize, never cancel.
+            NotificationCenter.default.post(name: .pillStopTapped, object: nil)
+        } else {
+            onStartHandsFree()
+        }
+    }
+
+    @objc private func fixSetup() {
+        onFixSetup()
     }
 
     @objc private func pasteLastTranscript() {

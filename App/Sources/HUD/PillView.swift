@@ -145,12 +145,13 @@ struct PillView: View {
             successBadge(words: words)
 
         case .notice(let message):
-            pillSurface(width: nil) {
+            messageSurface {
                 Text(message)
                     .font(JotUI.TypeScale.label())
                     .foregroundStyle(JotUI.Colors.onSurface)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false) // never truncate — the pill hugs the text
+                    .lineLimit(JotUI.Pill.messageLineLimit)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, JotUI.Spacing.xxs)
             }
 
@@ -180,6 +181,25 @@ struct PillView: View {
             // that happened to overflow first.
             .clipShape(Capsule())
             .gtGlassCapsule(tint: tint)
+    }
+
+    /// Notices and error chips: hug short text, wrap long text to two lines
+    /// inside the max width, then ellipsize. One line with fixedSize used to
+    /// let a long notice centre itself wider than the pill and lose both ends
+    /// to the clip — and an error chip, which wasn't clipped at all, painted
+    /// straight past its glass.
+    private func messageSurface<Content: View>(
+        tint: Color? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        WidthCap(maxWidth: JotUI.Pill.maxWidth) {
+            content()
+                .padding(.horizontal, JotUI.Spacing.m)
+                .padding(.vertical, JotUI.Spacing.xs)
+                .frame(minHeight: JotUI.Pill.height)
+        }
+        .clipShape(Capsule())
+        .gtGlassCapsule(tint: tint)
     }
 
     private var stopButton: some View {
@@ -216,20 +236,19 @@ struct PillView: View {
     }
 
     private func errorChip(message: String) -> some View {
-        HStack(spacing: JotUI.Spacing.xs) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(JotUI.Colors.onErrorContainer)
-            Text(message)
-                .font(JotUI.TypeScale.label())
-                .foregroundStyle(JotUI.Colors.onErrorContainer)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+        messageSurface(tint: JotUI.Colors.errorContainer) {
+            HStack(spacing: JotUI.Spacing.xs) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(JotUI.Colors.onErrorContainer)
+                Text(message)
+                    .font(JotUI.TypeScale.label())
+                    .foregroundStyle(JotUI.Colors.onErrorContainer)
+                    .lineLimit(JotUI.Pill.messageLineLimit)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+            }
         }
-        .padding(.horizontal, JotUI.Spacing.m)
-        .frame(height: 48)
-        .frame(maxWidth: 560)
-        .gtGlassCapsule(tint: JotUI.Colors.errorContainer)
         .modifier(ShakeEffect(shakes: reduceMotion ? 0 : 3))
     }
 
@@ -336,6 +355,28 @@ extension View {
                     .shadow(color: .black.opacity(0.20), radius: 12, y: 2)
             )
         }
+    }
+}
+
+// MARK: - Layout
+
+/// Proposes at most `maxWidth` to its content and then takes the content's own
+/// size. `.frame(maxWidth:)` can't do this: given a wider proposal it grows to
+/// the maximum, so a two-word notice sat in a 560pt capsule.
+private struct WidthCap: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = min(proposal.width ?? maxWidth, maxWidth)
+        return child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+            proposal: ProposedViewSize(bounds.size)
+        )
     }
 }
 

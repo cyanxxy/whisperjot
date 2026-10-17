@@ -42,4 +42,10 @@ public enum HotkeyTuning {
     public static let doubleTapWindow: TimeInterval = 0.50
     /// A non-hotkey keystroke within this window of session start aborts as accidental.
     public static let interruptionWindow: TimeInterval = 1.0
+    /// With a sided ⌘/⌥/⌃ as the dictation key, Space is also half of a system
+    /// chord (⌘Space Spotlight, ⌃Space input source, ⌥Space). Those are typed
+    /// fast — Space only means "lock" once the key has been held this long;
+    /// sooner, it passes through and the press aborts as an accidental chord.
+    /// fn has no such chord and stays timing-free.
+    public static let modifierSpaceLockDelay: TimeInterval = holdThreshold
 }

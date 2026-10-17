@@ -70,6 +70,29 @@ final class HotkeyProcessorTests: XCTestCase {
         XCTAssertEqual(send(.escDown, at: 2).intents, [.cancel])
     }
 
+    // MARK: Sided-modifier hotkey: a quick Space is a system chord
+
+    func testQuickSpaceWithModifierHotkeyIsAChordNotALock() {
+        processor.spaceLockMinimumHold = HotkeyTuning.modifierSpaceLockDelay
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: 0.1).intents, [.abortAccidental], "⌘Space = Spotlight")
+        XCTAssertEqual(send(.hotkeyUp, at: 0.2).intents, [], "the chord's release is inert")
+        XCTAssertFalse(processor.isSessionActive)
+    }
+
+    func testDeliberateSpaceWithModifierHotkeyLocks() {
+        processor.spaceLockMinimumHold = HotkeyTuning.modifierSpaceLockDelay
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: HotkeyTuning.modifierSpaceLockDelay).intents, [.lockIn])
+    }
+
+    func testFnSpaceLockStaysTimingFree() {
+        XCTAssertEqual(HotkeyKey.fn.spaceLockMinimumHold, 0)
+        processor.spaceLockMinimumHold = HotkeyKey.fn.spaceLockMinimumHold
+        send(.hotkeyDown, at: 0)
+        XCTAssertEqual(send(.spaceLock, at: 0.01).intents, [.lockIn])
+    }
+
     // MARK: Single short tap → coaching hint
 
     func testShortTapArmsTimerThenHints() {

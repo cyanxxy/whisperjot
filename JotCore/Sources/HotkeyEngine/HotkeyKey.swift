@@ -50,6 +50,26 @@ public enum HotkeyKey: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// How long the key must already be down before Space counts as the
+    /// hands-free lock rather than a system chord (see
+    /// `HotkeyTuning.modifierSpaceLockDelay`).
+    public var spaceLockMinimumHold: TimeInterval {
+        self == .fn ? 0 : HotkeyTuning.modifierSpaceLockDelay
+    }
+
+    /// Whether ⌘, ⌥ or ⌃ is down per the event's flags OTHER than this key
+    /// itself — Space with one of those is a chord (⌃⌘Space emoji picker, ⌥⌘Space
+    /// Finder search), never the lock gesture. For this key's own family only the
+    /// opposite-side device bit counts: Right ⌘ sets the generic ⌘ mask too.
+    /// Shift is deliberately ignored; it has no system Space chord.
+    public func hasOtherModifiers(in flags: CGEventFlags) -> Bool {
+        let raw = flags.rawValue
+        let command = self == .rightCommand ? raw & 0x08 != 0 : flags.contains(.maskCommand) // NX_DEVICELCMDKEYMASK
+        let option = self == .rightOption ? raw & 0x20 != 0 : flags.contains(.maskAlternate) // NX_DEVICELALTKEYMASK
+        let control = self == .rightControl ? raw & 0x01 != 0 : flags.contains(.maskControl) // NX_DEVICELCTLKEYMASK
+        return command || option || control
+    }
+
     public var displayName: String {
         switch self {
         case .fn: return "fn 🌐"

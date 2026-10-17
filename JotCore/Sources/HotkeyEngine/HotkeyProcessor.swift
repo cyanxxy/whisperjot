@@ -34,8 +34,9 @@ public struct HotkeyProcessor {
         case hotkeyUp
         case escDown
         case otherKeyDown
-        /// Space pressed while the hotkey is physically held — the timing-free
-        /// hands-free gesture ("hold, tap Space, let go").
+        /// Space pressed while the hotkey is physically held — the hands-free
+        /// gesture ("hold, tap Space, let go"). Timing-free for fn; see
+        /// `spaceLockMinimumHold` for the sided-modifier keys.
         case spaceLock
         /// The double-tap window expired (fed back by the timer the caller armed).
         case doubleTapTimeout
@@ -97,6 +98,9 @@ public struct HotkeyProcessor {
     /// Default OFF since dogfood: firm taps routinely exceed the hold threshold,
     /// misreading tap-tap as hold→finalize. Space-while-holding replaced it.
     public var doubleTapLockEnabled = false
+    /// A Space arriving sooner than this into the press is a chord, not the
+    /// lock (`HotkeyKey.spaceLockMinimumHold`; 0 for fn = timing-free).
+    public var spaceLockMinimumHold: TimeInterval = 0
     /// True while the hotkey is physically down (the Space-lock gesture window).
     public var isKeyHeld: Bool {
         if case .pressed = phase { return true }
@@ -157,6 +161,12 @@ public struct HotkeyProcessor {
                 fx.intents = [.abortAccidental]
             }
             // After the window: user is deliberately chording/typing mid-hold — keep going.
+
+        case (.pressed(let downAt, _), .spaceLock) where now - downAt < spaceLockMinimumHold:
+            // A sided-modifier hotkey + a quick Space is ⌘Space/⌃Space/⌥Space,
+            // a system chord the user meant — the caller passes the Space
+            // through, and here it is just another key.
+            fx = handle(.otherKeyDown, at: now)
 
         case (.pressed, .spaceLock):
             // Hold + tap Space = hands-free, no timing window. The fn release that

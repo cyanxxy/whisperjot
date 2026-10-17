@@ -77,6 +77,57 @@ final class HotkeyRouterTests: XCTestCase {
         XCTAssertEqual(d.effects.intents, [.lockIn], "fn has no system Space chord — timing-free")
     }
 
+    // MARK: ⌘Space / ⌃Space / ⌥Space with a sided-modifier hotkey
+
+    /// Device-dependent bits as the HID system sets them for each sided key.
+    private let rightCmd = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x10)
+    private let leftCmd = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+    private let rightCtl = CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | 0x2000)
+
+    func testQuickCommandSpacePassesThroughToSpotlight() {
+        router = HotkeyRouter(key: .rightCommand)
+        XCTAssertEqual(router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0).effects.intents, [.begin])
+        let d = keyDown(space, flags: rightCmd, at: 0.08)
+        XCTAssertFalse(d.consume, "⌘Space belongs to Spotlight")
+        XCTAssertEqual(d.effects.intents, [.abortAccidental], "the young session was a chord")
+    }
+
+    func testHeldRightCommandThenSpaceLocks() {
+        router = HotkeyRouter(key: .rightCommand)
+        router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
+        let d = keyDown(space, flags: rightCmd, at: 0.6)
+        XCTAssertTrue(d.consume)
+        XCTAssertEqual(d.effects.intents, [.lockIn])
+    }
+
+    func testQuickControlSpacePassesThroughForRightControl() {
+        router = HotkeyRouter(key: .rightControl)
+        router.flagsChanged(keyCode: 62, flags: rightCtl, at: 0)
+        XCTAssertFalse(keyDown(space, flags: rightCtl, at: 0.1).consume, "⌃Space switches input source")
+    }
+
+    func testSpaceWithAnotherModifierIsNeverTheLock() {
+        // fn held, then ⌃⌘Space (emoji picker) — a chord, however long fn was held.
+        fn(true, at: 0)
+        let d = keyDown(space, flags: [.maskSecondaryFn, .maskCommand, .maskControl], at: 3)
+        XCTAssertFalse(d.consume)
+        XCTAssertNotEqual(d.effects.intents, [.lockIn])
+        // Right ⌘ held with Left ⌘ too: the other side counts as another modifier.
+        router = HotkeyRouter(key: .rightCommand)
+        router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
+        let both = CGEventFlags(rawValue: rightCmd.rawValue | leftCmd.rawValue)
+        XCTAssertFalse(keyDown(space, flags: both, at: 3).consume)
+    }
+
+    func testOwnModifierFamilyIsNotAnotherModifier() {
+        XCTAssertFalse(HotkeyKey.rightCommand.hasOtherModifiers(in: rightCmd))
+        XCTAssertTrue(HotkeyKey.rightCommand.hasOtherModifiers(in: leftCmd))
+        XCTAssertFalse(HotkeyKey.rightControl.hasOtherModifiers(in: rightCtl))
+        XCTAssertTrue(HotkeyKey.rightOption.hasOtherModifiers(in: rightCmd))
+        XCTAssertTrue(HotkeyKey.fn.hasOtherModifiers(in: rightCmd))
+        XCTAssertFalse(HotkeyKey.fn.hasOtherModifiers(in: [.maskSecondaryFn, .maskShift]), "Shift isn't a chord")
+    }
+
     func testEscDuringSessionIsConsumedAndCancels() {
         fn(true, at: 0)
         let d = keyDown(esc, at: 0.5)

@@ -46,6 +46,7 @@ public struct HotkeyRouter {
 
     public init(key: HotkeyKey = .fn) {
         self.key = key
+        processor.spaceLockMinimumHold = key.spaceLockMinimumHold
     }
 
     public var doubleTapLockEnabled: Bool {
@@ -60,6 +61,7 @@ public struct HotkeyRouter {
         // hotkey config mid-hold).
         guard key != newKey else { return .init() }
         key = newKey
+        processor.spaceLockMinimumHold = newKey.spaceLockMinimumHold
         keyIsDown = false
         return .init()
     }
@@ -98,11 +100,14 @@ public struct HotkeyRouter {
         // session started must not abort it, and repeated Space/Esc must not
         // re-fire gestures (audit #14).
         guard !isAutorepeat else { return .pass }
-        // Space while the dictation key is physically held = hands-free lock.
-        // Timing-free by construction — both keys are simply down together.
-        if keyCode == Self.spaceKeyCode, processor.isKeyHeld {
+        // Space while the dictation key is physically held = hands-free lock —
+        // unless another ⌘/⌥/⌃ is down too (a chord, never the gesture), or a
+        // sided-modifier key was pressed only just now (⌘Space and friends: the
+        // grammar reads it as an accidental chord). Either way that Space is the
+        // user's, so it passes through; only a Space that locked is consumed.
+        if keyCode == Self.spaceKeyCode, processor.isKeyHeld, !key.hasOtherModifiers(in: flags) {
             let fx = processor.handle(.spaceLock, at: now)
-            return Decision(consume: true, effects: fx) // the Space is a gesture, not typing
+            return Decision(consume: fx.intents == [.lockIn], effects: fx)
         }
         // Esc cancels grammar sessions AND externally-tracked ones
         // (in-flight transcription, UI-started hands-free).

@@ -76,8 +76,10 @@ final class DictationController {
             setup: LiveSetup(
                 smart: settings.smartTranscriptionEnabled,
                 // The same terms the batch path biases with, so switching modes
-                // does not quietly change how someone's name gets spelled.
-                customVocabulary: dictionary.vocabulary()
+                // does not quietly change how someone's name gets spelled — and
+                // through the same sanitizer, so a CSV-imported entry cannot
+                // carry a newline or an unbounded size onto this wire either.
+                customVocabulary: dictionary.sanitizedVocabulary()
             )
         )
         return LiveTranscriber(

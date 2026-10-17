@@ -134,3 +134,155 @@ final class PasteInserterTests: XCTestCase {
         XCTAssertEqual(board.string, "hello")
     }
 }
+
+@MainActor
+final class InsertionCoordinatorTests: XCTestCase {
+    private let target: pid_t = 4242
+    private var board: FakePasteboard!
+    private var keystrokes = 0
+    private var secureInput = false
+    private var frontmost: pid_t?
+    private var axResult: AXInserter.Result = .notPossible
+    /// Runs inside the AX attempt — lets a test change the world mid-flight.
+    private var duringAX: (() -> Void)?
+
+    override func setUp() async throws {
+        board = FakePasteboard()
+        keystrokes = 0
+        secureInput = false
+        frontmost = target
+        axResult = .notPossible
+        duringAX = nil
+    }
+
+    private func makeCoordinator() -> InsertionCoordinator {
+        let paster = PasteInserter(pasteboard: board, restoreDelay: 0.02, postKeystroke: { [weak self] in
+            self?.keystrokes += 1
+            return true
+        })
+        return InsertionCoordinator(
+            paster: paster,
+            axInsert: { [weak self] _, _ in
+                guard let self else { return .notPossible }
+                self.duringAX?()
+                return self.axResult
+            },
+            isSecureInputActive: { [weak self] in self?.secureInput ?? false },
+            frontmostPID: { [weak self] in self?.frontmost }
+        )
+    }
+
+    private var context: DictationContext {
+        DictationContext(targetAppBundleID: "com.example.editor", targetAppName: "Editor", targetPID: target)
+    }
+
+    func testNotPossibleFallsToPaste() async {
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(keystrokes, 1)
+    }
+
+    func testFocusElsewhereNeverPastes() async {
+        axResult = .focusElsewhere
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .frontmostChanged)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "hi")
+    }
+
+    func testUnknownFocusOwnerGoesToClipboardNotPaste() async {
+        axResult = .focusUnknown
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .fellBackToClipboard)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "hi")
+    }
+
+    /// P1: a password field that didn't turn on system secure input.
+    func testSecureFieldIsBlockedWithoutTouchingClipboard() async {
+        axResult = .secureField
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("secret?", context: context)
+        XCTAssertEqual(outcome, .blockedSecureField)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "X")
+    }
+
+    func testSecureInputTurningOnDuringAXBlocksThePaste() async {
+        duringAX = { [weak self] in self?.secureInput = true }
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .blockedSecureField)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "X")
+    }
+
+    /// P2: a SET that timed out or couldn't be read back may have landed — a
+    /// ⌘V on top would double-insert.
+    func testUnverifiedAXInsertNeverPastesASecondCopy() async {
+        axResult = .unverified
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .fellBackToClipboard)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "hi")
+    }
+
+    func testFrontmostChangeDuringAXNeverPastes() async {
+        duringAX = { [weak self] in self?.frontmost = 99 }
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .frontmostChanged)
+        XCTAssertEqual(keystrokes, 0)
+    }
+}
+
+@MainActor
+final class AXInserterDecisionTests: XCTestCase {
+    private let target: pid_t = 4242
+
+    // MARK: Focus fetch failed (P0: no blind paste into a launcher overlay)
+
+    func testFocusedAppIsSomeoneElse() {
+        XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: 7, targetPID: target, forcePaste: true), .focusElsewhere)
+        XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: 7, targetPID: target, forcePaste: false), .focusElsewhere)
+    }
+
+    func testFocusedAppIsTheTargetKeepsPaste() {
+        XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: target, targetPID: target, forcePaste: false), .notPossible)
+    }
+
+    func testNoFocusAnswerAtAllIsUnknownForOrdinaryApps() {
+        XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: nil, targetPID: target, forcePaste: false), .focusUnknown)
+    }
+
+    func testNoFocusAnswerKeepsPasteForTerminals() {
+        XCTAssertEqual(AXInserter.focusFetchFailedVerdict(focusedAppPID: nil, targetPID: target, forcePaste: true), .notPossible)
+    }
+
+    // MARK: SET / read-back (P2: no double insert)
+
+    func testSetTimeoutIsUnverified() {
+        XCTAssertEqual(AXInserter.setFailedVerdict(.cannotComplete), .unverified)
+    }
+
+    func testSetRefusalFallsToPaste() {
+        XCTAssertEqual(AXInserter.setFailedVerdict(.attributeUnsupported), .notPossible)
+        XCTAssertEqual(AXInserter.setFailedVerdict(.failure), .notPossible)
+    }
+
+    func testChangedValueIsLanded() {
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a hi", setSeconds: 0.01), .landed)
+    }
+
+    func testUnreadableValueAfterSetIsUnverified() {
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: nil, setSeconds: 0.01), .unverified)
+    }
+
+    func testFastUnchangedValueIsTheElectronLieAndFallsToPaste() {
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a", setSeconds: 0.01), .notPossible)
+    }
+
+    func testSlowUnchangedValueIsUnverified() {
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a", setSeconds: 1.2), .unverified)
+    }
+}

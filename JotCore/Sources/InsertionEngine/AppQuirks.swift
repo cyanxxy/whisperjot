@@ -17,7 +17,11 @@ import Foundation
 /// Per-app insertion behavior. Seeded from research; grows via the Insertion Lab.
 public enum AppQuirks {
     /// Terminals and terminal-like apps: no editable AX text element — go straight
-    /// to paste (Terminal/iTerm2 handle bracketed paste well).
+    /// to paste (Terminal/iTerm2 handle bracketed paste well). Focus ownership is
+    /// still checked first; the shortcut only skips the AX write. Some of these
+    /// (Alacritty, kitty, WezTerm) may not answer for a focused element at all,
+    /// so for them an unanswerable focus query keeps the paste rung, guarded by
+    /// the frontmost-app re-check.
     public static let forcePaste: Set<String> = [
         "com.apple.Terminal",
         "com.googlecode.iterm2",

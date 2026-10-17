@@ -63,6 +63,8 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
     private let replacementRules: @Sendable () -> [ReplacementEngine.Rule]
     private let modelID: String
     private let stats: LiveStats
+    private let recordLock = NSLock()
+    private var recorded = false
 
     public init(session: LiveTranscriptionSession,
                 modelID: String,
@@ -83,8 +85,13 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
         } catch {
             // Counted here rather than at finish(), because a session that never
             // opened never reaches finish() with a reason — and "could not
-            // connect" is exactly the failure a user most needs named.
-            stats.recordFallback(.neverOpened)
+            // connect" is exactly the failure a user most needs named. But not
+            // when we closed it ourselves: a tap too short to keep, Esc, or a
+            // silence discard aborts the handshake, and counting those would let
+            // three quick taps switch live mode off.
+            if (error as? LiveError) != .abandoned {
+                record { $0.recordFallback(.neverOpened) }
+            }
             throw error
         }
     }
@@ -95,11 +102,17 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
 
     public func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
         let outcome = await session.finish(deadline: deadline)
-        guard case .completed(let text) = outcome else {
-            if case .unusable(let why) = outcome {
-                Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .public)")
-                stats.recordFallback(LiveStats.classify(why))
-            }
+        let text: String
+        switch outcome {
+        case .completed(let finished):
+            text = finished
+        case .cancelled:
+            Log.transcription.info("live session ended by the user — not counted against live mode")
+            return nil
+        case .unusable(let why):
+            Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .public)")
+            let setupCompleted = await session.setupCompleted
+            record { $0.recordFallback(LiveStats.classify(why, setupCompleted: setupCompleted)) }
             return nil
         }
 
@@ -111,7 +124,7 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
             Log.transcription.info(
                 "live byte mismatch: socket took \(accepted) of \(expected) — treating as truncated, uploading instead"
             )
-            stats.recordFallback(.truncated)
+            record { $0.recordFallback(.truncated) }
             return nil
         }
 
@@ -119,12 +132,24 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
         // chunk: rules are sorted longest-wrong-form-first with word-boundary
         // lookarounds, so a multi-word rule split across a chunk boundary would
         // never fire and the trailing lookahead would misfire at a chunk edge.
-        stats.recordSuccess()
+        record { $0.recordSuccess() }
         let corrected = ReplacementEngine.apply(replacementRules(), to: text)
         return TranscriptionResult(rawTranscript: text, cleanedTranscript: corrected, modelID: modelID)
     }
 
     public func abort() async {
         await session.abort()
+    }
+
+    /// One verdict per dictation, whichever path reaches it first. A handshake
+    /// that fails and a finish that then finds no setup describe the same
+    /// failure, and counting it twice would trip the breaker on half the
+    /// evidence.
+    private func record(_ verdict: (LiveStats) -> Void) {
+        recordLock.lock()
+        let first = !recorded
+        recorded = true
+        recordLock.unlock()
+        if first { verdict(stats) }
     }
 }

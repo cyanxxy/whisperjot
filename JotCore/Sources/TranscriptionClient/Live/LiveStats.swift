@@ -48,21 +48,34 @@ public struct LiveStats: Sendable {
     private static let successesKey = "liveSuccesses"
     private static let reasonPrefix = "liveFallback_"
     private static let consecutiveKey = "liveConsecutiveFailures"
+    private static let trippedAtKey = "liveBreakerTrippedAt"
 
     private let defaults: UserDefaults
-    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    private let now: @Sendable () -> Date
+
+    public init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.defaults = defaults
+        self.now = now
+    }
 
     public func recordSuccess() {
         defaults.set(defaults.integer(forKey: Self.attemptsKey) + 1, forKey: Self.attemptsKey)
         defaults.set(defaults.integer(forKey: Self.successesKey) + 1, forKey: Self.successesKey)
         defaults.set(0, forKey: Self.consecutiveKey)
+        defaults.removeObject(forKey: Self.trippedAtKey)
     }
 
     public func recordFallback(_ reason: Fallback) {
         defaults.set(defaults.integer(forKey: Self.attemptsKey) + 1, forKey: Self.attemptsKey)
         let key = Self.reasonPrefix + reason.rawValue
         defaults.set(defaults.integer(forKey: key) + 1, forKey: key)
-        defaults.set(defaults.integer(forKey: Self.consecutiveKey) + 1, forKey: Self.consecutiveKey)
+        let streak = defaults.integer(forKey: Self.consecutiveKey) + 1
+        defaults.set(streak, forKey: Self.consecutiveKey)
+        // Tripping, or a probe after the cooldown failing: either way the pause
+        // starts again from now.
+        if streak >= Self.failureLimit {
+            defaults.set(now().timeIntervalSince1970, forKey: Self.trippedAtKey)
+        }
     }
 
     public var attempts: Int { defaults.integer(forKey: Self.attemptsKey) }
@@ -73,27 +86,56 @@ public struct LiveStats: Sendable {
         defaults.integer(forKey: Self.reasonPrefix + reason.rawValue)
     }
 
-    /// Stop opening sockets after this many failures in a row.
+    /// Pause live after this many failures in a row.
     ///
     /// Every failed attempt costs a handshake and then the full upload anyway, so
     /// a live path that is reliably broken makes every dictation slower than
     /// having the feature off. Three is enough to distinguish a bad afternoon
-    /// from a bad build. A single success clears it, so a flaky network heals
-    /// itself without the user touching anything.
+    /// from a bad build.
     public static let failureLimit = 3
 
-    public var shouldStopTrying: Bool { consecutiveFailures >= Self.failureLimit }
+    /// How long a tripped breaker stays tripped before one dictation is allowed
+    /// to try live again.
+    ///
+    /// A pause, not a latch. The first version stopped opening sockets for
+    /// good: the only thing that cleared the streak was a success, and a success
+    /// needs a socket — so one bad hotel wifi switched live off on that Mac
+    /// forever, across relaunches, while promising it would heal itself. Now,
+    /// once this has passed, the next dictation is a probe: if it works the
+    /// streak clears, and if it fails the pause starts again.
+    public static let cooldown: TimeInterval = 30 * 60
+
+    /// When live will next be tried, while the breaker is tripped; nil when
+    /// live should be attempted.
+    public var pausedUntil: Date? {
+        guard consecutiveFailures >= Self.failureLimit,
+              let stamp = defaults.object(forKey: Self.trippedAtKey) as? Double
+        else {
+            // A streak with no trip time was written before the pause existed.
+            // Let it probe rather than stay off with no way back.
+            return nil
+        }
+        let trippedAt = Date(timeIntervalSince1970: stamp)
+        let elapsed = now().timeIntervalSince(trippedAt)
+        // A clock that moved backwards must not stretch the pause out of reach.
+        guard elapsed >= 0, elapsed < Self.cooldown else { return nil }
+        return trippedAt.addingTimeInterval(Self.cooldown)
+    }
+
+    public var shouldStopTrying: Bool { pausedUntil != nil }
 
     /// Clears the streak without clearing the history — used when the user turns
     /// live mode on again, which is an explicit "try once more".
     public func clearStreak() {
         defaults.set(0, forKey: Self.consecutiveKey)
+        defaults.removeObject(forKey: Self.trippedAtKey)
     }
 
     public func reset() {
         defaults.removeObject(forKey: Self.attemptsKey)
         defaults.removeObject(forKey: Self.successesKey)
         defaults.removeObject(forKey: Self.consecutiveKey)
+        defaults.removeObject(forKey: Self.trippedAtKey)
         for reason in Fallback.allCases {
             defaults.removeObject(forKey: Self.reasonPrefix + reason.rawValue)
         }
@@ -118,6 +160,17 @@ public struct LiveStats: Sendable {
         return line
     }
 
+    /// Says so when the breaker has paused live — otherwise the toggle reads
+    /// "on" while every dictation quietly uploads, which is the invisible
+    /// failure these counters exist to end.
+    public var pauseNotice: String? {
+        guard let until = pausedUntil else { return nil }
+        let minutes = max(1, Int((until.timeIntervalSince(now()) / 60).rounded(.up)))
+        let when = minutes == 1 ? "a minute" : "\(minutes) minutes"
+        return "Live is paused after \(consecutiveFailures) failures in a row — dictations upload as usual. "
+            + "It will try again in about \(when), or now if you switch it off and on."
+    }
+
     static func phrase(for reason: Fallback) -> String {
         switch reason {
         case .neverOpened: return "the connection could not be opened"
@@ -129,13 +182,17 @@ public struct LiveStats: Sendable {
 
     /// Maps a session's own explanation onto a coarse reason. The session's
     /// strings are for the log; these four are for the human.
-    public static func classify(_ why: String) -> Fallback {
+    ///
+    /// "Never opened" is decided by whether setup completed, not by reading the
+    /// string. The strings carry system error text, and matching "connect" in
+    /// them filed "The network connection was lost" and "Socket is not
+    /// connected" — a connection that opened and then died — as one that never
+    /// opened, which tells the user the opposite of what happened.
+    public static func classify(_ why: String, setupCompleted: Bool) -> Fallback {
+        guard setupCompleted else { return .neverOpened }
         let lowered = why.lowercased()
-        if lowered.contains("truncated") || lowered.contains("dropped") { return .truncated }
-        if lowered.contains("setup") || lowered.contains("connect") || lowered.contains("refused") {
-            return .neverOpened
-        }
-        if lowered.contains("no final") || lowered.contains("empty") { return .noFinal }
+        if lowered.contains("truncated") { return .truncated }
+        if lowered.contains("no final") || lowered.contains("transcript was empty") { return .noFinal }
         return .droppedMidSession
     }
 }

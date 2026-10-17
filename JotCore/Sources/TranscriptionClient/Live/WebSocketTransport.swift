@@ -32,6 +32,9 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     private let apiKey: @Sendable () -> String
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
+    /// Final. A transport is one socket for one dictation: once closed, its
+    /// session is invalidated and a late `connect` must not open anything.
+    private var closed = false
     private let lock = NSLock()
 
     public init(apiKey: @escaping @Sendable () -> String) {
@@ -46,22 +49,30 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
+    /// Creates and resumes the task under the same lock `close` takes, so a
+    /// close that lands first wins outright. Otherwise an abort racing the
+    /// handshake could find no task to cancel, and the socket created a moment
+    /// later would stay open with nobody left to close it — and creating a task
+    /// on an invalidated session is an exception, not an error.
     public func connect() async throws {
         var request = URLRequest(url: URL(string: Self.endpoint)!)
         request.setValue(apiKey(), forHTTPHeaderField: "x-goog-api-key")
-        let task = session.webSocketTask(with: request)
-        lock.lock(); self.task = task; lock.unlock()
-        task.resume()
+        try lock.withLock {
+            guard !closed else { throw URLError(.cancelled) }
+            let task = session.webSocketTask(with: request)
+            self.task = task
+            task.resume()
+        }
     }
 
     public func send(_ data: Data) async throws {
-        lock.lock(); let task = self.task; lock.unlock()
+        let task = lock.withLock { self.task }
         guard let task else { throw LiveError.setupTimedOut }
         try await task.send(.data(data))
     }
 
     public func receive() async throws -> Data {
-        lock.lock(); let task = self.task; lock.unlock()
+        let task = lock.withLock { self.task }
         guard let task else { throw LiveError.setupTimedOut }
         switch try await task.receive() {
         case .data(let data):
@@ -73,8 +84,18 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         }
     }
 
+    /// Idempotent. Also invalidates the session: a URLSession lives until it is
+    /// invalidated, so one per dictation that is never let go is a leak per
+    /// dictation. The socket has just been cancelled, so letting outstanding
+    /// tasks finish costs nothing and keeps the goingAway close frame intact.
     public func close() {
-        lock.lock(); let task = self.task; self.task = nil; lock.unlock()
+        lock.lock()
+        let task = self.task
+        self.task = nil
+        let first = !closed
+        closed = true
+        lock.unlock()
         task?.cancel(with: .goingAway, reason: nil)
+        if first { session.finishTasksAndInvalidate() }
     }
 }

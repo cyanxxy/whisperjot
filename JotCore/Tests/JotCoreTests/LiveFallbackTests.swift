@@ -52,24 +52,36 @@ final class LiveFallbackTests: XCTestCase {
     /// real one against a scripted socket, because the reconciliation is the
     /// single check standing between a fluent partial transcript and the user's
     /// cursor.
-    private func makeTranscriber(script: [Data], ring: PCMRing = PCMRing())
+    private func makeTranscriber(script: [Data], afterEnd: [Data] = [], ring: PCMRing = PCMRing(),
+                                 stats: LiveStats? = nil)
         -> (LiveTranscriber, LiveTranscriptionSessionTests.FakeTransport) {
-        let transport = LiveTranscriptionSessionTests.FakeTransport(script: script)
+        let transport = LiveTranscriptionSessionTests.FakeTransport(script: script, afterEnd: afterEnd)
         let session = LiveTranscriptionSession(transport: transport, setup: LiveSetup(), ring: ring)
-        let transcriber = LiveTranscriber(session: session, modelID: "test-live", replacementRules: { [] })
+        let transcriber = LiveTranscriber(session: session, modelID: "test-live", replacementRules: { [] },
+                                          stats: stats ?? scratchStats())
         return (transcriber, transport)
+    }
+
+    /// Counters in a throwaway suite, so a test run never edits the real ones.
+    private func scratchStats() -> LiveStats {
+        LiveStats(defaults: UserDefaults(suiteName: "live-fallback-tests-\(UUID().uuidString)")!)
     }
 
     private func frame(_ object: [String: Any]) -> Data {
         try! JSONSerialization.data(withJSONObject: object)
     }
 
+    /// The server's last word for a turn: the final, then end-of-turn.
+    private func finalTurn(_ text: String) -> [Data] {
+        [frame(["serverContent": ["inputTranscription": ["text": text]]]),
+         LiveTranscriptionSessionTests.turnCompleteFrame()]
+    }
+
     /// A clean stream whose bytes reconcile is usable.
     func testCleanReconciledStreamIsUsable() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "Ship it Friday."]]]),
-        ])
+        ], afterEnd: finalTurn("Ship it Friday."))
         try await transcriber.begin()
         // 800 frames of audio = 1,600 bytes.
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))
@@ -83,8 +95,7 @@ final class LiveFallbackTests: XCTestCase {
     func testByteMismatchIsRejectedEvenWithCleanText() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "…by Friday."]]]),
-        ])
+        ], afterEnd: finalTurn("…by Friday."))
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))   // 800 frames streamed
         try await Task.sleep(nanoseconds: 150_000_000)
@@ -98,8 +109,7 @@ final class LiveFallbackTests: XCTestCase {
     func testMoreBytesThanFramesIsAlsoRejected() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "hello"]]]),
-        ])
+        ], afterEnd: finalTurn("hello"))
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 4_000))
         try await Task.sleep(nanoseconds: 150_000_000)
@@ -134,12 +144,12 @@ final class LiveFallbackTests: XCTestCase {
     func testReplacementRulesApplyToLiveText() async throws {
         let transport = LiveTranscriptionSessionTests.FakeTransport(script: [
             frame(["setupComplete": [:] as [String: Any]]),
-            frame(["serverContent": ["inputTranscription": ["text": "send it to Amar"]]]),
-        ])
+        ], afterEnd: finalTurn("send it to Amar"))
         let session = LiveTranscriptionSession(transport: transport, setup: LiveSetup(), ring: PCMRing())
         let transcriber = LiveTranscriber(
             session: session, modelID: "test-live",
-            replacementRules: { [ReplacementEngine.Rule(wrong: "Amar", right: "Ammaar")] }
+            replacementRules: { [ReplacementEngine.Rule(wrong: "Amar", right: "Ammaar")] },
+            stats: scratchStats()
         )
         try await transcriber.begin()
         transcriber.enqueue(Data(repeating: 0x01, count: 1_600))
@@ -148,6 +158,79 @@ final class LiveFallbackTests: XCTestCase {
         XCTAssertEqual(result?.cleanedTranscript, "send it to Ammaar")
         XCTAssertEqual(result?.rawTranscript, "send it to Amar",
                        "raw must stay what the model actually returned")
+    }
+
+    // MARK: - Only live mode's own failures count against it
+
+    /// Three quick taps used to switch live off: each aborted the handshake, and
+    /// each abort was recorded as the connection failing.
+    func testOurOwnAbortDuringSetupIsNotCounted() async throws {
+        let stats = scratchStats()
+        for _ in 0..<LiveStats.failureLimit {
+            let (transcriber, _) = makeTranscriber(script: [], stats: stats)
+            let began = Task { try await transcriber.begin() }
+            try await Task.sleep(nanoseconds: 30_000_000)
+            await transcriber.abort()
+            _ = try? await began.value
+        }
+        XCTAssertEqual(stats.attempts, 0, "a session we ended is not a live attempt")
+        XCTAssertFalse(stats.shouldStopTrying)
+    }
+
+    /// finish() before setup, then the handshake throwing because finish closed
+    /// it: one failure, counted once.
+    func testFinishBeforeSetupCountsOnce() async throws {
+        let stats = scratchStats()
+        let (transcriber, _) = makeTranscriber(script: [], stats: stats)
+        let began = Task { try await transcriber.begin() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let result = await transcriber.finish(deadline: 1.0, framesWritten: 800)
+        XCTAssertNil(result)
+        _ = try? await began.value
+        XCTAssertEqual(stats.attempts, 1)
+        XCTAssertEqual(stats.consecutiveFailures, 1)
+    }
+
+    /// A handshake that genuinely failed, then a finish that finds no setup:
+    /// still one failure.
+    func testRealConnectFailureCountsOnceEvenIfFinishFollows() async {
+        let stats = scratchStats()
+        let (transcriber, transport) = makeTranscriber(script: [], stats: stats)
+        transport.connectError = URLError(.notConnectedToInternet)
+        do { try await transcriber.begin(); XCTFail("must throw") } catch {}
+        _ = await transcriber.finish(deadline: 0.2, framesWritten: 800)
+        XCTAssertEqual(stats.attempts, 1)
+        XCTAssertEqual(stats.count(of: .neverOpened), 1)
+    }
+
+    /// Esc while waiting for the final: the user's choice, not a live failure.
+    func testUserCancelDuringFinishIsNotCounted() async throws {
+        let stats = scratchStats()
+        let (transcriber, _) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])],
+                                               stats: stats)
+        try await transcriber.begin()
+        let finishing = Task { await transcriber.finish(deadline: 6.0, framesWritten: 0) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        finishing.cancel()
+        let result = await finishing.value
+        XCTAssertNil(result)
+        XCTAssertEqual(stats.attempts, 0)
+    }
+
+    /// A socket that opened and then lost the network dropped mid-sentence. Its
+    /// error text says "connection", which used to file it as never opened.
+    func testConnectionLostMidStreamIsCountedAsADrop() async throws {
+        let stats = scratchStats()
+        let (transcriber, transport) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])],
+                                                       stats: stats)
+        try await transcriber.begin()
+        transport.sendErrorAfter = 2   // setup + activityStart went out; the next write fails
+        transcriber.enqueue(Data(repeating: 0x01, count: 1_600))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let result = await transcriber.finish(deadline: 0.5, framesWritten: 800)
+        XCTAssertNil(result)
+        XCTAssertEqual(stats.count(of: .droppedMidSession), 1)
+        XCTAssertEqual(stats.count(of: .neverOpened), 0)
     }
 
     /// A session that never opened must not throw at the caller — it just yields

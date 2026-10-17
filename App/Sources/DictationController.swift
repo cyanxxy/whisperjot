@@ -60,13 +60,15 @@ final class DictationController {
         guard settings.liveTranscriptionActive else { return nil }
         // A live path that is reliably broken is worse than one that is off: every
         // attempt costs a handshake and then the full upload anyway, so the user
-        // pays latency on every dictation for a feature that never delivers. Stop
-        // trying after a run of failures; a single success clears the streak, so a
-        // bad hotel wifi heals itself without anyone touching a setting.
+        // pays latency on every dictation for a feature that never delivers. Pause
+        // after a run of failures. It is a pause, not a latch: once the cooldown
+        // passes the next dictation probes, a success clears the streak and a
+        // failure pauses again — so a bad hotel wifi heals itself without anyone
+        // touching a setting.
         let stats = LiveStats()
-        if stats.shouldStopTrying {
+        if let until = stats.pausedUntil {
             Log.transcription.info(
-                "live disabled for now after \(stats.consecutiveFailures) consecutive failures — uploading instead"
+                "live paused after \(stats.consecutiveFailures) consecutive failures until \(until, privacy: .public) — uploading instead"
             )
             return nil
         }
@@ -77,8 +79,10 @@ final class DictationController {
             setup: LiveSetup(
                 smart: settings.smartTranscriptionEnabled,
                 // The same terms the batch path biases with, so switching modes
-                // does not quietly change how someone's name gets spelled.
-                customVocabulary: dictionary.vocabulary()
+                // does not quietly change how someone's name gets spelled — and
+                // through the same sanitizer, so a CSV-imported entry cannot
+                // carry a newline or an unbounded size onto this wire either.
+                customVocabulary: dictionary.sanitizedVocabulary()
             )
         )
         return LiveTranscriber(

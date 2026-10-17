@@ -57,6 +57,81 @@ final class LiveStatsTests: XCTestCase {
         XCTAssertEqual(stats.consecutiveFailures, 0)
     }
 
+    // MARK: - The breaker heals
+
+    final class Clock: @unchecked Sendable {
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+    }
+
+    private func clockedStats() -> (LiveStats, Clock) {
+        let clock = Clock()
+        return (LiveStats(defaults: defaults, now: { clock.now }), clock)
+    }
+
+    /// The bug: success was the only way out, and a success needs a socket the
+    /// tripped breaker would never open — so live stayed off on that Mac for
+    /// good. After the cooldown, one dictation must be allowed to probe.
+    func testTrippedBreakerAllowsAProbeAfterTheCooldown() {
+        let (stats, clock) = clockedStats()
+        for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
+        XCTAssertTrue(stats.shouldStopTrying)
+
+        clock.now += LiveStats.cooldown - 1
+        XCTAssertTrue(stats.shouldStopTrying, "still inside the pause")
+
+        clock.now += 2
+        XCTAssertFalse(stats.shouldStopTrying, "the pause must end on its own")
+    }
+
+    func testSuccessfulProbeClearsTheBreaker() {
+        let (stats, clock) = clockedStats()
+        for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.droppedMidSession) }
+        clock.now += LiveStats.cooldown + 1
+        stats.recordSuccess()
+        XCTAssertEqual(stats.consecutiveFailures, 0)
+        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
+    }
+
+    /// A probe that fails starts the pause again from now, rather than leaving
+    /// every following dictation to pay for another failed handshake.
+    func testFailedProbeRearmsTheCooldown() {
+        let (stats, clock) = clockedStats()
+        for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
+        clock.now += LiveStats.cooldown + 1
+        XCTAssertFalse(stats.shouldStopTrying)
+
+        stats.recordFallback(.neverOpened)
+        XCTAssertTrue(stats.shouldStopTrying, "a failed probe pauses live again")
+        XCTAssertEqual(stats.pausedUntil, clock.now.addingTimeInterval(LiveStats.cooldown))
+    }
+
+    /// The pause survives a relaunch (it is in defaults) but cannot outlive its
+    /// cooldown — including a streak written before the trip time existed.
+    func testLegacyStreakWithoutATripTimeIsAllowedToProbe() {
+        defaults.set(5, forKey: "liveConsecutiveFailures")
+        let (stats, _) = clockedStats()
+        XCTAssertFalse(stats.shouldStopTrying, "an old latched streak must not keep live off forever")
+    }
+
+    func testClockMovingBackwardsDoesNotExtendThePause() {
+        let (stats, clock) = clockedStats()
+        for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
+        clock.now -= 24 * 60 * 60
+        XCTAssertFalse(stats.shouldStopTrying)
+    }
+
+    func testPauseNoticeOnlyWhilePaused() throws {
+        let (stats, clock) = clockedStats()
+        XCTAssertNil(stats.pauseNotice)
+        for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
+        let notice = try XCTUnwrap(stats.pauseNotice)
+        XCTAssertTrue(notice.contains("paused"), notice)
+        XCTAssertTrue(notice.contains("30 minutes"), notice)
+        clock.now += LiveStats.cooldown
+        XCTAssertNil(stats.pauseNotice)
+    }
+
     /// Re-enabling the toggle is an explicit "try again", but must not erase the
     /// evidence — the footer should still tell the truth afterwards.
     func testClearStreakKeepsHistory() {
@@ -90,14 +165,34 @@ final class LiveStatsTests: XCTestCase {
     /// The session's own free-text reasons must land in the right bucket, or the
     /// footer will confidently blame the wrong thing.
     func testClassificationOfRealSessionReasons() {
-        XCTAssertEqual(LiveStats.classify("dropped 3 chunks — stream is truncated"), .truncated)
-        XCTAssertEqual(LiveStats.classify("setup never completed"), .neverOpened)
-        XCTAssertEqual(LiveStats.classify("connect failed: offline"), .neverOpened)
-        XCTAssertEqual(LiveStats.classify("no final transcript before deadline"), .noFinal)
-        XCTAssertEqual(LiveStats.classify("final transcript was empty"), .noFinal)
-        XCTAssertEqual(LiveStats.classify("server sent goAway"), .droppedMidSession)
-        XCTAssertEqual(LiveStats.classify("something nobody anticipated"), .droppedMidSession,
+        XCTAssertEqual(LiveStats.classify("dropped 3 chunks — stream is truncated", setupCompleted: true), .truncated)
+        XCTAssertEqual(LiveStats.classify("setup never completed", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("connect failed: offline", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("no final transcript before deadline: turn never completed",
+                                          setupCompleted: true), .noFinal)
+        XCTAssertEqual(LiveStats.classify("final transcript was empty", setupCompleted: true), .noFinal)
+        XCTAssertEqual(LiveStats.classify("server sent goAway", setupCompleted: true), .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("something nobody anticipated", setupCompleted: true), .droppedMidSession,
                        "an unknown reason must still be counted, not dropped")
+    }
+
+    /// System error text says "connection" and "connected" about sockets that
+    /// opened fine and then died. Those dropped mid-sentence; they did not fail
+    /// to open, and the footer must not tell the user they did.
+    func testConnectionLostAfterSetupIsADropNotANeverOpened() {
+        XCTAssertEqual(LiveStats.classify("receive failed: The network connection was lost.", setupCompleted: true),
+                       .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("send failed: Socket is not connected", setupCompleted: true),
+                       .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("activityEnd failed: connection reset", setupCompleted: true),
+                       .droppedMidSession)
+    }
+
+    /// And before setup, every reason is "never opened", whatever the text says.
+    func testAnythingBeforeSetupIsNeverOpened() {
+        XCTAssertEqual(LiveStats.classify("no final transcript", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("dropped 2 chunks — stream is truncated", setupCompleted: false),
+                       .neverOpened)
     }
 
     func testResetClearsEverything() {

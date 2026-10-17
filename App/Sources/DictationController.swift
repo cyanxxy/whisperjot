@@ -376,9 +376,9 @@ final class DictationController {
     func fixSetup() {
         switch currentSetupGap() {
         case .accessibility:
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            // Clears a record left by an earlier build before prompting — the
+            // menu's "fix" used to reopen a list showing the app already on.
+            Task { await AccessibilityTrust.request() }
         case .microphone:
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in

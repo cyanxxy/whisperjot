@@ -832,7 +832,7 @@ private struct MicScreen: View {
 
 private struct AccessibilityScreen: View {
     let onNext: () -> Void
-    @State private var granted = AXIsProcessTrusted()
+    @State private var granted = AccessibilityTrust.isTrusted
     @State private var pollTimer: Timer?
     @State private var slowGrant = false
 
@@ -840,22 +840,32 @@ private struct AccessibilityScreen: View {
         ScreenScaffold("Let it type for you.", "macOS needs your OK before Jot can place text at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
                 PermissionCard(icon: "keyboard", title: "Accessibility", granted: granted) {
-                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                    _ = AXIsProcessTrustedWithOptions(options)
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                    Task { await AccessibilityTrust.request() }
                 }
                 if slowGrant && !granted {
-                    Text("Granted but not detected? A relaunch may be needed.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    // The old hint ("a relaunch may be needed") was wrong for
+                    // the common case: a switch left ON for an earlier copy of
+                    // the app, which no relaunch can fix. Grant clears it.
+                    VStack(spacing: JotUI.Spacing.xxs) {
+                        Text("Already switched on? That switch is from an earlier copy of Jot.")
+                        Button("Clear it and grant again") {
+                            Task { await AccessibilityTrust.request() }
+                        }
+                        .buttonStyle(.link)
+                    }
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    .multilineTextAlignment(.center)
+                    .transition(.opacity)
                 }
                 PrimaryButton(title: "Continue", disabled: !granted, action: onNext)
             }
+            .animation(JotMotion.defaultEffects, value: slowGrant && !granted)
         }
         .onAppear {
             pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
                 Task { @MainActor in
-                    let trusted = AXIsProcessTrusted()
+                    let trusted = AccessibilityTrust.isTrusted
                     if trusted, !granted {
                         // Wake the engine NOW — otherwise the Try-It screen two
                         // steps later is dead until relaunch (production pass 2).

@@ -122,6 +122,11 @@ public final class RetryQueue {
     private let audioRetentionDays: () -> Int
     private var draining = false
     private var lastPathSatisfied = false
+    /// The monitor has reported at least once. Before that, `currentPath` is a
+    /// placeholder that reads unsatisfied whatever the network is doing.
+    private var pathKnown = false
+    /// `start()` has run: network-restored drains may go.
+    private var started = false
     /// Triggers that arrived while busy. Dropping them lost real signals: a key
     /// fixed during a long drain never re-opened its "auth" rows.
     private var pendingTriggers: Set<DrainTrigger> = []
@@ -153,26 +158,46 @@ public final class RetryQueue {
         self.isOnlineOverride = isOnline
         self.now = now
         self.audioRetentionDays = audioRetentionDays
+        // Watching from creation, not from start(): the app calls start() only
+        // once crash recovery has finished, and a manual Retry or a key-change
+        // drain in that window read a monitor that had never been started —
+        // every transport error looked offline.
+        if isOnlineOverride == nil { startMonitoring() }
+    }
+
+    deinit {
+        monitor.cancel()
     }
 
     private var isOnline: Bool {
-        isOnlineOverride?() ?? (monitor.currentPath.status == .satisfied)
+        if let isOnlineOverride { return isOnlineOverride() }
+        // Unknown is not offline. Guessing offline turns a row's real failure
+        // into "waiting for network"; guessing online costs one attempt.
+        guard pathKnown else { return true }
+        return monitor.currentPath.status == .satisfied
     }
 
-    public func start() {
+    private func startMonitoring() {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let satisfied = path.status == .satisfied
                 let cameOnline = satisfied && !self.lastPathSatisfied
                 self.lastPathSatisfied = satisfied
-                if cameOnline {
+                self.pathKnown = true
+                // Before start(), the launch drain is still to come and covers
+                // everything a network-restored drain would send.
+                if cameOnline, self.started {
                     Log.history.info("RetryQueue: network restored — draining")
                     await self.drain(trigger: .networkRestored)
                 }
             }
         }
         monitor.start(queue: .main)
+    }
+
+    public func start() {
+        started = true
         Task { await drain(trigger: .launch) }
     }
 

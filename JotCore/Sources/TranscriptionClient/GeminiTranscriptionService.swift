@@ -55,29 +55,24 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         // the rules this transcript is being produced under.
         let vocabulary = Self.vocabularyIfEnabled()
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
-        var raw = try await transcribeWithRetry(
-            flacData: flacData, config: config, policy: policy,
-            vocabulary: vocabulary, deadline: deadline
-        )
-
-        var trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedRaw.isEmpty, durationSeconds >= 0.6 {
-            // F9a second chance: an empty result on real audio is sometimes model
-            // nondeterminism — one re-send before surfacing anything (audit L25).
-            Log.transcription.info("empty transcript on \(String(format: "%.1f", durationSeconds))s audio — one re-send")
+        let trimmedRaw = try await Self.transcriptWithSecondChance(
+            durationSeconds: durationSeconds,
+            primary: {
+                try await transcribeWithRetry(
+                    flacData: flacData, config: config, policy: policy,
+                    vocabulary: vocabulary, deadline: deadline
+                )
+            },
             // NB: goes through the same policy-aware call as the primary path.
             // Sending this one down the old endpoint would leave a rare branch
             // silently on a different pipeline.
-            raw = (try? await sendTranscribe(
-                flacData: flacData, config: config, policy: policy,
-                vocabulary: vocabulary, deadline: deadline
-            )) ?? ""
-            trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !trimmedRaw.isEmpty else {
-            // The coordinator classifies silence vs dropped-transcript by energy.
-            throw TranscriptionError.emptyTranscript
-        }
+            resend: {
+                try await sendTranscribe(
+                    flacData: flacData, config: config, policy: policy,
+                    vocabulary: vocabulary, deadline: deadline
+                )
+            }
+        )
 
         guard policy.cleanupPass else {
             // Dictionary rules are a HARD guarantee — they apply on every path
@@ -102,6 +97,32 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     }
 
     // MARK: - Stages
+
+    /// The primary request plus the F9a second chance, apart from the transport
+    /// so its error contract is testable. Returns the trimmed transcript.
+    ///
+    /// ONLY a successful empty answer is `.emptyTranscript`. A re-send that throws
+    /// (.offline, .timeout, .auth, a 429) is reported as exactly that: folding it
+    /// into "empty" sent an offline dictation down the silence path — failed and
+    /// not retryable, or discarded outright — instead of the retry queue.
+    static func transcriptWithSecondChance(
+        durationSeconds: Double,
+        primary: () async throws -> String,
+        resend: () async throws -> String
+    ) async throws -> String {
+        var trimmed = try await primary().trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty, durationSeconds >= 0.6 {
+            // An empty result on real audio is sometimes model nondeterminism —
+            // one re-send before surfacing anything (audit L25).
+            Log.transcription.info("empty transcript on \(String(format: "%.1f", durationSeconds))s audio — one re-send")
+            trimmed = try await resend().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty else {
+            // The coordinator classifies silence vs dropped-transcript by energy.
+            throw TranscriptionError.emptyTranscript
+        }
+        return trimmed
+    }
 
     /// Vocabulary is suppressed once it has PROVABLY broken a request.
     ///

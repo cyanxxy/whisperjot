@@ -57,7 +57,8 @@ line of the code that talks to it. See [PRIVACY.md](docs/PRIVACY.md).
 
 **Your jargon, spelled right.** Names and product terms go in the Dictionary and
 ride along with the audio, so the model hears "Kubernetes" instead of guessing
-"cooper netties" — corrected at the source, not patched afterwards. Tone matching for
+"cooper netties" — corrected at the source, not patched afterwards. Fix a name Jot
+got wrong and it learns it for next time (locally, with an Undo). Tone matching for
 email vs. chat vs. code is available too, in Settings → Dictation.
 
 ## Install

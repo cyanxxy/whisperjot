@@ -125,6 +125,15 @@ public final class AudioCaptureEngine: AudioCapturing {
     /// mic — which is why any watchdog built on it must be per-transport.
     private var startedClock: DispatchTime?
     private var firstBufferLogged = false
+    /// F21 watchdog, under stateLock: every engine start bumps the generation and
+    /// the tap records the generation it delivered under, so "no buffer since
+    /// THIS start" is one comparison (`FirstBufferWatchdog`).
+    private var startGeneration: UInt64 = 0
+    private var deliveredGeneration: UInt64 = 0
+    private var watchdogRestarts = 0
+    /// Write queue only: the hardware rate the current graph's tap was installed
+    /// at — what a warm start must still match (`WarmGraphCheck`).
+    private var builtSampleRate: Double?
 
     public init() {}
 
@@ -183,6 +192,7 @@ public final class AudioCaptureEngine: AudioCapturing {
         writtenPeakDidRun = false
         firstBufferLogged = false
         startedClock = startClock
+        watchdogRestarts = 0
         stateLock.unlock()
 
         // The queue is idle at key-down (no observer exists yet, so no rebuild
@@ -192,16 +202,29 @@ public final class AudioCaptureEngine: AudioCapturing {
             writer = try CAFWriter(url: url, format: targetFormat)
             sessionDevice = AudioDeviceQuery.defaultInputDevice()
             rebuildCount = 0
-            // Reuse the prepared graph unless the input device moved under us.
-            if isPrewarmed, let engine, prewarmedDevice == sessionDevice {
-                isPrewarmed = false
-                do {
-                    try engine.start()
-                    observeConfigurationChanges(of: engine)
-                    Log.audio.info("AudioCaptureEngine: engine running (warm start)")
-                    return
-                } catch {
-                    Log.audio.info("warm start failed — rebuilding: \(String(describing: error), privacy: .public)")
+            // Reuse the prepared graph unless the input device — or its format —
+            // moved under us while it sat idle.
+            if isPrewarmed, let engine {
+                let currentRate = sessionDevice.flatMap(AudioDeviceQuery.nominalSampleRate(of:))
+                if WarmGraphCheck.isReusable(
+                    prewarmedDevice: prewarmedDevice,
+                    sessionDevice: sessionDevice,
+                    builtSampleRate: builtSampleRate,
+                    currentSampleRate: currentRate
+                ) {
+                    isPrewarmed = false
+                    do {
+                        try engine.start()
+                        observeConfigurationChanges(of: engine)
+                        armFirstBufferWatchdog()
+                        Log.audio.info("AudioCaptureEngine: engine running (warm start)")
+                        return
+                    } catch {
+                        Log.audio.info("warm start failed — rebuilding: \(String(describing: error), privacy: .public)")
+                        tearDownEngine()
+                    }
+                } else {
+                    Log.audio.info("warm graph stale (built at \(Int(self.builtSampleRate ?? 0))Hz, mic now \(Int(currentRate ?? 0))Hz, or device moved) — building fresh")
                     tearDownEngine()
                 }
             }
@@ -358,6 +381,7 @@ public final class AudioCaptureEngine: AudioCapturing {
         }
         let converter = AVAudioConverter(from: hwFormat, to: targetFormat)
         guard let converter else { throw CaptureError.converterUnavailable }
+        builtSampleRate = hwFormat.sampleRate
 
         // NOTE: bufferSize is a REQUEST, and AVAudioNode documents the supported
         // range as [100, 400]ms — 1024 frames is silently clamped, so buffers
@@ -389,6 +413,7 @@ public final class AudioCaptureEngine: AudioCapturing {
         }
 
         observeConfigurationChanges(of: engine)
+        armFirstBufferWatchdog()
         Log.audio.info("AudioCaptureEngine: engine running (\(reason, privacy: .public); hw=\(Int(hwFormat.sampleRate))Hz/\(hwFormat.channelCount)ch, device=\(self.sessionDevice.map(String.init) ?? "default", privacy: .public))")
     }
 
@@ -428,6 +453,60 @@ public final class AudioCaptureEngine: AudioCapturing {
         engine = nil
         isPrewarmed = false
         prewarmedDevice = nil
+        builtSampleRate = nil
+    }
+
+    /// Write queue: called after every successful engine.start() — warm, cold,
+    /// config-change rebuild, and the watchdog's own restart.
+    private func armFirstBufferWatchdog() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let transport = AudioDeviceQuery.transportDescription()
+        let deadline = FirstBufferWatchdog.deadline(forTransport: transport)
+        let armed = withStateLock { () -> UInt64 in
+            startGeneration += 1
+            return startGeneration
+        }
+        queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
+            self?.checkFirstBuffer(armed: armed, transport: transport, deadline: deadline)
+        }
+    }
+
+    private func checkFirstBuffer(armed: UInt64, transport: String, deadline: TimeInterval) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let (decision, frames) = withStateLock { () -> (FirstBufferWatchdog.Decision, Int64) in
+            let decision = FirstBufferWatchdog.decide(
+                stopping: stopping,
+                armedGeneration: armed,
+                currentGeneration: startGeneration,
+                deliveredGeneration: deliveredGeneration,
+                restartsSoFar: watchdogRestarts
+            )
+            if decision == .restart { watchdogRestarts += 1 }
+            return (decision, framesWritten)
+        }
+        switch decision {
+        case .fine:
+            return
+        case .restart:
+            // Nothing reached the tap: the engine is "running" on a dead route.
+            // Rebuild in place; any audio already on disk stays, and the seam is
+            // marked so the meta shows the hole.
+            let seam = Double(frames) / targetFormat.sampleRate
+            if frames > 0 { withStateLock { gapMarkers.append(seam) } }
+            Log.audio.warning("no audio \(Int(deadline * 1000))ms after start on \(transport, privacy: .public) — restarting the mic")
+            do {
+                try buildEngine(reason: "no-audio watchdog", start: true, standDownIfStopping: true)
+            } catch {
+                Log.audio.error("AudioCaptureEngine: watchdog restart failed: \(error)")
+                onEngineDied?("Mic didn't start")
+            }
+        case .giveUp:
+            // End the session now rather than let the user keep talking into a
+            // mic that has produced nothing: the failure surfaces in seconds,
+            // not at key-up.
+            Log.audio.error("no audio after \(FirstBufferWatchdog.maxRestarts) mic restarts on \(transport, privacy: .public) — giving up")
+            onEngineDied?("Mic didn't start")
+        }
     }
 
     private func tearDownEngine() {
@@ -515,7 +594,10 @@ public final class AudioCaptureEngine: AudioCapturing {
     private func ingest(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, hwRate: Double) {
         logFirstBufferIfNeeded(buffer)
         meterLevel(of: buffer)
-        let stamp = withStateLock { tail.deliver() }
+        let stamp = withStateLock { () -> UInt64 in
+            deliveredGeneration = startGeneration
+            return tail.deliver()
+        }
         queue.async { [weak self] in
             guard let self, let writer = self.writer else { return }
             self.stateLock.lock()
@@ -722,6 +804,22 @@ enum AudioDeviceQuery {
         case kAudioDeviceTransportTypeAirPlay: return "airplay"
         default: return "other"
         }
+    }
+
+    /// The device's current nominal sample rate — what a prepared graph's tap
+    /// format must still match before it is started.
+    static func nominalSampleRate(of device: AudioDeviceID) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var rate = Float64(0)
+        var size = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr, rate > 0 else {
+            return nil
+        }
+        return rate
     }
 
     // NOTE: device *pinning* (kAudioOutputUnitProperty_CurrentDevice or

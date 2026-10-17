@@ -401,28 +401,32 @@ private struct APIKeyScreen: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 320)
                     }
-                    if unverified {
-                        Text("Couldn't reach Google to check this key — saved it anyway. Your first dictation will tell you for sure.")
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 320)
-                    }
                     if saveFailed {
                         Text("Couldn't save to your Mac's Keychain — try again.")
                             .font(JotUI.TypeScale.labelSmall())
                             .foregroundStyle(JotUI.Colors.error)
                     }
-                    if noModelAccess {
-                        Text("That key works, but it can't reach Jot's transcription model yet. Setup continues — ask for access, then try a dictation.")
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.error)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
                         .font(JotUI.TypeScale.labelSmall())
+                }
+                // Outside the field branch: both are about a key that was just
+                // SAVED, and saving hides the field — inside it, each notice
+                // vanished the instant it appeared.
+                if unverified {
+                    Text("Couldn't reach Google to check this key — saved it anyway. Your first dictation will tell you for sure.")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320)
+                }
+                if noModelAccess {
+                    Text("That key works, but it can't reach Jot's transcription model yet. You can finish setup — ask for access, then try a dictation.")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.error)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320)
                 }
                 if validating {
                     ProgressView().controlSize(.small)
@@ -454,6 +458,7 @@ private struct APIKeyScreen: View {
         failed = false
         rejection = nil
         unverified = false
+        noModelAccess = false
         Task {
             let client = GeminiClient(apiKey: { candidate })
             let check = await client.validateKey(endpoint: SettingsStore().geminiConfig.endpoint)
@@ -488,6 +493,10 @@ private struct APIKeyScreen: View {
             storedKeyExists = true
             replacing = false
             validating = false
+            // No model access is a real problem with THIS key, and it needs
+            // reading, not a timed glimpse: stay put and let the Continue
+            // button (shown now the key is stored) be the user's own call.
+            if noModelAccess { return }
             // An unreachable check still advances — a captive portal must not
             // wall someone out of setup — but the notice above says so plainly
             // rather than implying the key was verified.
@@ -529,6 +538,10 @@ private struct MicScreen: View {
     /// so the button must stop pretending and send the user to System Settings.
     @State private var denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
         || AVCaptureDevice.authorizationStatus(for: .audio) == .restricted
+    /// After a denial the grant happens in System Settings, which tells us
+    /// nothing — without a poll the screen kept saying "switched off" after
+    /// the user had switched it on.
+    @State private var grantPoll: Timer?
 
     // "Can we listen?" read as surveillance (dogfood). This screen is a mic
     // CHECK, so it behaves like one: say hello, Jot hears you, it moves on.
@@ -628,6 +641,7 @@ private struct MicScreen: View {
                         } else {
                             AVCaptureDevice.requestAccess(for: .audio) { ok in
                                 Task { @MainActor in
+                                    if ok { micGranted() }
                                     granted = ok
                                     denied = !ok
                                 }
@@ -646,6 +660,11 @@ private struct MicScreen: View {
         .onAppear {
             inputs = AudioInputDevices.list()
             selectedInput = AudioInputDevices.currentDefaultID()
+            startGrantPoll()
+        }
+        .onDisappear(perform: stopGrantPoll)
+        .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+            stopGrantPoll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .jotDefaultInputChanged).receive(on: RunLoop.main)) { _ in
             inputs = AudioInputDevices.list()
@@ -665,6 +684,36 @@ private struct MicScreen: View {
                 speechFrames = max(0, speechFrames - 1)
             }
         }
+    }
+
+    private func startGrantPoll() {
+        guard !granted, grantPoll == nil else { return }
+        grantPoll = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            Task { @MainActor in
+                let status = AVCaptureDevice.authorizationStatus(for: .audio)
+                if status == .authorized, !granted {
+                    micGranted()
+                    // They are standing in System Settings; bring the flow back
+                    // so the mic check is in front of them.
+                    NSApp.activate(ignoringOtherApps: true)
+                    granted = true
+                    denied = false
+                }
+                if granted { stopGrantPoll() }
+            }
+        }
+    }
+
+    private func stopGrantPoll() {
+        grantPoll?.invalidate()
+        grantPoll = nil
+    }
+
+    /// Tells the app the mic just arrived. When Accessibility was granted
+    /// before onboarding began, its screen never reports a change — this is
+    /// then the only signal that setup is complete enough to start the key.
+    private func micGranted() {
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "microphone")
     }
 
     private func advance(after delay: TimeInterval = 0) {
@@ -912,6 +961,10 @@ private struct TryItScreen: View {
     @State private var revealRaw: String?
     @State private var revealClean: String?
     @State private var fetchTask: Task<Void, Never>?
+    /// Only a dictation started on THIS screen may be revealed — the latest
+    /// History row is otherwise whatever the user said last week, and typing
+    /// into the field by hand used to put it on screen as "You said".
+    @State private var appearedAt = Date()
 
     private let keyName = SettingsStore().hotkeyKey.displayName
     private var hasWords: Bool {
@@ -992,6 +1045,13 @@ private struct TryItScreen: View {
                 fetchReveal()
             }
         }
+        .onAppear {
+            appearedAt = Date()
+            // Every earlier activation trigger can miss (key, mic and
+            // Accessibility all granted before setup began) — this screen is
+            // useless without a live key, so make sure there is one.
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "tryIt")
+        }
         .onDisappear {
             fetchTask?.cancel()
             fetchTask = nil
@@ -1030,7 +1090,7 @@ private struct TryItScreen: View {
             for delay in [0.4, 1.0] {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled else { return }
-                guard let record = latestRecord(),
+                guard let record = latestRecord(), record.startedAt >= appearedAt,
                       let clean = record.cleanedTranscript, !clean.isEmpty else { continue }
 
                 if let raw = record.rawTranscript, Self.normalized(raw) != Self.normalized(clean) {
@@ -1047,6 +1107,9 @@ private struct TryItScreen: View {
                     return
                 }
             }
+            // Nothing from this screen yet (they typed, or the row is late):
+            // let the next change in the field look again.
+            if !Task.isCancelled { fetchTask = nil }
         }
     }
 

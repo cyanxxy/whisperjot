@@ -48,8 +48,6 @@ final class DictationController {
     private var slowTimer: Timer?
     private var dismissTask: Task<Void, Never>?
 
-    var onStatusChange: ((String) -> Void)?
-    var onStatusItemState: ((StatusItemController.VisualState) -> Void)?
     /// The derived menu-bar picture (icon + status line + setup/stop items).
     /// Everything this controller shows in the menu bar goes through here.
     var onMenuBarStatus: ((MenuBarStatus) -> Void)?
@@ -477,8 +475,11 @@ final class DictationController {
                 // the promise the queue made.
                 Task { await retryQueue?.drain(trigger: .apiKeyChanged) }
             } else {
-                onStatusChange?("Add your Gemini API key in Settings → Advanced")
-                onStatusItemState?(.attention)
+                // Through the one writer, never around it: painting the gap
+                // directly left refreshStatus's cache believing "Ready" was
+                // still on screen, so saving a key again was deduped and the
+                // menu stayed on "Add your Gemini API key" for good.
+                refreshStatus()
             }
         case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint":
             // The only thing that can rescue rows that failed "model": the user

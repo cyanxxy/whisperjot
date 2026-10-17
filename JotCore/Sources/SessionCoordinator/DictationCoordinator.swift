@@ -171,6 +171,11 @@ public final class DictationCoordinator: ObservableObject {
     /// coming up — applied on engineStarted, cleared when the session ends.
     private var pendingLockIn = false
 
+    /// A hands-free session (UI-started, or Space-locked during warming) whose
+    /// engine is not up yet — hands-free in every way but the state name. The
+    /// app needs it to treat a dictation-key press then as the stop it is.
+    public var isHandsFreePending: Bool { state == .warming && pendingLockIn }
+
     /// Fired after every meta.json write — the app mirrors sessions into HistoryStore.
     public var onSessionUpdate: ((SessionMeta, URL) -> Void)?
     /// Fired when a session's artifacts were discarded entirely (blips, no-speech,
@@ -270,6 +275,8 @@ public final class DictationCoordinator: ObservableObject {
         switch state {
         case .recording(locked: true):
             finalizeSession()
+        case .warming where pendingLockIn:
+            finalizeSession() // hands-free whose engine is still coming up
         case .warming, .recording:
             cancelSession(hint: nil)
         case .finalizing, .transcribing, .inserting:
@@ -281,7 +288,8 @@ public final class DictationCoordinator: ObservableObject {
 
     /// A quick tap is context-sensitive (audit finding #1 — a tap must NEVER
     /// destroy someone else's session):
-    ///  - hands-free recording → the tap STOPS it (finalize)
+    ///  - hands-free recording (or hands-free still warming) → the tap STOPS
+    ///    it (finalize)
     ///  - the tap's own young session (warming / unlocked recording) → cancel + coach
     ///  - a session in flight (finalizing/transcribing/inserting) → ignored;
     ///    the transcript is sacred
@@ -289,6 +297,10 @@ public final class DictationCoordinator: ObservableObject {
     private func handleShortTap() {
         switch state {
         case .recording(locked: true):
+            finalizeSession()
+        case .warming where pendingLockIn:
+            // UI-started hands-free, engine still coming up: the tap is the
+            // same stop gesture, not the tap's own young session to coach.
             finalizeSession()
         case .warming, .recording:
             cancelSession(hint: Self.coachTip)

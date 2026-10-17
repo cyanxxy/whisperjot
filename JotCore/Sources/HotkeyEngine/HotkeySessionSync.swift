@@ -31,8 +31,16 @@ public enum HotkeySessionSync {
     /// coordinator turns both into a finalize for a locked recording. Resetting
     /// it left the release with nothing to say, and fn could never stop the
     /// session the README says it stops.
-    public static func shouldResetGrammar(afterRefusedBeginIn state: DictationState) -> Bool {
+    ///
+    /// `handsFreePending` (`DictationCoordinator.isHandsFreePending`) covers
+    /// the same session a beat earlier — still `.warming`, its lock-in latched
+    /// until the engine reports started. A Bluetooth mic can hold it there for
+    /// hundreds of ms, and a stop pressed then was dropped the same way.
+    public static func shouldResetGrammar(
+        afterRefusedBeginIn state: DictationState, handsFreePending: Bool = false
+    ) -> Bool {
         if case .recording(locked: true) = state { return false }
+        if state == .warming, handsFreePending { return false }
         return true
     }
 

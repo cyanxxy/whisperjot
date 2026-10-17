@@ -152,7 +152,10 @@ final class DictationController {
                 guard let self else { break }
                 let accepted = self.coordinator.handle(intent)
                 if !accepted, intent == .begin,
-                   HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: self.coordinator.state) {
+                   HotkeySessionSync.shouldResetGrammar(
+                       afterRefusedBeginIn: self.coordinator.state,
+                       handsFreePending: self.coordinator.isHandsFreePending
+                   ) {
                     // Refused begin (secure field / busy): the grammar armed a
                     // phantom session — snap it back or a Space-lock on it
                     // strands .locked and eats the next dictation. (Not during
@@ -787,8 +790,12 @@ final class DictationController {
         // and UI-started hands-free are "externally active" (audit L8/L13).
         // NOT .inserting: cancel is rejected there by design (the text exists),
         // so consuming Esc would just eat the user's keystroke for ~1s.
+        // .warming too: a UI-started hands-free session sits there until the
+        // engine is up, with no grammar session to own Esc. The router only
+        // falls back to this when the grammar is idle, so a held-key session's
+        // warming Esc still goes through the grammar exactly as before.
         switch state {
-        case .finalizing, .transcribing, .recording:
+        case .warming, .finalizing, .transcribing, .recording:
             engine.setExternalSessionActive(true)
         default:
             engine.setExternalSessionActive(false)

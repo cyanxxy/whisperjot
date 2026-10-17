@@ -22,12 +22,24 @@ import Foundation
 public final class RecoveryScanner {
     private let store: HistoryStore
     private let transcription: TranscriptionServicing
+    private let audioRetentionDays: () -> Int
+    /// Sessions started after this belong to THIS process. The hotkey is armed
+    /// before the scan runs, so a dictation begun in the first second after
+    /// launch is "recording" in the index too — it is live, not interrupted.
+    private let launchedAt: Date
 
     public var onRecovered: ((String) -> Void)?
 
-    public init(store: HistoryStore, transcription: TranscriptionServicing) {
+    public init(
+        store: HistoryStore,
+        transcription: TranscriptionServicing,
+        launchedAt: Date = Date(),
+        audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays }
+    ) {
         self.store = store
         self.transcription = transcription
+        self.launchedAt = launchedAt
+        self.audioRetentionDays = audioRetentionDays
     }
 
     public func scanAndRecover() async {
@@ -36,7 +48,7 @@ public final class RecoveryScanner {
         // a key press would queue behind it on the main actor.
         let store = self.store
         await Task.detached(priority: .utility) { store.reindex() }.value
-        let interrupted = store.interruptedRecords()
+        let interrupted = store.interruptedRecords().filter { $0.startedAt < launchedAt }
         guard !interrupted.isEmpty else { return }
         Log.history.info("RecoveryScanner: \(interrupted.count) interrupted session(s) found")
 
@@ -51,8 +63,8 @@ public final class RecoveryScanner {
             // as a dead-end "no_audio_file" failure (production pass 2, P0).
             if meta.rawTranscript != nil {
                 meta.status = .recovered
-                meta.write(to: folder)
-                store.upsert(meta: meta, folder: folder)
+                guard store.persist(meta: meta, folder: folder) else { continue }
+                RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
                 if index == 0 {
                     onRecovered?("Recovered your last dictation — it's in History")
                 }
@@ -63,8 +75,7 @@ public final class RecoveryScanner {
             guard FileManager.default.fileExists(atPath: cafURL.path) else {
                 meta.status = .failed
                 meta.errorCode = "no_audio_file"
-                meta.write(to: folder)
-                store.upsert(meta: meta, folder: folder)
+                store.persist(meta: meta, folder: folder)
                 continue
             }
 
@@ -87,23 +98,62 @@ public final class RecoveryScanner {
                     meta.cleanedTranscript = result.cleanedTranscript
                     meta.modelID = result.modelID
                     meta.status = .recovered // text ready, user decides in History — never on the clipboard
-                    meta.write(to: folder)
-                    store.upsert(meta: meta, folder: folder)
+                    // Deleted while the upload ran (Delete All at launch): stay deleted.
+                    guard store.persist(meta: meta, folder: folder) else { continue }
+                    RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
                     onRecovered?("Recovered your last dictation — it's in History")
                     Log.history.info("RecoveryScanner: recovered \(record.id, privacy: .public)")
                 } catch {
-                    meta.status = .queuedForRetry
-                    meta.write(to: folder)
-                    store.upsert(meta: meta, folder: folder)
-                    Log.history.warning("RecoveryScanner: recovery transcription failed — queued (\(error))")
+                    classifyFailure(error, meta: meta, folder: folder)
                 }
             } else {
-                // Older interruptions: keep audio, mark for manual retry.
+                // Older interruptions: keep audio, mark for manual retry. The
+                // "recovered" code keeps them out of automatic drains — always
+                // set, or an interruption that already carried a code (e.g.
+                // engine_died) would upload on its own at the next drain.
+                if let previous = meta.errorCode, previous != "recovered", meta.errorMessage == nil {
+                    meta.errorMessage = previous
+                }
                 meta.status = .queuedForRetry
-                meta.errorCode = meta.errorCode ?? "recovered"
-                meta.write(to: folder)
-                store.upsert(meta: meta, folder: folder)
+                meta.errorCode = "recovered"
+                store.persist(meta: meta, folder: folder)
             }
         }
+    }
+
+    /// Same classification as the retry drain. "Waiting for network" is only
+    /// true for failures the network can fix: a rejected key, a spent quota,
+    /// a bad model or an unreadable CAF must say so, or the row promises a
+    /// retry that can never succeed.
+    private func classifyFailure(_ error: Error, meta original: SessionMeta, folder: URL) {
+        var meta = original
+        // Path state is unknown this early; it doesn't matter — offline and
+        // transient both land in the queue, which tells them apart later.
+        switch RetryDisposition.classify(error, online: true) {
+        case .offline:
+            meta.status = .queuedForRetry
+            meta.errorCode = "offline"
+        case .transient(let code):
+            meta.status = .queuedForRetry
+            meta.errorCode = code
+        case .throttled:
+            meta.status = .queuedForRetry
+            meta.errorCode = "rate_limit"
+        case .accountWall(_, let code):
+            // failed + "auth"/"quota": re-sent on the next launch, key change
+            // or (quota) new quota day — exactly when they can succeed.
+            meta.status = .failed
+            meta.errorCode = code
+        case .configWall(let message):
+            meta.status = .failed
+            meta.errorCode = "model"
+            meta.errorMessage = message
+        case .permanent(let code, let message):
+            meta.status = .failed
+            meta.errorCode = code
+            meta.errorMessage = message
+        }
+        store.persist(meta: meta, folder: folder)
+        Log.history.warning("RecoveryScanner: recovery transcription failed — \(meta.status.rawValue, privacy: .public)/\(meta.errorCode ?? "-", privacy: .public) (\(error))")
     }
 }

@@ -64,6 +64,36 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(remaining, [keptVisible.id.uuidString, keptInvisible.id.uuidString])
     }
 
+    /// Which rows an automatic drain may send is the trigger's call — but an
+    /// older crash interruption is never one of them.
+    func testRetryableRecordsHonorsCodesAndSkipsManualInterruptions() throws {
+        func session(_ status: SessionMeta.Status, _ code: String?) throws -> String {
+            var meta = try makeSession(status: status, transcript: nil, onDisk: false)
+            meta.errorCode = code
+            store.upsert(meta: meta, folder: URL(fileURLWithPath: "/tmp/\(meta.id)"))
+            return meta.id.uuidString
+        }
+        let queued = try session(.queuedForRetry, "offline")
+        let queuedNoCode = try session(.queuedForRetry, nil)
+        _ = try session(.queuedForRetry, "recovered")
+        let network = try session(.failed, "network")
+        let auth = try session(.failed, "auth")
+        _ = try session(.failed, "bad_request")
+
+        XCTAssertEqual(Set(store.retryableRecords().map(\.id)), [queued, queuedNoCode, network])
+        XCTAssertEqual(Set(store.retryableRecords(failedCodes: ["auth"]).map(\.id)), [queued, queuedNoCode, auth])
+    }
+
+    /// A background path finishing after the user deleted the row must not
+    /// re-insert it.
+    func testPersistDoesNotResurrectADeletedFolder() throws {
+        let meta = try makeSession(status: .queuedForRetry, transcript: nil, onDisk: false)
+        store.delete(id: meta.id.uuidString, removeFolder: false)
+        let gone = root.appendingPathComponent("recordings/\(meta.id.uuidString)", isDirectory: true)
+        XCTAssertFalse(store.persist(meta: meta, folder: gone))
+        XCTAssertEqual(store.allIDsForTesting(), [])
+    }
+
     func testReindexKeepsRowsWithFolders() throws {
         let recordings = root.appendingPathComponent("recordings", isDirectory: true)
         let kept = try makeSession(status: .inserted, transcript: "still here", onDisk: true)

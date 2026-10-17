@@ -61,6 +61,14 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Optional, so meta.json written by older builds still decodes.
     public var noiseFloorDBFS: Double?
     public var speechPeakDBFS: Double?
+    /// Automatic-retry bookkeeping (RetryQueue): how many drains have tried
+    /// this row and failed transiently, and when. Bounds the queue's promise —
+    /// a row that can never succeed must not be re-sent forever — and lets a
+    /// daily-quota row wait for the next quota day. Optional, so meta.json
+    /// written by older builds still decodes.
+    public var retryAttempts: Int?
+    public var firstRetryAt: Date?
+    public var lastRetryAt: Date?
 
     public init(id: UUID, startedAt: Date, status: Status) {
         self.id = id

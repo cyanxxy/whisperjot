@@ -467,11 +467,31 @@ struct AdvancedPane: View {
 
     private var hasStoredKey: Bool { keyStatus == .stored || keyStatus == .valid || keyStatus == .savedOffline }
 
-    private var endpointLooksBroken: Bool {
-        // Same predicate the effective config uses — the warning and reality
-        // can never drift apart (SettingsStore.usableEndpointURL).
-        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && SettingsStore.usableEndpointURL(trimmed) == nil
+    /// Override fields are DRAFTS: they commit on Return, on leaving the field,
+    /// or on Apply — and only when valid. Saving every keystroke made
+    /// "gemini" or "https://g" live config: queued dictations failed for good
+    /// against the half-typed model, and the API key went to the half-typed host.
+    private enum OverrideField: Hashable { case endpoint, transcribeModel, cleanupModel }
+    @FocusState private var focusedOverride: OverrideField?
+
+    private var endpointProblem: String? { GeminiConfig.endpointOverrideProblem(endpoint) }
+    private var transcribeModelProblem: String? { GeminiConfig.modelOverrideProblem(transcribeModel) }
+    private var cleanupModelProblem: String? { GeminiConfig.modelOverrideProblem(cleanupModel) }
+
+    private static func normalized(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// What is actually live, so "Not applied yet" re-renders after a commit.
+    @State private var appliedEndpoint = SettingsStore().endpointOverride
+    @State private var appliedTranscribeModel = SettingsStore().transcribeModelOverride
+    @State private var appliedCleanupModel = SettingsStore().cleanupModelOverride
+
+    private var overridesPending: Bool {
+        Self.normalized(endpoint) != appliedEndpoint
+            || Self.normalized(transcribeModel) != appliedTranscribeModel
+            || Self.normalized(cleanupModel) != appliedCleanupModel
     }
     @State private var legacyEndpoint = SettingsStore().usesLegacyTranscribeEndpoint
 
@@ -519,33 +539,45 @@ struct AdvancedPane: View {
                 TextField("Endpoint", text: $endpoint,
                           prompt: Text(Self.defaultConfig.endpoint.absoluteString))
                     .font(JotUI.TypeScale.code)
-                    .onChange(of: endpoint) { _, value in
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        settings.setEndpointOverride(trimmed.isEmpty ? nil : trimmed)
-                    }
-                if endpointLooksBroken {
-                    Text("Not a valid http(s) URL — the default endpoint is being used.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.error)
+                    .focused($focusedOverride, equals: .endpoint)
+                    .onSubmit { applyOverrides() }
+                if let endpointProblem {
+                    overrideProblemText(endpointProblem, live: Self.normalized(endpoint) == appliedEndpoint)
                 }
                 TextField("Transcription model", text: $transcribeModel,
                           prompt: Text(Self.defaultConfig.transcribeModel))
                     .font(JotUI.TypeScale.code)
-                    .onChange(of: transcribeModel) { _, value in
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        settings.setTranscribeModelOverride(trimmed.isEmpty ? nil : trimmed)
-                    }
+                    .focused($focusedOverride, equals: .transcribeModel)
+                    .onSubmit { applyOverrides() }
+                if let transcribeModelProblem {
+                    overrideProblemText(transcribeModelProblem, live: Self.normalized(transcribeModel) == appliedTranscribeModel)
+                }
                 TextField("Formatting model", text: $cleanupModel,
                           prompt: Text(Self.defaultConfig.cleanupModel))
                     .font(JotUI.TypeScale.code)
-                    .onChange(of: cleanupModel) { _, value in
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        settings.setCleanupModelOverride(trimmed.isEmpty ? nil : trimmed)
+                    .focused($focusedOverride, equals: .cleanupModel)
+                    .onSubmit { applyOverrides() }
+                if let cleanupModelProblem {
+                    overrideProblemText(cleanupModelProblem, live: Self.normalized(cleanupModel) == appliedCleanupModel)
+                }
+                HStack {
+                    if overridesPending {
+                        Text("Not applied yet")
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    Button("Apply") { applyOverrides() }
+                        .disabled(!overridesPending)
+                }
             } header: {
                 Text("Model overrides")
             } footer: {
-                Text("Preview models get renamed — override here if a model 404s. Leave blank for defaults — every edit saves as you type.")
+                Text("Preview models get renamed — override here if a model 404s. Leave blank for defaults. Changes take effect when you press Return, leave the field, or click Apply.")
+            }
+            // Leaving a field commits it, like Return.
+            .onChange(of: focusedOverride) { previous, _ in
+                if previous != nil { applyOverrides() }
             }
 
             Section {
@@ -605,6 +637,33 @@ struct AdvancedPane: View {
             case .rejected:
                 keyStatus = .invalid
             }
+        }
+    }
+
+    /// `live`: the flawed value was saved by an older build and is still in use
+    /// — "not applied" would be a lie about it.
+    private func overrideProblemText(_ problem: String, live: Bool) -> some View {
+        Text(live ? "\(problem) — this saved value is still in use; fix or clear it." : "\(problem) — not applied.")
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(JotUI.Colors.error)
+    }
+
+    /// Commits each override that changed AND is valid; an invalid draft stays
+    /// a draft (its error is on screen) and never becomes live config. Each
+    /// commit posts a setting change, which re-drains rows that failed on the
+    /// old model/endpoint.
+    private func applyOverrides() {
+        if endpointProblem == nil, Self.normalized(endpoint) != appliedEndpoint {
+            appliedEndpoint = Self.normalized(endpoint)
+            settings.setEndpointOverride(appliedEndpoint)
+        }
+        if transcribeModelProblem == nil, Self.normalized(transcribeModel) != appliedTranscribeModel {
+            appliedTranscribeModel = Self.normalized(transcribeModel)
+            settings.setTranscribeModelOverride(appliedTranscribeModel)
+        }
+        if cleanupModelProblem == nil, Self.normalized(cleanupModel) != appliedCleanupModel {
+            appliedCleanupModel = Self.normalized(cleanupModel)
+            settings.setCleanupModelOverride(appliedCleanupModel)
         }
     }
 

@@ -454,10 +454,19 @@ final class DictationController {
                 // bring the whole app to life, not just flip a badge.
                 // engine.start() is reentrant; hud.show() is idempotent.
                 activateEngine()
+                // Fires only on a SUCCESSFUL save. Dictations parked behind a
+                // rejected key (queued, or failed "auth") retry now — that is
+                // the promise the queue made.
+                Task { await retryQueue?.drain(trigger: .apiKeyChanged) }
             } else {
                 onStatusChange?("Add your Gemini API key in Settings → Advanced")
                 onStatusItemState?(.attention)
             }
+        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint":
+            // The only thing that can rescue rows that failed "model": the user
+            // changed the model, endpoint or transport. (Advanced commits these
+            // on Return/Apply, never per keystroke.)
+            Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
         default:
             break
         }
@@ -476,11 +485,8 @@ final class DictationController {
         coordinator.onSessionUpdate = { meta, folder in
             historyStore.upsert(meta: meta, folder: folder)
             // "Never keep audio": purge the moment a transcript exists (audit #2).
-            if SettingsStore().audioRetentionDays < 0, meta.rawTranscript != nil || meta.status == .silent {
-                for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
-                    try? FileManager.default.removeItem(at: audio)
-                }
-            }
+            // Same helper the retry drain and crash recovery use.
+            RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder)
         }
 
         let scanner = RecoveryScanner(store: historyStore, transcription: transcriptionService)
@@ -498,10 +504,13 @@ final class DictationController {
         }
         queue.onDrainBlocked = { [weak self] error in
             let message: String
-            if case .auth = error {
+            switch error {
+            case .auth:
                 message = "Queued dictations are waiting — fix your API key in Settings → Advanced"
-            } else {
-                message = "Daily quota reached — queued dictations will retry later"
+            case .modelUnavailable:
+                message = "Queued dictations can't reach the transcription model — check Settings → Advanced"
+            default:
+                message = "Daily quota reached — queued dictations will retry tomorrow"
             }
             self?.showBackgroundNotice(message, for: 5.0, sound: nil)
         }
@@ -543,15 +552,28 @@ final class DictationController {
                 onRetry: { [weak self] record in
                     Task { @MainActor [weak self] in
                         guard let self, let queue = self.retryQueue else { return }
+                        // Every outcome is shown — a Retry that silently does
+                        // nothing reads as broken.
                         switch await queue.retrySingle(record) {
-                        case .stillOffline:
+                        case .recovered:
+                            self.showNotice("Transcribed again — the new text is in History", for: 3.0, sound: .success)
+                        case .queuedForNetwork:
                             self.showNotice("Still offline — will retry automatically when you're back", for: 4.0, sound: nil)
+                        case .offline:
+                            self.showNotice("You're offline — try again when you're back. Your text is unchanged", for: 4.0, sound: nil)
                         case .busy:
                             self.showNotice("Already retrying your queued dictations…", for: 2.5, sound: nil)
                         case .failed:
                             self.showNotice("Retry didn't work — the row has the details", for: 3.0, sound: nil)
-                        case .recovered, .blocked, .alreadyDone:
-                            break // recovered → drain notice; blocked → onDrainBlocked notice
+                        case .failedKeptText:
+                            self.showNotice("Retry didn't work — your original text is unchanged", for: 3.0, sound: nil)
+                        case .audioGone(let hasText):
+                            self.showNotice(hasText
+                                ? "The audio for this one is gone — only the text remains"
+                                : "The audio for this one is gone — there's nothing left to transcribe",
+                                for: 4.0, sound: nil)
+                        case .blocked, .deleted:
+                            break // blocked → onDrainBlocked notice; deleted → the user's own action
                         }
                     }
                 },

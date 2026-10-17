@@ -50,24 +50,53 @@ public enum KeychainStore {
         return nil
     }
 
+    /// What SecItemUpdate changes on an existing item. Must NOT carry the
+    /// class/service/account search keys — those belong to the query.
+    static func updateAttributes(for key: String, dataProtection: Bool) -> [String: Any] {
+        var attributes: [String: Any] = [
+            kSecAttrLabel as String: "Jot — Gemini API key",
+            kSecValueData as String: Data(key.utf8),
+        ]
+        if dataProtection {
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        return attributes
+    }
+
+    /// A complete new item for SecItemAdd: the search keys plus the payload.
+    static func addAttributes(for key: String, dataProtection: Bool) -> [String: Any] {
+        baseQuery(dataProtection: dataProtection)
+            .merging(updateAttributes(for: key, dataProtection: dataProtection)) { _, new in new }
+    }
+
+    /// Replaces the stored key in place, never passing through "no key".
+    /// The old delete-then-add lost a WORKING key whenever the add failed
+    /// (locked keychain, a denied ACL prompt): the user was left with nothing.
+    /// Update-or-add replaces the item atomically or not at all, and a stale
+    /// copy in the other keychain is only removed once the new key is stored.
     @discardableResult
     public static func saveAPIKey(_ key: String) -> Bool {
-        deleteAPIKey()
         for dataProtection in [true, false] {
-            var attributes = baseQuery(dataProtection: dataProtection)
-            attributes[kSecAttrLabel as String] = "Jot — Gemini API key"
-            attributes[kSecValueData as String] = Data(key.utf8)
-            if dataProtection {
-                attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let query = baseQuery(dataProtection: dataProtection)
+            var status = SecItemUpdate(
+                query as CFDictionary,
+                updateAttributes(for: key, dataProtection: dataProtection) as CFDictionary
+            )
+            if status == errSecItemNotFound {
+                status = SecItemAdd(addAttributes(for: key, dataProtection: dataProtection) as CFDictionary, nil)
             }
-            let status = SecItemAdd(attributes as CFDictionary, nil)
             if status == errSecSuccess {
+                // loadAPIKey reads data-protection first, so a leftover login
+                // copy would only be shadowed — but a shadowed stale key is a
+                // trap the day the build loses its entitlement.
+                SecItemDelete(baseQuery(dataProtection: !dataProtection) as CFDictionary)
                 Log.permissions.info("KeychainStore: key saved (\(dataProtection ? "data-protection" : "login", privacy: .public) keychain)")
                 NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
                 return true
             }
             if status != errSecMissingEntitlement {
-                Log.permissions.error("KeychainStore: save failed (\(status))")
+                // Nothing was deleted: whatever key worked before still does.
+                Log.permissions.error("KeychainStore: save failed (\(status)) — previous key left intact")
                 return false
             }
             // -34018: unprovisioned build — fall through to the login keychain.
@@ -82,8 +111,7 @@ public enum KeychainStore {
             let status = SecItemDelete(baseQuery(dataProtection: dataProtection) as CFDictionary)
             deleted = deleted || status == errSecSuccess
         }
-        // saveAPIKey's internal delete-before-add must not announce "key removed"
-        // mid-save — only user-initiated removal notifies.
+        // Only user-initiated removal announces "key removed".
         if deleted, notify {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
         }

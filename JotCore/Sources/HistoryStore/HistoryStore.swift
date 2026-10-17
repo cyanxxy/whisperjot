@@ -138,6 +138,22 @@ public final class HistoryStore: @unchecked Sendable {
 
     // MARK: - Writes
 
+    /// Writes meta.json and indexes it — unless the session folder is gone.
+    /// Background paths (retry drain, crash recovery) finish long after they
+    /// started; if the user deleted the row meanwhile, meta.write fails on the
+    /// missing folder but upsert would re-insert it as a ghost row with no
+    /// audio and no meta behind it.
+    @discardableResult
+    public func persist(meta: SessionMeta, folder: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+            Log.history.info("HistoryStore: \(meta.id, privacy: .public) was deleted mid-flight — not re-indexing it")
+            return false
+        }
+        meta.write(to: folder)
+        upsert(meta: meta, folder: folder)
+        return true
+    }
+
     public func upsert(meta: SessionMeta, folder: URL) {
         let record = DictationRecord(meta: meta, folder: folder)
         do {
@@ -268,14 +284,27 @@ public final class HistoryStore: @unchecked Sendable {
         }) ?? []
     }
 
-    /// Sessions the RetryQueue should drain: offline-queued plus transient failures.
-    public func retryableRecords() -> [DictationRecord] {
-        (try? queue.read { db in
+    /// Failure codes that clear on their own — every automatic drain retries them.
+    public static let transientErrorCodes = ["network", "timeout", "rate_limit"]
+
+    /// Sessions the RetryQueue should drain: offline-queued rows plus failed
+    /// rows whose errorCode is in `failedCodes` (the drain's trigger decides
+    /// which walls may have lifted: a key change re-opens "auth", a model
+    /// change "model").
+    ///
+    /// Older crash interruptions (queued, errorCode "recovered") are left out
+    /// on purpose: RecoveryScanner marks them for a MANUAL Retry so a launch
+    /// never silently uploads a pile of half-forgotten recordings.
+    public func retryableRecords(failedCodes: [String] = HistoryStore.transientErrorCodes) -> [DictationRecord] {
+        var sql = "(status = ? AND IFNULL(errorCode, '') != ?)"
+        var arguments: [String] = [SessionMeta.Status.queuedForRetry.rawValue, "recovered"]
+        if !failedCodes.isEmpty {
+            sql += " OR (status = ? AND errorCode IN (\(failedCodes.map { _ in "?" }.joined(separator: ", "))))"
+            arguments += [SessionMeta.Status.failed.rawValue] + failedCodes
+        }
+        return (try? queue.read { db in
             try DictationRecord
-                .filter(sql: "status = ? OR (status = ? AND errorCode IN (?, ?, ?))",
-                        arguments: [SessionMeta.Status.queuedForRetry.rawValue,
-                                    SessionMeta.Status.failed.rawValue,
-                                    "network", "timeout", "rate_limit"])
+                .filter(sql: sql, arguments: StatementArguments(arguments))
                 .order(sql: "startedAt ASC")
                 .fetchAll(db)
         }) ?? []

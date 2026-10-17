@@ -149,3 +149,148 @@ final class InteractionsEnvelopeTests: XCTestCase {
         XCTAssertEqual(GeminiClient.errorMessage(from: body), "Model 'x' not found.")
     }
 }
+
+/// HTTP status + error body → TranscriptionError. The status alone is not
+/// enough: a bad or expired key comes back as 400 API_KEY_INVALID (measured),
+/// and mapping that to `.badRequest` marked every queued dictation permanently
+/// failed while the pill said "Gemini rejected the request" instead of
+/// pointing at the key.
+final class GeminiErrorMappingTests: XCTestCase {
+
+    private func data(_ json: String) -> Data { json.data(using: .utf8)! }
+
+    private func map(_ status: Int, _ body: String, modelIsInPath: Bool = true) -> TranscriptionError {
+        GeminiClient.httpError(status: status, data: data(body),
+                               modelLabel: "gemini-3.5-transcribe", modelIsInPath: modelIsInPath)
+    }
+
+    /// The real generateContent body for a bad key.
+    private let invalidKey = """
+    {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT",
+     "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID",
+                 "domain":"googleapis.com","metadata":{"service":"generativelanguage.googleapis.com"}}]}}
+    """
+
+    func testInvalidKeyIsAuthOnBothEndpoints() {
+        XCTAssertEqual(map(400, invalidKey), .auth)
+        // interactions array-wraps the same envelope.
+        XCTAssertEqual(map(400, "[\(invalidKey)]", modelIsInPath: false), .auth)
+    }
+
+    func testExpiredKeyIsAuth() {
+        let body = """
+        {"error":{"code":400,"message":"API key expired. Please renew the API key.","status":"INVALID_ARGUMENT",
+         "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}
+        """
+        XCTAssertEqual(map(400, body), .auth)
+    }
+
+    /// interactions sometimes carries only a message — no details, String code.
+    func testKeyMessageWithoutDetailsIsAuth() {
+        XCTAssertEqual(map(400, #"[{"error":{"code":"invalid_argument","message":"API key not valid."}}]"#,
+                           modelIsInPath: false), .auth)
+    }
+
+    func testBlockedKeyIs403AuthNotModel() {
+        let body = """
+        {"error":{"code":403,"message":"Requests to this API generativelanguage.googleapis.com method are blocked.",
+         "status":"PERMISSION_DENIED",
+         "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_SERVICE_BLOCKED"}]}}
+        """
+        XCTAssertEqual(map(403, body), .auth)
+        XCTAssertEqual(map(403, body, modelIsInPath: false), .auth)
+    }
+
+    func testSuspendedConsumerAndUnregisteredCallerAreAuth() {
+        let suspended = """
+        {"error":{"code":403,"message":"Permission denied: Consumer 'api_key:x' has been suspended.",
+         "status":"PERMISSION_DENIED","details":[{"reason":"CONSUMER_SUSPENDED"}]}}
+        """
+        XCTAssertEqual(map(403, suspended), .auth)
+        let noKey = """
+        {"error":{"code":403,"message":"Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.","status":"PERMISSION_DENIED"}}
+        """
+        XCTAssertEqual(map(403, noKey), .auth)
+    }
+
+    /// A genuinely malformed request must stay terminal — retrying is pointless.
+    func testMalformedRequestStaysBadRequest() {
+        let body = #"{"error":{"code":400,"message":"Invalid value at 'contents[0]'","status":"INVALID_ARGUMENT"}}"#
+        XCTAssertEqual(map(400, body), .badRequest("Invalid value at 'contents[0]'"))
+        XCTAssertEqual(map(400, "not json"), .badRequest("http_400"))
+    }
+
+    /// A model the key can't reach is not a key problem — even on 403.
+    func testGatedModelIsModelUnavailable() {
+        let notFound = #"{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}"#
+        XCTAssertEqual(map(404, notFound), .modelUnavailable(model: "gemini-3.5-transcribe", detail: "models/x is not found"))
+        let denied = #"{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED"}}"#
+        XCTAssertEqual(map(403, denied), .modelUnavailable(model: "gemini-3.5-transcribe", detail: "The caller does not have permission"))
+    }
+
+    /// A 403/404 on interactions is a configuration problem (bad model in the
+    /// body, endpoint override, or the surface unavailable to this key), and
+    /// it is permanent until the user changes something. Wrapping it as
+    /// `.network` kept it spinning in the retry queue forever.
+    func testInteractionsUnavailableIsPermanentNotNetwork() {
+        let error = map(404, #"{"error":{"code":"not_found","message":"Not found."}}"#, modelIsInPath: false)
+        guard case .modelUnavailable(_, let detail) = error else {
+            return XCTFail("expected a configuration failure, got \(error)")
+        }
+        XCTAssertTrue(detail?.contains("Settings") == true, "the detail must point at the fix: \(detail ?? "nil")")
+    }
+
+    func testServerErrorsStayRetryable() {
+        XCTAssertEqual(map(503, #"{"error":{"code":503,"message":"overloaded"}}"#), .network("http_503"))
+    }
+
+    func testDailyQuotaVersusThrottle() {
+        let daily = #"{"error":{"code":429,"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}"#
+        XCTAssertEqual(map(429, daily), .rateLimitedDaily)
+        let minute = #"{"error":{"code":429,"details":[{"violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel"}]}]}}"#
+        XCTAssertEqual(map(429, minute), .rateLimitedTransient)
+    }
+
+    /// An interaction that failed for a reason that will never change (bad
+    /// audio, invalid argument) is terminal; a bare or server-side failure
+    /// stays retryable.
+    func testInteractionFailureClassification() {
+        XCTAssertEqual(
+            GeminiClient.mapInteractionStatus("failed", json: ["error": ["code": "invalid_argument", "message": "Audio could not be decoded."]]),
+            .badRequest("Audio could not be decoded.")
+        )
+        XCTAssertEqual(
+            GeminiClient.mapInteractionStatus("failed", json: ["error": ["message": "API key not valid."]]),
+            .auth
+        )
+        XCTAssertEqual(
+            GeminiClient.mapInteractionStatus("failed", json: ["error": ["message": "Internal error, please try again."]]),
+            .network("interaction_failed")
+        )
+    }
+}
+
+/// Settings → Advanced commits an override only when it passes these. Saving
+/// on every keystroke made "gemini" or "https://g" live config: queued
+/// dictations failed permanently against the half-typed model, and the API
+/// key went to the half-typed host.
+final class GeminiOverrideValidationTests: XCTestCase {
+    func testEndpointOverride() {
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem(""), "blank means default")
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem("https://generativelanguage.googleapis.com"))
+        XCTAssertNil(GeminiConfig.endpointOverrideProblem("  https://proxy.example.com/gemini  "))
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("https://"))
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("https://g"), "a half-typed host is not a host")
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("http://generativelanguage.googleapis.com"),
+                        "the API key must never travel in clear text")
+        XCTAssertNotNil(GeminiConfig.endpointOverrideProblem("generativelanguage.googleapis.com"))
+    }
+
+    func testModelOverride() {
+        XCTAssertNil(GeminiConfig.modelOverrideProblem(""))
+        XCTAssertNil(GeminiConfig.modelOverrideProblem("gemini-3.5-transcribe"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini 3.5"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("models/gemini-3.5"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini?x=1"))
+    }
+}

@@ -1,0 +1,517 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import XCTest
+@testable import JotCore
+
+/// Scripted TranscriptionServicing: answers per audio folder, counts calls.
+final class ScriptedTranscription: TranscriptionServicing, @unchecked Sendable {
+    typealias Answer = @Sendable (URL) throws -> TranscriptionResult
+    private let lock = NSLock()
+    private var answers: [String: Answer] = [:]
+    private var fallback: Answer
+    private(set) var calls: [String] = []
+
+    init(fallback: @escaping Answer = { _ in TranscriptionResult(rawTranscript: "hello", cleanedTranscript: "Hello.", modelID: "stub") }) {
+        self.fallback = fallback
+    }
+
+    func answer(_ folder: URL, with answer: @escaping Answer) {
+        lock.lock(); answers[folder.lastPathComponent] = answer; lock.unlock()
+    }
+
+    func answerAll(with answer: @escaping Answer) {
+        lock.lock(); fallback = answer; answers = [:]; lock.unlock()
+    }
+
+    var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls.count }
+
+    func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+        let key = audioURL.deletingLastPathComponent().lastPathComponent
+        let answer: Answer = lock.withLock {
+            calls.append(key)
+            return answers[key] ?? fallback
+        }
+        return try answer(audioURL)
+    }
+}
+
+@MainActor
+class RetryFixture: XCTestCase {
+    var root: URL!
+    var recordings: URL!
+    var store: HistoryStore!
+    var stub: ScriptedTranscription!
+    var online = true
+    var clock = Date()
+    var retentionDays = 7
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RetryQueueTests-\(UUID().uuidString)", isDirectory: true)
+        recordings = root.appendingPathComponent("recordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+        FileLayout.overrideRoot = root
+        store = try HistoryStore(databaseURL: root.appendingPathComponent("history.sqlite"))
+        stub = ScriptedTranscription()
+        online = true
+        clock = Date()
+        retentionDays = 7
+    }
+
+    override func tearDown() async throws {
+        FileLayout.overrideRoot = nil
+        store = nil
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func makeQueue() -> RetryQueue {
+        RetryQueue(
+            store: store, transcription: stub,
+            isOnline: { [unowned self] in self.online },
+            now: { [unowned self] in self.clock },
+            audioRetentionDays: { [unowned self] in self.retentionDays }
+        )
+    }
+
+    @discardableResult
+    func makeRow(
+        _ status: SessionMeta.Status, code: String? = nil, transcript: String? = nil,
+        audio: Bool = true, age: TimeInterval = 600
+    ) throws -> URL {
+        var meta = SessionMeta(id: UUID(), startedAt: clock.addingTimeInterval(-age), status: status)
+        meta.errorCode = code
+        meta.rawTranscript = transcript
+        meta.cleanedTranscript = transcript
+        meta.audioDurationSeconds = 3
+        let folder = recordings.appendingPathComponent(meta.id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if audio {
+            try Data(repeating: 1, count: 8192).write(to: FileLayout.audioCAF(in: folder))
+        }
+        meta.write(to: folder)
+        store.upsert(meta: meta, folder: folder)
+        return folder
+    }
+
+    func meta(_ folder: URL) -> SessionMeta { SessionMeta.read(from: folder)! }
+
+    func record(_ folder: URL) -> DictationRecord {
+        DictationRecord(meta: meta(folder), folder: folder)
+    }
+}
+
+@MainActor
+final class RetryQueueTests: RetryFixture {
+
+    // MARK: Head-of-line blocking (bug 2)
+
+    /// The oldest row failing on every drain (a 5xx, a clip that always times
+    /// out) used to `return` the drain — every newer row waited forever.
+    func testTransientFailureDoesNotBlockNewerRows() async throws {
+        let stuck = try makeRow(.queuedForRetry, code: "offline", age: 900)
+        let fine = try makeRow(.queuedForRetry, code: "offline", age: 60)
+        stub.answer(stuck) { _ in throw TranscriptionError.network("http_503") }
+
+        let queue = makeQueue()
+        var drained = 0
+        queue.onDrained = { drained = $0 }
+        await queue.drain()
+
+        XCTAssertEqual(meta(fine).status, .recovered)
+        XCTAssertEqual(drained, 1)
+        XCTAssertEqual(meta(stuck).status, .queuedForRetry, "a transient failure keeps the promise")
+        XCTAssertEqual(meta(stuck).retryAttempts, 1)
+    }
+
+    func testOfflinePausesTheWholeDrain() async throws {
+        let first = try makeRow(.queuedForRetry, code: "offline", age: 900)
+        _ = try makeRow(.queuedForRetry, code: "offline", age: 60)
+        stub.answer(first) { _ in throw TranscriptionError.offline }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(stub.callCount, 1, "offline is every row's problem — stop at once")
+        XCTAssertNil(meta(first).retryAttempts, "offline never spends a row's attempt budget")
+    }
+
+    func testTransportErrorWhilePathIsDownCountsAsOffline() async throws {
+        online = false
+        let first = try makeRow(.failed, code: "network", age: 900)
+        _ = try makeRow(.queuedForRetry, age: 60)
+        stub.answerAll { _ in throw TranscriptionError.network("-1004") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertNil(meta(first).retryAttempts)
+    }
+
+    func testGivesUpAfterMaxAttemptsAndStaysManuallyRetryable() async throws {
+        let stuck = try makeRow(.queuedForRetry, code: "offline")
+        stub.answer(stuck) { _ in throw TranscriptionError.timeout }
+        let queue = makeQueue()
+
+        for _ in 1..<RetryQueue.maxAttempts { await queue.drain() }
+        XCTAssertEqual(meta(stuck).status, .queuedForRetry)
+        await queue.drain()
+
+        XCTAssertEqual(meta(stuck).status, .failed)
+        XCTAssertEqual(meta(stuck).errorCode, "retry_exhausted")
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, RetryQueue.maxAttempts, "an exhausted row is never auto-sent again")
+
+        stub.answer(stuck) { _ in TranscriptionResult(rawTranscript: "late", cleanedTranscript: "Late.", modelID: "stub") }
+        let outcome = await queue.retrySingle(record(stuck))
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(meta(stuck).cleanedTranscript, "Late.")
+    }
+
+    func testGivesUpAfterTwentyFourHoursOfTrying() async throws {
+        let stuck = try makeRow(.failed, code: "timeout")
+        stub.answer(stuck) { _ in throw TranscriptionError.timeout }
+        let queue = makeQueue()
+
+        await queue.drain()
+        XCTAssertEqual(meta(stuck).errorCode, "timeout")
+        clock = clock.addingTimeInterval(RetryQueue.retryWindow + 60)
+        await queue.drain()
+
+        XCTAssertEqual(meta(stuck).errorCode, "retry_exhausted")
+    }
+
+    /// A long offline stretch must not eat the budget: the window starts at the
+    /// first real attempt, not at startedAt.
+    func testOldRowGetsItsFullBudgetAfterLongOfflineStretch() async throws {
+        let old = try makeRow(.queuedForRetry, code: "offline", age: 3 * 86_400)
+        stub.answer(old) { _ in throw TranscriptionError.network("http_500") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(meta(old).status, .queuedForRetry)
+        XCTAssertEqual(meta(old).retryAttempts, 1)
+    }
+
+    func testBadRequestFailsThatRowAndTheDrainMovesOn() async throws {
+        let bad = try makeRow(.queuedForRetry, age: 900)
+        let fine = try makeRow(.queuedForRetry, age: 60)
+        stub.answer(bad) { _ in throw TranscriptionError.badRequest("Invalid value") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(meta(bad).status, .failed)
+        XCTAssertEqual(meta(bad).errorCode, "bad_request")
+        XCTAssertEqual(meta(fine).status, .recovered)
+    }
+
+    func testCorruptAudioIsUnreadableNotWaitingForNetwork() async throws {
+        let broken = try makeRow(.queuedForRetry)
+        stub.answer(broken) { _ in throw FLACEncoder.EncodeError.readFailed("empty") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(meta(broken).status, .failed)
+        XCTAssertEqual(meta(broken).errorCode, "audio_unreadable")
+    }
+
+    // MARK: Walls (bug 3, bug 5)
+
+    func testAuthWallStopsAfterOneAttemptAndKeepsEveryPromise() async throws {
+        let rows = try (0..<3).map { try makeRow(.queuedForRetry, age: TimeInterval(900 - $0)) }
+        stub.answerAll { _ in throw TranscriptionError.auth }
+        let queue = makeQueue()
+        var blocked: [TranscriptionError] = []
+        queue.onDrainBlocked = { blocked.append($0) }
+
+        await queue.drain()
+
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(blocked, [.auth])
+        XCTAssertTrue(rows.allSatisfy { meta($0).status == .queuedForRetry })
+    }
+
+    /// Rows the coordinator failed on a bad key used to be excluded from every
+    /// drain — fixing the key never brought them back.
+    func testAuthRowsComeBackWhenTheKeyChanges() async throws {
+        let row = try makeRow(.failed, code: "auth")
+        let queue = makeQueue()
+
+        await queue.drain(trigger: .networkRestored)
+        XCTAssertEqual(stub.callCount, 0, "a network flap can't fix a key")
+
+        await queue.drain(trigger: .apiKeyChanged)
+        XCTAssertEqual(meta(row).status, .recovered)
+    }
+
+    func testAuthRowsAreRetriedOnLaunch() async throws {
+        let row = try makeRow(.failed, code: "auth")
+        await makeQueue().drain(trigger: .launch)
+        XCTAssertEqual(meta(row).status, .recovered)
+    }
+
+    func testQuotaRowsWaitForTheNextQuotaDay() async throws {
+        let row = try makeRow(.failed, code: "quota", age: 60)
+        let queue = makeQueue()
+
+        await queue.drain(trigger: .networkRestored)
+        XCTAssertEqual(stub.callCount, 0, "same quota day — still spent")
+
+        clock = clock.addingTimeInterval(86_400 + 60)
+        await queue.drain(trigger: .networkRestored)
+        XCTAssertEqual(meta(row).status, .recovered)
+    }
+
+    func testQuotaRowsAreRetriedOnLaunchAndKeyChange() async throws {
+        let row = try makeRow(.failed, code: "quota", age: 60)
+        await makeQueue().drain(trigger: .apiKeyChanged)
+        XCTAssertEqual(meta(row).status, .recovered)
+    }
+
+    func testModelRowsComeBackWhenTheModelChanges() async throws {
+        let row = try makeRow(.failed, code: "model")
+        let queue = makeQueue()
+
+        await queue.drain(trigger: .launch)
+        XCTAssertEqual(stub.callCount, 0, "nothing changed — the model is still wrong")
+
+        await queue.drain(trigger: .transcriptionConfigChanged)
+        XCTAssertEqual(meta(row).status, .recovered)
+    }
+
+    func testModelWallFailsTheRowAndStopsTheDrain() async throws {
+        let first = try makeRow(.queuedForRetry, age: 900)
+        let second = try makeRow(.queuedForRetry, age: 60)
+        stub.answerAll { _ in throw TranscriptionError.modelUnavailable(model: "gemini", detail: "not found") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(meta(first).errorCode, "model")
+        XCTAssertEqual(meta(second).status, .queuedForRetry)
+    }
+
+    /// Older crash interruptions are marked for a MANUAL retry — a launch drain
+    /// must not upload them behind the user's back.
+    func testRecoveredInterruptionsAreNotAutoDrained() async throws {
+        let row = try makeRow(.queuedForRetry, code: "recovered")
+        await makeQueue().drain(trigger: .launch)
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(row).status, .queuedForRetry)
+    }
+
+    // MARK: Automatic drain keeps its old manners
+
+    func testDrainNeverReuploadsFinishedRowsAndRecoversStoredWords() async throws {
+        let withText = try makeRow(.queuedForRetry, transcript: "already here", audio: false)
+        await makeQueue().drain()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(withText).status, .recovered)
+        XCTAssertEqual(meta(withText).rawTranscript, "already here")
+    }
+
+    // MARK: Manual Retry (bug 4)
+
+    func testManualRetryReTranscribesARowThatHasText() async throws {
+        let row = try makeRow(.inserted, transcript: "old words")
+        stub.answer(row) { _ in TranscriptionResult(rawTranscript: "new words", cleanedTranscript: "New words.", modelID: "stub") }
+
+        let outcome = await makeQueue().retrySingle(record(row))
+
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(meta(row).cleanedTranscript, "New words.")
+        XCTAssertEqual(meta(row).status, .recovered, "the new text was never inserted anywhere")
+    }
+
+    func testManualRetryOnAClipboardRowReallyTranscribes() async throws {
+        let row = try makeRow(.copiedToClipboard, transcript: "old")
+        let outcome = await makeQueue().retrySingle(record(row))
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(stub.callCount, 1, "flipping the status without a request is not a retry")
+    }
+
+    func testManualRetryWithPurgedAudioSaysSoAndKeepsTheText() async throws {
+        let row = try makeRow(.inserted, transcript: "only text", audio: false)
+        let outcome = await makeQueue().retrySingle(record(row))
+        XCTAssertEqual(outcome, .audioGone(hasText: true))
+        XCTAssertEqual(meta(row).status, .inserted)
+        XCTAssertEqual(meta(row).rawTranscript, "only text")
+    }
+
+    func testFailedManualRetryNeverCostsTheOriginalText() async throws {
+        let row = try makeRow(.inserted, transcript: "keep me")
+        stub.answer(row) { _ in throw TranscriptionError.badRequest("nope") }
+
+        let outcome = await makeQueue().retrySingle(record(row))
+
+        XCTAssertEqual(outcome, .failedKeptText)
+        XCTAssertEqual(meta(row).status, .inserted)
+        XCTAssertEqual(meta(row).rawTranscript, "keep me")
+        XCTAssertNil(meta(row).errorCode)
+    }
+
+    func testManualRetryOfflineQueuesATextlessRow() async throws {
+        let row = try makeRow(.failed, code: "bad_request")
+        stub.answer(row) { _ in throw TranscriptionError.offline }
+
+        let outcome = await makeQueue().retrySingle(record(row))
+
+        XCTAssertEqual(outcome, .queuedForNetwork)
+        XCTAssertEqual(meta(row).status, .queuedForRetry, "the 'retries when you're back' promise must be true")
+        XCTAssertEqual(store.retryableRecords().map(\.id), [meta(row).id.uuidString])
+    }
+
+    func testManualRetryOfAnInterruptionHittingAuthBecomesKeyRetryable() async throws {
+        let row = try makeRow(.queuedForRetry, code: "recovered")
+        stub.answer(row) { _ in throw TranscriptionError.auth }
+
+        let outcome = await makeQueue().retrySingle(record(row))
+
+        XCTAssertEqual(outcome, .blocked)
+        XCTAssertEqual(meta(row).errorCode, "auth")
+        XCTAssertTrue(store.retryableRecords(failedCodes: ["auth"]).contains { $0.folder == row.path })
+    }
+
+    // MARK: Deletion and retention (bugs 7, 8)
+
+    /// Delete All while the upload is in flight: meta.write fails on the
+    /// missing folder, and the upsert used to resurrect a ghost row.
+    func testRowDeletedMidFlightStaysDeleted() async throws {
+        let row = try makeRow(.queuedForRetry)
+        let id = meta(row).id.uuidString
+        let store = self.store!
+        stub.answer(row) { _ in
+            // The user's Delete, landing while the upload is in flight.
+            store.delete(id: id, removeFolder: true)
+            return TranscriptionResult(rawTranscript: "x", cleanedTranscript: "x", modelID: "stub")
+        }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(store.allIDsForTesting(), [], "no ghost row")
+    }
+
+    func testManualRetryOfADeletedRowIsQuiet() async throws {
+        let row = try makeRow(.failed, code: "network")
+        let rec = record(row)
+        try FileManager.default.removeItem(at: row)
+        let outcome = await makeQueue().retrySingle(rec)
+        XCTAssertEqual(outcome, .deleted)
+    }
+
+    func testNeverKeepAudioPurgesAfterADrainSucceeds() async throws {
+        retentionDays = -1
+        let row = try makeRow(.queuedForRetry)
+        await makeQueue().drain()
+        XCTAssertEqual(meta(row).status, .recovered)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
+    }
+
+    func testRetentionKeepsAudioWhenNotNever() async throws {
+        let row = try makeRow(.queuedForRetry)
+        await makeQueue().drain()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
+    }
+
+    func testOlderMetaWithoutRetryFieldsStillDecodes() throws {
+        let json = #"{"id":"6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60","startedAt":"2026-08-01T10:00:00Z","status":"queuedForRetry","gapMarkers":[]}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let meta = try decoder.decode(SessionMeta.self, from: Data(json.utf8))
+        XCTAssertNil(meta.retryAttempts)
+        XCTAssertEqual(meta.status, .queuedForRetry)
+    }
+
+    func testQuotaDayTurnsOverAtPacificMidnight() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let lateEvening = calendar.date(from: DateComponents(year: 2026, month: 10, day: 1, hour: 23, minute: 50))!
+        let afterMidnight = lateEvening.addingTimeInterval(20 * 60)
+        XCTAssertTrue(RetryQueue.isNewQuotaDay(since: lateEvening, now: afterMidnight))
+        XCTAssertFalse(RetryQueue.isNewQuotaDay(since: lateEvening, now: lateEvening.addingTimeInterval(5 * 60)))
+    }
+}
+
+/// Crash recovery classifies like the queue (bug 9).
+@MainActor
+final class RecoveryScannerTests: RetryFixture {
+
+    private func scanner() -> RecoveryScanner {
+        RecoveryScanner(store: store, transcription: stub, launchedAt: clock,
+                        audioRetentionDays: { [unowned self] in self.retentionDays })
+    }
+
+    func testAuthFailureIsNotWaitingForNetwork() async throws {
+        let row = try makeRow(.transcribing)
+        stub.answerAll { _ in throw TranscriptionError.auth }
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .failed)
+        XCTAssertEqual(meta(row).errorCode, "auth", "auto-retried on key change, not on network")
+    }
+
+    func testCorruptAudioIsUnreadable() async throws {
+        let row = try makeRow(.recording)
+        stub.answerAll { _ in throw FLACEncoder.EncodeError.readFailed("0 bytes") }
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .failed)
+        XCTAssertEqual(meta(row).errorCode, "audio_unreadable")
+    }
+
+    func testTransientFailureQueues() async throws {
+        let row = try makeRow(.recorded)
+        stub.answerAll { _ in throw TranscriptionError.offline }
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .queuedForRetry)
+        XCTAssertEqual(meta(row).errorCode, "offline")
+    }
+
+    func testOlderInterruptionsAreManualOnly() async throws {
+        let older = try makeRow(.recording, age: 3600)
+        _ = try makeRow(.recording, age: 60)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(stub.callCount, 1, "only the most recent is auto-transcribed")
+        XCTAssertEqual(meta(older).errorCode, "recovered")
+        XCTAssertFalse(store.retryableRecords(failedCodes: RetryQueue.DrainTrigger.launch.failedCodes.sorted())
+            .contains { $0.folder == older.path })
+    }
+
+    /// The hotkey is armed before the scan: a session this process started is
+    /// live, not interrupted.
+    func testLiveSessionStartedAfterLaunchIsLeftAlone() async throws {
+        let live = try makeRow(.recording, age: -5)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(live).status, .recording)
+    }
+
+    func testNeverKeepAudioPurgesAfterRecovery() async throws {
+        retentionDays = -1
+        let row = try makeRow(.transcribing)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .recovered)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
+    }
+
+    func testRowDeletedDuringRecoveryStaysDeleted() async throws {
+        let row = try makeRow(.transcribing)
+        let store = self.store!
+        stub.answerAll { _ in
+            store.deleteAll(removeFolders: true)
+            return TranscriptionResult(rawTranscript: "x", cleanedTranscript: "x", modelID: "stub")
+        }
+        await scanner().scanAndRecover()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: row.path))
+        XCTAssertEqual(store.allIDsForTesting(), [])
+    }
+}

@@ -51,6 +51,12 @@ final class DictationStateMachineTests: XCTestCase {
         XCTAssertEqual(final, .cancelled)
     }
 
+    /// Legal on purpose — the coordinator then keeps or discards on the drained
+    /// engine's real duration, never on a guessed zero.
+    func testEscCancelsWhileFinalizing() {
+        XCTAssertEqual(run([.hotkeyBegin, .engineStarted, .finalize, .cancel]), .cancelled)
+    }
+
     func testCannotCancelDuringInsertion() {
         let inserting = run([.hotkeyBegin, .engineStarted, .finalize, .audioFinalized, .transcriptReady])
         XCTAssertEqual(inserting, .inserting)

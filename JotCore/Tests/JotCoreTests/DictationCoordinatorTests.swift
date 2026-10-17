@@ -27,6 +27,9 @@ final class DictationCoordinatorTests: XCTestCase {
         var onEngineDied: ((String) -> Void)?
         var startError: Error?
         var result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0)
+        /// Simulates the HAL drain + graph teardown so tests can act while a
+        /// stop is still in flight (Esc during finalizing, a fast re-press).
+        var stopDelayNanos: UInt64 = 0
         private(set) var started = false
         private(set) var stopCount = 0
 
@@ -41,6 +44,9 @@ final class DictationCoordinatorTests: XCTestCase {
         }
         func stop() async -> AudioCaptureResult {
             stopCount += 1
+            if stopDelayNanos > 0 {
+                try? await Task.sleep(nanoseconds: stopDelayNanos)
+            }
             return result
         }
     }
@@ -100,7 +106,9 @@ final class DictationCoordinatorTests: XCTestCase {
         inserter = FakeInserter()
         fakeNow = Date()
         let coordinator = DictationCoordinator(
-            audioFactory: { [capture] in capture! },
+            // Read at each key-down, so a test can hand the next session a
+            // fresh engine while the previous one is still stopping.
+            audioFactory: { [unowned self] in self.capture },
             transcription: transcription,
             insertion: inserter,
             now: { [weak self] in self?.fakeNow ?? Date() },
@@ -122,6 +130,14 @@ final class DictationCoordinatorTests: XCTestCase {
     /// so the pill can paint before the engine blocks — the latency fix).
     private func pump() async {
         for _ in 0..<8 { await Task.yield() }
+    }
+
+    /// Poll for an async side effect (a teardown that outlives the state change).
+    private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
     }
 
     private func settle() async {
@@ -315,7 +331,113 @@ final class DictationCoordinatorTests: XCTestCase {
         c.handle(.cancel)
 
         XCTAssertEqual(c.state, .cancelled)
+        // Still finalizing when Esc landed: the keep/discard call waits for the
+        // engine's real duration instead of guessing zero.
+        await waitUntil { discarded != nil }
         XCTAssertNotNil(discarded, "a 3s deliberate cancel still discards")
+    }
+
+    // Esc during FINALIZING: the engine is still draining, so neither the live
+    // capture nor a persisted duration exists yet — the cancel must wait for the
+    // real result instead of reading 0 and deleting a recording of any length.
+
+    func testEscDuringFinalizingKeepsLongRecording() async {
+        let c = makeCoordinator()
+        capture.result = AudioCaptureResult(framesWritten: 16_000 * 60, durationSeconds: 60)
+        capture.stopDelayNanos = 100_000_000 // still draining when Esc lands
+        var discarded: UUID?
+        c.onSessionDiscard = { discarded = $0 }
+        var lastMeta: SessionMeta?
+        c.onSessionUpdate = { meta, _ in lastMeta = meta }
+
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        XCTAssertEqual(c.state, .finalizing)
+        c.handle(.cancel)
+        XCTAssertEqual(c.state, .cancelled)
+
+        await waitUntil { lastMeta?.status == .cancelled || discarded != nil }
+        XCTAssertNil(discarded, "a 60s recording must survive an Esc while finalizing")
+        XCTAssertEqual(lastMeta?.status, .cancelled)
+        XCTAssertEqual(lastMeta?.audioDurationSeconds, 60)
+        XCTAssertNil(inserter.insertedText, "a cancelled session never reaches the cursor")
+        XCTAssertEqual(c.state, .cancelled, "the late finalize must not resurrect the session")
+    }
+
+    func testEscDuringFinalizingStillDiscardsShortRecording() async {
+        let c = makeCoordinator()
+        capture.result = AudioCaptureResult(framesWritten: 16_000 * 3, durationSeconds: 3)
+        capture.stopDelayNanos = 100_000_000
+        var discarded: UUID?
+        c.onSessionDiscard = { discarded = $0 }
+
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        c.handle(.cancel)
+
+        await waitUntil { discarded != nil }
+        XCTAssertNotNil(discarded, "a 3s deliberate cancel still discards")
+        XCTAssertNil(inserter.insertedText)
+    }
+
+    // A slow engine stop outlives the cancel, and .cancelled is terminal — so the
+    // next key press can start session B inside that window. A's teardown must
+    // only ever touch A's folder.
+
+    func testLateCancelTeardownDoesNotTouchTheNextSession() async {
+        let c = makeCoordinator()
+        capture.stopDelayNanos = 150_000_000
+        var discarded: [UUID] = []
+        c.onSessionDiscard = { discarded.append($0) }
+
+        c.handle(.begin)
+        await pump()
+        let first = try! XCTUnwrap(c.activeSessionFolder)
+        c.handle(.cancel) // short — A will be discarded, once its slow stop returns
+
+        capture = FakeCapture() // the next press gets a fresh engine
+        XCTAssertTrue(c.handle(.begin))
+        await pump()
+        XCTAssertEqual(c.state, .recording(locked: false))
+        let second = try! XCTUnwrap(c.activeSessionFolder)
+        XCTAssertNotEqual(first, second)
+
+        await waitUntil { !discarded.isEmpty }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(discarded.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path), "A's short cancel is discarded")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path), "B must keep its folder")
+        XCTAssertEqual(c.activeSessionFolder, second, "A's teardown must not clear B")
+
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(c.state, .done(.inserted), "B still dictates normally")
+    }
+
+    func testLateFinalizeAfterCancelDoesNotHijackTheNextSession() async {
+        var t = FakeTranscription()
+        t.result = .success(TranscriptionResult(rawTranscript: "A", cleanedTranscript: "A", modelID: "test"))
+        let c = makeCoordinator(transcription: t)
+        capture.result = AudioCaptureResult(framesWritten: 16_000 * 60, durationSeconds: 60)
+        capture.stopDelayNanos = 150_000_000
+
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize) // A's stop is in flight…
+        c.handle(.cancel)   // …and Esc lands during it
+
+        capture = FakeCapture()
+        XCTAssertTrue(c.handle(.begin))
+        await pump()
+        let second = try! XCTUnwrap(c.activeSessionFolder)
+
+        try? await Task.sleep(nanoseconds: 300_000_000) // A's stop has long returned
+        XCTAssertEqual(c.state, .recording(locked: false), "A's late finalize must not move B")
+        XCTAssertNil(inserter.insertedText, "A's audio must never be typed while B is recording")
+        XCTAssertEqual(SessionMeta.read(from: second)?.status, .recording, "A's result must not be written into B")
+        XCTAssertNil(SessionMeta.read(from: second)?.audioDurationSeconds)
     }
 
     // Production pass 2 P0: a second finalize while in flight must be a pure

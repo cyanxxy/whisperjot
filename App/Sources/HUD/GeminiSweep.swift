@@ -86,12 +86,13 @@ struct GeminiSweep: ViewModifier {
         }
         phase = 1.4
         sweeping = true
+        // Then it settles into ink — the site removes the class rather than
+        // leaving the gradient parked over the text. The animation's own
+        // completion ends it: the old fixed timer from a first sweep tore down
+        // a second one started before it fired (two dictations back to back).
         withAnimation(.timingCurve(0.3, 0.5, 0.2, 1.0, duration: Self.duration)) {
             phase = -0.2                          // background-position: -20%
-        }
-        // Then it settles into ink — the site removes the class rather than
-        // leaving the gradient parked over the text.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) {
+        } completion: {
             sweeping = false
         }
     }

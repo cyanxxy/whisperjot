@@ -111,11 +111,11 @@ struct CorrectionView: View {
             collapsed = true
             return
         }
-        withAnimation(.easeOut(duration: 0.25)) { marked = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.markHold) {
-            withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: Self.collapse)) {
-                collapsed = true
-            }
+        withAnimation(.easeOut(duration: JotMotion.Duration.medium1)) { marked = true }
+        // The hold is the second beat's own delay: one transaction, nothing
+        // scheduled to outlive the view if the pill moves on first.
+        withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: Self.collapse).delay(Self.markHold)) {
+            collapsed = true
         }
     }
 }

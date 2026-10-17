@@ -104,6 +104,29 @@ enum JotUI {
         static let maxWidth: CGFloat = 560
         /// Notices and error chips wrap to this many lines, then truncate.
         static let messageLineLimit = 2
+        /// Locked-state stop control: 32pt circle, 10pt stop square.
+        static let stopButtonSize: CGFloat = 32
+        static let stopIconSize: CGFloat = 10
+        static let stopIconRadius: CGFloat = 2.5
+        /// The circle squares off to this radius while pressed.
+        static let stopButtonPressedRadius: CGFloat = 10
+        /// The success check: 20pt mark in a 48pt circle.
+        static let checkSize: CGFloat = 20
+        static let checkStroke: CGFloat = 2.5
+        /// The timer fades in once a hold-to-talk dictation has run this long.
+        static let timerAppearsAfter: TimeInterval = 10
+    }
+
+    // MARK: - Onboarding
+
+    enum Onboarding {
+        /// Progress dots: 6pt rounds; the current step stretches to a pill.
+        static let dotSize: CGFloat = 6
+        static let activeDotWidth: CGFloat = 18
+        /// Confetti: how many pieces, and how far they fly from the centre.
+        static let confettiCount = 48
+        static let confettiReach: CGFloat = 160
+        static let confettiSize: CGFloat = 6
     }
 
     // MARK: - Type (Google Sans Flex / Google Sans Code, variable axes)

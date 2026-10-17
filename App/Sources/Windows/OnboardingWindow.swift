@@ -85,6 +85,9 @@ private struct OnboardingFlow: View {
     /// step) instead of guessing with rawValue - 1. Reported from the wild:
     /// "I accidentally skipped past the key screen and I can't get back."
     @State private var backStack: [Screen] = []
+    /// Which way the screens slide. Back used to slide the same way as
+    /// Continue, so going back looked like going on to another new screen.
+    @State private var forward = true
     @Environment(\.colorScheme) private var scheme
     private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
@@ -94,8 +97,8 @@ private struct OnboardingFlow: View {
             currentScreen
                 .frame(maxWidth: 480)
                 .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .leading).combined(with: .opacity)
+                    insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                    removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)
                 ))
                 .id(screen)
             Spacer()
@@ -126,7 +129,7 @@ private struct OnboardingFlow: View {
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
             if let index = note.object as? Int, let target = Screen(rawValue: index) {
                 backStack.append(screen)
-                screen = target
+                show(target, forward: true)
             }
         }
     }
@@ -152,22 +155,41 @@ private struct OnboardingFlow: View {
             next = .howTo
         }
         backStack.append(screen)
-        screen = next
+        show(next, forward: true)
     }
 
     private func goBack() {
         guard let previous = backStack.popLast() else { return }
-        screen = previous
+        show(previous, forward: false)
+    }
+
+    /// A leaving screen keeps the transition it was last rendered with, so a
+    /// change of direction has to reach it BEFORE it leaves: flip `forward`,
+    /// let that render, then switch screens on the next main-actor turn.
+    private func show(_ target: Screen, forward: Bool) {
+        guard forward != self.forward else {
+            screen = target
+            return
+        }
+        self.forward = forward
+        Task { @MainActor in screen = target }
     }
 
     private var progressDots: some View {
         HStack(spacing: JotUI.Spacing.xs) {
             ForEach(Screen.allCases, id: \.rawValue) { s in
-                Circle()
+                // The current step stretches into a pill — where you are reads
+                // at a glance, and the stretch travels with you.
+                Capsule()
                     .fill(s == screen ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
-                    .frame(width: 6, height: 6)
+                    .frame(
+                        width: s == screen ? JotUI.Onboarding.activeDotWidth : JotUI.Onboarding.dotSize,
+                        height: JotUI.Onboarding.dotSize
+                    )
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(screen.rawValue + 1) of \(Screen.allCases.count)")
     }
 }
 
@@ -224,8 +246,23 @@ private struct PrimaryButton: View {
                     ? JotUI.Colors.onSurface.opacity(0.14)
                     : JotUI.Colors.primary))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
         .disabled(disabled)
+    }
+}
+
+/// Press feedback for the onboarding CTA: a squeeze on `.fastSpatial` instead
+/// of `.plain`'s dim, which on the primary fill read as "disabled".
+private struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && isEnabled
+        configuration.label
+            .scaleEffect(pressed && !reduceMotion ? JotMotion.Press.scale : 1)
+            .opacity(pressed && reduceMotion ? 0.8 : 1)
+            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastSpatial, value: pressed)
     }
 }
 
@@ -279,9 +316,10 @@ private struct WelcomeScreen: View {
     var body: some View {
         ScreenScaffold("Speak. It types.", "Hold a key, say the thing, and polished text lands wherever your cursor is.") {
             VStack(spacing: JotUI.Spacing.m) {
+                // The same glass as the real pill, so the demo IS the product.
                 WaveformView(level: demoLevel, processing: false)
-                    .frame(width: 200, height: 48)
-                    .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
+                    .frame(width: 200, height: JotUI.Pill.height)
+                    .gtGlassCapsule()
                 demoText
                     .frame(width: 420, height: 48)
                 PrimaryButton(title: "Get started", action: onNext)
@@ -1173,9 +1211,36 @@ private struct DoneScreen: View {
 }
 
 /// Four-color confetti — onboarding only (Reduce Motion gets a static card).
+/// Each piece is thrown up and out on its own angle and falls back under
+/// gravity, spinning as it goes. The old version slid two dozen dots along
+/// straight lines to modulo-spaced offsets and read as a grid fading out.
 private struct ConfettiBurst: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var animate = false
+    @State private var progress: CGFloat = 0
+
+    /// Fixed per-piece throws: deterministic, so every run looks the same and
+    /// the burst is fanned evenly rather than clumped by a random generator.
+    private struct Piece {
+        let angle: Double
+        let reach: CGFloat
+        let spin: Double
+        let color: Color
+        let isBar: Bool
+    }
+
+    private static let pieces: [Piece] = (0..<JotUI.Onboarding.confettiCount).map { i in
+        let count = Double(JotUI.Onboarding.confettiCount)
+        // Fan across the upper half-circle, every piece slightly perturbed.
+        let angle = Double.pi * (Double(i) + 0.5) / count + sin(Double(i) * 12.9898) * 0.12
+        let reach = JotUI.Onboarding.confettiReach * CGFloat(0.55 + 0.45 * abs(sin(Double(i) * 78.233)))
+        return Piece(
+            angle: angle,
+            reach: reach,
+            spin: (i.isMultiple(of: 2) ? 1 : -1) * Double(180 + (i * 47) % 360),
+            color: JotUI.Colors.brandQuad[i % 4],
+            isBar: i.isMultiple(of: 3)
+        )
+    }
 
     var body: some View {
         if reduceMotion {
@@ -1185,27 +1250,54 @@ private struct ConfettiBurst: View {
                 }
             }
         } else {
-            GeometryReader { geo in
-                ZStack {
-                    ForEach(0..<24, id: \.self) { i in
-                        Circle()
-                            .fill(JotUI.Colors.brandQuad[i % 4])
-                            .frame(width: 6, height: 6)
-                            .offset(
-                                x: animate ? CGFloat((i * 37) % 200) - 100 : 0,
-                                y: animate ? CGFloat((i * 23) % 60) - 40 : 0
-                            )
-                            .opacity(animate ? 0 : 1)
-                    }
+            ZStack {
+                ForEach(Self.pieces.indices, id: \.self) { i in
+                    let piece = Self.pieces[i]
+                    RoundedRectangle(cornerRadius: piece.isBar ? 1 : JotUI.Onboarding.confettiSize / 2)
+                        .fill(piece.color)
+                        .frame(
+                            width: piece.isBar ? JotUI.Onboarding.confettiSize / 2 : JotUI.Onboarding.confettiSize,
+                            height: JotUI.Onboarding.confettiSize
+                        )
+                        .modifier(ConfettiFlight(piece: piece, progress: progress))
+                        .opacity(Double(1 - progress))
                 }
-                .frame(maxWidth: .infinity)
-                .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
             .onAppear {
-                withAnimation(.easeOut(duration: 1.2)) {
-                    animate = true
+                withAnimation(.linear(duration: JotMotion.confettiDuration)) {
+                    progress = 1
                 }
             }
+        }
+    }
+
+    /// One piece's ballistic arc: launched fast and easing out, rising and then
+    /// pulled back down by gravity, spinning about its own centre.
+    private struct ConfettiFlight: GeometryEffect {
+        let piece: Piece
+        var progress: CGFloat
+
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func effectValue(size: CGSize) -> ProjectionTransform {
+            let t = progress
+            let travel = 1 - (1 - t) * (1 - t)               // ease-out launch
+            let x = cos(piece.angle) * piece.reach * travel
+            let rise = -sin(piece.angle) * piece.reach * travel
+            let gravity = piece.reach * 0.9 * t * t           // pulls the arc back down
+            let spin = Angle.degrees(piece.spin * Double(t)).radians
+            let transform = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+                .rotated(by: spin)
+                .translatedBy(x: -size.width / 2, y: -size.height / 2)
+            return ProjectionTransform(transform.concatenating(
+                CGAffineTransform(translationX: x, y: rise + gravity)
+            ))
         }
     }
 }

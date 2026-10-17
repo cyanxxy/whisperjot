@@ -33,6 +33,9 @@ public enum LiveOutcome: Equatable, Sendable {
     /// Anything else. The batch path over the CAF takes over; the words are on
     /// disk regardless. The string is for the log, never for the user.
     case unusable(String)
+    /// We ended it: the user cancelled, or the dictation was discarded. Falls
+    /// back like `.unusable` but is not live mode failing, so it is not counted.
+    case cancelled
 }
 
 /// One live transcription session over one WebSocket.
@@ -79,6 +82,10 @@ public actor LiveTranscriptionSession {
     /// says the finals in hand are all of them.
     private var turnEnded = false
     private var closed = false
+    /// We ended it — `abort()`, or `finish()` before the handshake landed — as
+    /// opposed to the socket or the server failing. Only the latter is live
+    /// mode's fault, and only the latter may be counted against it.
+    private var abandoned = false
 
     /// Partials for the HUD. Separate from the outcome on purpose — nothing that
     /// arrives here is allowed to become the transcript.
@@ -104,7 +111,24 @@ public actor LiveTranscriptionSession {
 
     /// Connects, handshakes, and opens the pumps. Throws if the socket or the
     /// credential is refused — the caller falls back to the batch path.
+    ///
+    /// Throws `LiveError.abandoned` when WE ended the session while it was
+    /// still handshaking — a tap too short to keep, Esc, a silence discard, a
+    /// capture failure, or `finish` arriving first. That is not live failing,
+    /// and counting it as one would let three quick taps switch live off.
     public func start(setupTimeout: TimeInterval = 5.0) async throws {
+        // Abandoned before it began: never open a socket nobody will close.
+        guard !closed else { throw LiveError.abandoned }
+        do {
+            try await handshake(setupTimeout: setupTimeout)
+        } catch {
+            let ours = abandoned
+            close()
+            throw ours ? LiveError.abandoned : error
+        }
+    }
+
+    private func handshake(setupTimeout: TimeInterval) async throws {
         try await transport.connect()
         try await transport.send(LiveProtocol.setupFrame(setup))
 
@@ -119,6 +143,8 @@ public actor LiveTranscriptionSession {
         // this returns. The bound has to be on the wait itself.
         let deadline = Date().addingTimeInterval(setupTimeout)
         while Date() < deadline {
+            // Every await below is a point where abort() or finish() may have run.
+            guard !closed else { throw LiveError.abandoned }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { break }
             let frame = try await Self.receive(from: transport, within: remaining)
@@ -134,15 +160,25 @@ public actor LiveTranscriptionSession {
             }
             if didSetup { break }
         }
+        guard !closed else { throw LiveError.abandoned }
         guard didSetup else { throw LiveError.setupTimedOut }
 
         try await transport.send(LiveProtocol.activityStartFrame())
+        // The last await before streaming: a session closed while it was in
+        // flight must not start pumps over a dead socket.
+        guard !closed else { throw LiveError.abandoned }
         startPumps()
     }
 
     /// Races a receive against a deadline. Returns the frame, or throws
     /// `LiveError.setupTimedOut` — either way it returns *promptly*, which is the
     /// whole point: the caller's fallback cannot start until this does.
+    ///
+    /// Cancelling the losing child is not enough to end the race.
+    /// `URLSessionWebSocketTask.receive()` does not observe Task cancellation,
+    /// and a task group cannot return until every child has, so a timeout that
+    /// only cancelled would still sit out the very stall it exists to bound.
+    /// Closing the socket is what makes that receive return.
     private static func receive(from transport: LiveTransport, within seconds: TimeInterval) async throws -> Data {
         try await withThrowingTaskGroup(of: Data.self) { group in
             group.addTask { try await transport.receive() }
@@ -151,8 +187,13 @@ public actor LiveTranscriptionSession {
                 throw LiveError.setupTimedOut
             }
             defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw LiveError.setupTimedOut }
-            return first
+            do {
+                guard let first = try await group.next() else { throw LiveError.setupTimedOut }
+                return first
+            } catch {
+                transport.close()
+                throw error
+            }
         }
     }
 
@@ -237,8 +278,24 @@ public actor LiveTranscriptionSession {
     /// Called only after `AudioCaptureEngine.stop()` has returned, because audio
     /// keeps arriving through the tail drain and the trailing-capture window —
     /// key-up is not the end of speech.
+    ///
+    /// Every return closes the socket. One left open is not harmless: a
+    /// handshake that lands after this has given up would go on to stream — and
+    /// bill — the whole recording in parallel with the upload, and paint its
+    /// partials over the processing pill.
+    ///
+    /// The waits poll rather than sleep through, and stop at once when the
+    /// caller's task is cancelled or the session is aborted. A cancelled task
+    /// makes `Task.sleep` return immediately, so a loop that only watched the
+    /// clock would spin flat out until its deadline — and then report the
+    /// user's own Esc as live mode failing.
     public func finish(deadline: TimeInterval = 6.0) async -> LiveOutcome {
-        guard didSetup else { return .unusable("setup never completed") }
+        if abandoned { return .cancelled }
+        guard didSetup else {
+            abandoned = true
+            close()
+            return .unusable("setup never completed")
+        }
         if let failure { close(); return .unusable(failure) }
 
         commandSink.yield(.endActivity)
@@ -247,9 +304,10 @@ public actor LiveTranscriptionSession {
         // Wait for the send loop to actually flush activityEnd before starting
         // the clock on the final transcript.
         let flushDeadline = Date().addingTimeInterval(2.0)
-        while !activityEndFlushed, failure == nil, Date() < flushDeadline {
+        while !activityEndFlushed, failure == nil, !closed, !Task.isCancelled, Date() < flushDeadline {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
+        if abandoned || Task.isCancelled { close(); return .cancelled }
         if let failure { close(); return .unusable(failure) }
         guard activityEndFlushed else { close(); return .unusable("activityEnd never flushed") }
 
@@ -259,11 +317,13 @@ public actor LiveTranscriptionSession {
         // cursor and silently drop the rest. No end-of-turn by the deadline means
         // we cannot know the transcript is whole, so the upload decides.
         let turnDeadline = Date().addingTimeInterval(deadline)
-        while !turnEnded, failure == nil, Date() < turnDeadline {
+        while !turnEnded, failure == nil, !closed, !Task.isCancelled, Date() < turnDeadline {
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
+        let cancelled = abandoned || Task.isCancelled
         close()
 
+        if cancelled { return .cancelled }
         if let failure { return .unusable(failure) }
         guard turnEnded else { return .unusable("no final transcript before deadline: turn never completed") }
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
@@ -276,6 +336,7 @@ public actor LiveTranscriptionSession {
     /// Tear down without waiting. Idempotent — every path that abandons a session
     /// calls this, including several that run before `start` ever completed.
     public func abort() {
+        abandoned = true
         close()
     }
 
@@ -296,4 +357,6 @@ public actor LiveTranscriptionSession {
 public enum LiveError: Error, Equatable {
     case refused(String)
     case setupTimedOut
+    /// The session was ended by us while still handshaking. Not a failure.
+    case abandoned
 }

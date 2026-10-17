@@ -160,6 +160,63 @@ final class LiveFallbackTests: XCTestCase {
                        "raw must stay what the model actually returned")
     }
 
+    // MARK: - Only live mode's own failures count against it
+
+    /// Three quick taps used to switch live off: each aborted the handshake, and
+    /// each abort was recorded as the connection failing.
+    func testOurOwnAbortDuringSetupIsNotCounted() async throws {
+        let stats = scratchStats()
+        for _ in 0..<LiveStats.failureLimit {
+            let (transcriber, _) = makeTranscriber(script: [], stats: stats)
+            let began = Task { try await transcriber.begin() }
+            try await Task.sleep(nanoseconds: 30_000_000)
+            await transcriber.abort()
+            _ = try? await began.value
+        }
+        XCTAssertEqual(stats.attempts, 0, "a session we ended is not a live attempt")
+        XCTAssertFalse(stats.shouldStopTrying)
+    }
+
+    /// finish() before setup, then the handshake throwing because finish closed
+    /// it: one failure, counted once.
+    func testFinishBeforeSetupCountsOnce() async throws {
+        let stats = scratchStats()
+        let (transcriber, _) = makeTranscriber(script: [], stats: stats)
+        let began = Task { try await transcriber.begin() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let result = await transcriber.finish(deadline: 1.0, framesWritten: 800)
+        XCTAssertNil(result)
+        _ = try? await began.value
+        XCTAssertEqual(stats.attempts, 1)
+        XCTAssertEqual(stats.consecutiveFailures, 1)
+    }
+
+    /// A handshake that genuinely failed, then a finish that finds no setup:
+    /// still one failure.
+    func testRealConnectFailureCountsOnceEvenIfFinishFollows() async {
+        let stats = scratchStats()
+        let (transcriber, transport) = makeTranscriber(script: [], stats: stats)
+        transport.connectError = URLError(.notConnectedToInternet)
+        do { try await transcriber.begin(); XCTFail("must throw") } catch {}
+        _ = await transcriber.finish(deadline: 0.2, framesWritten: 800)
+        XCTAssertEqual(stats.attempts, 1)
+        XCTAssertEqual(stats.count(of: .neverOpened), 1)
+    }
+
+    /// Esc while waiting for the final: the user's choice, not a live failure.
+    func testUserCancelDuringFinishIsNotCounted() async throws {
+        let stats = scratchStats()
+        let (transcriber, _) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])],
+                                               stats: stats)
+        try await transcriber.begin()
+        let finishing = Task { await transcriber.finish(deadline: 6.0, framesWritten: 0) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        finishing.cancel()
+        let result = await finishing.value
+        XCTAssertNil(result)
+        XCTAssertEqual(stats.attempts, 0)
+    }
+
     /// A session that never opened must not throw at the caller — it just yields
     /// nothing, and the upload runs.
     func testSessionThatNeverOpenedYieldsNil() async {

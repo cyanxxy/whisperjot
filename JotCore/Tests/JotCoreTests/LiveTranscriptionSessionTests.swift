@@ -422,6 +422,107 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         XCTAssertEqual(transport.closeCount, 1, "close must happen exactly once however many aborts arrive")
     }
 
+    /// Key-up before the handshake lands. Leaving the socket open meant setup
+    /// completed later and the whole recording streamed — and billed — beside
+    /// the upload, its partials painting over the processing pill.
+    func testFinishBeforeSetupClosesTheSocketAndStopsTheHandshake() async throws {
+        let transport = FakeTransport(script: [])   // the server never answers setup
+        let session = makeSession(transport)
+        let started = Task { try await session.start(setupTimeout: 5.0) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let outcome = await session.finish(deadline: 1.0)
+        guard case .unusable = outcome else { return XCTFail("expected unusable, got \(outcome)") }
+        XCTAssertGreaterThanOrEqual(transport.closeCount, 1, "every early return must close the socket")
+
+        let began = Date()
+        do {
+            try await started.value
+            XCTFail("the handshake must not go on to complete")
+        } catch {
+            XCTAssertEqual(error as? LiveError, .abandoned, "our own close is not a live failure")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.0, "the handshake must stop when the socket closes")
+        XCTAssertFalse(transport.sentKinds.contains("activityStart"), "nothing may stream after finish gave up")
+        for await _ in await session.partials {}   // the HUD stream is finished, not left dangling
+    }
+
+    /// Esc mid-finish cancels the task. Task.sleep then returns at once, so the
+    /// old loops spun flat out until their deadlines and then blamed live mode.
+    func testCancellingFinishReturnsPromptlyAsCancelled() async throws {
+        let transport = FakeTransport(script: [setupCompleteFrame()])   // no end of turn, ever
+        let session = makeSession(transport)
+        try await session.start()
+        let finishing = Task { await session.finish(deadline: 6.0) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let began = Date()
+        finishing.cancel()
+        let outcome = await finishing.value
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.5)
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertGreaterThanOrEqual(transport.closeCount, 1)
+    }
+
+    func testAbortDuringFinishReturnsPromptlyAsCancelled() async throws {
+        let transport = FakeTransport(script: [setupCompleteFrame()])
+        let session = makeSession(transport)
+        try await session.start()
+        let finishing = Task { await session.finish(deadline: 6.0) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let began = Date()
+        await session.abort()
+        let outcome = await finishing.value
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.5)
+        XCTAssertEqual(outcome, .cancelled)
+    }
+
+    /// A blip, Esc, or silence discard aborts mid-handshake. That throw must say
+    /// so, or it is counted as the connection failing.
+    func testAbortDuringSetupThrowsAbandoned() async throws {
+        let transport = FakeTransport(script: [])
+        let session = makeSession(transport)
+        let started = Task { try await session.start(setupTimeout: 5.0) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await session.abort()
+        do {
+            try await started.value
+            XCTFail("start must throw once aborted")
+        } catch {
+            XCTAssertEqual(error as? LiveError, .abandoned)
+        }
+    }
+
+    func testStartAfterAbortNeverConnects() async {
+        let transport = FakeTransport(script: [setupCompleteFrame()])
+        let session = makeSession(transport)
+        await session.abort()
+        do {
+            try await session.start()
+            XCTFail("an abandoned session must not open a socket")
+        } catch {
+            XCTAssertEqual(error as? LiveError, .abandoned)
+        }
+        XCTAssertTrue(transport.sentKinds.isEmpty)
+    }
+
+    /// The real socket's receive ignores Task cancellation, and a task group
+    /// cannot return until every child has — so the timeout must close the
+    /// socket, or it bounds nothing.
+    func testSetupTimeoutHoldsWhenReceiveIgnoresCancellation() async {
+        let transport = FakeTransport(script: [])
+        transport.receiveIgnoresCancellation = true
+        let session = makeSession(transport)
+        let began = Date()
+        do {
+            try await session.start(setupTimeout: 0.2)
+            XCTFail("start must throw when setup never completes")
+        } catch {
+            XCTAssertEqual(error as? LiveError, .setupTimedOut)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.5,
+                          "the setup bound must hold against a receive that only a close can end")
+    }
+
     func testFinishBeforeStartIsUnusableNotACrash() async {
         let transport = FakeTransport(script: [])
         let session = makeSession(transport)

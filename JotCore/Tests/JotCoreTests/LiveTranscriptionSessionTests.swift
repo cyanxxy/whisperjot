@@ -523,6 +523,21 @@ final class LiveTranscriptionSessionTests: XCTestCase {
                           "the setup bound must hold against a receive that only a close can end")
     }
 
+    /// The real transport, with no network: once closed (and its URLSession
+    /// invalidated), connect must refuse rather than open a socket nobody owns —
+    /// or raise for creating a task on an invalidated session.
+    func testWebSocketTransportRefusesToConnectAfterClose() async {
+        let transport = WebSocketTransport(apiKey: { "unused" })
+        transport.close()
+        transport.close()   // idempotent: a second invalidate must not happen
+        do {
+            try await transport.connect()
+            XCTFail("a closed transport must not connect")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+    }
+
     func testFinishBeforeStartIsUnusableNotACrash() async {
         let transport = FakeTransport(script: [])
         let session = makeSession(transport)

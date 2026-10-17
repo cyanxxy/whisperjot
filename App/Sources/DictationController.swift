@@ -133,10 +133,12 @@ final class DictationController {
             for await intent in intentStream {
                 guard let self else { break }
                 let accepted = self.coordinator.handle(intent)
-                if !accepted, intent == .begin {
+                if !accepted, intent == .begin,
+                   HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: self.coordinator.state) {
                     // Refused begin (secure field / busy): the grammar armed a
                     // phantom session — snap it back or a Space-lock on it
-                    // strands .locked and eats the next dictation.
+                    // strands .locked and eats the next dictation. (Not during
+                    // UI-started hands-free: there the press is the stop.)
                     self.engine.resetGrammar()
                 }
             }

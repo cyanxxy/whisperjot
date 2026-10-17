@@ -1,0 +1,107 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import CoreGraphics
+import XCTest
+@testable import JotCore
+
+/// The seam between the hotkey grammar and the session coordinator, driven the
+/// way DictationController drives it: router intents into the real coordinator,
+/// refused begins and state changes fed back through `HotkeySessionSync`.
+@MainActor
+final class HotkeySessionSyncTests: XCTestCase {
+    private typealias Fakes = DictationCoordinatorTests
+    private var router = HotkeyRouter(key: .fn)
+    private var coordinator: DictationCoordinator!
+    private var capture: Fakes.FakeCapture!
+    private var sandbox: URL!
+
+    override func setUp() {
+        super.setUp()
+        sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gt-tests-\(UUID().uuidString)", isDirectory: true)
+        FileLayout.overrideRoot = sandbox
+        router = HotkeyRouter(key: .fn)
+        let capture = Fakes.FakeCapture()
+        self.capture = capture
+        coordinator = DictationCoordinator(
+            audioFactory: { capture },
+            transcription: Fakes.FakeTranscription(delayNanos: 5_000_000_000),
+            insertion: Fakes.FakeInserter(),
+            noiseHandlingEnabled: { false },
+            secureInputActive: { false }
+        )
+    }
+
+    override func tearDown() {
+        FileLayout.overrideRoot = nil
+        if let sandbox { try? FileManager.default.removeItem(at: sandbox) }
+        super.tearDown()
+    }
+
+    private func pump() async {
+        for _ in 0..<8 { await Task.yield() }
+    }
+
+    /// DictationController's intent loop, verbatim in shape.
+    private func deliver(_ decision: HotkeyRouter.Decision) {
+        for intent in decision.effects.intents {
+            let accepted = coordinator.handle(intent)
+            if !accepted, intent == .begin,
+               HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: coordinator.state) {
+                router.resetGrammar()
+            }
+        }
+    }
+
+    private func fn(_ down: Bool, at t: TimeInterval) {
+        deliver(router.flagsChanged(keyCode: 63, flags: down ? .maskSecondaryFn : [], at: t))
+    }
+
+    private func startHandsFreeFromUI() async {
+        coordinator.handle(.begin)
+        coordinator.handle(.lockIn)
+        await pump()
+        XCTAssertEqual(coordinator.state, .recording(locked: true))
+    }
+
+    // MARK: Bug: fn could not stop a UI-started hands-free session
+
+    func testFnTapStopsUIStartedHandsFree() async {
+        await startHandsFreeFromUI()
+        fn(true, at: 10)
+        fn(false, at: 10.1)
+        XCTAssertEqual(coordinator.state, .finalizing, "a tap of the dictation key is the stop gesture")
+        XCTAssertFalse(router.processor.isSessionActive)
+    }
+
+    func testFnHoldStopsUIStartedHandsFree() async {
+        await startHandsFreeFromUI()
+        fn(true, at: 10)
+        fn(false, at: 11)
+        XCTAssertEqual(coordinator.state, .finalizing)
+        XCTAssertFalse(router.processor.isSessionActive)
+    }
+
+    func testRefusedBeginWhileBusyStillResetsGrammar() async {
+        // The phantom-lock guard: a press refused because a session is in flight
+        // must not leave the grammar armed (a Space-lock on it would strand .locked).
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .finalizing))
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .transcribing))
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .inserting))
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .idle), "secure-input refusal")
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .recording(locked: false)))
+        XCTAssertFalse(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .recording(locked: true)))
+    }
+}

@@ -137,10 +137,22 @@ public final class AudioCaptureEngine: AudioCapturing {
         // queue here costs nothing anyone can see.
         queue.sync {
             guard !isPrewarmed else { return }
+            // Read BEFORE building. The graph binds to whatever was default when
+            // inputNode was touched; reading afterwards could stamp an old-route
+            // graph with the new route's id, pass start()'s match check, and
+            // record the first dictation on new AirPods from the wrong mic.
+            let device = AudioDeviceQuery.defaultInputDevice()
             do {
                 try buildEngine(reason: "prewarm", start: false)
+                // The route moved mid-build (75–135ms on Bluetooth): which device
+                // the graph caught is unknowable, so it is worth nothing.
+                guard AudioDeviceQuery.defaultInputDevice() == device else {
+                    Log.audio.info("prewarm discarded: the default input changed while the graph was being built")
+                    tearDownEngine()
+                    return
+                }
                 isPrewarmed = true
-                prewarmedDevice = AudioDeviceQuery.defaultInputDevice()
+                prewarmedDevice = device
             } catch {
                 // Prewarm is an optimization, never a failure mode — the session's
                 // own start() will build fresh and report any real problem.

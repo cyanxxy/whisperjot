@@ -143,12 +143,14 @@ team instead: `./scripts/build.sh DEVELOPMENT_TEAM=XXXXXXXXXX`. Only release
 builds (`scripts/release.sh`) need a real Developer ID.
 
 Ad-hoc signing has one cost: macOS ties Keychain and Accessibility trust to the
-app's code signature, and an ad-hoc signature changes with every rebuild. So a
-fresh Debug build asks once for the stored API key ("Jot wants to use your
-confidential information" — choose **Always Allow**) and may need Accessibility
-re-granted in System Settings. Signed builds (`DEVELOPMENT_TEAM=…`) keep both
-across rebuilds, and move the key into the data-protection keychain, which never
-asks.
+app's code signature, and an ad-hoc signature is just the binary's hash, so every
+rebuild is a new app. A fresh Debug build asks for the stored API key — twice,
+"Jot wants to use your confidential information" and then for the item's access
+list; allow both — and needs Accessibility switched on again (onboarding's
+Grant clears the stale entry). A team-signed build is identified by team and
+bundle id instead, which survives rebuilds: add any Apple ID in Xcode › Settings ›
+Accounts (a free Personal Team is enough) and build with
+`./scripts/build.sh DEVELOPMENT_TEAM=<your team id>`.
 
 ```
 App/            menu bar item, HUD pill, windows, design tokens, icon + sounds

@@ -469,7 +469,7 @@ struct AdvancedPane: View {
     /// stale the day the preview model was retired (dogfood).
     private static let defaultConfig = GeminiConfig()
     @State private var apiKey = ""
-    @State private var keyStatus: KeyStatus = KeychainStore.loadAPIKey() == nil ? .missing : .stored
+    @State private var keyStatus: KeyStatus = KeychainStore.hasAPIKey ? .stored : .missing
     @State private var endpoint = SettingsStore().endpointOverride ?? ""
     @State private var transcribeModel = SettingsStore().transcribeModelOverride ?? ""
     @State private var cleanupModel = SettingsStore().cleanupModelOverride ?? ""
@@ -515,7 +515,7 @@ struct AdvancedPane: View {
                         .font(JotUI.TypeScale.code)
                     keyStatusBadge
                 }
-                if keyStatus == .invalid, KeychainStore.loadAPIKey() != nil {
+                if keyStatus == .invalid, KeychainStore.hasAPIKey {
                     Text("That key didn't work — your saved key is unchanged.")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.error)
@@ -604,7 +604,7 @@ struct AdvancedPane: View {
         // open: refresh the badge — but never clobber in-flight feedback.
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
             if note.object as? String == "apiKey", keyStatus == .missing || keyStatus == .stored {
-                keyStatus = KeychainStore.loadAPIKey() == nil ? .missing : .stored
+                keyStatus = KeychainStore.hasAPIKey ? .stored : .missing
             }
         }
     }

@@ -20,6 +20,24 @@ import Security
 /// with a graceful fallback to the login keychain for dev and fork builds that
 /// lack it (errSecMissingEntitlement, -34018). Never UserDefaults/JSON
 /// (Superwhisper's documented failure).
+///
+/// The two keychains protect the item differently, and that shapes this type:
+///
+/// - Data protection: access is decided by the app's keychain access group
+///   (an entitlement). No dialogs, ever. Preferred, and anything found in the
+///   login keychain is moved here as soon as a build can.
+/// - Login (file-based): every item carries an ACL naming the apps allowed to
+///   read its SECRET. An app outside that list gets the "wants to use your
+///   confidential information" dialog on every SecItemCopyMatching that asks
+///   for `kSecReturnData`; "Always Allow" adds the app by its code-signing
+///   designated requirement. An ad-hoc Debug build has no stable requirement
+///   (it is the cdhash), so every rebuild is a stranger to the item and the
+///   dialog comes back. Only the secret is protected: the item's ATTRIBUTES
+///   are readable by anyone, which is what `hasAPIKey` relies on.
+///
+/// So: the secret is read at most once per launch and held in memory, presence
+/// is answered without touching the secret, and a denied dialog is told apart
+/// from "no key" so it is never mistaken for one.
 public enum KeychainStore {
     private static var service: String { AppIdentity.keychainService }
     private static let account = "gemini-api-key"
@@ -36,45 +54,137 @@ public enum KeychainStore {
         return query
     }
 
+    /// Asks for the secret — the one query the login keychain's ACL guards.
+    static func secretQuery(dataProtection: Bool) -> [String: Any] {
+        var query = baseQuery(dataProtection: dataProtection)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        return query
+    }
+
+    /// Asks only whether an item exists. No `kSecReturnData`, so the login
+    /// keychain answers without consulting the ACL — and without a dialog.
+    static func presenceQuery(dataProtection: Bool) -> [String: Any] {
+        var query = baseQuery(dataProtection: dataProtection)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        return query
+    }
+
+    // MARK: - In-memory state
+
+    private static let lock = NSLock()
+    private static var presence: Bool?
+    /// The secret, once read. Every write goes through this type, so the copy
+    /// stays true for the life of the process; an edit made behind Jot's back
+    /// in Keychain Access takes effect at the next launch. Without this, a
+    /// user who answered the ACL dialog with "Allow" (not "Always Allow") was
+    /// asked again on every single dictation.
+    private static var cachedKey: String?
+
+    static func remember(key: String) {
+        lock.withLock {
+            cachedKey = key
+            presence = true
+        }
+    }
+
+    /// nil forgets, so the next `hasAPIKey` probes the Keychain again.
+    static func recordPresence(_ present: Bool?) {
+        lock.withLock {
+            presence = present
+            if present != true { cachedKey = nil }
+        }
+    }
+
+    // MARK: - Read
+
     public static func loadAPIKey() -> String? {
+        if let key = lock.withLock({ cachedKey }) { return key }
+        var denied = false
         for dataProtection in [true, false] {
-            var query = baseQuery(dataProtection: dataProtection)
-            query[kSecReturnData as String] = true
-            query[kSecMatchLimit as String] = kSecMatchLimitOne
             var item: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &item)
-            if status == errSecSuccess, let data = item as? Data {
-                let key = String(data: data, encoding: .utf8)
-                recordPresence(key != nil)
+            let status = SecItemCopyMatching(secretQuery(dataProtection: dataProtection) as CFDictionary, &item)
+            switch status {
+            case errSecSuccess:
+                guard let data = item as? Data, let key = String(data: data, encoding: .utf8) else {
+                    Log.permissions.error("KeychainStore: stored item is not UTF-8 text")
+                    recordPresence(false)
+                    return nil
+                }
+                remember(key: key)
+                if !dataProtection { promoteToDataProtection(key) }
                 return key
+            case errSecItemNotFound, errSecMissingEntitlement:
+                continue
+            default:
+                denied = denied || isAccessDenied(status)
+                Log.permissions.error(
+                    "KeychainStore: read failed (\(status)) in \(dataProtection ? "data-protection" : "login", privacy: .public) keychain"
+                )
             }
         }
-        recordPresence(false)
+        if denied {
+            // The item is there; this build may not read it. Not "no key" —
+            // that would send the user to paste a key they already have.
+            // Presence is re-probed, which the ACL does not gate.
+            recordPresence(nil)
+        } else {
+            recordPresence(false)
+        }
         return nil
+    }
+
+    /// The dialog was declined, or could not be shown (no UI session, locked
+    /// keychain). errSecUserCanceled -128, errSecAuthFailed -25293,
+    /// errSecInteractionNotAllowed -25308.
+    static func isAccessDenied(_ status: OSStatus) -> Bool {
+        status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed
+    }
+
+    /// A build that can use the data-protection keychain moves a login-keychain
+    /// item over the first time it reads it, so one "Always Allow" is the last
+    /// dialog that key ever produces. A build that cannot (-34018) leaves it.
+    private static func promoteToDataProtection(_ key: String) {
+        let status = SecItemAdd(addAttributes(for: key, dataProtection: true) as CFDictionary, nil)
+        switch status {
+        case errSecSuccess:
+            SecItemDelete(baseQuery(dataProtection: false) as CFDictionary)
+            Log.permissions.info("KeychainStore: key moved from login to data-protection keychain")
+        case errSecMissingEntitlement:
+            break
+        default:
+            Log.permissions.info("KeychainStore: data-protection promotion skipped (\(status))")
+        }
     }
 
     // MARK: - Presence, without a Keychain round trip
 
-    private static let presenceLock = NSLock()
-    private static var presence: Bool?
-
-    /// Whether a key is stored. Answered from memory after the first read:
+    /// Whether a key is stored. Answered from memory after the first probe:
     /// the menu-bar status asks on every `.idle`, including the one a key press
-    /// publishes on its way to `.warming`, and SecItemCopyMatching (up to two
-    /// queries) on the main actor there put hundreds of ms between the press
-    /// and the mic. Every write goes through this type, so the cache is kept
-    /// true by `saveAPIKey` / `deleteAPIKey`; an edit made behind Jot's back in
-    /// Keychain Access is only seen at the next real read — which costs at
-    /// most a stale menu line, since the request itself reads the real key.
+    /// publishes on its way to `.warming`, and a Keychain query on the main
+    /// actor there put hundreds of ms between the press and the mic. The probe
+    /// itself asks for attributes only, so it never raises the ACL dialog.
     public static var hasAPIKey: Bool {
-        if let known = presenceLock.withLock({ presence }) { return known }
-        return loadAPIKey() != nil
+        if let known = lock.withLock({ presence }) { return known }
+        let present = storedItemExists()
+        recordPresence(present)
+        return present
     }
 
-    /// nil forgets, so the next `hasAPIKey` reads the Keychain again.
-    static func recordPresence(_ present: Bool?) {
-        presenceLock.withLock { presence = present }
+    private static func storedItemExists() -> Bool {
+        for dataProtection in [true, false] {
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(presenceQuery(dataProtection: dataProtection) as CFDictionary, &item)
+            if status == errSecSuccess { return true }
+            if status != errSecItemNotFound && status != errSecMissingEntitlement {
+                Log.permissions.error("KeychainStore: presence probe failed (\(status))")
+            }
+        }
+        return false
     }
+
+    // MARK: - Write
 
     /// What SecItemUpdate changes on an existing item. Must NOT carry the
     /// class/service/account search keys — those belong to the query.
@@ -100,6 +210,12 @@ public enum KeychainStore {
     /// (locked keychain, a denied ACL prompt): the user was left with nothing.
     /// Update-or-add replaces the item atomically or not at all, and a stale
     /// copy in the other keychain is only removed once the new key is stored.
+    ///
+    /// One exception: a login-keychain item this build is not allowed to touch
+    /// (the ACL dialog was declined, or the item belongs to an earlier ad-hoc
+    /// build) is replaced by delete-then-add. Deleting needs no ACL, and the
+    /// key being lost is one this build could not read anyway — while the
+    /// user, who has just typed a new one, must not be told to uninstall.
     @discardableResult
     public static func saveAPIKey(_ key: String) -> Bool {
         for dataProtection in [true, false] {
@@ -110,6 +226,10 @@ public enum KeychainStore {
             )
             if status == errSecItemNotFound {
                 status = SecItemAdd(addAttributes(for: key, dataProtection: dataProtection) as CFDictionary, nil)
+            } else if !dataProtection, isAccessDenied(status) {
+                Log.permissions.info("KeychainStore: login item not writable by this build (\(status)) — replacing it")
+                SecItemDelete(query as CFDictionary)
+                status = SecItemAdd(addAttributes(for: key, dataProtection: dataProtection) as CFDictionary, nil)
             }
             if status == errSecSuccess {
                 // loadAPIKey reads data-protection first, so a leftover login
@@ -117,7 +237,7 @@ public enum KeychainStore {
                 // trap the day the build loses its entitlement.
                 SecItemDelete(baseQuery(dataProtection: !dataProtection) as CFDictionary)
                 // Before the notification: its observers ask `hasAPIKey`.
-                recordPresence(true)
+                remember(key: key)
                 Log.permissions.info("KeychainStore: key saved (\(dataProtection ? "data-protection" : "login", privacy: .public) keychain)")
                 NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
                 return true

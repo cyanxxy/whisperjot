@@ -166,3 +166,75 @@ private final class ManagedAtomicCounter: @unchecked Sendable {
     func increment() { lock.lock(); count += 1; lock.unlock() }
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }
+
+/// F21 "Mic didn't start": a graph prepared at one hardware rate, started after
+/// the device moved to another, runs with a tap that never fires.
+final class WarmGraphCheckTests: XCTestCase {
+    func testSameDeviceSameRateIsReusable() {
+        XCTAssertTrue(WarmGraphCheck.isReusable(
+            prewarmedDevice: 78, sessionDevice: 78, builtSampleRate: 48_000, currentSampleRate: 48_000))
+    }
+
+    // The field failure: built-in mic prewarmed at 24 kHz during an AirPods
+    // session, flipped to 48 kHz when the AirPods let go of the route.
+    func testRateFlipUnderAnIdleGraphMakesItStale() {
+        XCTAssertFalse(WarmGraphCheck.isReusable(
+            prewarmedDevice: 78, sessionDevice: 78, builtSampleRate: 24_000, currentSampleRate: 48_000))
+    }
+
+    func testDeviceMoveMakesItStale() {
+        XCTAssertFalse(WarmGraphCheck.isReusable(
+            prewarmedDevice: 78, sessionDevice: 104, builtSampleRate: 48_000, currentSampleRate: 48_000))
+    }
+
+    func testUnknownRateFallsBackToTheWatchdog() {
+        XCTAssertTrue(WarmGraphCheck.isReusable(
+            prewarmedDevice: 78, sessionDevice: 78, builtSampleRate: 48_000, currentSampleRate: nil))
+    }
+}
+
+final class FirstBufferWatchdogTests: XCTestCase {
+    func testDeadlinesFollowTheTransport() {
+        XCTAssertEqual(FirstBufferWatchdog.deadline(forTransport: "built-in"), 0.6)
+        XCTAssertEqual(FirstBufferWatchdog.deadline(forTransport: "bluetooth"), 2.0)
+        XCTAssertEqual(FirstBufferWatchdog.deadline(forTransport: "unknown"), 1.0)
+        // Bluetooth must outlast an HFP switch (~1.5 s) or it restarts a mic that
+        // was about to work.
+        XCTAssertGreaterThan(FirstBufferWatchdog.deadline(forTransport: "bluetooth-le"), 1.5)
+    }
+
+    func testABufferSinceThisStartIsFine() {
+        XCTAssertEqual(decide(armed: 3, current: 3, delivered: 3), .fine)
+    }
+
+    func testNoBufferSinceThisStartRestarts() {
+        // Delivered under generation 2 (the previous engine) — not this one.
+        XCTAssertEqual(decide(armed: 3, current: 3, delivered: 2), .restart)
+    }
+
+    func testANewerStartSupersedesTheCheck() {
+        // A config-change rebuild started generation 4; its own watchdog decides.
+        XCTAssertEqual(decide(armed: 3, current: 4, delivered: 0), .fine)
+    }
+
+    func testStoppingNeverRestarts() {
+        XCTAssertEqual(decide(armed: 3, current: 3, delivered: 0, stopping: true), .fine)
+    }
+
+    func testGivesUpAfterTheRestartBudget() {
+        XCTAssertEqual(decide(armed: 3, current: 3, delivered: 0, restarts: FirstBufferWatchdog.maxRestarts - 1), .restart)
+        XCTAssertEqual(decide(armed: 3, current: 3, delivered: 0, restarts: FirstBufferWatchdog.maxRestarts), .giveUp)
+    }
+
+    private func decide(
+        armed: UInt64, current: UInt64, delivered: UInt64, stopping: Bool = false, restarts: Int = 0
+    ) -> FirstBufferWatchdog.Decision {
+        FirstBufferWatchdog.decide(
+            stopping: stopping,
+            armedGeneration: armed,
+            currentGeneration: current,
+            deliveredGeneration: delivered,
+            restartsSoFar: restarts
+        )
+    }
+}

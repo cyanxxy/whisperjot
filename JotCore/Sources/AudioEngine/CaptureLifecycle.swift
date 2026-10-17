@@ -93,3 +93,65 @@ enum ConfigurationChangeResponse: Equatable {
         return .rebuild(deviceChanged: currentDefault != sessionDevice)
     }
 }
+
+/// Whether a graph prepared ahead of the key press can still be started.
+///
+/// The tap is installed at the hardware format the device had WHEN THE GRAPH WAS
+/// BUILT. macOS changes that under an idle graph without telling it — the
+/// built-in mic flips 24 kHz ↔ 48 kHz as AirPods take or release the Bluetooth
+/// route — and a prepared engine started on the stale format reports success and
+/// then never delivers a buffer: the field's "Mic didn't start" (F21).
+enum WarmGraphCheck {
+    static func isReusable(
+        prewarmedDevice: AudioDeviceID?,
+        sessionDevice: AudioDeviceID?,
+        builtSampleRate: Double?,
+        currentSampleRate: Double?
+    ) -> Bool {
+        guard prewarmedDevice == sessionDevice else { return false }
+        // Unknown on either side: nothing to compare. The first-buffer watchdog
+        // is what catches a stale graph that slips through here.
+        guard let builtSampleRate, let currentSampleRate else { return true }
+        return builtSampleRate == currentSampleRate
+    }
+}
+
+/// F21's second line of defence: `engine.start()` returning is not audio
+/// flowing. If no buffer arrives within a transport-aware deadline, the engine is
+/// rebuilt in place (same CAF, same session) — whatever silenced it, a stale
+/// format, a Bluetooth renegotiation, a HAL that never spun up.
+enum FirstBufferWatchdog {
+    /// Measured first-buffer latency: ~150 ms built-in, ~210 ms on an AirPods
+    /// route already in HFP. Switching INTO HFP takes up to ~1.5 s, so a Bluetooth
+    /// deadline tighter than that would restart a mic that was about to work.
+    static func deadline(forTransport transport: String) -> TimeInterval {
+        switch transport {
+        case "built-in", "usb", "thunderbolt", "display": return 0.6
+        case "bluetooth", "bluetooth-le": return 2.0
+        default: return 1.0
+        }
+    }
+
+    /// Restarts per session before giving up and ending the session, so the
+    /// user isn't left talking into a dead mic until they let go of the key.
+    static let maxRestarts = 2
+
+    enum Decision: Equatable {
+        /// Audio arrived, the session is stopping, or a newer start superseded this one.
+        case fine
+        case restart
+        case giveUp
+    }
+
+    static func decide(
+        stopping: Bool,
+        armedGeneration: UInt64,
+        currentGeneration: UInt64,
+        deliveredGeneration: UInt64,
+        restartsSoFar: Int
+    ) -> Decision {
+        guard !stopping, armedGeneration == currentGeneration else { return .fine }
+        guard deliveredGeneration < armedGeneration else { return .fine }
+        return restartsSoFar < maxRestarts ? .restart : .giveUp
+    }
+}

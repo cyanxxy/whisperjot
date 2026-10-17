@@ -24,6 +24,21 @@ public struct RetentionPolicy: Sendable {
         self.audioRetentionDays = audioRetentionDays
     }
 
+    /// "Never keep audio" for ONE session, the moment its transcript exists.
+    /// Every path that finishes a session calls this — the live coordinator,
+    /// the retry drain, crash recovery — or rows finished in the background
+    /// keep their audio until the next 6-hourly sweep, which is not "never".
+    /// Same eligibility rule as the sweep: never before a transcript exists.
+    public static func purgeAudioIfNeverKeep(
+        meta: SessionMeta, folder: URL,
+        audioRetentionDays: Int = SettingsStore().audioRetentionDays
+    ) {
+        guard audioRetentionDays < 0, meta.rawTranscript != nil || meta.status == .silent else { return }
+        for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
+            try? FileManager.default.removeItem(at: audio)
+        }
+    }
+
     public func purgeExpiredAudio(recordingsRoot: URL = FileLayout.recordingsRoot, now: Date = Date()) {
         // 0 = keep forever; -1 = "Never keep audio": purge immediately once a
         // transcript exists (audit #2 — this option previously did NOTHING).

@@ -383,6 +383,31 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertTrue(store.retryableRecords(failedCodes: ["auth"]).contains { $0.folder == row.path })
     }
 
+    /// A row with a transcript is visible while the coordinator is still
+    /// inserting it (status .transcribing). Retry there re-uploaded and raced
+    /// the coordinator's own .inserted write.
+    func testManualRetryRefusesARowStillBeingTranscribed() async throws {
+        let row = try makeRow(.transcribing, transcript: "on its way", age: -1)
+        let outcome = await makeQueue().retrySingle(record(row))
+        XCTAssertEqual(outcome, .inFlight)
+        XCTAssertEqual(stub.callCount, 0, "nothing may be sent for a row the coordinator still owns")
+        XCTAssertEqual(meta(row).status, .transcribing)
+    }
+
+    /// The coordinator's live folder is off limits whatever its meta says.
+    func testManualRetryRefusesTheActiveSessionsFolder() async throws {
+        let row = try makeRow(.failed, code: "network")
+        let queue = makeQueue()
+        queue.activeSessionFolder = { row }
+        let outcome = await queue.retrySingle(record(row))
+        XCTAssertEqual(outcome, .inFlight)
+        XCTAssertEqual(stub.callCount, 0)
+
+        queue.activeSessionFolder = { nil }
+        let later = await queue.retrySingle(record(row))
+        XCTAssertEqual(later, .recovered, "once the session lets go, Retry works")
+    }
+
     // MARK: Deletion and retention (bugs 7, 8)
 
     /// Delete All while the upload is in flight: meta.write fails on the

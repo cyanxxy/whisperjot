@@ -132,6 +132,9 @@ public final class RetryQueue {
     /// their promise and retry on the next signal that can lift it (launch,
     /// key change, model/endpoint change, a new quota day).
     public var onDrainBlocked: ((TranscriptionError) -> Void)?
+    /// The live session's folder (`DictationCoordinator.activeSessionFolder`).
+    /// That row is the coordinator's until it lets go of it — see `retrySingle`.
+    public var activeSessionFolder: @MainActor () -> URL? = { nil }
 
     public init(
         store: HistoryStore,
@@ -245,6 +248,8 @@ public final class RetryQueue {
         /// The row was deleted while the retry ran.
         case deleted
         case busy
+        /// The row is still being dictated or transcribed — nothing was sent.
+        case inFlight
     }
 
     /// Manual Retry from History: ALWAYS re-transcribes from the audio, for any
@@ -254,6 +259,10 @@ public final class RetryQueue {
     /// already sending (audit L20).
     public func retrySingle(_ record: DictationRecord) async -> RetryOutcome {
         guard !draining else { return .busy }
+        // History shows a row as soon as it has a transcript — while the
+        // coordinator is still inserting it. A re-upload then would race the
+        // coordinator's own final meta write, and whichever landed last won.
+        guard !isInFlight(record) else { return .inFlight }
         draining = true
         let outcome = await processManual(record)
         draining = false
@@ -413,6 +422,18 @@ public final class RetryQueue {
     }
 
     // MARK: - Helpers
+
+    /// Statuses only a running session holds. RecoveryScanner moves every one
+    /// left over from an earlier process to a settled status at launch, so in
+    /// this process they mean "the coordinator is on it" — or the scanner is.
+    static let inFlightStatuses: Set<SessionMeta.Status> = [.recording, .recorded, .transcribing]
+
+    private func isInFlight(_ record: DictationRecord) -> Bool {
+        let folder = record.folderURL.standardizedFileURL
+        if activeSessionFolder()?.standardizedFileURL == folder { return true }
+        guard let meta = SessionMeta.read(from: folder) else { return false }
+        return Self.inFlightStatuses.contains(meta.status)
+    }
 
     private func transcribe(_ meta: inout SessionMeta, cafURL: URL) async throws {
         let context = DictationContext(

@@ -520,6 +520,7 @@ final class DictationController {
         recoveryScanner = scanner
 
         let queue = RetryQueue(store: historyStore, transcription: transcriptionService)
+        queue.activeSessionFolder = { [weak self] in self?.coordinator.activeSessionFolder }
         queue.onDrained = { [weak self] count in
             let message = count == 1
                 ? "Your queued dictation is ready — it's in History"
@@ -587,6 +588,8 @@ final class DictationController {
                             self.showNotice("You're offline — try again when you're back. Your text is unchanged", for: 4.0, sound: nil)
                         case .busy:
                             self.showNotice("Already retrying your queued dictations…", for: 2.5, sound: nil)
+                        case .inFlight:
+                            self.showNotice("Still finishing this one — try again in a moment", for: 2.5, sound: nil)
                         case .failed:
                             self.showNotice("Retry didn't work — the row has the details", for: 3.0, sound: nil)
                         case .failedKeptText:

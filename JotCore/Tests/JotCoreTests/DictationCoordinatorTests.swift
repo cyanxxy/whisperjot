@@ -312,6 +312,49 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertEqual(updates.last?.errorCode, "disk_write")
     }
 
+    // Cmd-Q mid-recording: the engine stop and meta write are async, so a quit
+    // that does not wait for them leaves meta at .recording and the CAF unclosed.
+
+    func testTerminationMidRecordingPersistsTheRecordingWithoutUploading() async {
+        let c = makeCoordinator()
+        capture.result = AudioCaptureResult(framesWritten: 16_000 * 5, durationSeconds: 5)
+        capture.stopDelayNanos = 50_000_000 // a real HAL drain
+        c.handle(.begin)
+        await pump()
+        let folder = try! XCTUnwrap(c.activeSessionFolder)
+        XCTAssertTrue(c.needsTerminationGrace)
+
+        await c.prepareForTermination()
+
+        XCTAssertEqual(capture.stopCount, 1, "the CAF writer is closed before we let the app die")
+        let meta = SessionMeta.read(from: folder)
+        XCTAssertEqual(meta?.status, .recorded, "RecoveryScanner picks .recorded up at next launch")
+        XCTAssertEqual(meta?.audioDurationSeconds, 5)
+        XCTAssertNil(inserter.insertedText, "never type into whatever is frontmost while quitting")
+        XCTAssertFalse(c.needsTerminationGrace)
+    }
+
+    func testTerminationWaitsForAPendingCancelTeardown() async {
+        let c = makeCoordinator()
+        capture.result = AudioCaptureResult(framesWritten: 16_000 * 60, durationSeconds: 60)
+        capture.stopDelayNanos = 50_000_000
+        c.handle(.begin)
+        await pump()
+        let folder = try! XCTUnwrap(c.activeSessionFolder)
+        c.handle(.cancel)
+        XCTAssertTrue(c.needsTerminationGrace, "the long cancel has not been written yet")
+
+        await c.prepareForTermination()
+        XCTAssertEqual(SessionMeta.read(from: folder)?.status, .cancelled)
+    }
+
+    func testIdleTerminationNeedsNoGrace() async {
+        let c = makeCoordinator()
+        XCTAssertFalse(c.needsTerminationGrace)
+        await c.prepareForTermination()
+        XCTAssertEqual(c.state, .idle)
+    }
+
     func testTranscriptionAuthFailure() async {
         var t = FakeTranscription()
         t.result = .failure(.auth)

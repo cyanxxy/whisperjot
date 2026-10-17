@@ -480,14 +480,13 @@ final class DictationController {
         coordinator.handle(.lockIn)
     }
 
-    /// Cmd-Q mid-recording must not strand the words until next launch —
-    /// finalize synchronously enough that the CAF is complete and meta says
-    /// .recorded; next launch's RecoveryScanner picks the transcript up.
-    func prepareForTermination() {
-        if case .recording = coordinator.state {
-            Log.session.info("terminating — finalizing active dictation")
-            coordinator.handle(.finalize)
-        }
+    /// Cmd-Q mid-recording must not strand the words — the coordinator closes
+    /// the CAF and writes .recorded meta; next launch's RecoveryScanner picks
+    /// the transcript up. False when there is nothing to wait for.
+    var needsTerminationGrace: Bool { coordinator.needsTerminationGrace }
+
+    func prepareForTermination() async {
+        await coordinator.prepareForTermination()
     }
 
     func pasteLastTranscript() {

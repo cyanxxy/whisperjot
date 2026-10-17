@@ -102,6 +102,9 @@ public final class DictationCoordinator: ObservableObject {
     /// Finalize/cancel continuations still running after the state already moved
     /// on. Tracked so quitting can wait for the CAF to close and meta to land.
     private var pendingTeardowns: [UUID: Task<Void, Never>] = [:]
+    /// Set once the app has asked to quit. A finalize then stops at "recorded
+    /// on disk" — no trailing capture, no upload, nothing typed at the cursor.
+    private var isTerminating = false
 
     /// Folder of the live session, if any — Delete All must not sweep it (audit L7).
     public var activeSessionFolder: URL? { session?.folder }
@@ -293,6 +296,32 @@ public final class DictationCoordinator: ObservableObject {
             Log.session.info("short tap ignored — session in flight")
         default:
             coachingHint = Self.coachTip
+        }
+    }
+
+    // MARK: - Termination
+
+    /// True while quitting now would strand audio: a live engine whose CAF is
+    /// still open, or a stop/meta write that has not landed yet. A session that
+    /// is already transcribing is not one — its meta says .recorded on disk.
+    public var needsTerminationGrace: Bool {
+        capture != nil || !pendingTeardowns.isEmpty
+    }
+
+    /// Cmd-Q mid-dictation. Stops capture, closes the CAF and persists meta, then
+    /// returns WITHOUT waiting on the network: RecoveryScanner transcribes the
+    /// .recorded session at next launch (F14). The caller owns the hard timeout.
+    public func prepareForTermination() async {
+        isTerminating = true
+        switch state {
+        case .warming, .recording:
+            Log.session.info("terminating — finalizing active dictation")
+            finalizeSession()
+        default:
+            break
+        }
+        while let teardown = pendingTeardowns.values.first {
+            await teardown.value
         }
     }
 
@@ -553,7 +582,8 @@ public final class DictationCoordinator: ObservableObject {
         // pill is already showing .finalizing, so the wait is visually covered.
         let engine = capture
         capture = nil
-        let wasSpeaking = latestLevel >= currentTrailingThreshold()
+        // Quitting: the user chose to stop, and the clock is the app's grace window.
+        let wasSpeaking = !isTerminating && latestLevel >= currentTrailingThreshold()
         micLevel = 0
         // The stop is its own task so an Esc landing mid-drain can await the same
         // result (see cancelSession) rather than guess a duration of zero.
@@ -600,7 +630,7 @@ public final class DictationCoordinator: ObservableObject {
             try? await Task.sleep(nanoseconds: 60_000_000)
             // Esc while we wait: the user is done, whatever the meter says —
             // close the mic now rather than hold it open for a cancelled session.
-            guard session?.id == sessionID, state == .finalizing else { break }
+            guard session?.id == sessionID, state == .finalizing, !isTerminating else { break }
             if latestLevel < currentTrailingThreshold() {
                 let since = quietSince ?? DispatchTime.now()
                 quietSince = since
@@ -696,6 +726,13 @@ public final class DictationCoordinator: ObservableObject {
             apply(.silenceOnly)
             discardSessionArtifacts()
             self.session = nil
+            return
+        }
+        // Quitting: meta already says .recorded and the CAF is closed, which is
+        // everything RecoveryScanner needs. An upload now would race the process
+        // exit, and its insertion would land in whatever app is frontmost.
+        guard !isTerminating else {
+            Log.session.info("terminating — recording saved; it is transcribed at next launch")
             return
         }
         guard apply(.audioFinalized) else { return }

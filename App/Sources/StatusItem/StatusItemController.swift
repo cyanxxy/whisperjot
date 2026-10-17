@@ -60,7 +60,7 @@ final class StatusItemController: NSObject {
         statusItem.menu = makeMenu()
     }
 
-    func setState(_ newState: VisualState) {
+    private func setState(_ newState: VisualState) {
         guard newState != state else { return }
         state = newState
         animationTimer?.invalidate()
@@ -145,7 +145,7 @@ final class StatusItemController: NSObject {
     private var handsFreeItem: NSMenuItem?
     private var canStop = false
 
-    func setStatusLine(_ text: String) {
+    private func setStatusLine(_ text: String) {
         statusLine?.title = text
     }
 

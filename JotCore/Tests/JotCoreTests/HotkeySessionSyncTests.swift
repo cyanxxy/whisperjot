@@ -59,7 +59,10 @@ final class HotkeySessionSyncTests: XCTestCase {
         for intent in decision.effects.intents {
             let accepted = coordinator.handle(intent)
             if !accepted, intent == .begin,
-               HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: coordinator.state) {
+               HotkeySessionSync.shouldResetGrammar(
+                   afterRefusedBeginIn: coordinator.state,
+                   handsFreePending: coordinator.isHandsFreePending
+               ) {
                 router.resetGrammar()
             }
         }
@@ -92,6 +95,57 @@ final class HotkeySessionSyncTests: XCTestCase {
         fn(false, at: 11)
         XCTAssertEqual(coordinator.state, .finalizing)
         XCTAssertFalse(router.processor.isSessionActive)
+    }
+
+    // MARK: Bug: fn could not stop a UI-started hands-free session still warming
+
+    /// The pill dot / menu item, with the engine not up yet: `.warming`, the
+    /// lock-in latched. A slow (Bluetooth) mic holds it there long enough for
+    /// the user to press fn to stop — and the refused begin reset the grammar.
+    private func startHandsFreeFromUIStillWarming() {
+        coordinator.handle(.begin)
+        coordinator.handle(.lockIn)
+        XCTAssertEqual(coordinator.state, .warming)
+        XCTAssertTrue(coordinator.isHandsFreePending)
+    }
+
+    func testFnTapStopsUIStartedHandsFreeWhileWarming() async {
+        startHandsFreeFromUIStillWarming()
+        fn(true, at: 10)
+        XCTAssertTrue(router.processor.isSessionActive, "the press is the stop gesture — keep it")
+        fn(false, at: 10.1)
+        XCTAssertEqual(coordinator.state, .finalizing, "a tap stops it, it doesn't coach-and-cancel")
+        XCTAssertFalse(router.processor.isSessionActive)
+        await pump()
+        XCTAssertFalse(capture.started, "the deferred engine start must not resurrect the mic")
+    }
+
+    func testFnHoldStopsUIStartedHandsFreeWhileWarming() async {
+        startHandsFreeFromUIStillWarming()
+        fn(true, at: 10)
+        fn(false, at: 11)
+        XCTAssertEqual(coordinator.state, .finalizing)
+        XCTAssertFalse(router.processor.isSessionActive)
+    }
+
+    /// Only the hands-free case keeps the press: a hold-to-talk session still
+    /// warming is the grammar's own, and a second press there is a phantom.
+    func testRefusedBeginWhileWarmingKeepsThePressOnlyForHandsFree() {
+        XCTAssertFalse(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .warming, handsFreePending: true))
+        XCTAssertTrue(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .warming, handsFreePending: false))
+        XCTAssertTrue(
+            HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: .finalizing, handsFreePending: true),
+            "the flag only speaks for .warming"
+        )
+    }
+
+    /// Esc during that warming: the grammar is idle, so the external route
+    /// must carry it, or the user cannot cancel a session they can see.
+    func testEscCancelsUIStartedHandsFreeWhileWarming() {
+        startHandsFreeFromUIStillWarming()
+        router.externalSessionActive = true // what DictationController sets for .warming
+        deliver(router.keyDown(keyCode: 53, flags: [], isAutorepeat: false, at: 10))
+        XCTAssertEqual(coordinator.state, .cancelled)
     }
 
     // MARK: Bug: grammar stayed .locked after the coordinator ended the session

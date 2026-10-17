@@ -81,6 +81,9 @@ public struct MenuBarStatus: Equatable, Sendable {
     /// Drives the menu's "fix it" item; nil hides it.
     public var gap: SetupGap?
 
+    /// `.modelAccess`, said without guessing which setting caused it.
+    public static let modelRefusedLine = "Gemini refused the transcription model — check Settings → Advanced"
+
     /// - Parameters:
     ///   - keyProblem: the last `.auth` / `.modelAccess` failure, held until a
     ///     dictation succeeds or the key changes — the toast is gone in seconds,
@@ -111,8 +114,12 @@ public struct MenuBarStatus: Equatable, Sendable {
                     canStop: false, gap: nil
                 )
             case .modelAccess:
+                // Not "your key": the 403/404 behind this is as often the
+                // model name, an endpoint override or the interactions surface
+                // itself — all of which live in Advanced, next to the escape
+                // hatch (the previous transcription endpoint).
                 return MenuBarStatus(
-                    icon: .attention, line: "Your key can't use the transcription model yet",
+                    icon: .attention, line: Self.modelRefusedLine,
                     canStop: false, gap: nil
                 )
             default:

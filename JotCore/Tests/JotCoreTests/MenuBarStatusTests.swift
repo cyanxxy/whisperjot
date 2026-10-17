@@ -80,6 +80,15 @@ final class MenuBarStatusTests: XCTestCase {
         XCTAssertEqual(derive(.idle, keyProblem: .modelAccess).icon, .attention)
     }
 
+    /// A 403/404 from the interactions endpoint is as often the endpoint or
+    /// the model name as the key — the line must not blame the key.
+    func testModelAccessPointsAtAdvancedNotTheKey() {
+        let line = derive(.idle, keyProblem: .modelAccess).line
+        XCTAssertEqual(line, MenuBarStatus.modelRefusedLine)
+        XCTAssertTrue(line.contains("Settings → Advanced"))
+        XCTAssertFalse(line.localizedCaseInsensitiveContains("key"))
+    }
+
     func testOtherFailuresRestToReady() {
         XCTAssertEqual(derive(.failed(.network)).icon, .idle)
         XCTAssertEqual(derive(.done(.silent)).icon, .idle)

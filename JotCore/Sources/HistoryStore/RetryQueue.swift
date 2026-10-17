@@ -122,6 +122,11 @@ public final class RetryQueue {
     private let audioRetentionDays: () -> Int
     private var draining = false
     private var lastPathSatisfied = false
+    /// The monitor has reported at least once. Before that, `currentPath` is a
+    /// placeholder that reads unsatisfied whatever the network is doing.
+    private var pathKnown = false
+    /// `start()` has run: network-restored drains may go.
+    private var started = false
     /// Triggers that arrived while busy. Dropping them lost real signals: a key
     /// fixed during a long drain never re-opened its "auth" rows.
     private var pendingTriggers: Set<DrainTrigger> = []
@@ -132,6 +137,14 @@ public final class RetryQueue {
     /// their promise and retry on the next signal that can lift it (launch,
     /// key change, model/endpoint change, a new quota day).
     public var onDrainBlocked: ((TranscriptionError) -> Void)?
+    /// The live session's folder (`DictationCoordinator.activeSessionFolder`).
+    /// That row is the coordinator's until it lets go of it — see `retrySingle`.
+    public var activeSessionFolder: @MainActor () -> URL? = { nil }
+    /// A row really was transcribed — a request went out and came back with
+    /// words (not a row merely recovered from text it already had). Proof the
+    /// key, model and endpoint all work: the app clears a held auth /
+    /// model-access attention icon on it.
+    public var onTranscriptionSucceeded: (() -> Void)?
 
     public init(
         store: HistoryStore,
@@ -145,26 +158,46 @@ public final class RetryQueue {
         self.isOnlineOverride = isOnline
         self.now = now
         self.audioRetentionDays = audioRetentionDays
+        // Watching from creation, not from start(): the app calls start() only
+        // once crash recovery has finished, and a manual Retry or a key-change
+        // drain in that window read a monitor that had never been started —
+        // every transport error looked offline.
+        if isOnlineOverride == nil { startMonitoring() }
+    }
+
+    deinit {
+        monitor.cancel()
     }
 
     private var isOnline: Bool {
-        isOnlineOverride?() ?? (monitor.currentPath.status == .satisfied)
+        if let isOnlineOverride { return isOnlineOverride() }
+        // Unknown is not offline. Guessing offline turns a row's real failure
+        // into "waiting for network"; guessing online costs one attempt.
+        guard pathKnown else { return true }
+        return monitor.currentPath.status == .satisfied
     }
 
-    public func start() {
+    private func startMonitoring() {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let satisfied = path.status == .satisfied
                 let cameOnline = satisfied && !self.lastPathSatisfied
                 self.lastPathSatisfied = satisfied
-                if cameOnline {
+                self.pathKnown = true
+                // Before start(), the launch drain is still to come and covers
+                // everything a network-restored drain would send.
+                if cameOnline, self.started {
                     Log.history.info("RetryQueue: network restored — draining")
                     await self.drain(trigger: .networkRestored)
                 }
             }
         }
         monitor.start(queue: .main)
+    }
+
+    public func start() {
+        started = true
         Task { await drain(trigger: .launch) }
     }
 
@@ -245,6 +278,8 @@ public final class RetryQueue {
         /// The row was deleted while the retry ran.
         case deleted
         case busy
+        /// The row is still being dictated or transcribed — nothing was sent.
+        case inFlight
     }
 
     /// Manual Retry from History: ALWAYS re-transcribes from the audio, for any
@@ -254,6 +289,10 @@ public final class RetryQueue {
     /// already sending (audit L20).
     public func retrySingle(_ record: DictationRecord) async -> RetryOutcome {
         guard !draining else { return .busy }
+        // History shows a row as soon as it has a transcript — while the
+        // coordinator is still inserting it. A re-upload then would race the
+        // coordinator's own final meta write, and whichever landed last won.
+        guard !isInFlight(record) else { return .inFlight }
         draining = true
         let outcome = await processManual(record)
         draining = false
@@ -414,6 +453,18 @@ public final class RetryQueue {
 
     // MARK: - Helpers
 
+    /// Statuses only a running session holds. RecoveryScanner moves every one
+    /// left over from an earlier process to a settled status at launch, so in
+    /// this process they mean "the coordinator is on it" — or the scanner is.
+    static let inFlightStatuses: Set<SessionMeta.Status> = [.recording, .recorded, .transcribing]
+
+    private func isInFlight(_ record: DictationRecord) -> Bool {
+        let folder = record.folderURL.standardizedFileURL
+        if activeSessionFolder()?.standardizedFileURL == folder { return true }
+        guard let meta = SessionMeta.read(from: folder) else { return false }
+        return Self.inFlightStatuses.contains(meta.status)
+    }
+
     private func transcribe(_ meta: inout SessionMeta, cafURL: URL) async throws {
         let context = DictationContext(
             targetAppBundleID: meta.targetAppBundleID,
@@ -426,6 +477,7 @@ public final class RetryQueue {
                 ?? 60,
             context: context
         )
+        onTranscriptionSucceeded?()
         meta.rawTranscript = result.rawTranscript
         meta.cleanedTranscript = result.cleanedTranscript
         meta.modelID = result.modelID

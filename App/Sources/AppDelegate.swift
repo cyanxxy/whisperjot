@@ -64,12 +64,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onOpenAbout: { [weak controller] in controller?.openSettings(section: "about") },
             onFixSetup: { [weak controller] in controller?.fixSetup() }
         )
-        controller.onStatusChange = { [weak self] status in
-            self?.statusItemController?.setStatusLine(status)
-        }
-        controller.onStatusItemState = { [weak self] state in
-            self?.statusItemController?.setState(state)
-        }
         controller.onMenuBarStatus = { [weak self] status in
             self?.statusItemController?.apply(status)
         }

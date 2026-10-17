@@ -42,6 +42,13 @@ public final class DictationCoordinator: ObservableObject {
         public var meta: SessionMeta
         /// Peak mic level from capture — silence vs dropped-transcript evidence.
         public var peakLevel: Float = 1.0
+        /// False when nothing measured the loudness — `peakLevel` is then a
+        /// placeholder, not evidence of silence.
+        public var peakIsTrustworthy = true
+        /// The clip MEASURABLY rose above the room (false when the room was
+        /// never measured). Recorded at finalize so the empty-transcript call
+        /// judges the clip on the same evidence that let it upload.
+        public var roseAboveRoom = false
     }
 
     /// Below this metered peak the user simply didn't speak (F9b). Scale matches
@@ -629,13 +636,15 @@ public final class DictationCoordinator: ObservableObject {
             self.session = nil
             return
         }
-        session.peakLevel = result.peakLevel
-        self.session = session
         // Only meaningful together: a peak with no floor to compare it against
         // says nothing about the room, and would read as a measurement.
         let roomFloorDB = noiseFloor.floorDB
         let speechPeakDB = roomFloorDB == nil ? nil : noiseFloor.peakDB
         let separation = noiseFloor.measuredSNR
+        session.peakLevel = result.peakLevel
+        session.peakIsTrustworthy = result.peakIsTrustworthy
+        session.roseAboveRoom = separation.map { $0 >= Self.discardSNRThreshold } ?? false
+        self.session = session
         updateMeta {
             $0.status = .recorded
             $0.audioDurationSeconds = result.durationSeconds
@@ -663,15 +672,19 @@ public final class DictationCoordinator: ObservableObject {
         // BEFORE upload — two pointless API round-trips per muted attempt
         // (production pass 2 P1 #29). Whisper-quiet speech peaks well above this.
         //
-        // Two further clauses, both of which can only ever PREVENT a discard:
+        // Three further clauses, all of which can only ever PREVENT a discard:
         //  - unmeasured loudness ⇒ upload. A wasted round-trip costs a fraction of
         //    a cent; a discarded session costs the user's words.
+        //  - an unmeasured room ⇒ upload too, for the same reason.
         //  - a quiet absolute peak that still rose clearly above the room is
         //    someone speaking softly in a quiet place, not a dead mic.
-        let roseAboveRoom = (separation ?? .infinity) >= Self.discardSNRThreshold
+        // failTranscription re-reads the same evidence, so an empty answer on a
+        // clip uploaded because its loudness was unmeasured, or because it rose
+        // above the room, is never "silence". (An unmeasured ROOM with a quiet,
+        // measured peak is: there, the model's empty answer is the tiebreaker.)
         if !result.peakIsTrustworthy {
             Log.audio.info("peak unmeasured — uploading rather than guessing silence")
-        } else if result.peakLevel < Self.silencePeakThreshold, !roseAboveRoom {
+        } else if result.peakLevel < Self.silencePeakThreshold, separation != nil, !session.roseAboveRoom {
             lastSilenceReason = .noSpeech
             apply(.silenceOnly)
             discardSessionArtifacts()
@@ -771,9 +784,16 @@ public final class DictationCoordinator: ObservableObject {
         if case .some(.emptyTranscript) = error as? TranscriptionError {
             let peak = session?.peakLevel ?? 1.0
             let duration = session?.meta.audioDurationSeconds ?? 0
+            // Judged on the SAME evidence that let the clip upload: one sent
+            // because it rose above the room, or because its loudness was never
+            // measured, is speech we failed to transcribe — the quiet absolute
+            // peak alone must not now discard it as silence (F9a).
+            let quietByEnergy = (session?.peakIsTrustworthy ?? true)
+                && peak < Self.silencePeakThreshold
+                && !(session?.roseAboveRoom ?? false)
             // Energy decides; the duration escape hatch only covers true blips —
             // a LOUD 1s "Hi!" with a dropped transcript is a real failure (F9a).
-            if peak < Self.silencePeakThreshold || duration < 0.6 {
+            if quietByEnergy || duration < 0.6 {
                 lastSilenceReason = .noSpeech
                 apply(.silenceOnly)
                 discardSessionArtifacts()

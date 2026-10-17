@@ -718,6 +718,55 @@ extension DictationCoordinatorTests {
         XCTAssertEqual(c.state, .done(.inserted))
     }
 
+    /// The other half of that promise. The clip was uploaded BECAUSE it rose above
+    /// the room; when the model then hears nothing, the quiet absolute peak alone
+    /// must not turn around and discard it as silence (F9a — never silently
+    /// discard when speech was present). Kept as a retryable failure.
+    func testSoftSpeechAboveAQuietRoomWithEmptyTranscriptIsKept() async {
+        var t = FakeTranscription()
+        t.result = .failure(.emptyTranscript)
+        let c = makeCoordinator(transcription: t, noiseHandling: false)
+        var discarded: [UUID] = []
+        var updates: [SessionMeta] = []
+        c.onSessionDiscard = { discarded.append($0) }
+        c.onSessionUpdate = { meta, _ in updates.append(meta) }
+        capture.result = AudioCaptureResult(
+            framesWritten: 16_000, durationSeconds: 1.0, peakLevel: 0.03
+        )
+        c.handle(.begin)
+        await pump()
+        for _ in 0..<12 { capture.onLevel?(0.005) }
+        capture.onLevel?(0.03)
+        await pump()
+        capture.onLevel?(0.005)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        XCTAssertTrue(discarded.isEmpty, "uploaded as speech ⇒ an empty answer is a failure, not silence")
+        XCTAssertEqual(c.state, .failed(.validation))
+        XCTAssertEqual(updates.last?.status, .failed)
+    }
+
+    /// Same consistency for unmeasured loudness: it was uploaded because we could
+    /// not tell, and an empty answer does not make the placeholder peak evidence.
+    func testUnmeasuredPeakWithEmptyTranscriptIsKept() async {
+        var t = FakeTranscription()
+        t.result = .failure(.emptyTranscript)
+        let c = makeCoordinator(transcription: t, noiseHandling: false)
+        var discarded: [UUID] = []
+        c.onSessionDiscard = { discarded.append($0) }
+        capture.result = AudioCaptureResult(
+            framesWritten: 16_000, durationSeconds: 1.0,
+            peakLevel: 0, writtenPeakLevel: 0, peakIsTrustworthy: false
+        )
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        XCTAssertTrue(discarded.isEmpty, "unknown loudness must never be read as silence")
+        XCTAssertEqual(c.state, .failed(.validation))
+    }
+
     /// Nothing measured the loudness at all ⇒ upload. A wasted round-trip costs a
     /// fraction of a cent; a discarded session costs the words.
     func testUnmeasuredPeakIsTreatedAsSpeech() async {

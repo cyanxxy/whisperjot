@@ -27,6 +27,9 @@ enum PillState: Equatable {
     case notice(String)
     /// Error styling: errorContainer surface + "saved to History" framing.
     case error(String)
+    /// "Learned 'Kubernetes'" with an Undo button (§4.3). `more` counts the
+    /// other words the same check learned; Undo removes them all.
+    case learned(term: String, more: Int)
 }
 
 @MainActor

@@ -305,6 +305,7 @@ struct DictationPane: View {
     @State private var showIdleDot = SettingsStore().showIdleIndicator
     @State private var noiseHandling = SettingsStore().experimentalNoiseHandling
     @State private var liveTranscription = SettingsStore().liveTranscription
+    @State private var learnFromEdits = SettingsStore().learnFromEdits
 
     var body: some View {
         Form {
@@ -324,6 +325,13 @@ struct DictationPane: View {
                     }
             } footer: {
                 Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
+            }
+
+            Section {
+                Toggle("Learn words from your edits", isOn: $learnFromEdits)
+                    .onChange(of: learnFromEdits) { _, enabled in settings.setLearnFromEdits(enabled) }
+            } footer: {
+                Text("Fix a name Jot got wrong and it's added to your Dictionary. Jot re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere.")
             }
 
             Section {
@@ -373,6 +381,9 @@ struct DictationPane: View {
             }
             if note.object as? String == "liveTranscription" {
                 liveTranscription = settings.liveTranscription
+            }
+            if note.object as? String == "learnFromEdits" {
+                learnFromEdits = settings.learnFromEdits
             }
             // Auto-degrade flips this one off after three gate trips, so a stale
             // ON toggle would make the user's next tap a silent no-op.

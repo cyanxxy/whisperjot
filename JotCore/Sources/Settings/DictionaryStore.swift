@@ -14,6 +14,13 @@
 
 import Foundation
 
+public extension Notification.Name {
+    /// Posted after every dictionary write. Words now arrive from outside the
+    /// Dictionary view (learned from an edit, undone from the pill), so an
+    /// open view has to hear about them.
+    static let jotDictionaryDidChange = Notification.Name("com.ammaar.jot.dictionary-changed")
+}
+
 /// The personal dictionary: terms (spelling hints fed to the cleanup prompt) and
 /// explicit wrong→right rules (enforced deterministically post-model).
 /// UserDefaults-backed — entries are small and this keeps v1 dependency-free.
@@ -77,6 +84,7 @@ public struct DictionaryStore: Sendable {
     public func save(_ entries: [DictionaryEntry]) {
         if let data = try? JSONEncoder().encode(entries) {
             Self.defaults.set(data, forKey: Self.key)
+            NotificationCenter.default.post(name: .jotDictionaryDidChange, object: nil)
         }
     }
 

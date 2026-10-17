@@ -44,6 +44,11 @@ struct DictionaryView: View {
             footer
         }
         .onAppear(perform: reload)
+        // A word learned (or undone from the pill) while this is open must
+        // show up without a relaunch.
+        .onReceive(NotificationCenter.default.publisher(for: .jotDictionaryDidChange).receive(on: RunLoop.main)) { _ in
+            reload()
+        }
     }
 
     private var addRow: some View {
@@ -101,9 +106,20 @@ struct DictionaryView: View {
                 .help("Starred words are prioritized")
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.term)
-                        .font(JotUI.TypeScale.body(grad: grad))
-                        .foregroundStyle(JotUI.Colors.onSurface)
+                    HStack(spacing: JotUI.Spacing.xxs) {
+                        Text(entry.term)
+                            .font(JotUI.TypeScale.body(grad: grad))
+                            .foregroundStyle(JotUI.Colors.onSurface)
+                        if entry.source == .auto {
+                            // Learned from an edit, not typed — say so, so a
+                            // surprising entry has an obvious explanation.
+                            Image(systemName: "sparkles")
+                                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                                .foregroundStyle(JotUI.Colors.primary)
+                                .help("Learned from your edits — remove it to undo")
+                                .accessibilityLabel("Learned from your edits")
+                        }
+                    }
                     if let misspelling = entry.misspelling, !misspelling.isEmpty {
                         Text("\"\(misspelling)\" → \(entry.term)")
                             .font(JotUI.TypeScale.labelSmall(grad: grad))
@@ -112,7 +128,13 @@ struct DictionaryView: View {
                 }
                 Spacer()
                 Button {
-                    store.remove(id: entry.id)
+                    // Removing a learned word IS the undo: it also stops the
+                    // same edit from teaching it straight back.
+                    if entry.source == .auto {
+                        store.undoLearned(id: entry.id)
+                    } else {
+                        store.remove(id: entry.id)
+                    }
                     reload()
                 } label: {
                     Image(systemName: "xmark")

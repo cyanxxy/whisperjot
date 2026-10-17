@@ -54,4 +54,13 @@ enum JotMotion {
         static let medium1 = 0.25, medium2 = 0.3, medium3 = 0.35, medium4 = 0.4
         static let long1 = 0.45, long2 = 0.5, long3 = 0.55, long4 = 0.6
     }
+
+    /// How long a transient pill message stays up, in seconds.
+    enum Dwell {
+        /// "Learned 'X' · Undo": long enough to reach the button, short enough
+        /// not to sit over the user's work.
+        static let learnedToast: TimeInterval = 3.0
+        /// The confirmation after Undo.
+        static let undoConfirmation: TimeInterval = 2.0
+    }
 }

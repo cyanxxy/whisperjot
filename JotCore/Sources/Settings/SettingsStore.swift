@@ -221,6 +221,19 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "liveTranscription")
     }
 
+    /// Learn dictionary words from the user's own fixes (§4.3): ~10s after an
+    /// insertion, re-read only the inserted range ± 20 chars and diff it. ON by
+    /// default per spec — it is entirely local, and the only thing that ever
+    /// leaves the Mac is a learned term riding in future dictation vocabulary,
+    /// exactly as a typed dictionary entry does.
+    public var learnFromEdits: Bool {
+        Self.defaults.object(forKey: "learnFromEdits") as? Bool ?? true
+    }
+
+    public func setLearnFromEdits(_ enabled: Bool) {
+        Self.set(enabled, forKey: "learnFromEdits")
+    }
+
     /// Live needs the interactions-era transport; the legacy escape hatch is a
     /// different endpoint entirely. Rather than let the two contradict each other
     /// silently, the hatch wins and live stands down.

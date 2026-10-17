@@ -1,0 +1,107 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import XCTest
+@testable import JotCore
+
+final class DictionaryLearningTests: XCTestCase {
+    private let store = DictionaryStore()
+    private var suite = ""
+    private var evidence: LearningStore!
+
+    override func setUp() {
+        UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+        suite = "dictionary-learning-tests-\(UUID().uuidString)"
+        evidence = LearningStore(defaults: UserDefaults(suiteName: suite)!)
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    /// Entries saved before `source` existed must still load — entries()
+    /// swallows decode errors, so a strict decoder would wipe the dictionary
+    /// from the user's point of view.
+    func testLegacyEntriesDecodeAsManual() throws {
+        let legacy = """
+        [{"id":"\(UUID().uuidString)","term":"Kubernetes","misspelling":"cooper netties","starred":true,"createdAt":700000000}]
+        """
+        UserDefaults.standard.set(Data(legacy.utf8), forKey: "dictionaryEntries")
+        let entries = store.entries()
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.source, .manual)
+        XCTAssertEqual(entries.first?.misspelling, "cooper netties")
+    }
+
+    func testSourcesAreRecorded() {
+        store.add(term: "Ammaar")
+        store.importCSV("term,misspelling\ngRPC,g r p c")
+        store.addLearned(term: "Kubernetes")
+        let byTerm = Dictionary(uniqueKeysWithValues: store.entries().map { ($0.term, $0.source) })
+        XCTAssertEqual(byTerm, ["Ammaar": .manual, "gRPC": .csv, "Kubernetes": .auto])
+    }
+
+    func testLearnedSpellingSwapCarriesItsRule() {
+        let entry = store.addLearned(term: "Kubernetes", wrongForm: "cooper netties")
+        XCTAssertEqual(entry?.misspelling, "cooper netties")
+        XCTAssertEqual(store.replacementRules(), [ReplacementEngine.Rule(wrong: "cooper netties", right: "Kubernetes")])
+        XCTAssertEqual(store.sanitizedVocabulary(), ["Kubernetes"], "only the correct spelling ever goes over the wire")
+    }
+
+    /// A casing fix needs no rule; "kubernetes" → "Kubernetes" as a wrong form
+    /// would just be noise in the Dictionary view.
+    func testCasingOnlyWrongFormIsDropped() {
+        XCTAssertNil(store.addLearned(term: "Kubernetes", wrongForm: "kubernetes")?.misspelling)
+    }
+
+    func testLearnedDedupesCaseInsensitivelyAgainstExistingEntries() {
+        store.add(term: "kubernetes")
+        XCTAssertNil(store.addLearned(term: "Kubernetes"), "the user's own entry wins over a guess")
+        XCTAssertEqual(store.entries().count, 1)
+    }
+
+    func testLearnedNeverStealsAWrongFormTheUserMapped() {
+        store.add(term: "Cooper", misspelling: "cooper netties")
+        XCTAssertNil(store.addLearned(term: "Kubernetes", wrongForm: "Cooper Netties"))
+    }
+
+    func testLearnedEntriesAreCapped() {
+        for index in 0..<DictionaryStore.maxLearnedEntries {
+            store.addLearned(term: "Learned\(index)")
+        }
+        XCTAssertNil(store.addLearned(term: "OneTooMany"))
+        XCTAssertTrue(store.add(term: "StillTypeable"), "the cap is on guesses, never on the user")
+    }
+
+    func testUndoRemovesTheEntryAndBlocksRelearning() throws {
+        let entry = try XCTUnwrap(store.addLearned(term: "Kubernetes", wrongForm: "cooper netties"))
+        XCTAssertTrue(store.undoLearned(id: entry.id, evidence: evidence))
+        XCTAssertTrue(store.entries().isEmpty)
+        let again = evidence.record([LearnedCorrection(wrong: "kubernetes", right: "Kubernetes", kind: .casing)])
+        XCTAssertEqual(again, [], "undo means no — the next identical edit must not bring it back")
+    }
+
+    func testUndoNeverRemovesAManualEntry() throws {
+        store.add(term: "Ammaar")
+        let manual = try XCTUnwrap(store.entries().first)
+        XCTAssertFalse(store.undoLearned(id: manual.id, evidence: evidence))
+        XCTAssertEqual(store.entries().count, 1)
+    }
+
+    func testRejectsTermsThatCouldSmuggleALine() {
+        XCTAssertNil(store.addLearned(term: "Kuber\nnetes"))
+        XCTAssertNil(store.addLearned(term: String(repeating: "x", count: 61)))
+    }
+}

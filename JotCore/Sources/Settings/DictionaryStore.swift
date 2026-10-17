@@ -25,13 +25,38 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     public var misspelling: String?
     public var starred: Bool
     public var createdAt: Date
+    /// Where the entry came from (§4.1). Auto entries carry the sparkle badge
+    /// and are the only ones undo may remove.
+    public var source: Source
 
-    public init(term: String, misspelling: String? = nil, starred: Bool = false) {
+    public enum Source: String, Codable, Sendable {
+        case manual, csv, auto
+    }
+
+    public init(term: String, misspelling: String? = nil, starred: Bool = false, source: Source = .manual) {
         self.id = UUID()
         self.term = term
         self.misspelling = misspelling
         self.starred = starred
         self.createdAt = Date()
+        self.source = source
+    }
+
+    // Stores written before `source` existed decode as manual — every entry
+    // back then was typed or imported by hand, and a decode failure here would
+    // read as an EMPTY dictionary (entries() swallows the error).
+    private enum CodingKeys: String, CodingKey {
+        case id, term, misspelling, starred, createdAt, source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        term = try container.decode(String.self, forKey: .term)
+        misspelling = try container.decodeIfPresent(String.self, forKey: .misspelling)
+        starred = try container.decode(Bool.self, forKey: .starred)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        source = (try? container.decodeIfPresent(Source.self, forKey: .source)) ?? .manual
     }
 }
 
@@ -68,6 +93,48 @@ public struct DictionaryStore: Sendable {
 
     public func remove(id: UUID) {
         save(entries().filter { $0.id != id })
+    }
+
+    // MARK: - Learned from edits (§4.3)
+
+    /// Auto entries are capped so a long-lived install can't drown the terms
+    /// the user typed — vocabulary() caps at 100, newest first, and learned
+    /// words would otherwise crowd them out of the request.
+    public static let maxLearnedEntries = 200
+
+    /// Adds a word learned from the user's edit. Returns nil — and adds nothing
+    /// — when the term (or that wrong form) is already known, or at the cap:
+    /// the user's own entries always win over a guess.
+    @discardableResult
+    public func addLearned(term: String, wrongForm: String? = nil) -> DictionaryEntry? {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(trimmed.count), !trimmed.contains(where: \.isNewline) else { return nil }
+        let rule = wrongForm
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { (1...60).contains($0.count) && $0.lowercased() != trimmed.lowercased() ? $0 : nil }
+        var current = entries()
+        guard !current.contains(where: { $0.term.lowercased() == trimmed.lowercased() }) else { return nil }
+        if let rule, current.contains(where: { $0.misspelling?.lowercased() == rule.lowercased() }) {
+            return nil // that wrong form already maps somewhere the user chose
+        }
+        guard current.filter({ $0.source == .auto }).count < Self.maxLearnedEntries else { return nil }
+        let entry = DictionaryEntry(term: trimmed, misspelling: rule, source: .auto)
+        current.append(entry)
+        save(current)
+        return entry
+    }
+
+    /// Undo for a learned word: removes it AND tells the learner never to
+    /// learn it again, or the next identical edit would bring it straight
+    /// back. Manual and CSV entries are not touched — returns false.
+    @discardableResult
+    public func undoLearned(id: UUID, evidence: LearningStore = LearningStore()) -> Bool {
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.id == id && $0.source == .auto }) else { return false }
+        let removed = current.remove(at: index)
+        save(current)
+        evidence.decline(term: removed.term)
+        return true
     }
 
     public func toggleStar(id: UUID) {
@@ -197,7 +264,7 @@ public struct DictionaryStore: Sendable {
             let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...60).contains(term.count), !seen.contains(term.lowercased()) else { continue }
             let misspelling = columns.count > 1 && !columns[1].isEmpty ? columns[1] : nil
-            current.append(DictionaryEntry(term: term, misspelling: misspelling))
+            current.append(DictionaryEntry(term: term, misspelling: misspelling, source: .csv))
             seen.insert(term.lowercased())
             imported += 1
         }

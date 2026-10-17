@@ -220,3 +220,21 @@ public actor MetaClient {
         return root["message"] as? String ?? root["error"] as? String
     }
 }
+
+/// Muse Voice Transcribe as an engine: the capture CAF re-wrapped as WAV.
+public struct MetaEngine: TranscriptionEngine {
+    private let client: MetaClient
+    private let config: MetaConfig
+
+    public init(client: MetaClient, config: MetaConfig = MetaConfig()) {
+        self.client = client
+        self.config = config
+    }
+
+    public var modelID: String { config.transcribeModel }
+
+    public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        let wav = try WAVEncoder.encode(cafURL: cafURL)
+        return try await client.transcribe(wav: wav, config: config, keywords: keywords, deadline: deadline)
+    }
+}

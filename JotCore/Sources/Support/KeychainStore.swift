@@ -51,11 +51,19 @@ public enum KeychainStore {
     public enum Account: String, Sendable, CaseIterable {
         case gemini = "gemini-api-key"
         case meta = "meta-model-api-key"
+        case microsoft = "azure-speech-key"
+        case elevenLabs = "elevenlabs-api-key"
+        case openAI = "openai-api-key"
+        case xai = "xai-api-key"
 
         var label: String {
             switch self {
             case .gemini: return "Gemini API key"
             case .meta: return "Meta Model API key"
+            case .microsoft: return "Azure Speech key"
+            case .elevenLabs: return "ElevenLabs API key"
+            case .openAI: return "OpenAI API key"
+            case .xai: return "xAI API key"
             }
         }
     }

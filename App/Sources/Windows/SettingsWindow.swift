@@ -327,10 +327,10 @@ struct DictationPane: View {
                     .onChange(of: smartTranscription) { _, enabled in
                         settings.setSmartTranscription(enabled)
                     }
-                    .disabled(provider == .meta)
+                    .disabled(!provider.supportsSmart)
             } footer: {
-                if provider == .meta {
-                    Text("Meta's Muse transcribes word for word — Smart transcription is a Gemini feature. Tone matching below still tidies the text if you've added a Gemini key.")
+                if !provider.supportsSmart {
+                    Text("\(provider.modelName) transcribes word for word — it has no smart mode. Tone matching below still tidies the text if you've added a Gemini key.")
                 } else {
                     Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
                 }
@@ -365,13 +365,13 @@ struct DictationPane: View {
                     // live cannot run alongside it. Disabling the control says so;
                     // leaving it tappable but inert is the exact silent no-op this
                     // app keeps writing comments about.
-                    .disabled(settings.usesLegacyTranscribeEndpoint || provider == .meta)
+                    .disabled((provider == .gemini && settings.usesLegacyTranscribeEndpoint) || !provider.supportsLive)
             } header: {
                 Text("Experimental")
             } footer: {
-                if provider == .meta {
-                    Text("Live transcription streams to Gemini's Live API, so it is off while Meta transcribes.")
-                } else if settings.usesLegacyTranscribeEndpoint {
+                if !provider.supportsLive {
+                    Text("\(provider.modelName) has no streaming API here, so Live transcription is off while it transcribes.")
+                } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
                     Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
@@ -564,7 +564,7 @@ struct AdvancedPane: View {
             } header: {
                 Text("Gemini API key")
             } footer: {
-                Text("Stored in your Mac's Keychain and only ever sent to Google. With Meta transcribing, it is used only for tone matching.")
+                Text("Stored in your Mac's Keychain and only ever sent to Google. With another service transcribing, it is used only for tone matching.")
             }
 
             Section {
@@ -706,82 +706,129 @@ struct AdvancedPane: View {
     }
 }
 
-/// Which service transcribes, and the Meta key when Meta does. The Gemini key
-/// keeps its own section: it also carries the tone pass on either service.
+/// Which service transcribes, and what it needs: a key (plus the Azure
+/// resource for Microsoft), or for the on-device model, the download. The
+/// Gemini key keeps its own section: it also carries the tone pass.
 struct TranscriptionServiceSection: View {
+    typealias Provider = SettingsStore.TranscriptionProvider
+
     private let settings = SettingsStore()
     @State private var provider = SettingsStore().transcriptionProvider
-    @State private var metaKey = ""
-    @State private var metaStatus: AdvancedPane.KeyStatus = KeychainStore.hasKey(.meta) ? .stored : .missing
+    @State private var key = ""
+    @State private var status: AdvancedPane.KeyStatus = .missing
+    @State private var resource = SettingsStore().microsoftResource
+    @State private var deployment = SettingsStore().microsoftStreamingDeployment
+    @State private var downloadProgress: Double?
+    @State private var downloadFailed = false
+    @State private var modelInstalled = ParakeetModel.isInstalled
 
-    private var hasStoredMetaKey: Bool {
-        metaStatus == .stored || metaStatus == .valid || metaStatus == .savedOffline
+    private var hasStoredKey: Bool {
+        status == .stored || status == .valid || status == .savedOffline
     }
 
     var body: some View {
         Section {
             Picker("Transcribe with", selection: $provider) {
-                Text("Gemini 3.5 Transcribe").tag(SettingsStore.TranscriptionProvider.gemini)
-                Text("Meta Muse Voice Transcribe").tag(SettingsStore.TranscriptionProvider.meta)
+                ForEach(Provider.allCases, id: \.self) { option in
+                    Text(option.modelName).tag(option)
+                }
             }
             .onChange(of: provider) { _, chosen in
+                refreshStatus(for: chosen)
                 guard chosen != settings.transcriptionProvider else { return }
                 settings.setTranscriptionProvider(chosen)
             }
-            if provider == .meta {
-                HStack {
-                    SecureField("Meta API key", text: $metaKey,
-                                prompt: Text(hasStoredMetaKey ? "••••••••  (stored in Keychain)" : "Paste your Meta Model API key"))
-                        .font(JotUI.TypeScale.code)
-                    metaStatusBadge
-                }
-                if let note = metaNote {
-                    Text(note.text)
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(note.isError ? JotUI.Colors.error : .secondary)
-                }
-                HStack {
-                    Button("Save & Validate") { saveAndValidateMetaKey() }
-                        .disabled(metaKey.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if hasStoredMetaKey {
-                        Button("Remove Key…", role: .destructive) {
-                            KeychainStore.deleteAPIKey(account: .meta, notify: true)
-                            metaKey = ""
-                            metaStatus = .missing
-                        }
-                    }
-                    Spacer()
-                    Link("Get a key from Meta", destination: URL(string: "https://dev.meta.ai")!)
-                        .font(JotUI.TypeScale.labelSmall())
-                }
+            if provider == .parakeet {
+                parakeetRows
+            } else if let account = provider.keychainAccount, provider != .gemini {
+                if provider == .microsoft { microsoftRows }
+                keyRows(account)
             }
         } header: {
             Text("Transcription service")
         } footer: {
-            if provider == .meta {
-                Text("Your recordings go to Meta's Model API (api.meta.ai) under your own key and Meta's terms. Muse transcribes word for word: Smart transcription and Live transcription are Gemini features and stay off while Meta is chosen. Tone matching still runs through Gemini if you've added a Gemini key.")
-            } else {
-                Text("Gemini transcribes your recordings. You can switch to Meta's Muse Voice Transcribe with your own Meta Model API key.")
-            }
+            Text(footer)
         }
+        .onAppear { refreshStatus(for: provider) }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
             if note.object as? String == "transcriptionProvider" {
                 provider = settings.transcriptionProvider
             }
+            if note.object as? String == "apiKey" {
+                modelInstalled = ParakeetModel.isInstalled
+            }
         }
     }
 
-    private var metaNote: (text: String, isError: Bool)? {
-        switch metaStatus {
+    // MARK: Key
+
+    @ViewBuilder
+    private func keyRows(_ account: KeychainStore.Account) -> some View {
+        HStack {
+            SecureField("\(provider.displayName) key", text: $key,
+                        prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your \(provider.displayName) API key"))
+                .font(JotUI.TypeScale.code)
+            statusBadge
+        }
+        if let note = note(account) {
+            Text(note.text)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(note.isError ? JotUI.Colors.error : .secondary)
+        }
+        HStack {
+            Button("Save & Validate") { saveAndValidate(account) }
+                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty
+                          || (provider == .microsoft && Microsoft.resourceNameProblem(resource) != nil))
+            if hasStoredKey {
+                Button("Remove Key…", role: .destructive) {
+                    KeychainStore.deleteAPIKey(account: account, notify: true)
+                    key = ""
+                    status = .missing
+                }
+            }
+            Spacer()
+            if let link = Self.keyPage(provider) {
+                Link("Get a key", destination: link)
+                    .font(JotUI.TypeScale.labelSmall())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var microsoftRows: some View {
+        TextField("Azure resource", text: $resource, prompt: Text("my-speech-resource"))
+            .font(JotUI.TypeScale.code)
+            .onSubmit { commitMicrosoft() }
+        if !resource.isEmpty, let problem = Microsoft.resourceNameProblem(resource) {
+            Text(problem)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.error)
+        }
+        TextField("Live deployment", text: $deployment, prompt: Text(Microsoft.defaultStreamingDeployment))
+            .font(JotUI.TypeScale.code)
+            .onSubmit { commitMicrosoft() }
+    }
+
+    private func commitMicrosoft() {
+        if Microsoft.resourceNameProblem(resource) == nil, resource != settings.microsoftResource {
+            settings.setMicrosoftResource(resource)
+        }
+        if deployment != settings.microsoftStreamingDeployment {
+            settings.setMicrosoftStreamingDeployment(deployment)
+        }
+    }
+
+    private func note(_ account: KeychainStore.Account) -> (text: String, isError: Bool)? {
+        switch status {
         case .invalid:
-            return KeychainStore.hasKey(.meta)
+            return KeychainStore.hasKey(account)
                 ? ("That key didn't work — your saved key is unchanged.", true)
-                : ("Meta didn't accept that key.", true)
+                : ("\(provider.displayName) didn't accept that key.", true)
         case .saveFailed:
             return ("The key validated but couldn't be saved to your Keychain — try again.", true)
         case .savedOffline:
             return ("You look offline — key saved; it'll be checked on your first dictation.", false)
-        case .missing where KeychainStore.isSavedKeyUnreadable(.meta):
+        case .missing where KeychainStore.isSavedKeyUnreadable(account):
             return ("This copy of Jot can't read the key an earlier one saved — paste it again.", false)
         default:
             return nil
@@ -789,8 +836,8 @@ struct TranscriptionServiceSection: View {
     }
 
     @ViewBuilder
-    private var metaStatusBadge: some View {
-        switch metaStatus {
+    private var statusBadge: some View {
+        switch status {
         case .missing:
             Image(systemName: "key.slash").foregroundStyle(.secondary)
         case .stored, .savedOffline:
@@ -804,26 +851,121 @@ struct TranscriptionServiceSection: View {
         }
     }
 
+    private func refreshStatus(for provider: Provider) {
+        key = ""
+        status = provider.keychainAccount.map { KeychainStore.hasKey($0) } == true ? .stored : .missing
+    }
+
     /// Same rule as the Gemini key: a key the server REJECTED is never saved,
     /// but a check that could not be performed must not wall the user out.
-    private func saveAndValidateMetaKey() {
-        let key = metaKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        metaStatus = .validating
+    private func saveAndValidate(_ account: KeychainStore.Account) {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return }
+        commitMicrosoft()
+        let chosen = provider
+        status = .validating
         Task {
-            let check = await MetaClient(apiKey: { key }).validateKey(config: MetaConfig())
+            let check = await ProviderServices.validate(chosen, key: typed, microsoftResource: resource)
+            guard chosen == provider else { return }
             switch check {
             case .valid, .unreachable:
-                if KeychainStore.saveAPIKey(key, account: .meta) {
-                    metaKey = ""
-                    metaStatus = check == .valid ? .valid : .savedOffline
+                if KeychainStore.saveAPIKey(typed, account: account) {
+                    key = ""
+                    status = check == .valid ? .valid : .savedOffline
                 } else {
-                    metaStatus = .saveFailed
+                    status = .saveFailed
                 }
             case .rejected:
-                metaStatus = .invalid
+                status = .invalid
             }
         }
+    }
+
+    private static func keyPage(_ provider: Provider) -> URL? {
+        switch provider {
+        case .meta: return URL(string: "https://dev.meta.ai")
+        case .microsoft: return URL(string: "https://portal.azure.com")
+        case .elevenLabs: return URL(string: "https://elevenlabs.io/app/settings/api-keys")
+        case .openAI: return URL(string: "https://platform.openai.com/api-keys")
+        case .xai: return URL(string: "https://console.x.ai")
+        case .gemini, .parakeet: return nil
+        }
+    }
+
+    // MARK: On-device model
+
+    @ViewBuilder
+    private var parakeetRows: some View {
+        HStack {
+            if let downloadProgress {
+                ProgressView(value: downloadProgress)
+                Text(downloadProgress.formatted(.percent.precision(.fractionLength(0))))
+                    .font(JotUI.TypeScale.labelSmall())
+                    .monospacedDigit()
+            } else if modelInstalled {
+                Label("Model on this Mac", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(JotUI.Colors.success)
+                Spacer()
+                Button("Remove Model…", role: .destructive) {
+                    ParakeetModel.remove()
+                    modelInstalled = false
+                }
+            } else {
+                Button("Download Model (\(ParakeetModel.downloadSize))") { downloadParakeet() }
+                Spacer()
+            }
+        }
+        if downloadFailed {
+            Text("The download didn't finish — check your connection and try again.")
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.error)
+        }
+    }
+
+    private func downloadParakeet() {
+        downloadFailed = false
+        downloadProgress = 0
+        Task {
+            do {
+                try await ParakeetModel.download { fraction in
+                    Task { @MainActor in downloadProgress = fraction }
+                }
+                modelInstalled = ParakeetModel.isInstalled
+            } catch {
+                downloadFailed = true
+            }
+            downloadProgress = nil
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: String {
+        switch provider {
+        case .gemini:
+            return "Gemini transcribes your recordings. Every other service uses your own key with that company, or for Parakeet, no key and no network at all."
+        case .parakeet:
+            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. 25 European languages. Your Dictionary still corrects spellings afterwards, but isn't used while transcribing."
+                + Self.sharedNote(provider)
+        case .meta:
+            return "Recordings go to Meta's Model API (api.meta.ai) under your key and Meta's terms." + Self.sharedNote(provider)
+        case .microsoft:
+            return "Recordings go to your Azure Speech resource — a Microsoft Foundry resource in centralindia, eastus, northeurope, southeastasia, westus or westus2. Live uses its MAI-Transcribe-2-Streaming deployment (a preview, with no SLA)." + Self.sharedNote(provider)
+        case .elevenLabs:
+            return "Recordings go to ElevenLabs (api.elevenlabs.io) under your key. Dictionary terms are billed as keyterm prompting (+20%)." + Self.sharedNote(provider)
+        case .openAI:
+            return "Recordings go to OpenAI (api.openai.com) under your key." + Self.sharedNote(provider)
+        case .xai:
+            return "Recordings go to xAI (api.x.ai) under your key." + Self.sharedNote(provider)
+        }
+    }
+
+    private static func sharedNote(_ provider: Provider) -> String {
+        var notes: [String] = []
+        if !provider.supportsSmart { notes.append("It transcribes word for word: Smart transcription is off.") }
+        if !provider.supportsLive { notes.append("Live transcription isn't available.") }
+        notes.append("Tone matching still runs through Gemini if you've added a Gemini key.")
+        return " " + notes.joined(separator: " ")
     }
 }
 

@@ -19,9 +19,26 @@ import Foundation
 /// drop, clean finish, server goAway, double-abort.
 public protocol LiveTransport: AnyObject, Sendable {
     func connect() async throws
+    /// A binary frame.
     func send(_ data: Data) async throws
+    /// A text frame. Defaults to the bytes as a binary frame, which is what a
+    /// scripted fake needs; the real socket overrides it.
+    func sendText(_ text: String) async throws
     func receive() async throws -> Data
     func close()
+}
+
+public extension LiveTransport {
+    func sendText(_ text: String) async throws {
+        try await send(Data(text.utf8))
+    }
+
+    func send(_ frame: LiveFrame) async throws {
+        switch frame {
+        case .binary(let data): try await send(data)
+        case .text(let text): try await sendText(text)
+        }
+    }
 }
 
 /// How a live session ended. Only `.completed` may replace the real transcript,
@@ -60,7 +77,7 @@ public actor LiveTranscriptionSession {
     }
 
     private let transport: LiveTransport
-    private let setup: LiveSetup
+    private let dialect: any LiveDialect
     public let ring: PCMRing
 
     private let commands: AsyncStream<Command>
@@ -92,9 +109,14 @@ public actor LiveTranscriptionSession {
     public let partials: AsyncStream<String>
     private let partialSink: AsyncStream<String>.Continuation
 
+    /// Gemini's Live API.
     public init(transport: LiveTransport, setup: LiveSetup, ring: PCMRing = PCMRing()) {
+        self.init(transport: transport, dialect: GeminiLiveDialect(setup: setup), ring: ring)
+    }
+
+    public init(transport: LiveTransport, dialect: any LiveDialect, ring: PCMRing = PCMRing()) {
         self.transport = transport
-        self.setup = setup
+        self.dialect = dialect
         self.ring = ring
         // Control items must never be dropped, so this stream is unbounded — it
         // carries at most a handful of wakeups, not audio. The audio is in the
@@ -130,7 +152,11 @@ public actor LiveTranscriptionSession {
 
     private func handshake(setupTimeout: TimeInterval) async throws {
         try await transport.connect()
-        try await transport.send(LiveProtocol.setupFrame(setup))
+        for frame in dialect.openingFrames() {
+            try await transport.send(frame)
+        }
+        // A service that never acknowledges setup is set up once it is open.
+        if !dialect.waitsForSetupAck { didSetup = true }
 
         // Wait for setupComplete before streaming. Audio arriving meanwhile is
         // already accumulating in the ring, so nothing is lost by waiting.
@@ -142,13 +168,16 @@ public actor LiveTranscriptionSession {
         // 30s timeout, and dictation cannot fall back to the batch path until
         // this returns. The bound has to be on the wait itself.
         let deadline = Date().addingTimeInterval(setupTimeout)
-        while Date() < deadline {
+        while !didSetup, Date() < deadline {
             // Every await below is a point where abort() or finish() may have run.
             guard !closed else { throw LiveError.abandoned }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { break }
             let frame = try await Self.receive(from: transport, within: remaining)
-            for event in LiveProtocol.decode(frame) {
+            for reply in dialect.handshakeReply(to: frame) {
+                try await transport.send(reply)
+            }
+            for event in dialect.decode(frame) {
                 switch event {
                 case .setupComplete:
                     didSetup = true
@@ -163,7 +192,9 @@ public actor LiveTranscriptionSession {
         guard !closed else { throw LiveError.abandoned }
         guard didSetup else { throw LiveError.setupTimedOut }
 
-        try await transport.send(LiveProtocol.activityStartFrame())
+        for frame in dialect.turnStartFrames() {
+            try await transport.send(frame)
+        }
         // The last await before streaming: a session closed while it was in
         // flight must not start pumps over a dead socket.
         guard !closed else { throw LiveError.abandoned }
@@ -209,7 +240,7 @@ public actor LiveTranscriptionSession {
             // activityEnd behind the audio it must not overtake.
             for chunk in ring.drain() {
                 do {
-                    try await transport.send(LiveProtocol.audioFrame(chunk))
+                    try await transport.send(dialect.audioFrame(chunk))
                     ring.markAccepted(chunk.count)
                 } catch {
                     recordFailure("send failed: \(error)")
@@ -219,7 +250,9 @@ public actor LiveTranscriptionSession {
             if case .endActivity = command {
                 activityEndSent = true
                 do {
-                    try await transport.send(LiveProtocol.activityEndFrame())
+                    for frame in dialect.turnEndFrames() {
+                        try await transport.send(frame)
+                    }
                 } catch {
                     recordFailure("activityEnd failed: \(error)")
                 }
@@ -235,7 +268,7 @@ public actor LiveTranscriptionSession {
                 let frame = try await transport.receive()
                 // Every event in the frame, in order — a frame that carries a
                 // final and an interim must deliver both.
-                for event in LiveProtocol.decode(frame) {
+                for event in dialect.decode(frame) {
                     switch event {
                     case .partial(let text):
                         latestPartial = text
@@ -328,7 +361,7 @@ public actor LiveTranscriptionSession {
         guard turnEnded else { return .unusable("no final transcript before deadline: turn never completed") }
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
 
-        let joined = LiveProtocol.joinFinals(finals)
+        let joined = dialect.joinFinals(finals)
         guard !joined.isEmpty else { return .unusable("final transcript was empty") }
         return .completed(joined)
     }

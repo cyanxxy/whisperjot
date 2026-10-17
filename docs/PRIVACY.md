@@ -3,18 +3,29 @@
 ## The promise
 
 Your voice goes from your Mac directly to Google's Gemini API, using your own API
-key — or, only if you choose it in Settings → Advanced, to Meta's Model API with
-your own Meta key. There is no middleman server, no account, no analytics, no
-telemetry.
+key — or, only if you choose it in Settings → Advanced, to another transcription
+service with your own key for it, or nowhere at all with the on-device Parakeet
+model. There is no middleman server, no account, no analytics, no telemetry.
 Everything else stays on your Mac. The code is open — verify all of this.
 
 ## What leaves your machine (the complete list)
 
 1. **The audio of each dictation** (FLAC-compressed), sent to
    `generativelanguage.googleapis.com` — the only network host this app talks to
-   by default. If you switch the transcription service to Meta Muse Voice
-   Transcribe, the audio goes instead (as WAV) to `api.meta.ai`, and Google
-   receives no audio at all. Live transcription, a Gemini feature, is off then.
+   by default. If you switch the transcription service in Settings → Advanced,
+   the audio goes instead to that one service, and Google receives no audio:
+
+   | Service | Host |
+   |---|---|
+   | Meta Muse Voice Transcribe | `api.meta.ai` |
+   | Microsoft MAI-Transcribe-2 (and -Streaming for Live) | your own Azure resource: `<name>.cognitiveservices.azure.com`, `<name>.services.ai.azure.com` |
+   | ElevenLabs Scribe v2 | `api.elevenlabs.io` |
+   | OpenAI GPT-Transcribe | `api.openai.com` |
+   | xAI Grok Voice Transcribe 2.0 | `api.x.ai` |
+   | NVIDIA Parakeet TDT 0.6B v3 | none — it runs on this Mac. The one-time model download (about 480 MB) comes from `huggingface.co`, when you click Download. |
+
+   Live transcription streams to the chosen service's own streaming API
+   (Gemini, Microsoft or xAI) and is off for the others.
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct
@@ -28,9 +39,10 @@ Everything else stays on your Mac. The code is open — verify all of this.
    frontmost app's *category* (e.g. "chat message"), and your dictionary terms.
    With that setting off, your transcript text never leaves this Mac at all.
    Never window contents, never screenshots, never surrounding text.
-4. **Your API key**, in the request header to Google only — and your Meta key,
-   if you added one, to Meta only. Both are stored in the macOS Keychain, never
-   in files or preferences.
+4. **Your API keys**, each in the request header to its own company only — the
+   Gemini key to Google, an ElevenLabs key to ElevenLabs, and so on. All are
+   stored in the macOS Keychain, never in files or preferences. (The Azure
+   resource *name* is a preference; it is not a secret.)
 
 ## What never leaves
 
@@ -95,9 +107,9 @@ paid-tier API usage is not used for model training; free-tier usage may be. That
 relationship is yours — this app doesn't broker it. Review the
 [Gemini API terms](https://ai.google.dev/gemini-api/terms).
 
-With Meta chosen, the same holds for Meta: your audio and dictionary terms are
-governed by your own agreement with Meta for the Model API. Review Meta's terms
-at [dev.meta.ai](https://dev.meta.ai) before switching.
+With another service chosen, the same holds for that company: your audio and
+dictionary terms are governed by your own agreement with it. Review its terms
+before switching.
 
 ## Secure input
 
@@ -109,7 +121,7 @@ the clipboard.
 
 - Build from source (`./scripts/build.sh`).
 - Watch traffic with Little Snitch or `nettop` — you'll see exactly one host for
-  transcription (Google's, or Meta's if you chose it), plus Google for the
+  transcription (the service you chose; none for Parakeet), plus Google for the
   optional tone pass.
 - Read the prompt: it's a source file — note it governs only the optional tone pass; with that off, formatting happens inside Google's transcription model and there is no local prompt to read
   ([PromptV1.swift](../JotCore/Sources/FormattingPipeline/PromptV1.swift)).

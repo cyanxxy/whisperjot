@@ -30,8 +30,8 @@ targets:
     platform: macOS
     settings:
       base:
-        PRODUCT_NAME: Jot
-        PRODUCT_BUNDLE_IDENTIFIER: com.ammaar.jot
+        PRODUCT_NAME: Jot2
+        PRODUCT_BUNDLE_IDENTIFIER: com.ammaar.jot2
         # Ammaar's PERSONAL Apple team. A personal open-source project must not
         # be signed under Google LLC's team, in development or in distribution.
         DEVELOPMENT_TEAM: 7S264298H8
@@ -70,7 +70,11 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Jot
+        CFBundleDisplayName: Jot2
+        # Side-by-side identity: its own History folder and Keychain item, so it
+        # never recovers or drains the installed Jot's sessions (AppIdentity.swift).
+        JotStorageFolder: Jot2
+        JotKeychainService: com.ammaar.jot2
         CFBundleIconFile: Jot
         # Without these the generated plist keeps xcodegen's default 1.0, so the
         # About panel and the DMG filename disagree about the version.
@@ -82,8 +86,8 @@ targets:
         NSHumanReadableCopyright: "Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product."
         LSMinimumSystemVersion: "14.0"
         CFBundleURLTypes:
-          - CFBundleURLName: com.ammaar.jot.url
-            CFBundleURLSchemes: [jot]
+          - CFBundleURLName: com.ammaar.jot2.url
+            CFBundleURLSchemes: [jot2]
     scheme:
       testTargets: []
       gatherCoverageData: false

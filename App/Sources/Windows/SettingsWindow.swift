@@ -133,7 +133,7 @@ private struct MainView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Jot")
+            Text(AppIdentity.displayName)
                 .font(JotUI.TypeScale.title())
                 .padding(.horizontal, 14)
                 .padding(.top, 20)
@@ -712,7 +712,7 @@ struct AboutPane: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: 4) {
-                Text("Jot")
+                Text(AppIdentity.displayName)
                     .font(JotUI.TypeScale.display())
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Text(version)

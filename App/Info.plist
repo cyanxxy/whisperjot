@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Jot</string>
+	<string>Jot2</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
@@ -24,15 +24,19 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.ammaar.jot.url</string>
+			<string>com.ammaar.jot2.url</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>jot</string>
+				<string>jot2</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>JotKeychainService</key>
+	<string>com.ammaar.jot2</string>
+	<key>JotStorageFolder</key>
+	<string>Jot2</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>

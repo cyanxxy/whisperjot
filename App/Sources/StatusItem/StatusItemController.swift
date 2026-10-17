@@ -56,7 +56,7 @@ final class StatusItemController: NSObject {
         super.init()
 
         statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
-        statusItem.button?.toolTip = "Jot"
+        statusItem.button?.toolTip = AppIdentity.displayName
         statusItem.menu = makeMenu()
     }
 

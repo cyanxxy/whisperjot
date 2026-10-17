@@ -160,6 +160,54 @@ final class HotkeyRouterTests: XCTestCase {
         XCTAssertEqual(fn(true, at: 5).effects.intents, [.finalize], "next press stops it")
     }
 
+    // MARK: Autorepeat and key-up of a swallowed press
+
+    func testEscAutorepeatAndReleaseStayOurs() {
+        fn(true, at: 0)
+        XCTAssertTrue(keyDown(esc, at: 0.5).consume)
+        XCTAssertTrue(keyDown(esc, repeat: true, at: 1.0).consume, "vim must not see the echo")
+        XCTAssertTrue(keyDown(esc, repeat: true, at: 1.05).consume)
+        XCTAssertTrue(router.keyUp(keyCode: esc).consume, "nor the release of a press it never saw")
+        XCTAssertFalse(router.keyUp(keyCode: esc).consume, "one release per swallowed press")
+        XCTAssertFalse(keyDown(esc, at: 2).consume, "after the cancel, Esc is the app's again")
+        XCTAssertFalse(router.keyUp(keyCode: esc).consume)
+    }
+
+    func testLockingSpaceAutorepeatDoesNotType() {
+        fn(true, at: 0)
+        XCTAssertTrue(keyDown(space, at: 0.5).consume)
+        let echo = keyDown(space, repeat: true, at: 1.0)
+        XCTAssertTrue(echo.consume)
+        XCTAssertEqual(echo.effects.intents, [], "echoes never re-fire the gesture")
+        XCTAssertTrue(router.keyUp(keyCode: space).consume)
+    }
+
+    func testExternalEscAutorepeatIsSwallowed() {
+        router.externalSessionActive = true
+        XCTAssertTrue(keyDown(esc, at: 0).consume)
+        XCTAssertTrue(keyDown(esc, repeat: true, at: 0.5).consume)
+        XCTAssertTrue(router.keyUp(keyCode: esc).consume)
+    }
+
+    func testUnswallowedKeysRepeatAndReleaseUntouched() {
+        // A key held from before the session: its echoes neither abort nor get eaten.
+        fn(true, at: 0)
+        let echo = keyDown(letterA, repeat: true, at: 0.2)
+        XCTAssertFalse(echo.consume)
+        XCTAssertEqual(echo.effects.intents, [], "a held key must not abort the session")
+        XCTAssertFalse(router.keyUp(keyCode: letterA).consume)
+        XCTAssertFalse(keyDown(space, flags: .maskCommand, at: 0.4).consume, "a chord Space passes…")
+        XCTAssertFalse(keyDown(space, repeat: true, at: 0.9).consume, "…and so do its echoes")
+        XCTAssertFalse(router.keyUp(keyCode: space).consume)
+    }
+
+    func testStaleSwallowedEntryClearsOnNextFreshPress() {
+        fn(true, at: 0)
+        keyDown(esc, at: 0.5) // its key-up is lost (tap off)
+        XCTAssertFalse(keyDown(esc, at: 3).consume, "no session: a fresh Esc is the app's")
+        XCTAssertFalse(router.keyUp(keyCode: esc).consume, "and so is its release")
+    }
+
     func testEscDuringSessionIsConsumedAndCancels() {
         fn(true, at: 0)
         let d = keyDown(esc, at: 0.5)

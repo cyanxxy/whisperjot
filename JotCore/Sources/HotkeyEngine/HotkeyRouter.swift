@@ -43,6 +43,9 @@ public struct HotkeyRouter {
     /// (transcribing/inserting, or UI-started hands-free) so Esc still cancels
     /// (audit L8/L13 — the machine supported cancel, the tap never delivered it).
     public var externalSessionActive = false
+    /// Keys whose initial key-down we consumed (Esc, a locking Space): their
+    /// autorepeats and key-up are ours too.
+    private var swallowedKeyCodes: Set<Int64> = []
 
     public init(key: HotkeyKey = .fn) {
         self.key = key
@@ -112,8 +115,28 @@ public struct HotkeyRouter {
     ) -> Decision {
         // Autorepeats are echoes, not intent: a key held down before the
         // session started must not abort it, and repeated Space/Esc must not
-        // re-fire gestures (audit #14).
-        guard !isAutorepeat else { return .pass }
+        // re-fire gestures (audit #14). But the echo of a press we swallowed is
+        // swallowed too — otherwise an Esc held a beat too long drops vim out of
+        // insert mode, and a lingering Space-lock types spaces mid-dictation.
+        if isAutorepeat {
+            return swallowedKeyCodes.contains(keyCode) ? Decision(consume: true, effects: .init()) : .pass
+        }
+        // A fresh press starts over: a stale entry (its key-up lost while the
+        // tap was off) must not outlive the next real press of that key.
+        swallowedKeyCodes.remove(keyCode)
+        let decision = classifyKeyDown(keyCode: keyCode, flags: flags, at: now)
+        if decision.consume { swallowedKeyCodes.insert(keyCode) }
+        return decision
+    }
+
+    /// A non-synthetic key-up: swallowed only when we swallowed its key-down —
+    /// the app never saw that press, so it must not see the release either.
+    /// Every other key-up passes untouched.
+    public mutating func keyUp(keyCode: Int64) -> Decision {
+        swallowedKeyCodes.remove(keyCode) != nil ? Decision(consume: true, effects: .init()) : .pass
+    }
+
+    private mutating func classifyKeyDown(keyCode: Int64, flags: CGEventFlags, at now: TimeInterval) -> Decision {
         // Space while the dictation key is physically held = hands-free lock —
         // unless another ⌘/⌥/⌃ is down too (a chord, never the gesture), or a
         // sided-modifier key was pressed only just now (⌘Space and friends: the

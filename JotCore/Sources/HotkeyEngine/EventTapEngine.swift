@@ -23,7 +23,8 @@ import Foundation
 ///    runs the pure `HotkeyProcessor` under a lock (microseconds), and forwards
 ///    intents to the owner via a closure.
 ///  - Consumes the configured key's flagsChanged events (that's what makes fn *ours*)
-///    and Esc key-downs, but ONLY while a session is active. Everything else passes.
+///    and Esc key-downs, but ONLY while a session is active — plus the autorepeats
+///    and key-up of any key-down it swallowed. Everything else passes.
 ///  - Self-healing: re-enables on kCGEventTapDisabledBy* and polls tapIsEnabled
 ///    every 5s — a non-nil tap is not a healthy tap.
 public final class EventTapEngine {
@@ -139,8 +140,11 @@ public final class EventTapEngine {
     // MARK: - Tap thread
 
     private func threadMain() {
+        // keyUp only so the release of a key we swallowed (Esc, a locking Space)
+        // is swallowed with it; every other key-up passes straight through.
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
@@ -204,6 +208,14 @@ public final class EventTapEngine {
             let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             lock.lock()
             decision = router.keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now)
+            lock.unlock()
+
+        case .keyUp:
+            guard event.getIntegerValueField(.eventSourceUserData) != SyntheticEventTag.magic else {
+                return Unmanaged.passUnretained(event)
+            }
+            lock.lock()
+            decision = router.keyUp(keyCode: keyCode)
             lock.unlock()
 
         default:

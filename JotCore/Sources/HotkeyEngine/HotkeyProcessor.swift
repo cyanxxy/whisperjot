@@ -67,6 +67,31 @@ public struct HotkeyProcessor {
         phase = .idle
         swallowNextUp = false
     }
+
+    /// The coordinator ended the session by other means — pill stop, the
+    /// recording cap, engine death, a disk failure, sleep. A grammar left in
+    /// `.locked` would keep claiming every Esc system-wide and read the next
+    /// press as a stop (`.finalize`) instead of a start, so the next dictation
+    /// records nothing. Drop whatever the grammar still holds — except a press
+    /// whose key is physically down: its release is still coming and must be
+    /// classified (it may belong to a session the coordinator is about to start).
+    public mutating func sessionEnded(keyHeld: Bool) -> Effects {
+        var fx = Effects()
+        switch phase {
+        case .idle:
+            break
+        case .pressed:
+            if !keyHeld { reset() }
+        case .pendingSecondTap:
+            reset()
+            fx.disarmTimer = true
+        case .locked:
+            // A Space-lock whose key is still down: its release lands on .idle
+            // and is inert there, which is exactly what it should be.
+            reset()
+        }
+        return fx
+    }
     /// When off, a short tap hints immediately and never arms the double-tap
     /// window — for users who find tap-tap colliding with quick holds.
     /// Default OFF since dogfood: firm taps routinely exceed the hold threshold,

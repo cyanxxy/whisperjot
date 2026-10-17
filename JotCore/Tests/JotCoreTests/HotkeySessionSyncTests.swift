@@ -94,6 +94,44 @@ final class HotkeySessionSyncTests: XCTestCase {
         XCTAssertFalse(router.processor.isSessionActive)
     }
 
+    // MARK: Bug: grammar stayed .locked after the coordinator ended the session
+
+    func testPillStopReleasesSpaceLockedGrammar() async {
+        fn(true, at: 0)
+        await pump()
+        deliver(router.keyDown(keyCode: 49, flags: .maskSecondaryFn, isAutorepeat: false, at: 0.5))
+        fn(false, at: 0.8)
+        await pump()
+        XCTAssertEqual(coordinator.state, .recording(locked: true))
+        XCTAssertTrue(router.processor.isSessionActive)
+
+        // Pill stop button → .finalize straight into the coordinator.
+        let before = coordinator.state
+        coordinator.handle(.finalize)
+        if HotkeySessionSync.shouldEndGrammarSession(from: before, to: coordinator.state, live: coordinator.state) {
+            _ = router.sessionEnded()
+        }
+        XCTAssertFalse(router.processor.isSessionActive)
+        XCTAssertFalse(
+            router.keyDown(keyCode: 53, flags: [], isAutorepeat: false, at: 3).consume,
+            "Esc belongs to the user's app again"
+        )
+    }
+
+    func testCaptureEndDetection() {
+        let end = HotkeySessionSync.shouldEndGrammarSession
+        XCTAssertTrue(end(.recording(locked: true), .finalizing, .finalizing))
+        XCTAssertTrue(end(.recording(locked: false), .failed(.audio), .idle))
+        XCTAssertTrue(end(.warming, .failed(.noMicrophone), .failed(.noMicrophone)))
+        XCTAssertTrue(end(.recording(locked: true), .cancelled, .idle))
+        XCTAssertFalse(end(.transcribing, .done(.inserted), .done(.inserted)), "never touched the grammar")
+        XCTAssertFalse(end(.warming, .recording(locked: false), .recording(locked: false)))
+        XCTAssertFalse(
+            end(.recording(locked: true), .finalizing, .warming),
+            "late notice for the old session must not tear down the new one"
+        )
+    }
+
     func testRefusedBeginWhileBusyStillResetsGrammar() async {
         // The phantom-lock guard: a press refused because a session is in flight
         // must not leave the grammar armed (a Space-lock on it would strand .locked).

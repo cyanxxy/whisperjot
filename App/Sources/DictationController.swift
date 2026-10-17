@@ -603,6 +603,12 @@ final class DictationController {
         default:
             engine.setExternalSessionActive(false)
         }
+        // Capture ended without the grammar's say-so (pill stop, cap, engine
+        // death, disk, sleep): a grammar still .locked would eat every Esc and
+        // turn the next press into a stop that records nothing.
+        if HotkeySessionSync.shouldEndGrammarSession(from: previousState, to: state, live: coordinator.state) {
+            engine.sessionEnded()
+        }
 
         // Background notices deferred during a live session flush once it ends.
         if case .idle = state { flushPendingNotice() }

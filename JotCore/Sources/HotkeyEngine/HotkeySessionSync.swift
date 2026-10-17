@@ -35,4 +35,25 @@ public enum HotkeySessionSync {
         if case .recording(locked: true) = state { return false }
         return true
     }
+
+    /// Did the coordinator just stop capturing, so whatever the grammar still
+    /// holds (a Space-lock, an open double-tap window) is stale?
+    ///
+    /// `previous` → `state` is the transition the app observed; `live` is the
+    /// coordinator's state right now. State delivery to the app is async, so by
+    /// the time an old "recording → finalizing" arrives a NEW session may already
+    /// be warming — `live` stops that late notice from tearing down the new
+    /// session's grammar.
+    public static func shouldEndGrammarSession(
+        from previous: DictationState, to state: DictationState, live: DictationState
+    ) -> Bool {
+        isCapturing(previous) && !isCapturing(state) && !isCapturing(live)
+    }
+
+    private static func isCapturing(_ state: DictationState) -> Bool {
+        switch state {
+        case .warming, .recording: return true
+        default: return false
+        }
+    }
 }

@@ -69,6 +69,12 @@ public struct HotkeyRouter {
         processor.reset()
     }
 
+    /// The coordinator stopped capturing by other means (see
+    /// `HotkeyProcessor.sessionEnded`); `keyIsDown` says whether a press is live.
+    public mutating func sessionEnded() -> HotkeyProcessor.Effects {
+        processor.sessionEnded(keyHeld: keyIsDown)
+    }
+
     public mutating func doubleTapTimeout(at now: TimeInterval) -> HotkeyProcessor.Effects {
         processor.handle(.doubleTapTimeout, at: now)
     }

@@ -81,6 +81,15 @@ public final class EventTapEngine {
         lock.unlock()
     }
 
+    /// The coordinator stopped capturing without the grammar's say-so (pill
+    /// stop, cap, engine death, sleep) — release any lock the grammar still holds.
+    public func sessionEnded() {
+        lock.lock()
+        let fx = router.sessionEnded()
+        lock.unlock()
+        apply(fx)
+    }
+
     public func setExternalSessionActive(_ active: Bool) {
         lock.lock()
         router.externalSessionActive = active

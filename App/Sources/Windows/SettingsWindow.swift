@@ -523,6 +523,11 @@ struct AdvancedPane: View {
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.error)
                 }
+                if keyStatus == .missing, KeychainStore.isSavedKeyUnreadable {
+                    Text("This copy of Jot can't read the key an earlier one saved — paste it again.")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(.secondary)
+                }
                 if keyStatus == .saveFailed {
                     Text("The key validated but couldn't be saved to your Keychain — try again.")
                         .font(JotUI.TypeScale.labelSmall())

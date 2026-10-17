@@ -35,9 +35,12 @@ import Security
 ///   dialog comes back. Only the secret is protected: the item's ATTRIBUTES
 ///   are readable by anyone, which is what `hasAPIKey` relies on.
 ///
-/// So: the secret is read at most once per launch and held in memory, presence
-/// is answered without touching the secret, and a denied dialog is told apart
-/// from "no key" so it is never mistaken for one.
+/// So: the secret is read at most once per launch and held in memory, and
+/// presence is answered without touching the secret. A declined dialog is
+/// asked at most once per launch: after it, the key counts as missing, and
+/// pasting it again replaces the item with one this build can read. The dialog
+/// wants the login keychain's password, which can drift from the Mac's own
+/// (a password reset); asking again and again could never succeed.
 public enum KeychainStore {
     private static let service = "com.ammaar.jot"
     private static let account = "gemini-api-key"
@@ -81,11 +84,20 @@ public enum KeychainStore {
     /// user who answered the ACL dialog with "Allow" (not "Always Allow") was
     /// asked again on every single dictation.
     private static var cachedKey: String?
+    /// A stored item this build was refused. Never cleared by a probe — the
+    /// item is still there — only by a save or a delete.
+    private static var unreadable = false
+
+    /// The Keychain holds a key this build may not read: it was saved by an
+    /// earlier build and the access dialog was declined. Re-entering the key
+    /// fixes it.
+    public static var isSavedKeyUnreadable: Bool { lock.withLock { unreadable } }
 
     static func remember(key: String) {
         lock.withLock {
             cachedKey = key
             presence = true
+            unreadable = false
         }
     }
 
@@ -97,10 +109,30 @@ public enum KeychainStore {
         }
     }
 
+    static func recordUnreadable() {
+        lock.withLock {
+            unreadable = true
+            presence = false
+            cachedKey = nil
+        }
+    }
+
+    /// Test hook: back to a fresh launch.
+    static func resetMemory() {
+        lock.withLock {
+            presence = nil
+            cachedKey = nil
+            unreadable = false
+        }
+    }
+
     // MARK: - Read
 
     public static func loadAPIKey() -> String? {
         if let key = lock.withLock({ cachedKey }) { return key }
+        // Already refused this launch: another query would only raise the
+        // same dialog again.
+        if lock.withLock({ unreadable }) { return nil }
         var denied = false
         for dataProtection in [true, false] {
             var item: CFTypeRef?
@@ -125,10 +157,11 @@ public enum KeychainStore {
             }
         }
         if denied {
-            // The item is there; this build may not read it. Not "no key" —
-            // that would send the user to paste a key they already have.
-            // Presence is re-probed, which the ACL does not gate.
-            recordPresence(nil)
+            // The item is there; this build may not read it. Treated as
+            // missing for the rest of the launch, so the menu and Settings ask
+            // for the key instead of every dictation raising the dialog anew.
+            Log.permissions.info("KeychainStore: saved key not readable by this build — asking for it again")
+            recordUnreadable()
         } else {
             recordPresence(false)
         }
@@ -166,7 +199,7 @@ public enum KeychainStore {
     /// actor there put hundreds of ms between the press and the mic. The probe
     /// itself asks for attributes only, so it never raises the ACL dialog.
     public static var hasAPIKey: Bool {
-        if let known = lock.withLock({ presence }) { return known }
+        if let known = lock.withLock({ unreadable ? false : presence }) { return known }
         let present = storedItemExists()
         recordPresence(present)
         return present
@@ -216,14 +249,23 @@ public enum KeychainStore {
     /// build) is replaced by delete-then-add. Deleting needs no ACL, and the
     /// key being lost is one this build could not read anyway — while the
     /// user, who has just typed a new one, must not be told to uninstall.
+    /// When the read was already refused, the update is not even tried: it
+    /// would raise the same dialog a second time.
     @discardableResult
     public static func saveAPIKey(_ key: String) -> Bool {
+        let refused = lock.withLock { unreadable }
         for dataProtection in [true, false] {
             let query = baseQuery(dataProtection: dataProtection)
-            var status = SecItemUpdate(
-                query as CFDictionary,
-                updateAttributes(for: key, dataProtection: dataProtection) as CFDictionary
-            )
+            var status: OSStatus
+            if !dataProtection, refused {
+                SecItemDelete(query as CFDictionary)
+                status = SecItemAdd(addAttributes(for: key, dataProtection: dataProtection) as CFDictionary, nil)
+            } else {
+                status = SecItemUpdate(
+                    query as CFDictionary,
+                    updateAttributes(for: key, dataProtection: dataProtection) as CFDictionary
+                )
+            }
             if status == errSecItemNotFound {
                 status = SecItemAdd(addAttributes(for: key, dataProtection: dataProtection) as CFDictionary, nil)
             } else if !dataProtection, isAccessDenied(status) {
@@ -260,6 +302,7 @@ public enum KeychainStore {
             deleted = deleted || status == errSecSuccess
         }
         // Both copies are gone either way — nothing was there, or now isn't.
+        lock.withLock { unreadable = false }
         recordPresence(false)
         // Only user-initiated removal announces "key removed".
         if deleted, notify {

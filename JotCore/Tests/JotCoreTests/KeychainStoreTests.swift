@@ -87,8 +87,24 @@ final class KeychainStoreTests: XCTestCase {
         XCTAssertFalse(KeychainStore.hasAPIKey)
     }
 
-    /// A declined dialog is not "no key". Mistaking the two sent the user to
-    /// paste a key they already had, and the menu to "Add your API key".
+    /// A refused read is asked once per launch. The dialog wants the login
+    /// keychain's password; when that has drifted from the Mac's own, every
+    /// further dictation raised it again with no way through.
+    func testRefusedKeyIsAskedForOnceThenTreatedAsMissing() {
+        defer { KeychainStore.resetMemory() }
+        KeychainStore.recordUnreadable()
+        XCTAssertTrue(KeychainStore.isSavedKeyUnreadable)
+        XCTAssertNil(KeychainStore.loadAPIKey())
+        XCTAssertFalse(KeychainStore.hasAPIKey)
+        // A re-entered key is this build's own, and readable again.
+        KeychainStore.remember(key: "k-456")
+        XCTAssertFalse(KeychainStore.isSavedKeyUnreadable)
+        XCTAssertEqual(KeychainStore.loadAPIKey(), "k-456")
+        XCTAssertTrue(KeychainStore.hasAPIKey)
+    }
+
+    /// Only real refusals count: "not found" and the missing-entitlement
+    /// fallback are ordinary answers, not a dialog that was declined.
     func testDeniedStatusesAreNotMistakenForAbsence() {
         XCTAssertTrue(KeychainStore.isAccessDenied(errSecUserCanceled))
         XCTAssertTrue(KeychainStore.isAccessDenied(errSecAuthFailed))

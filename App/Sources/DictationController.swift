@@ -28,6 +28,12 @@ final class DictationController {
     private let engine = EventTapEngine(key: .fn)
     private let hud = PillHUDController()
     private let earcons = EarconPlayer()
+    /// Auto-learn from the user's fixes (§4.3) — re-reads only what was just
+    /// inserted ± 20 chars, off the main actor; never in the words' path.
+    private let learning = EditLearningCoordinator(
+        reader: AXReadBack(),
+        learner: EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
+    )
     private let transcriptionService: GeminiTranscriptionService
     private let historyStore: HistoryStore?
     private var recoveryScanner: RecoveryScanner?
@@ -164,6 +170,14 @@ final class DictationController {
             Task { @MainActor in
                 self?.startHandsFree()
             }
+        }
+        NotificationCenter.default.addObserver(forName: .pillUndoLearnedTapped, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.undoLearned()
+            }
+        }
+        learning.onLearned = { [weak self] learned in
+            self?.showLearned(learned)
         }
         // Settings must take effect the moment they're flipped — not on the next
         // unrelated pill transition (dogfood: resting-dot toggle "didn't work").
@@ -437,6 +451,10 @@ final class DictationController {
             // The menu-bar status line names the key; the derivation keeps an
             // attention message ("Grant Accessibility…") over "Ready".
             refreshStatus()
+        case "learnFromEdits":
+            if !SettingsStore().learnFromEdits {
+                learning.stop() // off means no re-read, not even the one already scheduled
+            }
         case "accessibility", "microphone", "tryIt":
             // Granted mid-onboarding (or the wizard reached Try It): wake the
             // engine so the Try-It screen works. The mic case matters when
@@ -753,6 +771,7 @@ final class DictationController {
         // Background notices deferred during a live session flush once it ends.
         if case .idle = state { flushPendingNotice() }
         if state.isTerminal { flushPendingNotice() }
+        if state.isTerminal { scheduleLearnedToast() }
 
         // Key/permission problems persist beyond the toast — the menu bar icon
         // carries the attention state until resolved (audit L12).
@@ -771,6 +790,9 @@ final class DictationController {
             setPill(.idleDot)
 
         case .warming:
+            // Before this dictation changes the field: if it goes where the last
+            // one went, re-read that spot now (§4.3 "and at next dictation").
+            learning.dictationWillBegin()
             correctionDeferral?.cancel()
             correctionDeferral = nil
             correctionHoldUntil = .distantPast
@@ -797,6 +819,11 @@ final class DictationController {
 
         case .done(let outcome):
             clearSlowTimer()
+            if outcome == .inserted, let text = coordinator.lastResult {
+                // The insertion ladder verified the frontmost app is the target.
+                let app = NSWorkspace.shared.frontmostApplication
+                learning.didInsert(text, targetPID: app?.processIdentifier, bundleID: app?.bundleIdentifier)
+            }
             // The text has ALREADY landed at the cursor by now — insertion is not
             // waiting on anything here. What waits is the pill: a correction that
             // just fired needs its sweep to finish, and jumping straight to the
@@ -967,6 +994,63 @@ final class DictationController {
         case .finalizing, .transcribing, .inserting: return .processing
         default: return .idleDot
         }
+    }
+
+    // MARK: - Learned words
+
+    /// Learned while a session ran (the next-dictation check) or while the pill
+    /// was busy — shown once it is quiet, like a background notice.
+    private var pendingLearned: EditLearningCoordinator.Learned?
+    /// What Undo on the visible toast would remove.
+    private var shownLearned: EditLearningCoordinator.Learned?
+    private var learnedToastTask: Task<Void, Never>?
+
+    private func showLearned(_ learned: EditLearningCoordinator.Learned) {
+        pendingLearned = learned
+        scheduleLearnedToast(after: 0)
+    }
+
+    /// Never over a live session, and never over another message: a success
+    /// check, an error or a notice gets its full time first. A toast that never
+    /// finds a quiet moment is dropped — the word is still in Dictionary with
+    /// its sparkle, so nothing is lost but the announcement.
+    private func scheduleLearnedToast(after delay: TimeInterval = 1.8) {
+        guard pendingLearned != nil, learnedToastTask == nil else { return }
+        learnedToastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            for _ in 0..<10 {
+                guard let self, !Task.isCancelled else { return }
+                let quietSession: Bool
+                switch self.coordinator.state {
+                case .idle, .done, .cancelled, .failed: quietSession = true
+                default: quietSession = false
+                }
+                if !quietSession {
+                    // A new dictation started — its end re-schedules this.
+                    self.learnedToastTask = nil
+                    return
+                }
+                if self.hud.model.state == .idleDot || self.hud.model.state == .hidden,
+                   let learned = self.pendingLearned {
+                    self.pendingLearned = nil
+                    self.shownLearned = learned
+                    self.learnedToastTask = nil
+                    self.setPill(.learned(term: learned.headline, more: learned.entries.count - 1))
+                    self.dismissAfter(JotMotion.Dwell.learnedToast)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            self?.pendingLearned = nil
+            self?.learnedToastTask = nil
+        }
+    }
+
+    private func undoLearned() {
+        guard let learned = shownLearned else { return }
+        shownLearned = nil
+        learning.undo(learned)
+        showNotice("Removed \u{2018}\(learned.headline)\u{2019} from your dictionary", for: JotMotion.Dwell.undoConfirmation, sound: nil)
     }
 
     // MARK: - Timers

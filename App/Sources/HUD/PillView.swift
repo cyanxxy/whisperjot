@@ -34,7 +34,7 @@ struct PillView: View {
 
     private var hasInteractiveControls: Bool {
         switch model.state {
-        case .idleDot, .listening(locked: true): return true
+        case .idleDot, .listening(locked: true), .learned: return true
         default: return false
         }
     }
@@ -157,6 +157,9 @@ struct PillView: View {
 
         case .error(let message):
             errorChip(message: message)
+
+        case .learned(let term, let more):
+            learnedToast(term: term, more: more)
         }
     }
 
@@ -235,6 +238,32 @@ struct PillView: View {
         .transition(.scale(scale: 0.6).combined(with: .opacity))
     }
 
+    /// Same surface as a notice, plus the one control that makes it safe to
+    /// learn by default: undo, right where the claim is made.
+    private func learnedToast(term: String, more: Int) -> some View {
+        pillSurface(width: nil) {
+            HStack(spacing: JotUI.Spacing.xs) {
+                Image(systemName: "sparkles")
+                    .font(JotUI.TypeScale.label())
+                    .foregroundStyle(JotUI.Colors.primary)
+                    .accessibilityHidden(true)
+                Text(more > 0 ? "Learned \u{2018}\(term)\u{2019} and \(more) more" : "Learned \u{2018}\(term)\u{2019}")
+                    .font(JotUI.TypeScale.label())
+                    .foregroundStyle(JotUI.Colors.onSurface)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Button("Undo") {
+                    NotificationCenter.default.post(name: .pillUndoLearnedTapped, object: nil)
+                }
+                .buttonStyle(.plain)
+                .font(JotUI.TypeScale.label())
+                .foregroundStyle(JotUI.Colors.primary)
+                .accessibilityLabel("Undo — remove \(term) from your dictionary")
+            }
+            .padding(.horizontal, JotUI.Spacing.xxs)
+        }
+    }
+
     private func errorChip(message: String) -> some View {
         messageSurface(tint: JotUI.Colors.errorContainer) {
             HStack(spacing: JotUI.Spacing.xs) {
@@ -266,6 +295,7 @@ struct PillView: View {
         case .success(let words): return "Inserted\(words.map { " \($0) words" } ?? "")"
         case .notice(let message): return message
         case .error(let message): return "Error — \(message)"
+        case .learned(let term, _): return "Learned \(term) — added to your dictionary"
         }
     }
 }
@@ -429,4 +459,5 @@ private struct CheckmarkShape: Shape {
 extension Notification.Name {
     static let pillStopTapped = Notification.Name("com.ammaar.jot.pill.stop")
     static let pillDotTapped = Notification.Name("com.ammaar.jot.pill.dot")
+    static let pillUndoLearnedTapped = Notification.Name("com.ammaar.jot.pill.undo-learned")
 }

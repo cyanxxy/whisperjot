@@ -1,0 +1,219 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import Foundation
+
+/// Drives auto-learn (§4.3) for one insertion at a time:
+///
+///   insert → capture where it landed → re-read at +10s → diff → evidence →
+///   dictionary → `onLearned` (the app shows "Learned 'X'" with undo)
+///
+/// and, per spec, once more at the start of the next dictation if it goes
+/// into the same element — the user may still have been fixing things at 10s.
+/// The same correction seen by both checks counts once.
+///
+/// Never in the words' path: it starts after the insertion has succeeded,
+/// every failure (no range support, secure field, closed window, focus
+/// elsewhere) quietly means "learn nothing", and the AX work runs off the main
+/// actor.
+@MainActor
+public final class EditLearningCoordinator {
+    public struct Timing: Sendable {
+        /// Delays between capture attempts. A ⌘V is only POSTED when the ladder
+        /// returns, so the first look can beat the paste; later attempts cover it.
+        public var captureAttempts: [TimeInterval]
+        /// From insertion to the timed re-read.
+        public var check: TimeInterval
+        /// How long the next-dictation re-read stays possible.
+        public var followUpWindow: TimeInterval
+
+        public init(captureAttempts: [TimeInterval], check: TimeInterval, followUpWindow: TimeInterval) {
+            self.captureAttempts = captureAttempts
+            self.check = check
+            self.followUpWindow = followUpWindow
+        }
+
+        public static let standard = Timing(captureAttempts: [0.15, 0.3, 0.6], check: 10, followUpWindow: 300)
+    }
+
+    /// What one check added — usually a single word.
+    public struct Learned: Equatable, Sendable {
+        public let entries: [DictionaryEntry]
+        public var headline: String { entries.first?.term ?? "" }
+    }
+
+    public var onLearned: ((Learned) -> Void)?
+
+    private let reader: EditReading
+    private let learner: EditLearner
+    private let evidence: LearningStore
+    private let dictionary: DictionaryStore
+    private let isEnabled: () -> Bool
+    private let timing: Timing
+
+    private struct Pending {
+        var observation: InsertionObservation
+        /// Corrections this insertion already contributed as evidence.
+        var credited: Set<LearnedCorrection> = []
+        var timedCheckDone = false
+    }
+
+    private var pending: Pending?
+    /// True once an insertion has been captured and is being watched.
+    var isWatching: Bool { pending != nil }
+    private var captureTask: Task<Void, Never>?
+    private var timerTask: Task<Void, Never>?
+
+    public init(
+        reader: EditReading,
+        learner: EditLearner = EditLearner(),
+        evidence: LearningStore = LearningStore(),
+        dictionary: DictionaryStore = DictionaryStore(),
+        timing: Timing = .standard,
+        isEnabled: @escaping () -> Bool = { SettingsStore().learnFromEdits }
+    ) {
+        self.reader = reader
+        self.learner = learner
+        self.evidence = evidence
+        self.dictionary = dictionary
+        self.timing = timing
+        self.isEnabled = isEnabled
+    }
+
+    /// A dictation landed. Supersedes whatever was being watched: the
+    /// next-dictation check for it already ran in `dictationWillBegin`.
+    public func didInsert(_ text: String, targetPID: pid_t?, bundleID: String?) {
+        stop()
+        guard isEnabled(), !text.isEmpty, text.utf16.count <= EditLearner.maxInsertedUTF16 else { return }
+        captureTask = Task { [weak self, reader, timing] in
+            var waited: TimeInterval = 0
+            for delay in timing.captureAttempts {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                waited += delay
+                if let observation = await reader.capture(inserted: text, expectedPID: targetPID, bundleID: bundleID) {
+                    guard !Task.isCancelled, let self else { return }
+                    self.pending = Pending(observation: observation)
+                    self.armTimer(after: max(0, timing.check - waited), for: observation.id)
+                    return
+                }
+            }
+            Log.learning.debug("couldn't pin down where the text landed — not watching this one")
+        }
+    }
+
+    /// A new dictation is starting. If it is going into the element we are
+    /// watching, re-read it now, before the new text changes the field.
+    public func dictationWillBegin() {
+        captureTask?.cancel()
+        guard let current = pending else { return }
+        let id = current.observation.id
+        if Date().timeIntervalSince(current.observation.insertedAt) > timing.followUpWindow {
+            stop()
+            return
+        }
+        Task { [weak self, reader] in
+            let sameElement = await reader.isFocused(current.observation)
+            guard let self, self.pending?.observation.id == id else { return }
+            if sameElement {
+                self.timerTask?.cancel()
+                await self.check(id: id, final: true)
+            } else if current.timedCheckDone {
+                // Its timed check ran and the user moved on to another field —
+                // there is no "next dictation into the same element" left.
+                self.stop()
+            }
+            // Otherwise the +10s check is still armed and still runs.
+        }
+    }
+
+    /// Undo from the toast: remove the words and never learn them again.
+    public func undo(_ learned: Learned) {
+        for entry in learned.entries {
+            dictionary.undoLearned(id: entry.id, evidence: evidence)
+        }
+        Log.learning.info("undid \(learned.entries.count) learned word(s)")
+    }
+
+    /// Drop the watched insertion (setting turned off, history wiped).
+    public func stop() {
+        captureTask?.cancel()
+        timerTask?.cancel()
+        captureTask = nil
+        timerTask = nil
+        pending = nil
+    }
+
+    // MARK: - Checks
+
+    private func armTimer(after delay: TimeInterval, for id: UUID) {
+        timerTask?.cancel()
+        timerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.check(id: id, final: false)
+        }
+    }
+
+    private func check(id: UUID, final: Bool) async {
+        guard let current = pending, current.observation.id == id else { return }
+        if final {
+            pending = nil
+        } else {
+            pending?.timedCheckDone = true
+        }
+        guard isEnabled() else {
+            stop()
+            return
+        }
+        guard let window = await reader.read(current.observation) else {
+            // Gone, secure, a different app now, or unreadable: nothing to
+            // learn from this insertion, now or at the next dictation.
+            if pending?.observation.id == id { pending = nil }
+            Log.learning.debug("re-read refused or failed — skipping")
+            return
+        }
+        let found = learner.corrections(
+            inserted: current.observation.inserted,
+            contextBefore: current.observation.contextBefore,
+            window: window.text,
+            windowIsClipped: window.isClipped
+        )
+        let fresh = found.filter { !current.credited.contains($0) }
+        if pending?.observation.id == id {
+            pending?.credited.formUnion(fresh)
+        }
+        let learned = evidence.record(fresh)
+        let entries = learned.compactMap { correction in
+            dictionary.addLearned(term: correction.right, wrongForm: ruleForm(of: correction))
+        }
+        Log.learning.info("edit check: \(found.count) correction(s), learned \(entries.count)")
+        for entry in entries {
+            Log.learning.info("learned \(entry.term, privacy: .private)")
+        }
+        if !entries.isEmpty {
+            onLearned?(Learned(entries: entries))
+        }
+    }
+
+    /// The wrong→right rule to store, if any. A casing fix needs none. A
+    /// single ORDINARY word is never made a rule either: ReplacementEngine
+    /// enforces rules on every future dictation, and "clod" → "Claude" would
+    /// rewrite every real clod. The term still lands as vocabulary.
+    private func ruleForm(of correction: LearnedCorrection) -> String? {
+        guard correction.kind == .spelling else { return nil }
+        let singleWord = !correction.wrong.contains(" ")
+        return singleWord && learner.isOrdinary(correction.wrong) ? nil : correction.wrong
+    }
+}

@@ -14,7 +14,9 @@ Everything else stays on your Mac. The code is open — verify all of this.
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct
    spellings are sent — never the misspellings you record. They ride on every
-   dictation, including with Smart transcription off.
+   dictation, including with Smart transcription off. Words Jot learned from
+   your edits (below) are dictionary terms like any other and travel the same
+   way — that is the only way they ever leave the Mac.
 3. **The formatting prompt**, *only if* "Match tone to the app you're in" is on
    in Settings → Dictation — off by default. It contains the transcript being
    formatted, the formatting rules, a coarse tone category derived from the
@@ -32,7 +34,9 @@ Everything else stays on your Mac. The code is open — verify all of this.
   above, and your misspelling rules are included in the formatting prompt *only*
   when tone matching is on — with it off (the default) they never leave. The
   store itself, and everything you have not dictated against, stays on this Mac
-- Which apps you use, when you dictate, or anything you type
+- Which apps you use, when you dictate, or anything you type (the edit
+  re-read below looks at a few characters around Jot's own words, on this Mac,
+  and keeps none of them)
 - Keystrokes: the event tap watches your dictation key, plus — only while a
   dictation is active — Esc (cancel), Space (the hands-free gesture), and the
   *fact that* another key was pressed (the accidental-chord guard; which key it
@@ -49,6 +53,34 @@ Everything else stays on your Mac. The code is open — verify all of this.
   "never" disables Retry), plus one-click **Delete all history**.
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).
+
+## Learning from your edits
+
+When you fix a word Jot just typed — "kubernetes" to "Kubernetes", "Amar" to
+"Ammaar" — Jot can add it to your Dictionary so it comes out right next time.
+This is **on by default**; turn it off in Settings → Dictation → **Learn words
+from your edits**. Here is exactly what it does:
+
+- Right after inserting, Jot notes where the text went: the focused text field,
+  the cursor position, and the 20 characters just before the inserted text.
+- About 10 seconds later — and once more if your next dictation goes into the
+  same field, within a few minutes — Jot re-reads **only the text it inserted,
+  plus 20 characters on each side**. It never reads the rest of the field,
+  never looks at any other element, and never walks the app's interface. For
+  the rare app that can't hand over just that range, Jot reads a field only if
+  it is known to be short (a few thousand characters), keeps the window, and
+  discards the rest immediately.
+- It never reads a password field, never reads while secure input is on, and
+  gives up if the field is gone, belongs to another app, or the text moved.
+- The comparison runs on your Mac. The re-read text is held in memory for that
+  comparison and then dropped — never written to disk, never sent. What is
+  kept is only the word pair itself ("amar" → "Ammaar"): as a dictionary entry
+  once learned, or as a small count of corrections seen once (a spelling change
+  must be seen twice before it is learned), stored next to your dictionary. The
+  system log records that a word was learned, with the word itself redacted.
+- Every learned word shows a ✨ in the Dictionary and a "Learned '…'" message
+  with **Undo**. Undoing, or removing a ✨ word, also stops Jot from learning
+  it again.
 
 ## Google's side of the wire
 

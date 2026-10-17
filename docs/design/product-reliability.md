@@ -199,6 +199,7 @@ Entry: `term` (1–60 chars), optional `replacement` pairs (`wrong → term`, on
 - **CSV import:** columns `term,replacement` (replacement optional), ≤1,000 rows, ≤3 MB, preview-then-confirm, dedupe report. Export CSV too (open-source audience expects data portability).
 
 ### 4.3 Auto-learn from edits (designed now, ships v1.1)
+_Shipped in `JotCore/Sources/Learning/`. Where it differs from the sketch below: multi-word → one-word merges are learned only when the joined form is within the edit budget, or — with unchanged words on both sides — within half its length (so "cooper netties" → "Kubernetes" counts, "big red" → "Kubernetes" does not); casing fixes add the term without a wrong→right rule; an ordinary single word never becomes a rule; undo also blocks relearning._
 - At insertion, record: AX element ref, inserted string, and (where the app supports it) the inserted range.
 - Re-read at +10 s and at next dictation into the same element — **scoped strictly to the inserted range ± 20 chars**; never traverse the AX tree, never read the whole field (privacy-safe scoping; Wispr reads entire textboxes — up to 36 k chars observed — we explicitly won't).
 - Word-level diff inserted vs current. Candidate = replaced word where edit distance ≤ 3 OR casing-only change, target not in system lexicon/stopword list, length ≥ 3.

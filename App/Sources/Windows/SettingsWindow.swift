@@ -363,6 +363,11 @@ struct DictationPane: View {
                         if let summary = LiveStats().summary {
                             Text(summary)
                         }
+                        // Paused live still shows its toggle as on; say why
+                        // dictations are uploading, and when it tries again.
+                        if liveTranscription, let paused = LiveStats().pauseNotice {
+                            Text(paused)
+                        }
                     }
                 }
             }

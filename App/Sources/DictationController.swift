@@ -622,6 +622,12 @@ final class DictationController {
                     }
                     // Wiping history also forgets the paste-last buffer.
                     self.coordinator.clearLastResult()
+                    // …and what auto-learn was holding about those dictations:
+                    // the insertion it is still watching (it would re-read the
+                    // user's field for words they just deleted) and the
+                    // sightings and undo list built from them.
+                    self.learning.stop()
+                    LearningStore().reset()
                 }
             )
         }

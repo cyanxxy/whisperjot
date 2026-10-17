@@ -63,6 +63,8 @@ email vs. chat vs. code is available too, in Settings → Dictation.
 
 ## Install
 
+Requires **macOS 27** or later.
+
 1. Download the latest `Jot-x.y.z.dmg` from [Releases](../../releases/latest).
 2. Drag Jot into **Applications** and launch it from there — apps run from a
    mounted disk image are sandboxed by macOS and the permissions you grant will
@@ -125,7 +127,7 @@ built from — are in [docs/design/](docs/design/).
 
 ## Development
 
-Requires macOS 14+, Xcode 16+, and [xcodegen](https://github.com/yonaskolb/XcodeGen).
+Requires macOS 27+, Xcode 27+, and [xcodegen](https://github.com/yonaskolb/XcodeGen).
 The `.xcodeproj` is generated, not checked in.
 
 ```bash

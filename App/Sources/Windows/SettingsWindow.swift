@@ -220,6 +220,9 @@ private struct SidebarRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        // The 8% hover layer fades in and out; selection is instant, like
+        // System Settings — the click must feel immediate.
+        .animation(JotMotion.fastEffects, value: hovering)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

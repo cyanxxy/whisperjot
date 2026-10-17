@@ -49,7 +49,9 @@ struct HistoryPane: View {
             NotificationCenter.default.publisher(for: .gtHistoryDidChange)
                 .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
         ) { _ in
-            reload()
+            // Background changes (a dictation landing, a retry draining)
+            // animate in; search keystrokes below reload without animation.
+            withAnimation(JotMotion.defaultEffects) { reload() }
         }
         .sheet(item: $detailRecord) { record in
             RecordDetailSheet(
@@ -102,6 +104,9 @@ struct HistoryPane: View {
             Text(value)
                 .font(JotUI.TypeScale.title(grad: grad))
                 .monospacedDigit()
+                // A dictation landing while the pane is open rolls the counts
+                // up rather than cutting to the new number.
+                .contentTransition(.numericText())
             Text(label)
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(.secondary)

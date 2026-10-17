@@ -19,17 +19,33 @@ import JotCore
 /// Heights 48pt (full pill), state-specific widths, M3 motion tokens throughout:
 /// spatial springs move things, effects springs fade things, expressive springs
 /// only on hero moments (appear, lock, success).
+///
+/// Every state draws its surface with the same glass ID inside one
+/// GlassEffectContainer, so a state change MORPHS one piece of glass — dot into
+/// pill, pill into the success circle — instead of crossfading two surfaces.
 struct PillView: View {
     @ObservedObject var model: PillModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glass
 
     var body: some View {
-        content
-            .animation(spatial, value: model.state)
-            // States with real controls (Dictate dot, Stop button) must expose
-            // their children or VoiceOver users can't stop a locked recording.
-            .accessibilityElement(children: hasInteractiveControls ? .contain : .ignore)
-            .accessibilityLabel(accessibilityDescription)
+        GlassEffectContainer {
+            content
+        }
+        .animation(stateAnimation, value: model.state)
+        // States with real controls (Dictate dot, Stop button) must expose
+        // their children or VoiceOver users can't stop a locked recording.
+        .accessibilityElement(children: hasInteractiveControls ? .contain : .ignore)
+        .accessibilityLabel(accessibilityDescription)
+        // The pill is a non-activating panel VoiceOver never focuses, so a
+        // label change alone is silent. Each state announces itself (§8); the
+        // resting states do not — "ready" after every dictation is noise.
+        .onChange(of: model.state) { _, newState in
+            switch newState {
+            case .hidden, .idleDot: break
+            default: AccessibilityNotification.Announcement(accessibilityDescription).post()
+            }
+        }
     }
 
     private var hasInteractiveControls: Bool {
@@ -39,8 +55,33 @@ struct PillView: View {
         }
     }
 
-    private var spatial: Animation {
-        reduceMotion ? .linear(duration: 0.15) : JotMotion.expressiveDefaultSpatial
+    /// The §1.6 transition table, keyed on where the pill is going. Body is
+    /// evaluated with the NEW state before SwiftUI diffs, so the animation read
+    /// here drives the change INTO that state. One expressive spring for
+    /// everything made the collapse to the dot and the slide into processing
+    /// wobble like hero moments; overshoot is for appear, lock and success.
+    private var stateAnimation: Animation {
+        if reduceMotion { return JotMotion.reducedMotion }
+        switch model.state {
+        case .listening(locked: true): return JotMotion.expressiveFastSpatial   // "settling in"
+        case .listening: return JotMotion.expressiveDefaultSpatial              // dot inflates
+        case .processing: return JotMotion.defaultSpatial
+        case .success: return JotMotion.expressiveFastSpatial                   // circle morph
+        case .error: return JotMotion.fastEffects                               // colour never bounces
+        case .notice, .learned: return JotMotion.expressiveFastSpatial          // toast in (§7)
+        case .idleDot, .hidden: return JotMotion.defaultSpatial                 // collapse
+        }
+    }
+
+    /// Changes WITHIN a state (the pill widening for live words or "Still
+    /// working…") are invisible to the state animation and used to snap.
+    private var withinState: Animation {
+        reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultSpatial
+    }
+
+    /// Content that appears or changes inside a state fades; it never springs.
+    private var effects: Animation? {
+        reduceMotion ? nil : JotMotion.defaultEffects
     }
 
     @ViewBuilder
@@ -50,7 +91,7 @@ struct PillView: View {
             EmptyView()
 
         case .idleDot:
-            IdleDotView()
+            IdleDotView(glass: glass)
                 .padding(.vertical, 20) // stable panel hit area
 
         case .listening(let locked):
@@ -63,13 +104,9 @@ struct PillView: View {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                        Text(timerText)
-                            .font(JotUI.TypeScale.numeric())
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                    } else if model.elapsed >= 10 {
-                        Text(timerText)
-                            .font(JotUI.TypeScale.numeric())
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        timer
+                    } else if showsTimer {
+                        timer.transition(.opacity)
                     }
                     WaveformView(level: model.level, processing: false)
                     if !model.partial.isEmpty {
@@ -90,7 +127,9 @@ struct PillView: View {
                         stopButton
                     }
                 }
+                .animation(effects, value: showsTimer)
             }
+            .animation(withinState, value: model.partial.isEmpty)
 
         case .processing:
             // In live mode the sentence is already on screen, so keep it there.
@@ -111,6 +150,7 @@ struct PillView: View {
                         }
                     }
                 }
+                .animation(withinState, value: model.slow)
             } else {
                 pillSurface(width: 520) {
                     HStack(spacing: JotUI.Spacing.s) {
@@ -183,7 +223,7 @@ struct PillView: View {
             // surface and past its edge. Every state gets this, not just the one
             // that happened to overflow first.
             .clipShape(Capsule())
-            .gtGlassCapsule(tint: tint)
+            .gtGlassCapsule(tint: tint, morphingIn: glass)
     }
 
     /// Notices and error chips: hug short text, wrap long text to two lines
@@ -202,33 +242,41 @@ struct PillView: View {
                 .frame(minHeight: JotUI.Pill.height)
         }
         .clipShape(Capsule())
-        .gtGlassCapsule(tint: tint)
+        .gtGlassCapsule(tint: tint, morphingIn: glass)
+    }
+
+    private var showsTimer: Bool {
+        model.elapsed >= JotUI.Pill.timerAppearsAfter
+    }
+
+    private var timer: some View {
+        Text(timerText)
+            .font(JotUI.TypeScale.numeric())
+            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            // Digits roll over instead of cutting: the one thing that changes
+            // every second should not flicker.
+            .contentTransition(.numericText())
+            .animation(effects, value: timerText)
     }
 
     private var stopButton: some View {
         Button {
             NotificationCenter.default.post(name: .pillStopTapped, object: nil)
         } label: {
-            ZStack {
-                Circle().fill(JotUI.Colors.primary)
-                RoundedRectangle(cornerRadius: 2.5)
-                    .fill(JotUI.Colors.onPrimary)
-                    .frame(width: 10, height: 10)
-            }
-            .frame(width: 32, height: 32)
+            RoundedRectangle(cornerRadius: JotUI.Pill.stopIconRadius)
+                .fill(JotUI.Colors.onPrimary)
+                .frame(width: JotUI.Pill.stopIconSize, height: JotUI.Pill.stopIconSize)
+                .frame(width: JotUI.Pill.stopButtonSize, height: JotUI.Pill.stopButtonSize)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StopButtonStyle())
         .accessibilityLabel("Stop dictation and insert text")
     }
 
     private func successBadge(words: Int?) -> some View {
         VStack(spacing: JotUI.Spacing.xxs) {
-            CheckmarkShape()
-                .trim(from: 0, to: 1)
-                .stroke(JotUI.Colors.success, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                .frame(width: 20, height: 20)
-                .frame(width: 48, height: 48)
-                .gtGlassCircle()
+            SuccessCheck()
+                .frame(width: JotUI.Pill.height, height: JotUI.Pill.height)
+                .gtGlassCircle(morphingIn: glass)
             if let words, words > 20 {
                 Text("\(words) words")
                     .font(JotUI.TypeScale.labelSmall())
@@ -246,6 +294,9 @@ struct PillView: View {
                 Image(systemName: "sparkles")
                     .font(JotUI.TypeScale.label())
                     .foregroundStyle(JotUI.Colors.primary)
+                    // Bounces as the toast lands, and again if another word is
+                    // learned while it is still up.
+                    .symbolEffect(.bounce, options: .nonRepeating, value: term)
                     .accessibilityHidden(true)
                 Text(more > 0 ? "Learned \u{2018}\(term)\u{2019} and \(more) more" : "Learned \u{2018}\(term)\u{2019}")
                     .font(JotUI.TypeScale.label())
@@ -309,6 +360,9 @@ struct PillView: View {
 /// the springs are asymmetric: wobbly bloom out, calm settle back. Click starts
 /// hands-free.
 private struct IdleDotView: View {
+    /// The pill's glass namespace: pressing fn morphs this capsule into the
+    /// listening pill rather than swapping it out.
+    let glass: Namespace.ID
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -342,7 +396,7 @@ private struct IdleDotView: View {
                 Capsule()
                     .fill(JotUI.Colors.onSurfaceVariant.opacity(hovering ? 0.04 : 0.18))
             )
-            .gtGlassCapsule()
+            .gtGlassCapsule(morphingIn: glass)
             .contentShape(Capsule().scale(hovering ? 1.2 : 2.4)) // generous hit + hover target
             .animation(reduceMotion ? .linear(duration: 0.15) : (hovering ? Self.bloom : Self.settle), value: hovering)
         }
@@ -353,38 +407,24 @@ private struct IdleDotView: View {
     }
 }
 
-// MARK: - Glass surface (macOS 26+) with Material fallback
+// MARK: - Glass surface
+
+/// The one glass ID every pill state shares, so the container morphs between them.
+private let pillGlassID = "pill"
 
 extension View {
-    /// Borderless capsule surface: Liquid Glass on macOS 26+, surface+shadow before.
-    @ViewBuilder
+    /// Borderless Liquid Glass capsule — the glass edge is the only edge.
     func gtGlassCapsule(tint: Color? = nil) -> some View {
-        if #available(macOS 26.0, *) {
-            if let tint {
-                self.glassEffect(.regular.tint(tint.opacity(0.85)), in: .capsule)
-            } else {
-                self.glassEffect(.regular, in: .capsule)
-            }
-        } else {
-            self.background(
-                Capsule()
-                    .fill(tint ?? JotUI.Colors.surface)
-                    .shadow(color: .black.opacity(0.20), radius: 12, y: 2)
-            )
-        }
+        glassEffect(tint.map { .regular.tint($0.opacity(0.85)) } ?? .regular, in: .capsule)
     }
 
-    @ViewBuilder
-    func gtGlassCircle() -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: .circle)
-        } else {
-            self.background(
-                Circle()
-                    .fill(JotUI.Colors.surface)
-                    .shadow(color: .black.opacity(0.20), radius: 12, y: 2)
-            )
-        }
+    /// A pill surface: the same glass, matched across states in `namespace`.
+    fileprivate func gtGlassCapsule(tint: Color? = nil, morphingIn namespace: Namespace.ID) -> some View {
+        gtGlassCapsule(tint: tint).glassEffectID(pillGlassID, in: namespace)
+    }
+
+    fileprivate func gtGlassCircle(morphingIn namespace: Namespace.ID) -> some View {
+        glassEffect(.regular, in: .circle).glassEffectID(pillGlassID, in: namespace)
     }
 }
 
@@ -419,7 +459,6 @@ private struct ShakeEffect: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .offset(x: animating ? 0 : 0)
             .modifier(ShakeGeometry(travel: 4, shakes: CGFloat(shakes), progress: animating ? 1 : 0))
             .onAppear {
                 withAnimation(.timingCurve(0.36, 0.07, 0.19, 0.97, duration: 0.25)) {
@@ -443,6 +482,51 @@ private struct ShakeGeometry: GeometryEffect {
         ProjectionTransform(CGAffineTransform(
             translationX: travel * sin(progress * .pi * shakes * 2), y: 0
         ))
+    }
+}
+
+/// The stop control's press feedback (§1.3 locked): the primary circle
+/// squeezes and squares off while the pointer is down, on `.fastSpatial`.
+/// ButtonStyle is where SwiftUI exposes the pressed state without a gesture
+/// that would compete with the click.
+private struct StopButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .background(
+                RoundedRectangle(
+                    cornerRadius: pressed ? JotUI.Pill.stopButtonPressedRadius : JotUI.Pill.stopButtonSize / 2,
+                    style: .continuous
+                )
+                .fill(JotUI.Colors.primary)
+            )
+            .scaleEffect(pressed && !reduceMotion ? JotMotion.Press.scale : 1)
+            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastSpatial, value: pressed)
+    }
+}
+
+/// The check draws on (§1.3 success): trim 0→1 over 250ms on
+/// `emphasizedDecelerate`, timed so the chime peaks as the stroke lands. The
+/// mark used to be drawn complete — the trim was there and never animated.
+private struct SuccessCheck: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawn = false
+
+    var body: some View {
+        CheckmarkShape()
+            .trim(from: 0, to: drawn || reduceMotion ? 1 : 0)
+            .stroke(
+                JotUI.Colors.success,
+                style: StrokeStyle(lineWidth: JotUI.Pill.checkStroke, lineCap: .round, lineJoin: .round)
+            )
+            .frame(width: JotUI.Pill.checkSize, height: JotUI.Pill.checkSize)
+            .onAppear {
+                withAnimation(JotMotion.emphasizedDecelerate(JotMotion.Duration.medium1)) {
+                    drawn = true
+                }
+            }
     }
 }
 

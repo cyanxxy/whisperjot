@@ -55,6 +55,18 @@ enum JotMotion {
         static let long1 = 0.45, long2 = 0.5, long3 = 0.55, long4 = 0.6
     }
 
+    /// Reduce Motion: every spatial spring becomes this crossfade (§8).
+    static let reducedMotion = Animation.linear(duration: Duration.short3)
+
+    /// Press feedback — the M3E "shape morph": the control squeezes while the
+    /// pointer is down, on `.fastSpatial`, and springs back on release.
+    enum Press {
+        static let scale: CGFloat = 0.92
+    }
+
+    /// Onboarding celebration (§5 S7): how long the confetti flies.
+    static let confettiDuration: TimeInterval = 1.4
+
     /// How long a transient pill message stays up, in seconds.
     enum Dwell {
         /// "Learned 'X' · Undo": long enough to reach the button, short enough

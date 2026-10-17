@@ -78,7 +78,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true # menu bar app: no Dock icon
-        NSMicrophoneUsageDescription: Jot records audio while you hold the dictation key, so it can transcribe what you say.
+        NSMicrophoneUsageDescription: "Jot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records is sent to the Gemini API with your own key."
         NSHumanReadableCopyright: "Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product."
         LSMinimumSystemVersion: "14.0"
         CFBundleURLTypes:

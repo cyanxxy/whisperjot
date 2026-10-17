@@ -350,6 +350,10 @@ public actor LiveTranscriptionSession {
         transport.close()
     }
 
+    /// Whether the handshake ever completed — the line between "never opened"
+    /// and "opened, then failed" for the Settings footer.
+    public var setupCompleted: Bool { didSetup }
+
     /// Bytes the socket accepted, for reconciliation against `framesWritten * 2`.
     public var acceptedBytes: Int64 { ring.acceptedBytes }
 }

@@ -129,13 +129,17 @@ public struct LiveStats: Sendable {
 
     /// Maps a session's own explanation onto a coarse reason. The session's
     /// strings are for the log; these four are for the human.
-    public static func classify(_ why: String) -> Fallback {
+    ///
+    /// "Never opened" is decided by whether setup completed, not by reading the
+    /// string. The strings carry system error text, and matching "connect" in
+    /// them filed "The network connection was lost" and "Socket is not
+    /// connected" — a connection that opened and then died — as one that never
+    /// opened, which tells the user the opposite of what happened.
+    public static func classify(_ why: String, setupCompleted: Bool) -> Fallback {
+        guard setupCompleted else { return .neverOpened }
         let lowered = why.lowercased()
-        if lowered.contains("truncated") || lowered.contains("dropped") { return .truncated }
-        if lowered.contains("setup") || lowered.contains("connect") || lowered.contains("refused") {
-            return .neverOpened
-        }
-        if lowered.contains("no final") || lowered.contains("empty") { return .noFinal }
+        if lowered.contains("truncated") { return .truncated }
+        if lowered.contains("no final") || lowered.contains("transcript was empty") { return .noFinal }
         return .droppedMidSession
     }
 }

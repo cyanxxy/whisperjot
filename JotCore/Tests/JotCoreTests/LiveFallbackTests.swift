@@ -217,6 +217,22 @@ final class LiveFallbackTests: XCTestCase {
         XCTAssertEqual(stats.attempts, 0)
     }
 
+    /// A socket that opened and then lost the network dropped mid-sentence. Its
+    /// error text says "connection", which used to file it as never opened.
+    func testConnectionLostMidStreamIsCountedAsADrop() async throws {
+        let stats = scratchStats()
+        let (transcriber, transport) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])],
+                                                       stats: stats)
+        try await transcriber.begin()
+        transport.sendErrorAfter = 2   // setup + activityStart went out; the next write fails
+        transcriber.enqueue(Data(repeating: 0x01, count: 1_600))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let result = await transcriber.finish(deadline: 0.5, framesWritten: 800)
+        XCTAssertNil(result)
+        XCTAssertEqual(stats.count(of: .droppedMidSession), 1)
+        XCTAssertEqual(stats.count(of: .neverOpened), 0)
+    }
+
     /// A session that never opened must not throw at the caller — it just yields
     /// nothing, and the upload runs.
     func testSessionThatNeverOpenedYieldsNil() async {

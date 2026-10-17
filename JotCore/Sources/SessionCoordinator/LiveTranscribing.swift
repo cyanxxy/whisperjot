@@ -111,7 +111,8 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
             return nil
         case .unusable(let why):
             Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .public)")
-            record { $0.recordFallback(LiveStats.classify(why)) }
+            let setupCompleted = await session.setupCompleted
+            record { $0.recordFallback(LiveStats.classify(why, setupCompleted: setupCompleted)) }
             return nil
         }
 

@@ -90,14 +90,34 @@ final class LiveStatsTests: XCTestCase {
     /// The session's own free-text reasons must land in the right bucket, or the
     /// footer will confidently blame the wrong thing.
     func testClassificationOfRealSessionReasons() {
-        XCTAssertEqual(LiveStats.classify("dropped 3 chunks — stream is truncated"), .truncated)
-        XCTAssertEqual(LiveStats.classify("setup never completed"), .neverOpened)
-        XCTAssertEqual(LiveStats.classify("connect failed: offline"), .neverOpened)
-        XCTAssertEqual(LiveStats.classify("no final transcript before deadline"), .noFinal)
-        XCTAssertEqual(LiveStats.classify("final transcript was empty"), .noFinal)
-        XCTAssertEqual(LiveStats.classify("server sent goAway"), .droppedMidSession)
-        XCTAssertEqual(LiveStats.classify("something nobody anticipated"), .droppedMidSession,
+        XCTAssertEqual(LiveStats.classify("dropped 3 chunks — stream is truncated", setupCompleted: true), .truncated)
+        XCTAssertEqual(LiveStats.classify("setup never completed", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("connect failed: offline", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("no final transcript before deadline: turn never completed",
+                                          setupCompleted: true), .noFinal)
+        XCTAssertEqual(LiveStats.classify("final transcript was empty", setupCompleted: true), .noFinal)
+        XCTAssertEqual(LiveStats.classify("server sent goAway", setupCompleted: true), .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("something nobody anticipated", setupCompleted: true), .droppedMidSession,
                        "an unknown reason must still be counted, not dropped")
+    }
+
+    /// System error text says "connection" and "connected" about sockets that
+    /// opened fine and then died. Those dropped mid-sentence; they did not fail
+    /// to open, and the footer must not tell the user they did.
+    func testConnectionLostAfterSetupIsADropNotANeverOpened() {
+        XCTAssertEqual(LiveStats.classify("receive failed: The network connection was lost.", setupCompleted: true),
+                       .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("send failed: Socket is not connected", setupCompleted: true),
+                       .droppedMidSession)
+        XCTAssertEqual(LiveStats.classify("activityEnd failed: connection reset", setupCompleted: true),
+                       .droppedMidSession)
+    }
+
+    /// And before setup, every reason is "never opened", whatever the text says.
+    func testAnythingBeforeSetupIsNeverOpened() {
+        XCTAssertEqual(LiveStats.classify("no final transcript", setupCompleted: false), .neverOpened)
+        XCTAssertEqual(LiveStats.classify("dropped 2 chunks — stream is truncated", setupCompleted: false),
+                       .neverOpened)
     }
 
     func testResetClearsEverything() {

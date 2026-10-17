@@ -471,7 +471,14 @@ public final class DictationCoordinator: ObservableObject {
                 Task { [weak self] in
                     do { try await live.begin() } catch {
                         Log.transcription.info("live session did not open (\(error)) — this dictation uploads instead")
-                        await MainActor.run { self?.liveActiveForSession = false }
+                        // Only for the session that opened it. A handshake can
+                        // fail after its session ended (Esc, a blip) and the
+                        // next one has latched its own live socket — switching
+                        // that one off would upload a stream that was fine.
+                        await MainActor.run {
+                            guard let self, self.session?.id == sessionID else { return }
+                            self.liveActiveForSession = false
+                        }
                     }
                 }
             }

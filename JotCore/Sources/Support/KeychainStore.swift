@@ -80,7 +80,7 @@ public enum KeychainStore {
     /// class/service/account search keys — those belong to the query.
     static func updateAttributes(for key: String, dataProtection: Bool) -> [String: Any] {
         var attributes: [String: Any] = [
-            kSecAttrLabel as String: "Jot — Gemini API key",
+            kSecAttrLabel as String: "\(AppIdentity.displayName) — Gemini API key",
             kSecValueData as String: Data(key.utf8),
         ]
         if dataProtection {

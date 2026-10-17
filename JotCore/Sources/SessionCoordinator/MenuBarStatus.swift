@@ -1,0 +1,125 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import Foundation
+
+/// The first thing standing between the user and a working dictation key, in
+/// the order they should fix it.
+public enum SetupGap: Equatable, Sendable {
+    /// Accessibility is not granted — the event tap cannot exist.
+    case accessibility
+    /// Accessibility is granted but the tap is not running yet (mid-onboarding,
+    /// or a start that failed and is being retried).
+    case keyInactive
+    case microphone
+    case apiKey
+
+    /// The menu-bar status line while this gap is open.
+    public var message: String {
+        switch self {
+        case .accessibility: return "Grant Accessibility to enable the dictation key"
+        case .keyInactive: return "Finish setup to enable the dictation key"
+        case .microphone: return "Allow microphone access in System Settings to dictate"
+        case .apiKey: return "Add your Gemini API key in Settings → Advanced"
+        }
+    }
+
+    /// The menu item that takes the user straight to the fix.
+    public var fixTitle: String {
+        switch self {
+        case .accessibility: return "Open Accessibility Settings…"
+        case .keyInactive: return "Continue Setup…"
+        case .microphone: return "Open Microphone Settings…"
+        case .apiKey: return "Add API Key…"
+        }
+    }
+
+    /// Granted in System Settings, which sends no callback — only polling (or
+    /// noticing the user come back) finds out. The key arrives through Settings.
+    public var isPermission: Bool { self != .apiKey }
+
+    /// `hasAPIKey` is an autoclosure because it is a Keychain read: it is only
+    /// paid when every permission is already in place.
+    public static func first(
+        accessibilityTrusted: Bool,
+        engineActive: Bool,
+        microphoneAuthorized: Bool,
+        hasAPIKey: @autoclosure () -> Bool
+    ) -> SetupGap? {
+        if !accessibilityTrusted { return .accessibility }
+        if !microphoneAuthorized { return .microphone }
+        if !hasAPIKey() { return .apiKey }
+        if !engineActive { return .keyInactive }
+        return nil
+    }
+}
+
+/// Everything the menu bar shows, derived from one place so no writer can
+/// paint over another. The icon and the status line used to be set by
+/// whichever code ran last — so the coordinator's async `.idle` replay at
+/// launch wiped the attention icon setup had just raised.
+public struct MenuBarStatus: Equatable, Sendable {
+    public enum Icon: Equatable, Sendable {
+        case idle, listening, processing, attention
+    }
+
+    public var icon: Icon
+    public var line: String
+    /// A session is capturing and can be stopped from the menu.
+    public var canStop: Bool
+    /// Drives the menu's "fix it" item; nil hides it.
+    public var gap: SetupGap?
+
+    /// - Parameters:
+    ///   - keyProblem: the last `.auth` / `.modelAccess` failure, held until a
+    ///     dictation succeeds or the key changes — the toast is gone in seconds,
+    ///     the problem is not.
+    public static func derive(
+        state: DictationState,
+        gap: SetupGap?,
+        keyProblem: DictationFailure?,
+        keyName: String
+    ) -> MenuBarStatus {
+        switch state {
+        case .warming, .recording(locked: false):
+            return MenuBarStatus(icon: .listening, line: "Listening…", canStop: true, gap: gap)
+        case .recording(locked: true):
+            return MenuBarStatus(
+                icon: .listening, line: "Hands-free — tap \(keyName) to stop", canStop: true, gap: gap
+            )
+        case .finalizing, .transcribing, .inserting:
+            return MenuBarStatus(icon: .processing, line: "Transcribing…", canStop: false, gap: gap)
+        case .idle, .done, .cancelled, .failed:
+            if let gap {
+                return MenuBarStatus(icon: .attention, line: gap.message, canStop: false, gap: gap)
+            }
+            switch keyProblem {
+            case .auth:
+                return MenuBarStatus(
+                    icon: .attention, line: "API key isn't working — check Settings → Advanced",
+                    canStop: false, gap: nil
+                )
+            case .modelAccess:
+                return MenuBarStatus(
+                    icon: .attention, line: "Your key can't use the transcription model yet",
+                    canStop: false, gap: nil
+                )
+            default:
+                return MenuBarStatus(
+                    icon: .idle, line: "Ready — hold \(keyName) to dictate", canStop: false, gap: nil
+                )
+            }
+        }
+    }
+}

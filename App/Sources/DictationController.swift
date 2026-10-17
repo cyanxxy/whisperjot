@@ -44,6 +44,9 @@ final class DictationController {
 
     var onStatusChange: ((String) -> Void)?
     var onStatusItemState: ((StatusItemController.VisualState) -> Void)?
+    /// The derived menu-bar picture (icon + status line + setup/stop items).
+    /// Everything this controller shows in the menu bar goes through here.
+    var onMenuBarStatus: ((MenuBarStatus) -> Void)?
 
     /// Builds a live session, or nil — which is the normal answer, since live is
     /// experimental and off by default.
@@ -116,9 +119,13 @@ final class DictationController {
     private var needsOnboarding: Bool {
         // A deliberate "I'll add it later" is remembered — the wizard must not
         // re-trap that user every launch; the menu bar carries the key nudge.
-        (KeychainStore.loadAPIKey() == nil && !SettingsStore().hasCompletedOnboarding)
+        // The same goes for "Skip for now" on the mic: after a finished setup, a
+        // missing mic is an attention icon and a menu item that opens the
+        // privacy pane, not the whole wizard at every launch.
+        let completed = SettingsStore().hasCompletedOnboarding
+        return (KeychainStore.loadAPIKey() == nil && !completed)
             || !AXIsProcessTrusted()
-            || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+            || (AVCaptureDevice.authorizationStatus(for: .audio) != .authorized && !completed)
     }
 
     func start() {
@@ -190,6 +197,21 @@ final class DictationController {
         bind()
         startHistoryServices()
 
+        // Coming back from System Settings is the moment a grant is most likely
+        // to have happened — check then, rather than waiting for the next poll.
+        let activations: [(NotificationCenter, Notification.Name)] = [
+            (NotificationCenter.default, NSApplication.didBecomeActiveNotification),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didActivateApplicationNotification),
+        ]
+        for (center, name) in activations {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.permissionPoll != nil else { return }
+                    self.recheckPermissions()
+                }
+            }
+        }
+
         // F15: finalize gracefully when the Mac sleeps mid-recording (audit L1).
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
@@ -229,16 +251,14 @@ final class DictationController {
     private func activateEngine() {
         if engine.start() {
             engineActive = true
-            if KeychainStore.loadAPIKey() == nil {
-                // New-user path: dictation can't work yet — say exactly where to go.
-                onStatusChange?("Add your Gemini API key in Settings → Advanced")
-                onStatusItemState?(.attention)
-            } else {
-                onStatusChange?("Ready — hold \(SettingsStore().hotkeyKey.displayName) to dictate")
-                // Clear a lingering attention icon (auth failure, missing key).
-                onStatusItemState?(.idle)
+            if KeychainStore.loadAPIKey() != nil {
+                // A (possibly new) key is in place: clear a lingering auth /
+                // model-access attention icon. With no key, the derived status
+                // says exactly where to go.
+                keyProblem = nil
                 warmEngines.prewarmNext()
             }
+            refreshStatus()
             hud.show()
             // Only now does a pill exist to paint into. Called here rather than in
             // start() because the onboarding path never reaches activateEngine()
@@ -249,8 +269,107 @@ final class DictationController {
             // lookup otherwise lands between transcript-ready and ⌘V.
             Task { @MainActor in PasteInserter.warmKeyboardLayout() }
         } else {
-            onStatusChange?("Grant Accessibility to enable the dictation key")
-            onStatusItemState?(.attention)
+            Log.hotkey.info("dictation key not active yet — watching for the Accessibility grant")
+            refreshStatus()
+        }
+    }
+
+    // MARK: - Menu-bar status and the permission watch
+
+    /// The last `.auth` / `.modelAccess` failure — the toast lasts seconds, the
+    /// broken key does not. Cleared by a dictation that lands or a new key.
+    private var keyProblem: DictationFailure?
+    /// Recomputed only at rest, so a session's transitions don't each pay a
+    /// Keychain read.
+    private var lastGap: SetupGap?
+    private var lastMenuBarStatus: MenuBarStatus?
+    private var permissionPoll: Timer?
+
+    private func currentSetupGap() -> SetupGap? {
+        SetupGap.first(
+            accessibilityTrusted: AXIsProcessTrusted(),
+            engineActive: engineActive,
+            microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            hasAPIKey: KeychainStore.loadAPIKey() != nil
+        )
+    }
+
+    /// The only writer of the menu bar. Icon and line used to be assigned by
+    /// whichever code ran last, so the coordinator's async `.idle` replay at
+    /// launch wiped the attention icon setup had just raised.
+    private func refreshStatus(for state: DictationState? = nil) {
+        let state = state ?? coordinator.state
+        switch state {
+        case .idle, .done, .cancelled, .failed:
+            lastGap = currentSetupGap()
+        default:
+            break
+        }
+        let status = MenuBarStatus.derive(
+            state: state, gap: lastGap, keyProblem: keyProblem,
+            keyName: SettingsStore().hotkeyKey.displayName
+        )
+        if status != lastMenuBarStatus {
+            lastMenuBarStatus = status
+            onMenuBarStatus?(status)
+        }
+        watchPermissionsIfNeeded()
+    }
+
+    /// Accessibility and the mic are granted in System Settings, which tells
+    /// the app nothing. Without this, a grant made after onboarding closed left
+    /// the dictation key dead until relaunch. Polls only while a permission is
+    /// actually missing.
+    private func watchPermissionsIfNeeded() {
+        let watching = lastGap?.isPermission == true
+        if watching, permissionPoll == nil {
+            let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.recheckPermissions() }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            permissionPoll = timer
+        } else if !watching, let timer = permissionPoll {
+            timer.invalidate()
+            permissionPoll = nil
+        }
+    }
+
+    private func recheckPermissions() {
+        // Mid-onboarding the wizard paces activation itself (Accessibility
+        // screen, mic grant, Try It) — the key should not go live under the
+        // welcome screen just because a poll happened to tick.
+        if !engineActive, onboardingWindow == nil, AXIsProcessTrusted() {
+            Log.hotkey.info("Accessibility granted — starting the dictation key")
+            activateEngine()
+        } else {
+            refreshStatus()
+        }
+    }
+
+    /// The menu's setup item: go straight to whatever is missing.
+    func fixSetup() {
+        switch currentSetupGap() {
+        case .accessibility:
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        case .microphone:
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+                    Task { @MainActor in self?.refreshStatus() }
+                }
+            } else {
+                // macOS asks once; after a denial only the privacy pane can help.
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+            }
+        case .apiKey:
+            openSettings(section: "advanced")
+        case .keyInactive:
+            if onboardingWindow == nil { activateEngine() }
+            if !engineActive { presentOnboarding() }
+        case nil:
+            refreshStatus()
         }
     }
 
@@ -290,14 +409,7 @@ final class DictationController {
     /// Names the first missing prerequisite — never leaves the construction
     /// placeholder ("Starting up…") in the menu bar.
     private func reportSetupIncomplete() {
-        if !AXIsProcessTrusted() {
-            onStatusChange?("Grant Accessibility to enable the dictation key")
-        } else if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-            onStatusChange?("Allow microphone access in System Settings to dictate")
-        } else {
-            onStatusChange?("Add your Gemini API key in Settings → Advanced")
-        }
-        onStatusItemState?(.attention)
+        refreshStatus() // the gap order lives in SetupGap.first
     }
 
     func applyHotkeySettings() {
@@ -316,15 +428,18 @@ final class DictationController {
             }
         case "hotkeyKey", "doubleTapLock":
             applyHotkeySettings()
-            // The menu-bar status line names the key — keep it truthful, but
-            // never overwrite an attention message ("Grant Accessibility…").
-            if engineActive, KeychainStore.loadAPIKey() != nil {
-                onStatusChange?("Ready — hold \(SettingsStore().hotkeyKey.displayName) to dictate")
-            }
-        case "accessibility":
-            // Granted mid-onboarding: wake the engine so the Try-It screen works.
+            // The menu-bar status line names the key; the derivation keeps an
+            // attention message ("Grant Accessibility…") over "Ready".
+            refreshStatus()
+        case "accessibility", "microphone", "tryIt":
+            // Granted mid-onboarding (or the wizard reached Try It): wake the
+            // engine so the Try-It screen works. The mic case matters when
+            // Accessibility was already granted — that screen's poll never
+            // fires then, and nothing else would start the key.
             if !engineActive {
                 activateEngine()
+            } else {
+                refreshStatus()
             }
         case "apiKey":
             if KeychainStore.loadAPIKey() != nil {
@@ -606,10 +721,21 @@ final class DictationController {
         if case .idle = state { flushPendingNotice() }
         if state.isTerminal { flushPendingNotice() }
 
+        // Key/permission problems persist beyond the toast — the menu bar icon
+        // carries the attention state until resolved (audit L12).
+        switch state {
+        case .failed(let failure) where failure == .auth || failure == .modelAccess:
+            keyProblem = failure
+        case .done(.inserted), .done(.copiedToClipboard), .done(.awaitingChip), .done(.heldForSecureField):
+            keyProblem = nil // the key demonstrably works
+        default:
+            break
+        }
+        refreshStatus(for: state)
+
         switch state {
         case .idle:
             setPill(.idleDot)
-            onStatusItemState?(.idle)
 
         case .warming:
             correctionDeferral?.cancel()
@@ -620,29 +746,24 @@ final class DictationController {
             hud.repositionToActiveScreen() // follow the dictation display (audit L14)
             setPill(.listening(locked: false))
             startElapsedTimer()
-            onStatusItemState?(.listening)
 
         case .recording(let locked):
             if case .recording(false) = previousState, locked {
                 earcons.play(.lock)
             }
             setPill(.listening(locked: locked))
-            onStatusItemState?(.listening)
 
         case .finalizing:
             earcons.play(.stop)
             stopElapsedTimer()
             setPill(.processing)
             armSlowTimer()
-            onStatusItemState?(.processing)
 
         case .transcribing, .inserting:
             setPill(.processing)
-            onStatusItemState?(.processing)
 
         case .done(let outcome):
             clearSlowTimer()
-            onStatusItemState?(.idle)
             // The text has ALREADY landed at the cursor by now — insertion is not
             // waiting on anything here. What waits is the pill: a correction that
             // just fired needs its sweep to finish, and jumping straight to the
@@ -662,7 +783,6 @@ final class DictationController {
         case .cancelled:
             clearSlowTimer()
             stopElapsedTimer()
-            onStatusItemState?(.idle)
             // Short accidental taps stay silent; deliberate cancels get the soft damp.
             if let startedAt = sessionStartedAt, Date().timeIntervalSince(startedAt) > 0.5 {
                 earcons.play(.cancel)
@@ -673,9 +793,6 @@ final class DictationController {
             clearSlowTimer()
             stopElapsedTimer()
             earcons.play(.error)
-            // Key/permission problems persist beyond the toast — the menu bar
-            // icon carries the attention state until resolved (audit L12).
-            onStatusItemState?(failure == .auth || failure == .modelAccess ? .attention : .idle)
             showError(Self.copy(for: failure))
         }
     }
@@ -700,7 +817,7 @@ final class DictationController {
             consecutiveSilentSessions += 1
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
                 showNotice("Microphone access is off — re-enable it in System Settings → Privacy & Security", for: 5.0, sound: nil)
-                onStatusItemState?(.attention)
+                refreshStatus() // attention icon + the menu's "Open Microphone Settings…"
             } else if coordinator.lastSilenceReason == .tooNoisy {
                 // A loud room with nothing above it. The recording is kept, so say
                 // where it went — this is the one no-speech case with a Retry.

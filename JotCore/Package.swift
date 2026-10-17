@@ -17,7 +17,7 @@ import PackageDescription
 
 let package = Package(
     name: "JotCore",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("27.0")],
     products: [
         .library(name: "JotCore", targets: ["JotCore"])
     ],

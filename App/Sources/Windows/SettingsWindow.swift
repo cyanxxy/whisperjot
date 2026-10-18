@@ -1023,12 +1023,27 @@ struct AboutPane: View {
                     .font(JotUI.TypeScale.body())
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             }
-            HStack(spacing: 4) {
-                Text("Created by")
-                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                Link("Ammaar Reshi", destination: JotLinks.author)
+            if let creator = AppIdentity.creator {
+                VStack(spacing: 4) {
+                    Text("Created by \(creator)")
+                        .font(JotUI.TypeScale.body())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    // Apache 2.0 derivative: the original stays credited.
+                    HStack(spacing: 4) {
+                        Text("Based on Jot by")
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        Link("Ammaar Reshi", destination: JotLinks.author)
+                    }
+                    .font(JotUI.TypeScale.labelSmall())
+                }
+            } else {
+                HStack(spacing: 4) {
+                    Text("Created by")
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    Link("Ammaar Reshi", destination: JotLinks.author)
+                }
+                .font(JotUI.TypeScale.body())
             }
-            .font(JotUI.TypeScale.body())
 
             HStack(spacing: JotUI.Spacing.m) {
                 Link("Source", destination: JotLinks.repository)

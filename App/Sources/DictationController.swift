@@ -280,11 +280,16 @@ final class DictationController {
             }
         }
 
-        // Retention shouldn't depend on relaunches (audit L11): purge every 6h.
-        Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
-            Task.detached(priority: .utility) {
-                RetentionPolicy().purgeExpiredAudio()
-            }
+        // Retention shouldn't depend on relaunches (audit L11): purge about
+        // every 6h. Deferrable maintenance, so the system picks the moment
+        // (NSBackgroundActivityScheduler reference, checked 2026-10-18: "data
+        // maintenance", "intervals of 10 minutes or more"); the block already
+        // runs on a background-QoS serial queue.
+        retentionScheduler.repeats = true
+        retentionScheduler.interval = 6 * 3600
+        retentionScheduler.schedule { completion in
+            RetentionPolicy().purgeExpiredAudio()
+            completion(.finished)
         }
 
         if needsOnboarding {
@@ -339,6 +344,9 @@ final class DictationController {
     private var lastGap: SetupGap?
     private var lastMenuBarStatus: MenuBarStatus?
     private var permissionPoll: Timer?
+    private let retentionScheduler = NSBackgroundActivityScheduler(
+        identifier: "\(Bundle.main.bundleIdentifier ?? "com.ammaar.jot").retention"
+    )
 
     private func currentSetupGap() -> SetupGap? {
         SetupGap.first(

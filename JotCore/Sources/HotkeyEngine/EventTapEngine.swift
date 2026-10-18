@@ -293,7 +293,9 @@ public final class EventTapEngine {
 
     private func startHealthTimer() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + 5, repeating: 5)
+        // Leeway: a dispatch timer's defaults to none, and this one runs for
+        // the life of the app — let the system coalesce its wakeups.
+        timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self, let tapPort = self.tapPort else { return }
             if !CGEvent.tapIsEnabled(tap: tapPort) {

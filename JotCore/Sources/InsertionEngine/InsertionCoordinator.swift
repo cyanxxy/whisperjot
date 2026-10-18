@@ -29,6 +29,7 @@ public struct InsertionCoordinator: TextInserting {
     private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
     private let isSecureInputActive: @MainActor () -> Bool
     private let frontmostPID: @MainActor () -> pid_t?
+    private let canPostKeystrokes: @MainActor () -> Bool
 
     /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
     /// restore must be visible to the next paste, whoever starts it.
@@ -40,7 +41,8 @@ public struct InsertionCoordinator: TextInserting {
                 await AXInserter.insert(text, targetPID: context.targetPID, bundleID: context.targetAppBundleID)
             },
             isSecureInputActive: { SecureInput.isActive },
-            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            canPostKeystrokes: { CGPreflightPostEventAccess() }
         )
     }
 
@@ -48,12 +50,14 @@ public struct InsertionCoordinator: TextInserting {
         paster: PasteInserter,
         axInsert: @escaping @MainActor (String, DictationContext) async -> AXInserter.Result,
         isSecureInputActive: @escaping @MainActor () -> Bool,
-        frontmostPID: @escaping @MainActor () -> pid_t?
+        frontmostPID: @escaping @MainActor () -> pid_t?,
+        canPostKeystrokes: @escaping @MainActor () -> Bool
     ) {
         self.paster = paster
         self.axInsert = axInsert
         self.isSecureInputActive = isSecureInputActive
         self.frontmostPID = frontmostPID
+        self.canPostKeystrokes = canPostKeystrokes
     }
 
     @MainActor
@@ -109,6 +113,18 @@ public struct InsertionCoordinator: TextInserting {
         if isSecureInputActive() {
             Log.insertion.warning("secure input came on during AX attempt — refusing (text in History only)")
             return .blockedSecureField
+        }
+
+        // Without Accessibility the system drops our ⌘V without a word, yet the
+        // post "succeeds" — that read as inserted, and the clipboard restore
+        // then took the transcript away too. A rebuilt ad-hoc binary loses its
+        // grant exactly this way. CGPreflightPostEventAccess (macOS 10.15+,
+        // CoreGraphics; Apple's reference has a declaration only, checked
+        // 2026-10-18) is the check for event posting specifically.
+        guard canPostKeystrokes() else {
+            Log.insertion.warning("not allowed to post keystrokes (Accessibility) — clipboard, no ⌘V")
+            paster.copyOnly(text)
+            return .fellBackToClipboard
         }
 
         // Tier 2: guarded paste. Note: "true" means the ⌘V was POSTED — there is

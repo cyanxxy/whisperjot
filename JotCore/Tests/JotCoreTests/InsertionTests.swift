@@ -145,6 +145,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     private var axResult: AXInserter.Result = .notPossible
     /// Runs inside the AX attempt — lets a test change the world mid-flight.
     private var duringAX: (() -> Void)?
+    private var canPost = true
 
     override func setUp() async throws {
         board = FakePasteboard()
@@ -153,6 +154,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         frontmost = target
         axResult = .notPossible
         duringAX = nil
+        canPost = true
     }
 
     private func makeCoordinator() -> InsertionCoordinator {
@@ -168,7 +170,8 @@ final class InsertionCoordinatorTests: XCTestCase {
                 return self.axResult
             },
             isSecureInputActive: { [weak self] in self?.secureInput ?? false },
-            frontmostPID: { [weak self] in self?.frontmost }
+            frontmostPID: { [weak self] in self?.frontmost },
+            canPostKeystrokes: { [weak self] in self?.canPost ?? false }
         )
     }
 
@@ -187,6 +190,18 @@ final class InsertionCoordinatorTests: XCTestCase {
         board.userCopy("X")
         let outcome = await makeCoordinator().insert("hi", context: context)
         XCTAssertEqual(outcome, .frontmostChanged)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "hi")
+    }
+
+    /// An untrusted (e.g. freshly rebuilt ad-hoc) app: the system would drop
+    /// the ⌘V, so it must not be reported as inserted — the chip, with the
+    /// transcript left on the clipboard rather than restored away.
+    func testNoPermissionToPostKeystrokesGoesToClipboard() async {
+        canPost = false
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .fellBackToClipboard)
         XCTAssertEqual(keystrokes, 0)
         XCTAssertEqual(board.string, "hi")
     }

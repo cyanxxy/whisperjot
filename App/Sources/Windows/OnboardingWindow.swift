@@ -424,7 +424,7 @@ private struct ServiceSetupScreen: View {
     var body: some View {
         ScreenScaffold(
             "Choose how you transcribe.",
-            "Use your own key with a cloud service, or run Parakeet on this Mac — no key, and your voice never leaves it."
+            "Your own key with a cloud service — or Parakeet, entirely on this Mac."
         ) {
             VStack(spacing: JotUI.Spacing.s) {
                 serviceGrid
@@ -520,7 +520,7 @@ private struct ServiceSetupScreen: View {
                 note("That key works, but it can't reach Gemini's transcription model yet. You can finish setup — ask for access, then try a dictation.", isError: true)
             }
             if provider != .gemini, showingField {
-                note("Tone matching uses Gemini — add that key later in Settings if you want it.", isError: false)
+                note("Optional tone matching uses a Gemini key — add one later in Settings.", isError: false)
             }
             if validating {
                 ProgressView().controlSize(.small)
@@ -722,7 +722,7 @@ private struct ServiceChoice: View {
                 }
             }
             .padding(.horizontal, JotUI.Spacing.s)
-            .padding(.vertical, JotUI.Spacing.xs)
+            .padding(.vertical, JotUI.Onboarding.choiceVerticalPadding)
             .contentShape(RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous))
             .background(
                 RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)

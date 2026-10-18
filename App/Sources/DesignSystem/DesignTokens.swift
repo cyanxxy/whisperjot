@@ -179,6 +179,9 @@ enum JotUI {
         static let confettiCount = 48
         static let confettiReach: CGFloat = 160
         static let confettiSize: CGFloat = 6
+        /// Service rows on the "Choose how you transcribe" step — slim, so seven
+        /// of them and a key form fit the window.
+        static let choiceVerticalPadding: CGFloat = 5
     }
 
     // MARK: - Type (Google Sans Flex / Google Sans Code, variable axes)

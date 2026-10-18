@@ -263,7 +263,7 @@ final class TranscriptionEngineTests: XCTestCase {
 
     func testTheLocalModelAsksForADownloadNotAKey() {
         SettingsStore().setTranscriptionProvider(.parakeet)
-        XCTAssertEqual(SetupGap.apiKey.message, "Download the Parakeet model in Settings → Advanced")
+        XCTAssertEqual(SetupGap.apiKey.message, "Download the Parakeet model in Settings → Transcription")
         XCTAssertEqual(SetupGap.apiKey.fixTitle, "Download Model…")
     }
 }

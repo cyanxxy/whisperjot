@@ -50,6 +50,27 @@ enum JotUI {
         static let gYellow = Color(hex: 0xFBBC04)
         static let gGreen = Color(hex: 0x34A853)
         static let brandQuad: [Color] = [gBlue, gRed, gYellow, gGreen]
+        /// Settings tiles — one system hue per pane / service, so they track
+        /// light, dark and Increase Contrast like System Settings' own tiles.
+        enum Tile {
+            static let history = Color(nsColor: .systemBlue)
+            static let dictionary = Color(nsColor: .systemOrange)
+            static let general = Color(nsColor: .systemGray)
+            static let dictation = Color(nsColor: .systemRed)
+            static let transcription = Color(nsColor: .systemPurple)
+            static let privacy = Color(nsColor: .systemGreen)
+            static let advanced = Color(nsColor: .systemIndigo)
+            static let about = Color(nsColor: .systemTeal)
+
+            static let gemini = Color(nsColor: .systemBlue)
+            static let meta = Color(nsColor: .systemIndigo)
+            static let microsoft = Color(nsColor: .systemTeal)
+            static let elevenLabs = Color(nsColor: .systemGray)
+            static let openAI = Color(nsColor: .systemMint)
+            static let xai = Color(nsColor: .darkGray)
+            static let parakeet = Color(nsColor: .systemGreen)
+        }
+
         /// The classic "AI shimmer" — appears exclusively in the processing state.
         static let aiShimmer: [Color] = [Color(hex: 0x4285F4), Color(hex: 0x9B72CB), Color(hex: 0xD96570)]
 
@@ -115,6 +136,37 @@ enum JotUI {
         static let checkStroke: CGFloat = 2.5
         /// The timer fades in once a hold-to-talk dictation has run this long.
         static let timerAppearsAfter: TimeInterval = 10
+    }
+
+    // MARK: - Settings window
+
+    enum Settings {
+        static let windowWidth: CGFloat = 920
+        static let windowHeight: CGFloat = 640
+        static let sidebarWidth: CGFloat = 220
+        /// Sidebar row tile and its glyph.
+        static let tileSize: CGFloat = 24
+        static let tileGlyph: CGFloat = 12
+        static let tileRadius: CGFloat = 6
+        /// The pane header's larger tile.
+        static let headerTileSize: CGFloat = 40
+        static let headerTileGlyph: CGFloat = 19
+        static let headerTileRadius: CGFloat = 10
+        /// The app icon above the sidebar.
+        static let sidebarAppIcon: CGFloat = 28
+        /// Transcription service cards.
+        static let serviceTileSize: CGFloat = 30
+        static let serviceTileGlyph: CGFloat = 14
+        static let serviceTileRadius: CGFloat = 8
+        static let cardBorder: CGFloat = 1
+        static let selectedCardBorder: CGFloat = 2
+        /// The selected card's primary-container wash.
+        static let selectedCardTint: Double = 0.45
+        /// Capability chips on the cards.
+        static let chipHorizontalPadding: CGFloat = 6
+        static let chipVerticalPadding: CGFloat = 2
+        /// Tight vertical rhythm inside a row (title over subtitle).
+        static let lineGap: CGFloat = 2
     }
 
     // MARK: - Onboarding

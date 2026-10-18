@@ -407,7 +407,7 @@ final class DictationController {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
             }
         case .apiKey:
-            openSettings(section: "advanced")
+            openSettings(section: "transcription")
         case .keyInactive:
             if onboardingWindow == nil { activateEngine() }
             if !engineActive { presentOnboarding() }
@@ -570,7 +570,7 @@ final class DictationController {
             let message: String
             switch error {
             case .auth:
-                message = "Queued dictations are waiting — fix your API key in Settings → Advanced"
+                message = "Queued dictations are waiting — fix your API key in Settings → Transcription"
             case .modelUnavailable:
                 message = "Queued dictations can't reach the transcription model — check Settings → Advanced"
             default:

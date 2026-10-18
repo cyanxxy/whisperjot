@@ -95,7 +95,7 @@ public struct ParakeetEngine: TranscriptionEngine {
         guard ParakeetModel.isInstalled else {
             // Kept, not failed: the recording waits for the download.
             throw TranscriptionError.modelUnavailable(
-                model: modelID, detail: "Download the Parakeet model in Settings → Advanced"
+                model: modelID, detail: "Download the Parakeet model in Settings → Transcription"
             )
         }
         do {

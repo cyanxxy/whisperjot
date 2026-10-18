@@ -36,9 +36,9 @@ public enum SetupGap: Equatable, Sendable {
             // sent to paste a Gemini key.
             let provider = SettingsStore().transcriptionProvider
             guard provider.keychainAccount != nil else {
-                return "Download the \(provider.displayName) model in Settings → Advanced"
+                return "Download the \(provider.displayName) model in Settings → Transcription"
             }
-            return "Add your \(provider.displayName) API key in Settings → Advanced"
+            return "Add your \(provider.displayName) API key in Settings → Transcription"
         }
     }
 
@@ -118,7 +118,7 @@ public struct MenuBarStatus: Equatable, Sendable {
             switch keyProblem {
             case .auth:
                 return MenuBarStatus(
-                    icon: .attention, line: "API key isn't working — check Settings → Advanced",
+                    icon: .attention, line: "API key isn't working — check Settings → Transcription",
                     canStop: false, gap: nil
                 )
             case .modelAccess:

@@ -56,7 +56,7 @@ final class StatusItemController: NSObject {
         super.init()
 
         statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
-        statusItem.button?.toolTip = "Jot"
+        statusItem.button?.toolTip = AppIdentity.displayName
         statusItem.menu = makeMenu()
     }
 
@@ -217,11 +217,11 @@ final class StatusItemController: NSObject {
 
         menu.addItem(.separator())
 
-        let about = NSMenuItem(title: "About Jot", action: #selector(openAbout), keyEquivalent: "")
+        let about = NSMenuItem(title: "About \(AppIdentity.displayName)", action: #selector(openAbout), keyEquivalent: "")
         about.target = self
         menu.addItem(about)
 
-        let quit = NSMenuItem(title: "Quit Jot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit \(AppIdentity.displayName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
         return menu

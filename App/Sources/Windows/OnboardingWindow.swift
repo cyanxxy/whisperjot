@@ -407,7 +407,7 @@ private struct APIKeyScreen: View {
     private var showingField: Bool { !storedKeyExists || replacing }
 
     var body: some View {
-        ScreenScaffold("Bring your own key.", "Jot uses your Gemini API key. It's stored in your Mac's Keychain and only ever sent to Google.") {
+        ScreenScaffold("Bring your own key.", "\(AppIdentity.displayName) uses your Gemini API key. It's stored in your Mac's Keychain and only ever sent to Google.") {
             VStack(spacing: JotUI.Spacing.s) {
                 if !showingField {
                     Label("Key already in your Keychain", systemImage: "checkmark.circle.fill")
@@ -459,7 +459,7 @@ private struct APIKeyScreen: View {
                         .frame(maxWidth: 320)
                 }
                 if noModelAccess {
-                    Text("That key works, but it can't reach Jot's transcription model yet. You can finish setup — ask for access, then try a dictation.")
+                    Text("That key works, but it can't reach \(AppIdentity.displayName)'s transcription model yet. You can finish setup — ask for access, then try a dictation.")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.error)
                         .multilineTextAlignment(.center)
@@ -589,10 +589,10 @@ private struct MicScreen: View {
     }
     private var sub: String {
         if heard { return "Heard you loud and clear." }
-        if granted { return "Jot is listening — this just checks your mic." }
+        if granted { return "\(AppIdentity.displayName) is listening — this just checks your mic." }
         return denied
-            ? "macOS only asks once. Turn Jot on under Privacy & Security → Microphone, then come back."
-            : "macOS asks once. Jot only ever records while you're dictating."
+            ? "macOS only asks once. Turn \(AppIdentity.displayName) on under Privacy & Security → Microphone, then come back."
+            : "macOS asks once. \(AppIdentity.displayName) only ever records while you're dictating."
     }
 
     var body: some View {
@@ -769,7 +769,7 @@ private struct MicScreen: View {
         guard !heard else { return nil }
         let name = currentInputName ?? "this input"
         if deadDevice {
-            return ("No sound is reaching Jot from \(name). Pick a different input below.", true)
+            return ("No sound is reaching \(AppIdentity.displayName) from \(name). Pick a different input below.", true)
         }
         if maxLevel >= 0.06 {
             // Something is definitely arriving — say so, even before it is loud
@@ -837,7 +837,7 @@ private struct AccessibilityScreen: View {
     @State private var slowGrant = false
 
     var body: some View {
-        ScreenScaffold("Let it type for you.", "macOS needs your OK before Jot can place text at your cursor.") {
+        ScreenScaffold("Let it type for you.", "macOS needs your OK before \(AppIdentity.displayName) can place text at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
                 PermissionCard(icon: "keyboard", title: "Accessibility", granted: granted) {
                     Task { await AccessibilityTrust.request() }
@@ -847,7 +847,7 @@ private struct AccessibilityScreen: View {
                     // the common case: a switch left ON for an earlier copy of
                     // the app, which no relaunch can fix. Grant clears it.
                     VStack(spacing: JotUI.Spacing.xxs) {
-                        Text("Already switched on? That switch is from an earlier copy of Jot.")
+                        Text("Already switched on? That switch is from an earlier copy of \(AppIdentity.displayName).")
                         Button("Clear it and grant again") {
                             Task { await AccessibilityTrust.request() }
                         }
@@ -919,7 +919,7 @@ private struct GlobeKeyScreen: View {
                 }
 
                 if FnUsageAdvisor.karabinerIsPresent() {
-                    Text("Karabiner-Elements is running — if fn doesn't respond, add Jot to its exclusions.")
+                    Text("Karabiner-Elements is running — if fn doesn't respond, add \(AppIdentity.displayName) to its exclusions.")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         .multilineTextAlignment(.center)
@@ -948,7 +948,7 @@ private struct HowToScreen: View {
     private let keyName = SettingsStore().hotkeyKey.displayName
 
     var body: some View {
-        ScreenScaffold("Talk to Jot.", "Three gestures — that's the whole product.") {
+        ScreenScaffold("Talk to \(AppIdentity.displayName).", "Three gestures — that's the whole product.") {
             VStack(spacing: JotUI.Spacing.m) {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.s) {
                     gestureRow(keys: [keyName], title: "Hold and talk",
@@ -1057,7 +1057,7 @@ private struct TryItScreen: View {
                     // The two rows ARE the story — no caption needed.
                     VStack(alignment: .leading, spacing: 3) {
                         revealRow(label: "You said", value: raw, emphasized: false)
-                        revealRow(label: "Jot wrote", value: clean, emphasized: true)
+                        revealRow(label: "\(AppIdentity.displayName) wrote", value: clean, emphasized: true)
                     }
                     .padding(JotUI.Spacing.s)
                     .frame(width: 400, alignment: .leading)
@@ -1185,7 +1185,7 @@ private struct DoneScreen: View {
     @State private var launchAtLogin = true
 
     var body: some View {
-        ScreenScaffold("You're set.", "Jot lives in your menu bar now. Hold \(SettingsStore().hotkeyKey.displayName) anywhere and start talking.") {
+        ScreenScaffold("You're set.", "\(AppIdentity.displayName) lives in your menu bar now. Hold \(SettingsStore().hotkeyKey.displayName) anywhere and start talking.") {
             VStack(spacing: JotUI.Spacing.m) {
                 // Same voice as the scaffold's subtitle — two type sizes on the
                 // page total (display + body), never three.
@@ -1197,7 +1197,7 @@ private struct DoneScreen: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 480)
-                Toggle("Start Jot at login", isOn: $launchAtLogin)
+                Toggle("Start \(AppIdentity.displayName) at login", isOn: $launchAtLogin)
                     .toggleStyle(.checkbox)
                 PrimaryButton(title: "Start dictating") {
                     let enabled = SMAppService.mainApp.status == .enabled

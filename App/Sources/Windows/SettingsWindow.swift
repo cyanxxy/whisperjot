@@ -133,7 +133,7 @@ private struct MainView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Jot")
+            Text(AppIdentity.displayName)
                 .font(JotUI.TypeScale.title())
                 .padding(.horizontal, 14)
                 .padding(.top, 20)
@@ -256,7 +256,7 @@ struct GeneralPane: View {
             }
 
             Section {
-                Toggle("Start Jot at login", isOn: $launchAtLogin)
+                Toggle("Start \(AppIdentity.displayName) at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
                         // The failure-path revert below re-enters onChange with the
                         // inverted value — this guard stops the bounce from calling
@@ -348,7 +348,7 @@ struct DictationPane: View {
                 Toggle("Learn words from your edits", isOn: $learnFromEdits)
                     .onChange(of: learnFromEdits) { _, enabled in settings.setLearnFromEdits(enabled) }
             } footer: {
-                Text("Fix a name Jot got wrong and it's added to your Dictionary. Jot re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere.")
+                Text("Fix a name \(AppIdentity.displayName) got wrong and it's added to your Dictionary. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere.")
             }
 
             Section {
@@ -546,7 +546,7 @@ struct AdvancedPane: View {
                         .foregroundStyle(JotUI.Colors.error)
                 }
                 if keyStatus == .missing, KeychainStore.isSavedKeyUnreadable {
-                    Text("This copy of Jot can't read the key an earlier one saved — paste it again.")
+                    Text("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(.secondary)
                 }
@@ -627,7 +627,7 @@ struct AdvancedPane: View {
                         settings.setLegacyTranscribeEndpoint(enabled)
                     }
             } footer: {
-                Text("Jot transcribes through Gemini's newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but it will be word-for-word and Smart transcription will have no effect.")
+                Text("\(AppIdentity.displayName) transcribes through Gemini's newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but it will be word-for-word and Smart transcription will have no effect.")
             }
         }
         // Key saved elsewhere (onboarding, dev-file migration) while this pane is
@@ -848,7 +848,7 @@ struct TranscriptionServiceSection: View {
         case .savedOffline:
             return ("You look offline — key saved; it'll be checked on your first dictation.", false)
         case .missing where KeychainStore.isSavedKeyUnreadable(account):
-            return ("This copy of Jot can't read the key an earlier one saved — paste it again.", false)
+            return ("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.", false)
         default:
             return nil
         }
@@ -1016,7 +1016,7 @@ struct AboutPane: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: 4) {
-                Text("Jot")
+                Text(AppIdentity.displayName)
                     .font(JotUI.TypeScale.display())
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Text(version)

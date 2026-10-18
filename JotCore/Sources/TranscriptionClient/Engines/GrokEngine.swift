@@ -19,7 +19,9 @@ import Foundation
 /// 2026-10-18; error bodies were confirmed against the live API with a fake key.
 public enum Grok {
     public static let host = URL(string: "https://api.x.ai")!
-    public static let model = "grok-voice-transcribe-2.0"
+    public static let defaultModel = "grok-voice-transcribe-2.0"
+    /// The default, or the model pinned in Settings → Advanced; read per request.
+    public static var model: String { SettingsStore().modelOverride(for: .xai) ?? defaultModel }
     /// The documented keyterm caps: 100 terms of up to 50 characters.
     static let maxKeyterms = 100
     static let maxKeytermLength = 50

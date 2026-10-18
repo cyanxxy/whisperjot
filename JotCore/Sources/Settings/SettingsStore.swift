@@ -387,6 +387,46 @@ public struct SettingsStore: Sendable {
         Self.set(raw, forKey: "cleanupModelOverride")
     }
 
+    /// The model a service transcribes with, when the user pinned one in
+    /// Advanced (a vendor renamed or shipped a model). Gemini's is the
+    /// existing transcription-model override; Parakeet's model is picked in
+    /// Transcription instead. A malformed stored value reads as no override.
+    public func modelOverride(for provider: TranscriptionProvider) -> String? {
+        switch provider {
+        case .gemini:
+            return transcribeModelOverride
+        case .parakeet:
+            return nil
+        default:
+            let raw = Self.defaults.string(forKey: Self.modelOverrideKey(provider))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let raw, !raw.isEmpty, GeminiConfig.modelOverrideProblem(raw) == nil else { return nil }
+            return raw
+        }
+    }
+
+    public func setModelOverride(_ raw: String?, for provider: TranscriptionProvider) {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        switch provider {
+        case .gemini: setTranscribeModelOverride(value)
+        case .parakeet: return
+        default: Self.set(value, forKey: Self.modelOverrideKey(provider))
+        }
+    }
+
+    public static func modelOverrideKey(_ provider: TranscriptionProvider) -> String {
+        "modelOverride.\(provider.rawValue)"
+    }
+
+    /// Parakeet's encoder on the GPU instead of the Neural Engine: ~8% faster
+    /// (FluidAudio's measurement), WER-neutral, more power. Off by default.
+    public var parakeetOnGPU: Bool { Self.defaults.bool(forKey: "parakeetOnGPU") }
+
+    public func setParakeetOnGPU(_ enabled: Bool) {
+        Self.set(enabled, forKey: "parakeetOnGPU")
+    }
+
     /// Days to keep audio files (transcripts are kept until deleted). 0 = forever.
     public var audioRetentionDays: Int {
         Self.defaults.object(forKey: "audioRetentionDays") as? Int ?? 7

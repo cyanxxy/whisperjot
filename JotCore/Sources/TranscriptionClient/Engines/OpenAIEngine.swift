@@ -19,7 +19,9 @@ import Foundation
 /// 2026-10-18.
 public enum OpenAI {
     public static let host = URL(string: "https://api.openai.com")!
-    public static let model = "gpt-transcribe"
+    public static let defaultModel = "gpt-transcribe"
+    /// The default, or the model pinned in Settings → Advanced; read per request.
+    public static var model: String { SettingsStore().modelOverride(for: .openAI) ?? defaultModel }
 
     /// A keyword that is not single-line, or holds `<` or `>`, rejects the
     /// WHOLE request — so those never go out.

@@ -21,7 +21,9 @@ import XCTest
 final class TranscriptionEngineTests: XCTestCase {
 
     override func tearDown() {
-        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant"] {
+        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant",
+                    "parakeetOnGPU", "transcribeModelOverride"]
+            + SettingsStore.TranscriptionProvider.allCases.map(SettingsStore.modelOverrideKey) {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -265,6 +267,31 @@ final class TranscriptionEngineTests: XCTestCase {
         SettingsStore().setTranscriptionProvider(.parakeet)
         XCTAssertEqual(SetupGap.apiKey.message, "Download the Parakeet model in Settings → Transcription")
         XCTAssertEqual(SetupGap.apiKey.fixTitle, "Download Model…")
+    }
+
+    /// A model pinned in Advanced reaches the request; blank or malformed
+    /// falls back to the default instead of breaking every dictation.
+    func testModelOverridesReachEachService() {
+        let settings = SettingsStore()
+        XCTAssertEqual(Grok.model, Grok.defaultModel)
+        settings.setModelOverride(" grok-voice-transcribe-3.0 ", for: .xai)
+        XCTAssertEqual(Grok.model, "grok-voice-transcribe-3.0")
+        XCTAssertEqual(Grok.formFields(keywords: [], clean: true).first?.value, "grok-voice-transcribe-3.0")
+        settings.setModelOverride("", for: .xai)
+        XCTAssertEqual(Grok.model, Grok.defaultModel)
+
+        UserDefaults.standard.set("bad model/name", forKey: SettingsStore.modelOverrideKey(.openAI))
+        XCTAssertNil(settings.modelOverride(for: .openAI))
+        XCTAssertEqual(OpenAI.model, OpenAI.defaultModel)
+
+        settings.setModelOverride("muse-voice-transcribe-2.0", for: .meta)
+        XCTAssertEqual(MetaConfig().transcribeModel, "muse-voice-transcribe-2.0")
+        XCTAssertEqual(MetaEngine(client: MetaClient(apiKey: { nil })).modelID, "muse-voice-transcribe-2.0")
+
+        settings.setModelOverride("gemini-4-transcribe", for: .gemini)
+        XCTAssertEqual(settings.transcribeModelOverride, "gemini-4-transcribe", "Gemini keeps its own key")
+        settings.setModelOverride("anything", for: .parakeet)
+        XCTAssertNil(settings.modelOverride(for: .parakeet), "Parakeet's model is picked in Transcription")
     }
 
     /// The stored raw values are how an existing choice is found again; the

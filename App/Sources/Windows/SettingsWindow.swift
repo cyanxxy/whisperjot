@@ -394,6 +394,9 @@ struct DictationPane: View {
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var provider = SettingsStore().transcriptionProvider
+    /// Tone matching runs on Gemini whatever transcribes, so without that key
+    /// the switch would be a silent no-op.
+    @State private var hasGeminiKey = KeychainStore.hasAPIKey
 
     /// The legacy transport is Gemini-only and has no live socket; other
     /// services stream only where they have an API for it.
@@ -436,11 +439,12 @@ struct DictationPane: View {
             }
 
             Section {
-                Toggle("Match tone to the app you're in", isOn: $cleanupPass)
+                Toggle("Match tone to the app you're in", isOn: hasGeminiKey ? $cleanupPass : .constant(false))
                     .onChange(of: cleanupPass) { _, enabled in
                         guard enabled != settings.smartCleanupPassEnabled else { return }
                         settings.setSmartCleanupPass(enabled)
                     }
+                    .disabled(!hasGeminiKey)
                 Toggle("Better hearing in loud rooms", isOn: $noiseHandling)
                     .onChange(of: noiseHandling) { _, enabled in
                         settings.setExperimentalNoiseHandling(enabled)
@@ -462,6 +466,9 @@ struct DictationPane: View {
                 Text("Experimental")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
+                    if !hasGeminiKey {
+                        Text("Tone matching needs a Gemini key — add one in Settings → Transcription. It works with every service.")
+                    }
                     if !provider.supportsLive {
                         Text("\(provider.modelName) has no streaming API here, so Live transcription is off while it transcribes.")
                     } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
@@ -502,6 +509,9 @@ struct DictationPane: View {
             if note.object as? String == "smartCleanupPass" {
                 cleanupPass = settings.smartCleanupPassEnabled
             }
+            if note.object as? String == "apiKey" {
+                hasGeminiKey = KeychainStore.hasAPIKey
+            }
             // jot://set drives this headlessly in DEBUG — the pane must not show
             // a stale toggle after the flag moved underneath it.
             if note.object as? String == "experimentalNoiseHandling" {
@@ -518,6 +528,7 @@ struct PrivacyPane: View {
     private let settings = SettingsStore()
     @State private var retentionDays = SettingsStore().audioRetentionDays
     @State private var confirmingDelete = false
+    @State private var confirmingKeyRemoval = false
     @State private var provider = SettingsStore().transcriptionProvider
 
     /// Where recordings go with the service picked in Transcription.
@@ -568,6 +579,19 @@ struct PrivacyPane: View {
             }
 
             Section {
+                Button("Remove All API Keys…", role: .destructive) {
+                    confirmingKeyRemoval = true
+                }
+                .confirmationDialog(
+                    "Remove every saved API key from your Keychain? Cloud services stop working until you add a key again.",
+                    isPresented: $confirmingKeyRemoval
+                ) {
+                    Button("Remove All Keys", role: .destructive) {
+                        for account in KeychainStore.Account.allCases {
+                            KeychainStore.deleteAPIKey(account: account, notify: true)
+                        }
+                    }
+                }
                 Button("Delete All History…", role: .destructive) {
                     confirmingDelete = true
                 }
@@ -750,9 +774,30 @@ struct AdvancedPane: View {
             || Self.normalized(cleanupModel) != appliedCleanupModel
     }
     @State private var legacyEndpoint = SettingsStore().usesLegacyTranscribeEndpoint
+    @State private var provider = SettingsStore().transcriptionProvider
+    @State private var parakeetOnGPU = SettingsStore().parakeetOnGPU
 
     var body: some View {
         Form {
+            switch provider {
+            case .gemini:
+                EmptyView()
+            case .parakeet:
+                Section {
+                    Toggle("Run the encoder on the GPU", isOn: $parakeetOnGPU)
+                        .onChange(of: parakeetOnGPU) { _, enabled in
+                            guard enabled != settings.parakeetOnGPU else { return }
+                            settings.setParakeetOnGPU(enabled)
+                        }
+                } header: {
+                    Text("Parakeet")
+                } footer: {
+                    Text("Off: the Neural Engine — efficient, and leaves the GPU free. On: about 8% faster, using more power. The model reloads when you change this.")
+                }
+            default:
+                ServiceModelSection(provider: provider).id(provider)
+            }
+
             Section {
                 TextField("Endpoint", text: $endpoint,
                           prompt: Text(Self.defaultConfig.endpoint.absoluteString))
@@ -762,13 +807,17 @@ struct AdvancedPane: View {
                 if let endpointProblem {
                     overrideProblemText(endpointProblem, live: Self.normalized(endpoint) == appliedEndpoint)
                 }
-                TextField("Transcription model", text: $transcribeModel,
-                          prompt: Text(Self.defaultConfig.transcribeModel))
-                    .font(JotUI.TypeScale.code)
-                    .focused($focusedOverride, equals: .transcribeModel)
-                    .onSubmit { applyOverrides() }
-                if let transcribeModelProblem {
-                    overrideProblemText(transcribeModelProblem, live: Self.normalized(transcribeModel) == appliedTranscribeModel)
+                // Gemini's transcription model matters only while Gemini
+                // transcribes; tone matching uses the formatting model either way.
+                if provider == .gemini {
+                    TextField("Transcription model", text: $transcribeModel,
+                              prompt: Text(Self.defaultConfig.transcribeModel))
+                        .font(JotUI.TypeScale.code)
+                        .focused($focusedOverride, equals: .transcribeModel)
+                        .onSubmit { applyOverrides() }
+                    if let transcribeModelProblem {
+                        overrideProblemText(transcribeModelProblem, live: Self.normalized(transcribeModel) == appliedTranscribeModel)
+                    }
                 }
                 TextField("Formatting model", text: $cleanupModel,
                           prompt: Text(Self.defaultConfig.cleanupModel))
@@ -789,24 +838,55 @@ struct AdvancedPane: View {
                         .disabled(!overridesPending)
                 }
             } header: {
-                Text("Model overrides")
+                Text(provider == .gemini ? "Gemini" : "Gemini — tone matching")
             } footer: {
-                Text("Preview models get renamed — override here if a model 404s. Leave blank for defaults. Changes take effect when you press Return, leave the field, or click Apply.")
+                Text(provider == .gemini
+                     ? "Preview models get renamed — override here if a model 404s. The formatting model also runs tone matching. Leave blank for defaults; changes apply on Return, on leaving the field, or with Apply."
+                     : "Tone matching runs on Gemini whichever service transcribes. Leave blank for defaults; changes apply on Return, on leaving the field, or with Apply.")
             }
             // Leaving a field commits it, like Return.
             .onChange(of: focusedOverride) { previous, _ in
                 if previous != nil { applyOverrides() }
             }
 
+            if provider == .gemini {
+                Section {
+                    Toggle("Use the previous transcription endpoint", isOn: $legacyEndpoint)
+                        .onChange(of: legacyEndpoint) { _, enabled in
+                            settings.setLegacyTranscribeEndpoint(enabled)
+                        }
+                } footer: {
+                    Text("Gemini transcribes through its newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but word for word, and Live is unavailable.")
+                }
+            }
+
             Section {
-                Toggle("Use the previous transcription endpoint", isOn: $legacyEndpoint)
-                    .onChange(of: legacyEndpoint) { _, enabled in
-                        settings.setLegacyTranscribeEndpoint(enabled)
+                HStack {
+                    Button("Run Setup Again") { Self.openOwnURL("onboarding") }
+                    Button("Show Data in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([FileLayout.appSupportRoot])
                     }
+                }
+            } header: {
+                Text("Troubleshooting")
             } footer: {
-                Text("\(AppIdentity.displayName) transcribes through Gemini's newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but it will be word-for-word and Smart transcription will have no effect.")
+                Text("Setup walks through the service, microphone and Accessibility again. Your History and recordings live in the data folder.")
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            switch note.object as? String {
+            case "transcriptionProvider": provider = settings.transcriptionProvider
+            case "parakeetOnGPU": parakeetOnGPU = settings.parakeetOnGPU
+            default: break
+            }
+        }
+    }
+
+    /// Opens one of this app's own URL commands (whatever its scheme is).
+    private static func openOwnURL(_ command: String) {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        let scheme = (types?.first?["CFBundleURLSchemes"] as? [String])?.first ?? "jot"
+        if let url = URL(string: "\(scheme)://\(command)") { NSWorkspace.shared.open(url) }
     }
 
     /// `live`: the flawed value was saved by an older build and is still in use
@@ -834,6 +914,72 @@ struct AdvancedPane: View {
             appliedCleanupModel = Self.normalized(cleanupModel)
             settings.setCleanupModelOverride(appliedCleanupModel)
         }
+    }
+}
+
+/// One cloud service's model override: pin a renamed or newer model without
+/// waiting for an update. A draft until Return, leaving the field, or Apply —
+/// and only when it is a plausible model name.
+private struct ServiceModelSection: View {
+    let provider: SettingsStore.TranscriptionProvider
+    private let settings = SettingsStore()
+    @State private var draft = ""
+    @State private var applied: String?
+    @FocusState private var focused: Bool
+
+    private var problem: String? { GeminiConfig.modelOverrideProblem(draft) }
+    private var normalized: String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var body: some View {
+        Section {
+            TextField("Model", text: $draft, prompt: Text(ProviderServices.defaultModel(for: provider)))
+                .font(JotUI.TypeScale.code)
+                .focused($focused)
+                .onSubmit(apply)
+            if let problem {
+                Text("\(problem) — not applied.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+            }
+            HStack {
+                if normalized != applied {
+                    Text("Not applied yet")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Apply", action: apply)
+                    .disabled(normalized == applied || problem != nil)
+            }
+        } header: {
+            Text(provider.displayName)
+        } footer: {
+            Text(footer)
+        }
+        .onAppear {
+            applied = settings.modelOverride(for: provider)
+            draft = applied ?? ""
+        }
+        .onChange(of: focused) { wasFocused, _ in
+            if wasFocused { apply() }
+        }
+    }
+
+    private var footer: String {
+        var text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Pin another model here when \(provider.displayName) renames one or ships a newer one."
+        if provider == .microsoft {
+            text += " Live uses the streaming deployment set in Transcription."
+        }
+        return text
+    }
+
+    private func apply() {
+        guard problem == nil, normalized != applied else { return }
+        applied = normalized
+        settings.setModelOverride(normalized, for: provider)
     }
 }
 

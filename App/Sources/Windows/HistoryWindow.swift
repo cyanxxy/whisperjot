@@ -263,7 +263,7 @@ struct HistoryPane: View {
         case .failed where record.errorCode == "tooNoisy":
             return "Too noisy — no speech heard"
         case .failed where record.errorCode == "bad_request": return "Couldn't process this one"
-        case .failed where record.errorCode == "model": return "Model not available to your key — see Settings → Advanced"
+        case .failed where record.errorCode == "model": return "Model not available — see Settings → Transcription"
         case .failed where record.errorCode == "auth": return "API key was rejected — retries once you fix it in Settings → Transcription"
         case .failed where record.errorCode == "quota": return "Daily quota reached — retries automatically tomorrow"
         case .failed where record.errorCode == "retry_exhausted": return "Couldn't transcribe after several tries — Retry to try again"

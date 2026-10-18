@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -144,12 +145,18 @@ public enum ParakeetModel {
 actor ParakeetRuntime {
     static let shared = ParakeetRuntime()
 
+    /// What is loaded: the variant, and where its encoder runs.
+    private struct Placement: Equatable {
+        let variant: ParakeetVariant
+        let onGPU: Bool
+    }
+
     private var manager: AsrManager?
-    private var loadedVariant: ParakeetVariant?
+    private var loadedPlacement: Placement?
     /// A load in flight, so a dictation arriving mid-prewarm waits for it
     /// instead of starting a second one.
     private var loading: Task<AsrManager, Error>?
-    private var loadingVariant: ParakeetVariant?
+    private var loadingPlacement: Placement?
 
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
         let manager = try await loaded(variant)
@@ -168,7 +175,7 @@ actor ParakeetRuntime {
     /// freshly loaded Neural Engine graph is the slow one, and it should not be
     /// the user's.
     func prewarm(_ variant: ParakeetVariant) async throws {
-        if loadedVariant == variant, manager != nil { return }
+        if loadedPlacement == Self.placement(variant), manager != nil { return }
         let manager = try await loaded(variant)
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let started = ContinuousClock.now
@@ -176,36 +183,46 @@ actor ParakeetRuntime {
         Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) warm-up pass in \(Self.milliseconds(since: started)) ms")
     }
 
+    private static func placement(_ variant: ParakeetVariant) -> Placement {
+        Placement(variant: variant, onGPU: SettingsStore().parakeetOnGPU)
+    }
+
     private func loaded(_ variant: ParakeetVariant) async throws -> AsrManager {
-        if let manager, loadedVariant == variant { return manager }
-        if let loading, loadingVariant == variant { return try await loading.value }
+        let wanted = Self.placement(variant)
+        if let manager, loadedPlacement == wanted { return manager }
+        if let loading, loadingPlacement == wanted { return try await loading.value }
         let task = Task<AsrManager, Error> {
             let started = ContinuousClock.now
-            let models = try await AsrModels.load(from: ParakeetModel.directory(variant), version: variant.version)
+            let models = try await AsrModels.load(
+                from: ParakeetModel.directory(variant), version: variant.version,
+                encoderComputeUnits: wanted.onGPU ? .cpuAndGPU : nil
+            )
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
-            Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) loaded in \(Self.milliseconds(since: started)) ms")
+            Log.transcription.info(
+                "Parakeet \(variant.rawValue, privacy: .public) loaded on \(wanted.onGPU ? "GPU" : "Neural Engine", privacy: .public) in \(Self.milliseconds(since: started)) ms"
+            )
             return manager
         }
         loading = task
-        loadingVariant = variant
+        loadingPlacement = wanted
         defer {
-            if loadingVariant == variant {
+            if loadingPlacement == wanted {
                 loading = nil
-                loadingVariant = nil
+                loadingPlacement = nil
             }
         }
         let manager = try await task.value
         self.manager = manager
-        loadedVariant = variant
+        loadedPlacement = wanted
         return manager
     }
 
     /// nil = whatever is loaded.
     func unload(_ variant: ParakeetVariant?) {
-        guard variant == nil || variant == loadedVariant else { return }
+        guard variant == nil || variant == loadedPlacement?.variant else { return }
         manager = nil
-        loadedVariant = nil
+        loadedPlacement = nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {

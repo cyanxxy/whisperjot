@@ -17,6 +17,19 @@ import Foundation
 /// The one place a service is turned into working parts, so the app wires
 /// none of them by hand and a new service is one case here.
 public enum ProviderServices {
+    /// The model a service uses when nothing is pinned in Advanced.
+    public static func defaultModel(for provider: SettingsStore.TranscriptionProvider) -> String {
+        switch provider {
+        case .gemini: return GeminiConfig().transcribeModel
+        case .meta: return MetaConfig.defaultModel
+        case .microsoft: return Microsoft.defaultModel
+        case .elevenLabs: return ElevenLabs.defaultModel
+        case .openAI: return OpenAI.defaultModel
+        case .xai: return Grok.defaultModel
+        case .parakeet: return ParakeetVariant.v3.modelID
+        }
+    }
+
     /// Every non-Gemini service, each reading its key from the Keychain at the
     /// moment it sends (never captured, so a replaced key applies at once).
     public static func transcriptionServices(gemini: GeminiTranscriptionService)

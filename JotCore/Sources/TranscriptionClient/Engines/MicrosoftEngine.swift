@@ -20,7 +20,9 @@ import Foundation
 /// user's resource, so the resource name is the one piece of configuration
 /// besides the key.
 public enum Microsoft {
-    public static let model = "MAI-Transcribe-2"
+    public static let defaultModel = "MAI-Transcribe-2"
+    /// The default, or the model pinned in Settings → Advanced; read per request.
+    public static var model: String { SettingsStore().modelOverride(for: .microsoft) ?? defaultModel }
     public static let defaultStreamingDeployment = "MAI-Transcribe-2-Streaming"
     static let apiVersion = "2025-10-15"
     /// Where MAI-Transcribe is served for batch, per the regions table.

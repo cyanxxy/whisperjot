@@ -17,9 +17,9 @@ import XCTest
 
 /// Opt-in: loads a downloaded Parakeet model for real and times it. The first
 /// load of a model on a Mac includes the one-time Neural Engine compile
-/// (Phonon-2: ~90 s); later loads come from cache (<1 s).
+/// (seconds to minutes, by model); later loads come from cache (<1 s).
 ///
-///     JOT_PARAKEET_PROBE=1 JOT_VARIANT=phonon2 swift test --package-path JotCore --filter ParakeetProbeTests
+///     JOT_PARAKEET_PROBE=1 JOT_VARIANT=ultra swift test --package-path JotCore --filter ParakeetProbeTests
 final class ParakeetProbeTests: XCTestCase {
     func testLoadAndWarmUpTheChosenVariant() async throws {
         let env = ProcessInfo.processInfo.environment

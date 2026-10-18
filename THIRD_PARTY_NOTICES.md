@@ -30,7 +30,19 @@ repository's Apache 2.0 license. See `App/Resources/Sounds/ATTRIBUTION.md`.
 | [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) (sindresorhus) | MIT |
 | [Sauce](https://github.com/Clipy/Sauce) (Clipy) | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) (Gwendal Roué) | MIT |
+| [FluidAudio](https://github.com/FluidInference/FluidAudio) (FluidInference) | Apache 2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) (from M8) | Sparkle License (permissive, MIT-style) |
+
+## On-device models
+
+Not bundled: downloaded from Hugging Face only when the user clicks Download in
+Settings or setup, and stored in `~/Library/Application Support/FluidAudio`.
+
+| Model | Origin | License |
+|---|---|---|
+| [Parakeet TDT 0.6B v3 (Core ML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by FluidInference | CC-BY-4.0 |
+| [Parakeet Ultra (Core ML)](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | Moondream's post-training of Parakeet v3 | CC-BY-4.0 |
+| [Phonon-2 (Core ML)](https://huggingface.co/FluidInference/phonon-2-coreml) | Fermion Research's retraining of Parakeet v3 | CC-BY-4.0 |
 
 ## Trademarks
 

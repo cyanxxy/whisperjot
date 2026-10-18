@@ -209,6 +209,19 @@ final class DictationController {
                 self?.applySettingChange(key: note.object as? String)
             }
         }
+        // Parakeet's first load on a Mac can take minutes (a one-time Neural
+        // Engine compile). A dictation waiting on it must say so, not sit on
+        // the processing pill looking broken; it finishes once the model is in.
+        NotificationCenter.default.addObserver(forName: .parakeetReadinessDidChange, object: nil, queue: .main) { [weak self] note in
+            guard note.object as? ParakeetModel.Readiness == .preparing else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, await ParakeetModel.isPreparing() else { return }
+                if case .transcribing = self.coordinator.state {
+                    self.showNotice("Getting Parakeet ready — first use only, this can take a minute or two", for: 10.0, sound: nil)
+                }
+            }
+        }
         // Auto-degrade must never be silent: the user's next dictations arrive
         // verbatim, and they deserve to know why and where to turn it back on.
         NotificationCenter.default.addObserver(forName: .gtSmartFormattingAutoDegraded, object: nil, queue: .main) { [weak self] _ in

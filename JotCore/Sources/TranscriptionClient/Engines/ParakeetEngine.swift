@@ -72,6 +72,12 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
     }
 }
 
+public extension Notification.Name {
+    /// Parakeet started or finished getting a model ready (object: a
+    /// `ParakeetModel.Readiness`). Posted from any thread.
+    static let parakeetReadinessDidChange = Notification.Name("whisperjot.parakeet-readiness")
+}
+
 /// Downloads and presence, per variant, against FluidAudio v0.17.7's source
 /// (not its README, whose samples no longer match the API).
 ///
@@ -80,6 +86,24 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
 /// never leaves the Mac: models are only ever loaded when they are already on
 /// disk, and loading from disk does not touch the network.
 public enum ParakeetModel {
+    /// Where the chosen model stands in memory. `preparing` can last minutes
+    /// the first time a model is loaded on a Mac — Core ML compiles it for the
+    /// Neural Engine once (Phonon-2 measured ~90 s), then loads it from cache
+    /// in well under a second.
+    public enum Readiness: Sendable, Equatable {
+        case preparing, ready, failed
+    }
+
+    /// Whether a load is under way right now.
+    public static func isPreparing() async -> Bool { await ParakeetRuntime.shared.isLoading }
+
+    /// Whether the chosen variant is loaded and warm.
+    public static func isReady() async -> Bool { await ParakeetRuntime.shared.isReady(selected) }
+
+    static func announce(_ readiness: Readiness) {
+        NotificationCenter.default.post(name: .parakeetReadinessDidChange, object: readiness)
+    }
+
     /// The variant chosen in Settings.
     public static var selected: ParakeetVariant { SettingsStore().parakeetVariant }
 
@@ -158,6 +182,12 @@ actor ParakeetRuntime {
     private var loading: Task<AsrManager, Error>?
     private var loadingPlacement: Placement?
 
+    var isLoading: Bool { loading != nil }
+
+    func isReady(_ variant: ParakeetVariant) -> Bool {
+        manager != nil && loadedPlacement == Self.placement(variant)
+    }
+
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
         let manager = try await loaded(variant)
         // A fresh decoder state per clip: state carried over would continue
@@ -206,16 +236,23 @@ actor ParakeetRuntime {
         }
         loading = task
         loadingPlacement = wanted
+        ParakeetModel.announce(.preparing)
         defer {
             if loadingPlacement == wanted {
                 loading = nil
                 loadingPlacement = nil
             }
         }
-        let manager = try await task.value
-        self.manager = manager
-        loadedPlacement = wanted
-        return manager
+        do {
+            let manager = try await task.value
+            self.manager = manager
+            loadedPlacement = wanted
+            ParakeetModel.announce(.ready)
+            return manager
+        } catch {
+            ParakeetModel.announce(.failed)
+            throw error
+        }
     }
 
     /// nil = whatever is loaded.
@@ -247,6 +284,11 @@ public struct ParakeetEngine: TranscriptionEngine {
             throw TranscriptionError.modelUnavailable(
                 model: modelID, detail: "Download the Parakeet model in Settings → Transcription"
             )
+        }
+        // Waiting on a load (the first one on a Mac can take minutes): say so,
+        // so the app can tell the user instead of looking stuck.
+        if !(await ParakeetRuntime.shared.isReady(variant)) {
+            ParakeetModel.announce(.preparing)
         }
         do {
             return try await ParakeetRuntime.shared.transcribe(cafURL, variant: variant)

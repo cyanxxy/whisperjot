@@ -425,7 +425,7 @@ struct DictationPane: View {
                     .disabled(!provider.supportsSmart)
             } footer: {
                 if !provider.supportsSmart {
-                    Text("\(provider.modelName) transcribes word for word — it has no smart mode. Tone matching below still tidies the text if you've added a Gemini key.")
+                    Text("\(provider.displayName) transcribes word for word — it has no smart mode. Tone matching below can still tidy the text, with a Gemini key.")
                 } else {
                     Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
                 }
@@ -470,7 +470,7 @@ struct DictationPane: View {
                         Text("Tone matching needs a Gemini key — add one in Settings → Transcription. It works with every service.")
                     }
                     if !provider.supportsLive {
-                        Text("\(provider.modelName) has no streaming API here, so Live transcription is off while it transcribes.")
+                        Text("\(provider.displayName) has no streaming here, so Live transcription is off while it transcribes.")
                     } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
                         Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
                     }
@@ -575,7 +575,9 @@ struct PrivacyPane: View {
             } header: {
                 Text("What leaves your Mac")
             } footer: {
-                Text("No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
+                Text(provider == .parakeet
+                     ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. With Parakeet, \(AppIdentity.displayName) needs no network at all — only Gemini, if you turn tone matching on."
+                     : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
             }
 
             Section {

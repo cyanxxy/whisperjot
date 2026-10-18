@@ -414,6 +414,8 @@ private struct ServiceSetupScreen: View {
     @State private var variant = SettingsStore().parakeetVariant
     @State private var downloadProgress: Double?
     @State private var downloadFailed = false
+    /// The first load compiles the model for the Neural Engine — minutes, once.
+    @State private var preparing = false
 
     private var showingField: Bool { !stored || replacing }
     private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -438,7 +440,13 @@ private struct ServiceSetupScreen: View {
                 .frame(maxWidth: 360)
             }
         }
-        .onAppear(perform: refreshStored)
+        .onAppear {
+            refreshStored()
+            Task { preparing = await ParakeetModel.isPreparing() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parakeetReadinessDidChange).receive(on: RunLoop.main)) { note in
+            preparing = note.object as? ParakeetModel.Readiness == .preparing
+        }
         .onChange(of: provider) { _, _ in
             key = ""
             failed = false
@@ -628,6 +636,12 @@ private struct ServiceSetupScreen: View {
                 Label("\(variant.displayName) is on this Mac", systemImage: "checkmark.circle.fill")
                     .font(JotUI.TypeScale.body())
                     .foregroundStyle(JotUI.Colors.success)
+                if preparing {
+                    HStack(spacing: JotUI.Spacing.xs) {
+                        ProgressView().controlSize(.small)
+                        note("Getting it ready for the Neural Engine — one time only, a minute or two. You can carry on.", isError: false)
+                    }
+                }
                 PrimaryButton(title: "Continue") {
                     choose()
                     onNext()

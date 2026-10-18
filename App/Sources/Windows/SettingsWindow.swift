@@ -1002,6 +1002,9 @@ struct TranscriptionServiceSection: View {
     @State private var modelInstalled = ParakeetModel.isInstalled
     @State private var parakeetVariant = SettingsStore().parakeetVariant
     @State private var installedVariants: Set<ParakeetVariant> = []
+    /// The model is being loaded — on its first load on this Mac, compiled
+    /// for the Neural Engine, which can take minutes.
+    @State private var parakeetPreparing = false
     /// The Azure fields are drafts, like the Gemini overrides: they commit on
     /// Return or on leaving the field, never per keystroke.
     private enum AzureField: Hashable { case resource, deployment }
@@ -1023,7 +1026,10 @@ struct TranscriptionServiceSection: View {
                     spacing: JotUI.Spacing.s
                 ) {
                     ForEach(Provider.allCases, id: \.self) { option in
-                        ServiceCard(provider: option, selected: option == provider, ready: readiness[option] ?? false) {
+                        ServiceCard(
+                            provider: option, selected: option == provider, ready: readiness[option] ?? false,
+                            preparing: option == .parakeet && parakeetPreparing
+                        ) {
                             withAnimation(JotMotion.fastEffects) { provider = option }
                         }
                     }
@@ -1056,6 +1062,10 @@ struct TranscriptionServiceSection: View {
         .onAppear {
             refreshStatus(for: provider)
             refreshReadiness()
+            Task { parakeetPreparing = await ParakeetModel.isPreparing() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parakeetReadinessDidChange).receive(on: RunLoop.main)) { note in
+            parakeetPreparing = note.object as? ParakeetModel.Readiness == .preparing
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
             switch note.object as? String {
@@ -1247,6 +1257,13 @@ struct TranscriptionServiceSection: View {
                 Text(downloadProgress.formatted(.percent.precision(.fractionLength(0))))
                     .font(JotUI.TypeScale.labelSmall())
                     .monospacedDigit()
+            } else if modelInstalled, parakeetPreparing {
+                ProgressView().controlSize(.small)
+                Text("Getting \(parakeetVariant.displayName) ready for the Neural Engine — one time only, can take a few minutes.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
             } else if modelInstalled {
                 Label("Model on this Mac", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(JotUI.Colors.success)
@@ -1377,6 +1394,7 @@ private struct ServiceCard: View {
     let provider: Provider
     let selected: Bool
     let ready: Bool
+    var preparing = false
     let action: () -> Void
     @State private var hovering = false
 
@@ -1438,6 +1456,7 @@ private struct ServiceCard: View {
     }
 
     private var readinessText: String {
+        if preparing { return "Preparing…" }
         if ready { return "Ready" }
         return provider == .parakeet ? "Not downloaded" : "Needs a key"
     }
@@ -1445,7 +1464,7 @@ private struct ServiceCard: View {
     private var readinessLabel: some View {
         HStack(spacing: JotUI.Spacing.xxs) {
             Circle()
-                .fill(ready ? JotUI.Colors.success : JotUI.Colors.outline)
+                .fill(preparing ? JotUI.Colors.primary : ready ? JotUI.Colors.success : JotUI.Colors.outline)
                 .frame(width: JotUI.Onboarding.dotSize, height: JotUI.Onboarding.dotSize)
             Text(readinessText)
                 .font(JotUI.TypeScale.labelSmall())

@@ -72,7 +72,7 @@ targets:
         CFBundleDisplayName: WhisperJot
         JotCreator: Mansour Damanpak
         JotCreatorURL: https://github.com/cyanxxy
-        JotRepositoryURL: https://github.com/cyanxxy/jot-gemini-transcribe-Mac-Windows
+        JotRepositoryURL: https://github.com/cyanxxy/whisperjot
         # WhisperJot's own History folder and Keychain service (AppIdentity.swift).
         # WhisperJotMigration carries a Jot2 install's folder and settings over.
         JotStorageFolder: WhisperJot

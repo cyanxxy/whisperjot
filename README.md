@@ -42,8 +42,8 @@ network after a one-time download. API keys stay in the macOS Keychain. See
 
 ```bash
 brew install xcodegen
-git clone https://github.com/cyanxxy/jot-gemini-transcribe-Mac-Windows.git
-cd jot-gemini-transcribe-Mac-Windows && git checkout jot2
+git clone https://github.com/cyanxxy/whisperjot.git
+cd whisperjot
 ./scripts/build.sh
 ditto ~/Library/Developer/Xcode/DerivedData/Jot-*/Build/Products/Debug/WhisperJot.app /Applications/WhisperJot.app
 open /Applications/WhisperJot.app

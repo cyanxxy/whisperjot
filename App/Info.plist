@@ -40,7 +40,7 @@
 	<key>JotKeychainService</key>
 	<string>io.github.cyanxxy.whisperjot</string>
 	<key>JotRepositoryURL</key>
-	<string>https://github.com/cyanxxy/jot-gemini-transcribe-Mac-Windows</string>
+	<string>https://github.com/cyanxxy/whisperjot</string>
 	<key>JotStorageFolder</key>
 	<string>WhisperJot</string>
 	<key>LSApplicationCategoryType</key>

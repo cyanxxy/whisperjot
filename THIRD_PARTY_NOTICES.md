@@ -42,7 +42,6 @@ Settings or setup, and stored in `~/Library/Application Support/FluidAudio`.
 |---|---|---|
 | [Parakeet TDT 0.6B v3 (Core ML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by FluidInference | CC-BY-4.0 |
 | [Parakeet Ultra (Core ML)](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | Moondream's post-training of Parakeet v3 | CC-BY-4.0 |
-| [Phonon-2 (Core ML)](https://huggingface.co/FluidInference/phonon-2-coreml) | Fermion Research's retraining of Parakeet v3 | CC-BY-4.0 |
 
 ## Trademarks
 

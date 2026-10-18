@@ -32,7 +32,7 @@ Choose one in **Settings → Transcription**.
 | ElevenLabs Scribe v2 | ✓ | — |
 | OpenAI GPT-Transcribe | — | — |
 | Meta Muse Voice Transcribe | — | — |
-| NVIDIA Parakeet, on this Mac (v3 · Ultra · Phonon-2) | — | — |
+| NVIDIA Parakeet, on this Mac (v3 · Ultra) | — | — |
 
 Parakeet runs on the Neural Engine at 100–160× real time, with no key and no
 network after a one-time download. API keys stay in the macOS Keychain. See

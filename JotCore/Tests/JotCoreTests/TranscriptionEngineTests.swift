@@ -297,7 +297,7 @@ final class TranscriptionEngineTests: XCTestCase {
     /// The stored raw values are how an existing choice is found again; the
     /// model ids are what History records.
     func testParakeetVariantsAreStableAndDefaultToV3() {
-        XCTAssertEqual(ParakeetVariant.allCases.map(\.rawValue), ["v3", "ultra", "phonon2"])
+        XCTAssertEqual(ParakeetVariant.allCases.map(\.rawValue), ["v3", "ultra"])
         XCTAssertEqual(ParakeetVariant.v3.modelID, "parakeet-tdt-0.6b-v3", "History rows from before variants")
         XCTAssertEqual(Set(ParakeetVariant.allCases.map(\.modelID)).count, ParakeetVariant.allCases.count)
 
@@ -308,6 +308,8 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertEqual(ParakeetEngine().modelID, "parakeet-ultra")
         UserDefaults.standard.set("parakeet-9", forKey: "parakeetVariant")
         XCTAssertEqual(settings.parakeetVariant, .v3, "a newer build's variant reads as v3")
+        UserDefaults.standard.set("phonon2", forKey: "parakeetVariant")
+        XCTAssertEqual(settings.parakeetVariant, .v3, "the removed Phonon-2 choice reads as v3")
     }
 }
 

@@ -16,25 +16,26 @@ import CoreML
 import FluidAudio
 import Foundation
 
-/// The Parakeet builds a user can pick. All three are NVIDIA Parakeet TDT
+/// The Parakeet builds a user can pick. Both are NVIDIA Parakeet TDT
 /// 0.6B v3 underneath, converted to Core ML by FluidInference and run on the
 /// Neural Engine — the fastest place for this model on a Mac (MLX on the GPU
-/// measured ~2.6× slower on short clips). CC-BY-4.0 weights, every one.
+/// measured ~2.6× slower on short clips). CC-BY-4.0 weights, both.
 public enum ParakeetVariant: String, CaseIterable, Sendable {
     /// nvidia/parakeet-tdt-0.6b-v3 itself.
     case v3
     /// moondream's post-training of v3: same 25 languages and speed, fewer
     /// errors (FLEURS 11.7% vs 14.8% WER, LibriSpeech other 3.8% vs 4.1%).
+    /// FluidAudio's recommendation for new work.
     case ultra
-    /// Fermion Research's quantization-aware retraining: English only, the
-    /// fastest v3-family encoder on the Neural Engine, smallest download.
-    case phonon2
+    // Phonon-2 (FluidAudio `.phonon2`) was offered and removed: its first
+    // Neural Engine load compiles three encoder functions at ~55 s each (model
+    // card), minutes of a dictation looking stuck. A stored "phonon2" choice
+    // reads as v3.
 
     public var displayName: String {
         switch self {
         case .v3: return "Parakeet v3"
         case .ultra: return "Parakeet Ultra"
-        case .phonon2: return "Phonon-2"
         }
     }
 
@@ -42,7 +43,6 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
         switch self {
         case .v3: return "25 languages · the original NVIDIA model"
         case .ultra: return "25 languages · most accurate"
-        case .phonon2: return "English only · fastest, smallest"
         }
     }
 
@@ -50,7 +50,6 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
         switch self {
         case .v3: return "about 480 MB"
         case .ultra: return "about 630 MB"
-        case .phonon2: return "about 360 MB"
         }
     }
 
@@ -59,7 +58,6 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
         switch self {
         case .v3: return "parakeet-tdt-0.6b-v3"
         case .ultra: return "parakeet-ultra"
-        case .phonon2: return "phonon-2"
         }
     }
 
@@ -67,7 +65,6 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
         switch self {
         case .v3: return .v3
         case .ultra: return .ultra
-        case .phonon2: return .phonon2
         }
     }
 }
@@ -88,7 +85,7 @@ public extension Notification.Name {
 public enum ParakeetModel {
     /// Where the chosen model stands in memory. `preparing` can last minutes
     /// the first time a model is loaded on a Mac — Core ML compiles it for the
-    /// Neural Engine once (Phonon-2 measured ~90 s), then loads it from cache
+    /// Neural Engine once (seconds to minutes, by model), then loads it from cache
     /// in well under a second.
     public enum Readiness: Sendable, Equatable {
         case preparing, ready, failed

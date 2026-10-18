@@ -22,7 +22,7 @@ Everything else stays on your Mac. The code is open — verify all of this.
    | ElevenLabs Scribe v2 | `api.elevenlabs.io` |
    | OpenAI GPT-Transcribe | `api.openai.com` |
    | xAI Grok Voice Transcribe 2.0 | `api.x.ai` |
-   | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra / Phonon-2 builds) | none — it runs on this Mac. The one-time model download (360–630 MB, by model) comes from `huggingface.co`, when you click Download. |
+   | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra build) | none — it runs on this Mac. The one-time model download (480–630 MB, by model) comes from `huggingface.co`, when you click Download. |
 
    Live transcription streams to the chosen service's own streaming API
    (Gemini, Microsoft or xAI) and is off for the others.

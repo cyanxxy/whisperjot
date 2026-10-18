@@ -1,73 +1,248 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="128" alt="WhisperJot icon">
+<img src="docs/images/icon.png" width="140" alt="WhisperJot icon">
 
 # WhisperJot
 
-**Hold a key. Speak. It types.**
+### Hold a key. Speak. It types.
 
-<sub>Created by [Mansour Damanpak](https://github.com/cyanxxy) · macOS 27+ · Apache 2.0</sub>
+Dictation for macOS that lives in your menu bar. Hold `fn`, talk, let go:<br>
+clean, punctuated text lands at your cursor, in any app.
+
+<br>
+
+![macOS 27+](https://img.shields.io/badge/macOS-27%2B-000000?logo=apple&logoColor=white)
+![Swift](https://img.shields.io/badge/Swift-5.10-F05138?logo=swift&logoColor=white)
+![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-Neural%20Engine-1F6FEB)
+![License](https://img.shields.io/badge/license-Apache%202.0-blue)
+![No telemetry](https://img.shields.io/badge/telemetry-none-2EA043)
+
+<br>
+
+<img src="docs/images/pill-listening.png" width="560" alt="The WhisperJot pill while listening">
+
+<sub>Created by <a href="https://github.com/cyanxxy">Mansour Damanpak</a> · based on <a href="https://github.com/google-gemini/jot-gemini-transcribe-macOS">Jot</a> by Ammaar Reshi</sub>
 
 </div>
 
-Hold `fn`, talk, let go: clean, punctuated text lands at your cursor in any app.
-Use your own key with a cloud service, or run Parakeet entirely on your Mac.
-Every recording is saved to disk first, so your words are never lost.
+---
 
-| Gesture | |
+## ✨ Why WhisperJot
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**🎙️ One key, every app**<br>
+Hold `fn` and speak into Mail, Slack, Xcode, Terminal, a browser, anything
+with a cursor. Let go and the text is there.
+
+</td>
+<td width="50%" valign="top">
+
+**🧠 Text, not a transcript**<br>
+Smart transcription drops the "um"s and applies your self-corrections:
+*"at 1pm — actually, make it 2"* comes out as *"at 2pm"*.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🔒 Your words never get lost**<br>
+Audio is written to disk before anything touches the network. Offline,
+crashed, or out of quota? The recording waits and is retried.
+
+</td>
+<td valign="top">
+
+**🖥️ Fully on-device, if you want**<br>
+NVIDIA Parakeet runs on your Mac's Neural Engine: no key, no network,
+a few seconds of speech in well under a second.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**📖 Learns your words**<br>
+Fix a name it got wrong and it's added to your Dictionary, on this Mac,
+never sent anywhere.
+
+</td>
+<td valign="top">
+
+**🎨 Matches the app you're in**<br>
+Optional tone matching makes Slack casual and Mail polished, from the
+same spoken sentence. It works with every service and needs a Gemini key.
+
+</td>
+</tr>
+</table>
+
+## ⌨️ How to use it
+
+| Do this | And WhisperJot… |
 |---|---|
-| Hold `fn` | Record; let go to insert |
-| `fn` + `Space` | Hands-free; tap `fn` to finish |
-| `Esc` | Cancel |
+| **Hold** `fn` | records while you hold, types when you let go |
+| `fn` + `Space` | goes hands-free, so you can let go and keep talking |
+| **Double-tap** `fn` | locks hands-free (turn it on in Settings) |
+| Tap `fn` again | finishes a hands-free dictation |
+| `Esc` | cancels; nothing is typed |
 
-## Transcription services
+Prefer another key? Use **right ⌘**, **right ⌥** or **right ⌃** instead
+(Settings → General). A hands-free take runs up to 10 minutes, with a
+heads-up a minute before the end.
 
-Choose one in **Settings → Transcription**.
+<div align="center">
+<img src="docs/images/pill-processing.png" width="560" alt="The pill while transcribing">
+</div>
 
-| Service | Smart cleanup | Live streaming |
-|---|:---:|:---:|
-| Google Gemini 3.5 Transcribe (default) | ✓ | ✓ |
-| Microsoft MAI-Transcribe-2 | ✓ | ✓ |
-| xAI Grok Voice Transcribe 2.0 | ✓ | ✓ |
-| ElevenLabs Scribe v2 | ✓ | — |
-| OpenAI GPT-Transcribe | — | — |
-| Meta Muse Voice Transcribe | — | — |
-| NVIDIA Parakeet, on this Mac (v3 · Ultra) | — | — |
+## 🌐 Pick your transcription service
 
-Parakeet runs on the Neural Engine at 100–160× real time, with no key and no
-network after a one-time download. API keys stay in the macOS Keychain. See
-[docs/PRIVACY.md](docs/PRIVACY.md).
+Bring your own key, or none at all. Switch any time in
+**Settings → Transcription**.
 
-## Install
+| Service | Smart cleanup | Live streaming | Runs |
+|---|:---:|:---:|---|
+| **Google Gemini 3.5 Transcribe** *(default)* | ✅ | ✅ | Cloud, your key |
+| **Microsoft MAI-Transcribe-2** | ✅ | ✅ | Cloud, your key |
+| **xAI Grok Voice Transcribe 2.0** | ✅ | ✅ | Cloud, your key |
+| **ElevenLabs Scribe v2** | ✅ | — | Cloud, your key |
+| **OpenAI GPT-Transcribe** | — | — | Cloud, your key |
+| **Meta Muse Voice Transcribe** | — | — | Cloud, your key |
+| **NVIDIA Parakeet** (v3 · Ultra) | — | — | 🖥️ **On your Mac** |
+
+> [!TIP]
+> Parakeet needs a one-time download (about 480 MB for v3, 630 MB for Ultra).
+> The very first load compiles the model for the Neural Engine, which takes a
+> minute or two. Let it finish; afterwards it loads from cache almost instantly.
+
+## 🛡️ Privacy
+
+- **No telemetry, no analytics, no phone-home.** Ever.
+- Audio goes **only** to the service you picked, with your own key, or
+  nowhere at all with Parakeet.
+- API keys live in the **macOS Keychain**, never in files.
+- Transcripts stay in **History** on your Mac until you delete them; audio is
+  pruned on the schedule you choose.
+- It refuses to type into password fields.
+
+The full list of network hosts is in [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## 🔧 How it works
+
+```mermaid
+flowchart LR
+    A[Hold fn] --> B[Record to disk]
+    B --> C{Service}
+    C -->|Cloud| D[Your chosen API]
+    C -->|On-device| E[Parakeet on the Neural Engine]
+    D --> F[Dictionary & tone]
+    E --> F
+    F --> G{Insert}
+    G -->|1| H[Accessibility API]
+    G -->|2| I[Guarded paste]
+    G -->|3| J["Copied — press ⌘V" chip]
+    F --> K[(History)]
+```
+
+Insertion tries the cleanest method first and never pastes blindly: if you
+switched apps mid-dictation, or macOS won't let it type, your text waits on
+the clipboard with a visible hint instead of landing in the wrong place.
+
+## 🚀 Install
+
+You need **macOS 27+**, **Xcode 27+** and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```bash
 brew install xcodegen
-git clone https://github.com/cyanxxy/whisperjot.git
+git clone git@github.com:cyanxxy/whisperjot.git
 cd whisperjot
-./scripts/build.sh
+./scripts/build.sh DEVELOPMENT_TEAM=YOUR_TEAM_ID
 ditto ~/Library/Developer/Xcode/DerivedData/Jot-*/Build/Products/Debug/WhisperJot.app /Applications/WhisperJot.app
 open /Applications/WhisperJot.app
 ```
 
-On first launch, setup asks for a key (or you can download Parakeet later), the
-microphone and Accessibility.
+No Apple developer account? Run `./scripts/build.sh` on its own. It builds
+fine, but see the troubleshooting note on Accessibility below.
 
-## Development
+A short setup walks you through picking a service, the microphone, and
+Accessibility, and ends with a place to try it:
+
+<div align="center">
+<img src="docs/images/try-it.png" width="520" alt="Setup's Try it screen">
+</div>
+
+## 🩺 Troubleshooting
+
+<details>
+<summary><b>It stopped typing, and only shows "Copied — press ⌘V"</b></summary>
+
+<br>
+
+WhisperJot has lost its Accessibility permission. Builds without a developer
+team are signed ad hoc, and macOS treats every rebuild as a new app, even
+though the switch in System Settings still looks on. Build with
+`DEVELOPMENT_TEAM=…` so the permission survives rebuilds, keep a single
+copy of the app, then reset and grant it again:
 
 ```bash
-./scripts/build.sh    # build (ad-hoc signed, no Apple account needed)
-./scripts/test.sh     # run the JotCore tests
+tccutil reset Accessibility io.github.cyanxxy.whisperjot
 ```
 
-The app's logic lives in `JotCore/`, a headless Swift package; `App/` is the UI.
+</details>
 
-## Credits
+<details>
+<summary><b>The Mac got busy right after choosing Parakeet</b></summary>
 
-Based on [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS) by
-[Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). On-device
-transcription uses NVIDIA Parakeet (CC-BY-4.0) through
-[FluidAudio](https://github.com/FluidInference/FluidAudio). Neither app is an
-official Google product.
+<br>
 
-Apache License 2.0. See [LICENSE](LICENSE) and
+That's the one-time Neural Engine compile. Leave WhisperJot running until it
+says Parakeet is ready; quitting midway throws the work away.
+
+</details>
+
+<details>
+<summary><b>The <code>fn</code> key opens the emoji picker</b></summary>
+
+<br>
+
+Set **System Settings → Keyboard → Press 🌐 key to** *Do Nothing*, or pick
+another dictation key in WhisperJot's Settings.
+
+</details>
+
+## 🧑‍💻 Development
+
+```bash
+./scripts/build.sh    # xcodegen + Debug build
+./scripts/test.sh     # the JotCore test suite (what CI runs)
+swift test --package-path JotCore --filter InsertionCoordinatorTests   # one class
+```
+
+| Folder | What's in it |
+|---|---|
+| `JotCore/` | All the logic, as a headless Swift package, tested without launching the app |
+| `App/` | The AppKit/SwiftUI shell: menu bar, pill, windows |
+| `docs/` | Privacy, releasing, and design notes |
+
+The Xcode project is generated from `project.yml`; never edit the
+`.xcodeproj`. Contributors and coding agents: start with
+[AGENTS.md](AGENTS.md).
+
+## 🙏 Credits
+
+WhisperJot is built on [**Jot**](https://github.com/google-gemini/jot-gemini-transcribe-macOS)
+by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). On-device
+transcription uses [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+(CC-BY-4.0) through [FluidAudio](https://github.com/FluidInference/FluidAudio).
+Neither app is an official Google product.
+
+Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+<div align="center">
+<br>
+<sub>Made with 🎙️ on a Mac</sub>
+</div>

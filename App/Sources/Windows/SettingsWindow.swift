@@ -311,6 +311,12 @@ struct DictationPane: View {
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var provider = SettingsStore().transcriptionProvider
 
+    /// The legacy transport is Gemini-only and has no live socket; other
+    /// services stream only where they have an API for it.
+    private var liveAvailable: Bool {
+        provider.supportsLive && !(provider == .gemini && settings.usesLegacyTranscribeEndpoint)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -323,7 +329,9 @@ struct DictationPane: View {
             }
 
             Section {
-                Toggle("Smart transcription", isOn: $smartTranscription)
+                // A service without the mode shows it off, not a greyed-out
+                // ON that it would ignore; the user's choice is kept for later.
+                Toggle("Smart transcription", isOn: provider.supportsSmart ? $smartTranscription : .constant(false))
                     .onChange(of: smartTranscription) { _, enabled in
                         settings.setSmartTranscription(enabled)
                     }
@@ -353,7 +361,7 @@ struct DictationPane: View {
                     .onChange(of: noiseHandling) { _, enabled in
                         settings.setExperimentalNoiseHandling(enabled)
                     }
-                Toggle("Live transcription", isOn: $liveTranscription)
+                Toggle("Live transcription", isOn: liveAvailable ? $liveTranscription : .constant(false))
                     .onChange(of: liveTranscription) { _, enabled in
                         settings.setLiveTranscription(enabled)
                         // Switching it on is an explicit "try again" — clear the
@@ -365,17 +373,18 @@ struct DictationPane: View {
                     // live cannot run alongside it. Disabling the control says so;
                     // leaving it tappable but inert is the exact silent no-op this
                     // app keeps writing comments about.
-                    .disabled((provider == .gemini && settings.usesLegacyTranscribeEndpoint) || !provider.supportsLive)
+                    .disabled(!liveAvailable)
             } header: {
                 Text("Experimental")
             } footer: {
-                if !provider.supportsLive {
-                    Text("\(provider.modelName) has no streaming API here, so Live transcription is off while it transcribes.")
-                } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
-                    Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. All off by default.")
+                VStack(alignment: .leading, spacing: 4) {
+                    if !provider.supportsLive {
+                        Text("\(provider.modelName) has no streaming API here, so Live transcription is off while it transcribes.")
+                    } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
+                        Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
+                    }
+                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. All off by default.")
+                    if liveAvailable {
                         // Live failing is invisible by design — it just looks like
                         // a slower dictation — so without this the question "is it
                         // actually working?" has no answer.
@@ -721,6 +730,10 @@ struct TranscriptionServiceSection: View {
     @State private var downloadProgress: Double?
     @State private var downloadFailed = false
     @State private var modelInstalled = ParakeetModel.isInstalled
+    /// The Azure fields are drafts, like the Gemini overrides: they commit on
+    /// Return or on leaving the field, never per keystroke.
+    private enum AzureField: Hashable { case resource, deployment }
+    @FocusState private var focusedAzureField: AzureField?
 
     private var hasStoredKey: Bool {
         status == .stored || status == .valid || status == .savedOffline
@@ -798,6 +811,7 @@ struct TranscriptionServiceSection: View {
     private var microsoftRows: some View {
         TextField("Azure resource", text: $resource, prompt: Text("my-speech-resource"))
             .font(JotUI.TypeScale.code)
+            .focused($focusedAzureField, equals: .resource)
             .onSubmit { commitMicrosoft() }
         if !resource.isEmpty, let problem = Microsoft.resourceNameProblem(resource) {
             Text(problem)
@@ -806,7 +820,12 @@ struct TranscriptionServiceSection: View {
         }
         TextField("Live deployment", text: $deployment, prompt: Text(Microsoft.defaultStreamingDeployment))
             .font(JotUI.TypeScale.code)
+            .focused($focusedAzureField, equals: .deployment)
             .onSubmit { commitMicrosoft() }
+            .onChange(of: focusedAzureField) { previous, _ in
+                if previous != nil { commitMicrosoft() }
+            }
+            .onDisappear { commitMicrosoft() }
     }
 
     private func commitMicrosoft() {
@@ -928,7 +947,8 @@ struct TranscriptionServiceSection: View {
         Task {
             do {
                 try await ParakeetModel.download { fraction in
-                    Task { @MainActor in downloadProgress = fraction }
+                    // A late update must not bring back a finished bar.
+                    Task { @MainActor in if downloadProgress != nil { downloadProgress = fraction } }
                 }
                 modelInstalled = ParakeetModel.isInstalled
             } catch {

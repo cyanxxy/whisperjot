@@ -48,6 +48,23 @@ final class KeychainStoreTests: XCTestCase {
         XCTAssertNil(login[kSecAttrAccessible as String])
     }
 
+    /// An ad-hoc build reads only the login items it tagged itself; any other
+    /// item would raise the access dialog, so it is treated as refused unread.
+    func testOnlyThisBuildsLoginItemsCountAsReadable() {
+        let mine = Data([1, 2, 3])
+        XCTAssertFalse(KeychainStore.isForeign([kSecAttrGeneric as String: mine], stamp: mine))
+        XCTAssertTrue(KeychainStore.isForeign([kSecAttrGeneric as String: Data([9])], stamp: mine))
+        XCTAssertTrue(KeychainStore.isForeign([:], stamp: mine), "untagged = saved by an older build")
+        // A signed build has no stamp: its ACL follows the signing identity.
+        XCTAssertFalse(KeychainStore.isForeign([:], stamp: nil))
+    }
+
+    func testLoginItemsAreTaggedWithTheBuildStamp() {
+        let login = KeychainStore.updateAttributes(for: "k", dataProtection: false)
+        XCTAssertEqual(login[kSecAttrGeneric as String] as? Data, KeychainStore.buildStamp)
+        XCTAssertNil(KeychainStore.updateAttributes(for: "k", dataProtection: true)[kSecAttrGeneric as String])
+    }
+
     /// The key-press path asks this on every `.idle`; it must be memory, not
     /// SecItemCopyMatching. Recorded either way round, so the assertion holds
     /// whether or not the machine running the suite has a real key stored.

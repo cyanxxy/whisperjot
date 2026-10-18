@@ -42,6 +42,13 @@ import Security
 /// pasting it again replaces the item with one this build can read. The dialog
 /// wants the login keychain's password, which can drift from the Mac's own
 /// (a password reset); asking again and again could never succeed.
+///
+/// An ad-hoc build goes one step further and never raises the dialog at all.
+/// It tags each login item it saves with its own cdhash (`buildStamp`, in the
+/// item's generic attribute — readable without the secret), and a saved item
+/// tagged by any other build is treated as refused before the read is tried:
+/// the dialog could only fail, and `kSecUseAuthenticationUIFail` does not
+/// suppress it on the login keychain (checked on macOS 27).
 public enum KeychainStore {
     private static var service: String { AppIdentity.keychainService }
 
@@ -78,6 +85,40 @@ public enum KeychainStore {
             query[kSecUseDataProtectionKeychain as String] = true
         }
         return query
+    }
+
+    // MARK: - Build stamp
+
+    /// This build's cdhash when it is ad-hoc signed — the identity a login
+    /// item's ACL records for it, which changes with every rebuild. nil for a
+    /// properly signed build: its ACL entry follows the signing identity, so a
+    /// newer build reads the item (and "Always Allow" sticks).
+    static let buildStamp: Data? = {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let info = info as? [String: Any] else { return nil }
+        let flags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        guard flags & SecCodeSignatureFlags.adhoc.rawValue != 0 else { return nil }
+        return info[kSecCodeInfoUnique as String] as? Data
+    }()
+
+    /// A login item this build cannot read without the access dialog: it was
+    /// saved by another ad-hoc build (or before items were tagged).
+    static func isForeign(_ attributes: [String: Any], stamp: Data?) -> Bool {
+        guard let stamp else { return false }
+        return attributes[kSecAttrGeneric as String] as? Data != stamp
+    }
+
+    private static func loginItemIsForeign(_ account: Account) -> Bool {
+        guard let stamp = buildStamp else { return false }
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(presenceQuery(account, dataProtection: false) as CFDictionary, &item) == errSecSuccess,
+              let attributes = item as? [String: Any] else { return false }
+        return isForeign(attributes, stamp: stamp)
     }
 
     /// Asks for the secret — the one query the login keychain's ACL guards.
@@ -169,6 +210,11 @@ public enum KeychainStore {
         if known.1 { return nil }
         var denied = false
         for dataProtection in [true, false] {
+            if !dataProtection, loginItemIsForeign(account) {
+                // Another build's item: the read could only raise the dialog.
+                denied = true
+                continue
+            }
             var item: CFTypeRef?
             let status = SecItemCopyMatching(secretQuery(account, dataProtection: dataProtection) as CFDictionary, &item)
             switch status {
@@ -247,7 +293,15 @@ public enum KeychainStore {
         for dataProtection in [true, false] {
             var item: CFTypeRef?
             let status = SecItemCopyMatching(presenceQuery(account, dataProtection: dataProtection) as CFDictionary, &item)
-            if status == errSecSuccess { return true }
+            if status == errSecSuccess {
+                // Present but another build's: ask for the key now, rather
+                // than show it as stored and fail on the first dictation.
+                if !dataProtection, let attributes = item as? [String: Any], isForeign(attributes, stamp: buildStamp) {
+                    recordUnreadable(account)
+                    return false
+                }
+                return true
+            }
             if status != errSecItemNotFound && status != errSecMissingEntitlement {
                 Log.permissions.error("KeychainStore: presence probe failed (\(status))")
             }
@@ -266,6 +320,8 @@ public enum KeychainStore {
         ]
         if dataProtection {
             attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        } else if let buildStamp {
+            attributes[kSecAttrGeneric as String] = buildStamp
         }
         return attributes
     }
@@ -291,7 +347,7 @@ public enum KeychainStore {
     /// would raise the same dialog a second time.
     @discardableResult
     public static func saveAPIKey(_ key: String, account: Account = .gemini) -> Bool {
-        let refused = isSavedKeyUnreadable(account)
+        let refused = isSavedKeyUnreadable(account) || loginItemIsForeign(account)
         for dataProtection in [true, false] {
             let query = baseQuery(account, dataProtection: dataProtection)
             var status: OSStatus

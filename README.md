@@ -1,18 +1,20 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="128" alt="Jot">
+<img src="docs/images/icon.png" width="128" alt="WhisperJot">
 
-# Jot
+# WhisperJot
 
-**[Gemini 3.5 Transcribe](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe) Demo. Hold a key. Speak. It types.**
+**Hold a key. Speak. It types.**
 
-Smart dictation for macOS that puts polished text wherever your cursor is.
+Smart dictation for macOS that puts polished text wherever your cursor is —
+with Gemini, MAI-Transcribe-2, ElevenLabs, OpenAI, Grok, Meta Muse, or Parakeet
+running entirely on your Mac.
 
-<sub>Created by [Ammaar Reshi](https://x.com/ammaar) · Apache 2.0 licensed</sub>
+<sub>Created by [Mansour Damanpak](https://github.com/cyanxxy) · Based on Jot by [Ammaar Reshi](https://x.com/ammaar) · Apache 2.0 licensed</sub>
 
 </div>
 
-This is not an officially supported Google product.
+WhisperJot builds on Jot, which is not an officially supported Google product.
 
 ---
 
@@ -22,7 +24,7 @@ Hold `fn`, say the thing, let go. A moment later your words are in the app you
 were already using — punctuated, filler words removed, cleaned up. No window to switch
 to, no transcript to copy, no account to make.
 
-<img width="640" height="294" alt="Jot preview" src="https://github.com/user-attachments/assets/669efea9-dbfe-4174-a8fe-748aab818f14" />
+<img width="640" height="294" alt="WhisperJot preview" src="https://github.com/user-attachments/assets/669efea9-dbfe-4174-a8fe-748aab818f14" />
 
 
 It is deliberately small: a menu bar icon, a pill at the bottom of your screen
@@ -41,7 +43,7 @@ The key is rebindable in Settings → General if `fn` is spoken for.
 ## What makes it different
 
 **It follows a change of mind.** Say *"let's meet at 1pm — actually, no, make it
-2pm"* and Jot writes **"Let's meet at 2pm."** That is the whole pitch, and
+2pm"* and WhisperJot writes **"Let's meet at 2pm."** That is the whole pitch, and
 onboarding makes you do it once so you believe it.
 
 **It never loses your words.** Audio goes to disk from the first millisecond, so
@@ -58,7 +60,7 @@ the code that talks to it. See [PRIVACY.md](docs/PRIVACY.md).
 
 **Your jargon, spelled right.** Names and product terms go in the Dictionary and
 ride along with the audio, so the model hears "Kubernetes" instead of guessing
-"cooper netties" — corrected at the source, not patched afterwards. Fix a name Jot
+"cooper netties" — corrected at the source, not patched afterwards. Fix a name WhisperJot
 got wrong and it learns it for next time (locally, with an Undo). Tone matching for
 email vs. chat vs. code is available too, in Settings → Dictation.
 
@@ -66,13 +68,13 @@ email vs. chat vs. code is available too, in Settings → Dictation.
 
 Requires **macOS 27** or later.
 
-1. Download the latest `Jot-x.y.z.dmg` from [Releases](../../releases/latest).
-2. Drag Jot into **Applications** and launch it from there — apps run from a
+1. Download the latest `WhisperJot-x.y.z.dmg` from [Releases](../../releases/latest).
+2. Drag WhisperJot into **Applications** and launch it from there — apps run from a
    mounted disk image are sandboxed by macOS and the permissions you grant will
    not stick.
 
 <div align="center">
-<img src="docs/images/installer.png" width="480" alt="Drag Jot to Applications">
+<img src="docs/images/installer.png" width="480" alt="Drag WhisperJot to Applications">
 </div>
 
 Setup takes about two minutes and the app walks you through it:
@@ -87,14 +89,14 @@ Setup takes about two minutes and the app walks you through it:
 
 **Cost:** you pay Google for what you dictate at
 [Gemini API pricing](https://ai.google.dev/pricing); a free tier exists and a
-typical dictation is a few seconds of audio. Jot itself is free and has no
+typical dictation is a few seconds of audio. WhisperJot itself is free and has no
 account.
 
-**Model:** Jot runs on Gemini's specialist transcription model,
+**Model:** WhisperJot runs on Gemini's specialist transcription model,
 `gemini-3.5-transcribe`. Your key needs access to it; setup tells you up front if
 it does not, instead of failing on your first dictation.
 
-**Or another service:** Settings → Advanced → Transcription service switches to
+**Or another service:** Settings → Transcription switches to
 any of these, each with your own key for it:
 
 | Service | Model | Smart (no fillers) | Live |
@@ -162,9 +164,9 @@ builds (`scripts/release.sh`) need a real Developer ID.
 
 Ad-hoc signing has one cost: macOS ties Keychain and Accessibility trust to the
 app's code signature, and an ad-hoc signature is just the binary's hash, so every
-rebuild is a new app. A fresh Debug build asks for the stored API key — twice,
-"Jot wants to use your confidential information" and then for the item's access
-list; allow both — and needs Accessibility switched on again (onboarding's
+rebuild is a new app. A fresh Debug build never shows the Keychain dialog: it
+asks you to paste your API keys again in Settings → Transcription, and needs
+Accessibility switched on again (onboarding's
 Grant clears the stale entry). A team-signed build is identified by team and
 bundle id instead, which survives rebuilds: add any Apple ID in Xcode › Settings ›
 Accounts (a free Personal Team is enough) and build with
@@ -187,11 +189,11 @@ Useful while hacking:
 
 ```bash
 # every surface is reachable headlessly
-open "jot://settings/about"      # or /general /dictation /privacy /advanced
-open "jot://history"  "jot://dictionary"  "jot://onboarding/5"
+open "whisperjot://settings/about"   # or /general /dictation /transcription /privacy /advanced
+open "whisperjot://history"  "whisperjot://dictionary"  "whisperjot://onboarding/5"
 
 # watch it work
-log show --last 5m --info --predicate 'subsystem == "com.ammaar.jot"'
+log show --last 5m --info --predicate 'subsystem == "io.github.cyanxxy.whisperjot"'
 ```
 
 Transcript text is logged as `private` and never appears in those logs.
@@ -201,6 +203,14 @@ Transcript text is logged as `private` and never appears in those logs.
 `./scripts/release.sh` archives, signs with Developer ID, notarizes, staples,
 and builds the installer DMG. It refuses to produce a shareable DMG that is not
 notarized. See [docs/RELEASING.md](docs/RELEASING.md) for the certificate setup.
+
+## Credits
+
+WhisperJot is created by [Mansour Damanpak](https://github.com/cyanxxy). It
+began as a fork of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)
+by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC, Apache 2.0) — thank you.
+Since then it has gained six more transcription services, on-device Parakeet,
+live streaming for Microsoft and Grok, a redesigned Settings and its own identity.
 
 ## License
 

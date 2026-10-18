@@ -31,10 +31,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: WhisperJot
-        PRODUCT_BUNDLE_IDENTIFIER: com.ammaar.jot2
-        # Ammaar's PERSONAL Apple team. A personal open-source project must not
-        # be signed under Google LLC's team, in development or in distribution.
-        DEVELOPMENT_TEAM: 7S264298H8
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cyanxxy.whisperjot
+        # Mansour Damanpak's personal Apple team.
+        DEVELOPMENT_TEAM: WB8643V34A
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: App/Jot.entitlements
         ENABLE_HARDENED_RUNTIME: NO # enabled for notarized release builds (M8)
@@ -56,7 +55,7 @@ targets:
           CODE_SIGNING_REQUIRED: NO
     sources:
       - path: App/Sources
-      - path: App/Resources/Jot.icns
+      - path: App/Resources/WhisperJot.icns
       # Folder references (blue folders) so bundle subdirectory structure is preserved:
       # Contents/Resources/Fonts/GoogleSansFlex/… etc.
       - path: App/Resources/Fonts
@@ -72,26 +71,25 @@ targets:
       properties:
         CFBundleDisplayName: WhisperJot
         JotCreator: Mansour Damanpak
-        # Side-by-side identity: its own History folder and Keychain item, so it
-        # never recovers or drains the installed Jot's sessions (AppIdentity.swift).
-        # These and the bundle id keep their Jot2 values through the rename to
-        # WhisperJot: changing them would orphan the saved keys, History,
-        # Dictionary and settings.
-        JotStorageFolder: Jot2
-        JotKeychainService: com.ammaar.jot2
-        CFBundleIconFile: Jot
+        JotCreatorURL: https://github.com/cyanxxy
+        JotRepositoryURL: https://github.com/cyanxxy/jot-gemini-transcribe-Mac-Windows
+        # WhisperJot's own History folder and Keychain service (AppIdentity.swift).
+        # WhisperJotMigration carries a Jot2 install's folder and settings over.
+        JotStorageFolder: WhisperJot
+        JotKeychainService: io.github.cyanxxy.whisperjot
+        CFBundleIconFile: WhisperJot
         # Without these the generated plist keeps xcodegen's default 1.0, so the
         # About panel and the DMG filename disagree about the version.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true # menu bar app: no Dock icon
-        NSMicrophoneUsageDescription: "Jot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records is sent to the Gemini API with your own key."
-        NSHumanReadableCopyright: "Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product."
+        NSMicrophoneUsageDescription: "WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet."
+        NSHumanReadableCopyright: "Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0."
         LSMinimumSystemVersion: "27.0"
         CFBundleURLTypes:
-          - CFBundleURLName: com.ammaar.jot2.url
-            CFBundleURLSchemes: [whisperjot, jot2]
+          - CFBundleURLName: io.github.cyanxxy.whisperjot.url
+            CFBundleURLSchemes: [whisperjot]
     scheme:
       testTargets: []
       gatherCoverageData: false

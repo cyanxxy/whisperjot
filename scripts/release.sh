@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds a signed, notarized, stapled Jot.app and packages it as a DMG.
+# Builds a signed, notarized, stapled WhisperJot.app and packages it as a DMG.
 #
 #   scripts/release.sh
 #
@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 
 VERSION=$(grep -m1 'MARKETING_VERSION' project.yml | awk '{print $2}' | tr -d '"')
 BUILD_DIR="build/release"
-APP_NAME="Jot"
+APP_NAME="WhisperJot"
 NOTARY_PROFILE="${JOT_NOTARY_PROFILE:-jot-notary}"
 
 echo "▸ Generating project"
@@ -110,8 +110,8 @@ else
 fi
 
 echo "▸ Building DMG"
-scripts/make-dmg.sh "$APP_PATH" "$BUILD_DIR/Jot-$VERSION$SUFFIX.dmg"
-DMG="$BUILD_DIR/Jot-$VERSION$SUFFIX.dmg"
+scripts/make-dmg.sh "$APP_PATH" "$BUILD_DIR/$APP_NAME-$VERSION$SUFFIX.dmg"
+DMG="$BUILD_DIR/$APP_NAME-$VERSION$SUFFIX.dmg"
 
 if [ -z "$SUFFIX" ]; then
   # The CONTAINER needs its own signature. A notarization ticket alone is not

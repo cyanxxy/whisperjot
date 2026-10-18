@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
-	<string>Jot</string>
+	<string>WhisperJot</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -24,11 +24,10 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.ammaar.jot2.url</string>
+			<string>io.github.cyanxxy.whisperjot.url</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>whisperjot</string>
-				<string>jot2</string>
 			</array>
 		</dict>
 	</array>
@@ -36,10 +35,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>JotCreator</key>
 	<string>Mansour Damanpak</string>
+	<key>JotCreatorURL</key>
+	<string>https://github.com/cyanxxy</string>
 	<key>JotKeychainService</key>
-	<string>com.ammaar.jot2</string>
+	<string>io.github.cyanxxy.whisperjot</string>
+	<key>JotRepositoryURL</key>
+	<string>https://github.com/cyanxxy/jot-gemini-transcribe-Mac-Windows</string>
 	<key>JotStorageFolder</key>
-	<string>Jot2</string>
+	<string>WhisperJot</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
@@ -47,8 +50,8 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product.</string>
+	<string>Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Jot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records is sent to the Gemini API with your own key.</string>
+	<string>WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet.</string>
 </dict>
 </plist>

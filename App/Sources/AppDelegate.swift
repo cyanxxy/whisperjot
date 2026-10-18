@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerURLHandler()
         // Before ANYTHING reads the Keychain, defaults, or History: carry over
         // everything from the app's pre-rename identity.
+        WhisperJotMigration.runIfNeeded()
         LegacyMigration.runIfNeeded()
         // AFTER LegacyMigration: smartFormatting is in its key list and has to be
         // pulled out of the old defaults domain before this reads it.

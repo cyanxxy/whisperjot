@@ -420,14 +420,6 @@ public struct SettingsStore: Sendable {
         "modelOverride.\(provider.rawValue)"
     }
 
-    /// Parakeet's encoder on the GPU instead of the Neural Engine: ~8% faster
-    /// (FluidAudio's measurement), WER-neutral, more power. Off by default.
-    public var parakeetOnGPU: Bool { Self.defaults.bool(forKey: "parakeetOnGPU") }
-
-    public func setParakeetOnGPU(_ enabled: Bool) {
-        Self.set(enabled, forKey: "parakeetOnGPU")
-    }
-
     /// Days to keep audio files (transcripts are kept until deleted). 0 = forever.
     public var audioRetentionDays: Int {
         Self.defaults.object(forKey: "audioRetentionDays") as? Int ?? 7

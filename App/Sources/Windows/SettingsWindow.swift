@@ -777,25 +777,12 @@ struct AdvancedPane: View {
     }
     @State private var legacyEndpoint = SettingsStore().usesLegacyTranscribeEndpoint
     @State private var provider = SettingsStore().transcriptionProvider
-    @State private var parakeetOnGPU = SettingsStore().parakeetOnGPU
 
     var body: some View {
         Form {
             switch provider {
-            case .gemini:
+            case .gemini, .parakeet:
                 EmptyView()
-            case .parakeet:
-                Section {
-                    Toggle("Run the encoder on the GPU", isOn: $parakeetOnGPU)
-                        .onChange(of: parakeetOnGPU) { _, enabled in
-                            guard enabled != settings.parakeetOnGPU else { return }
-                            settings.setParakeetOnGPU(enabled)
-                        }
-                } header: {
-                    Text("Parakeet")
-                } footer: {
-                    Text("Off: the Neural Engine — efficient, and leaves the GPU free. On: about 8% faster, using more power. The model reloads when you change this.")
-                }
             default:
                 ServiceModelSection(provider: provider).id(provider)
             }
@@ -876,10 +863,8 @@ struct AdvancedPane: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            switch note.object as? String {
-            case "transcriptionProvider": provider = settings.transcriptionProvider
-            case "parakeetOnGPU": parakeetOnGPU = settings.parakeetOnGPU
-            default: break
+            if note.object as? String == "transcriptionProvider" {
+                provider = settings.transcriptionProvider
             }
         }
     }

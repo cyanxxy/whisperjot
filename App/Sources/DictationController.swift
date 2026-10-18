@@ -159,7 +159,6 @@ final class DictationController {
 
     func start() {
         applyHotkeySettings()
-        ParakeetModel.prewarmIfSelected()
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
         let (intentStream, continuation) = AsyncStream.makeStream(of: HotkeyIntent.self)
@@ -502,7 +501,7 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey", "transcriptionProvider", "parakeetVariant", "parakeetOnGPU":
+        case "apiKey", "transcriptionProvider", "parakeetVariant":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
             // Parakeet loads as soon as it is chosen (or released when it no

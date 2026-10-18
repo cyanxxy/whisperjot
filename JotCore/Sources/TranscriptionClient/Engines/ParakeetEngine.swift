@@ -141,6 +141,12 @@ public enum ParakeetModel {
     /// dictation does not pay the Core ML load (seconds; minutes on the very
     /// first Neural Engine compile). When another service is chosen, the
     /// loaded model is released instead: it is hundreds of MB of memory.
+    ///
+    /// Called when the user picks Parakeet, a variant, or finishes a download —
+    /// never at launch. Core ML only keeps a compile that runs to the end, so a
+    /// launch-time compile cut short by a quit or rebuild started over at full
+    /// CPU on every launch (minutes each, gigabytes of half-written cache).
+    /// After launch the first dictation loads it, from cache once compiled.
     public static func prewarmIfSelected() {
         let settings = SettingsStore()
         guard settings.transcriptionProvider == .parakeet else {
@@ -166,23 +172,17 @@ public enum ParakeetModel {
 actor ParakeetRuntime {
     static let shared = ParakeetRuntime()
 
-    /// What is loaded: the variant, and where its encoder runs.
-    private struct Placement: Equatable {
-        let variant: ParakeetVariant
-        let onGPU: Bool
-    }
-
     private var manager: AsrManager?
-    private var loadedPlacement: Placement?
+    private var loadedVariant: ParakeetVariant?
     /// A load in flight, so a dictation arriving mid-prewarm waits for it
     /// instead of starting a second one.
     private var loading: Task<AsrManager, Error>?
-    private var loadingPlacement: Placement?
+    private var loadingVariant: ParakeetVariant?
 
     var isLoading: Bool { loading != nil }
 
     func isReady(_ variant: ParakeetVariant) -> Bool {
-        manager != nil && loadedPlacement == Self.placement(variant)
+        manager != nil && loadedVariant == variant
     }
 
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
@@ -202,7 +202,7 @@ actor ParakeetRuntime {
     /// freshly loaded Neural Engine graph is the slow one, and it should not be
     /// the user's.
     func prewarm(_ variant: ParakeetVariant) async throws {
-        if loadedPlacement == Self.placement(variant), manager != nil { return }
+        if loadedVariant == variant, manager != nil { return }
         let manager = try await loaded(variant)
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let started = ContinuousClock.now
@@ -210,40 +210,35 @@ actor ParakeetRuntime {
         Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) warm-up pass in \(Self.milliseconds(since: started)) ms")
     }
 
-    private static func placement(_ variant: ParakeetVariant) -> Placement {
-        Placement(variant: variant, onGPU: SettingsStore().parakeetOnGPU)
-    }
-
     private func loaded(_ variant: ParakeetVariant) async throws -> AsrManager {
-        let wanted = Self.placement(variant)
-        if let manager, loadedPlacement == wanted { return manager }
-        if let loading, loadingPlacement == wanted { return try await loading.value }
+        if let manager, loadedVariant == variant { return manager }
+        if let loading, loadingVariant == variant { return try await loading.value }
         let task = Task<AsrManager, Error> {
             let started = ContinuousClock.now
-            let models = try await AsrModels.load(
-                from: ParakeetModel.directory(variant), version: variant.version,
-                encoderComputeUnits: wanted.onGPU ? .cpuAndGPU : nil
-            )
+            // Neural Engine only. The GPU encoder option was removed: its
+            // Core ML compile wrote a 1.1 GB cache over ~7 minutes at full CPU
+            // for an ~8% speedup.
+            let models = try await AsrModels.load(from: ParakeetModel.directory(variant), version: variant.version)
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
             Log.transcription.info(
-                "Parakeet \(variant.rawValue, privacy: .public) loaded on \(wanted.onGPU ? "GPU" : "Neural Engine", privacy: .public) in \(Self.milliseconds(since: started)) ms"
+                "Parakeet \(variant.rawValue, privacy: .public) loaded in \(Self.milliseconds(since: started)) ms"
             )
             return manager
         }
         loading = task
-        loadingPlacement = wanted
+        loadingVariant = variant
         ParakeetModel.announce(.preparing)
         defer {
-            if loadingPlacement == wanted {
+            if loadingVariant == variant {
                 loading = nil
-                loadingPlacement = nil
+                loadingVariant = nil
             }
         }
         do {
             let manager = try await task.value
             self.manager = manager
-            loadedPlacement = wanted
+            loadedVariant = variant
             ParakeetModel.announce(.ready)
             return manager
         } catch {
@@ -254,9 +249,9 @@ actor ParakeetRuntime {
 
     /// nil = whatever is loaded.
     func unload(_ variant: ParakeetVariant?) {
-        guard variant == nil || variant == loadedPlacement?.variant else { return }
+        guard variant == nil || variant == loadedVariant else { return }
         manager = nil
-        loadedPlacement = nil
+        loadedVariant = nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {

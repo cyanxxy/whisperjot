@@ -22,7 +22,7 @@ final class TranscriptionEngineTests: XCTestCase {
 
     override func tearDown() {
         for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant",
-                    "parakeetOnGPU", "transcribeModelOverride"]
+                    "transcribeModelOverride"]
             + SettingsStore.TranscriptionProvider.allCases.map(SettingsStore.modelOverrideKey) {
             UserDefaults.standard.removeObject(forKey: key)
         }

@@ -21,7 +21,7 @@ import XCTest
 final class TranscriptionEngineTests: XCTestCase {
 
     override func tearDown() {
-        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint"] {
+        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -265,6 +265,22 @@ final class TranscriptionEngineTests: XCTestCase {
         SettingsStore().setTranscriptionProvider(.parakeet)
         XCTAssertEqual(SetupGap.apiKey.message, "Download the Parakeet model in Settings → Transcription")
         XCTAssertEqual(SetupGap.apiKey.fixTitle, "Download Model…")
+    }
+
+    /// The stored raw values are how an existing choice is found again; the
+    /// model ids are what History records.
+    func testParakeetVariantsAreStableAndDefaultToV3() {
+        XCTAssertEqual(ParakeetVariant.allCases.map(\.rawValue), ["v3", "ultra", "phonon2"])
+        XCTAssertEqual(ParakeetVariant.v3.modelID, "parakeet-tdt-0.6b-v3", "History rows from before variants")
+        XCTAssertEqual(Set(ParakeetVariant.allCases.map(\.modelID)).count, ParakeetVariant.allCases.count)
+
+        let settings = SettingsStore()
+        XCTAssertEqual(settings.parakeetVariant, .v3)
+        settings.setParakeetVariant(.ultra)
+        XCTAssertEqual(settings.parakeetVariant, .ultra)
+        XCTAssertEqual(ParakeetEngine().modelID, "parakeet-ultra")
+        UserDefaults.standard.set("parakeet-9", forKey: "parakeetVariant")
+        XCTAssertEqual(settings.parakeetVariant, .v3, "a newer build's variant reads as v3")
     }
 }
 

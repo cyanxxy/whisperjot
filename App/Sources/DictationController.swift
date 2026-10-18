@@ -159,6 +159,7 @@ final class DictationController {
 
     func start() {
         applyHotkeySettings()
+        ParakeetModel.prewarmIfSelected()
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
         let (intentStream, continuation) = AsyncStream.makeStream(of: HotkeyIntent.self)
@@ -488,9 +489,12 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey", "transcriptionProvider":
+        case "apiKey", "transcriptionProvider", "parakeetVariant":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
+            // Parakeet loads as soon as it is chosen (or released when it no
+            // longer is), so the first dictation is not the slow one.
+            ParakeetModel.prewarmIfSelected()
             if SettingsStore().hasTranscriptionKey {
                 // A new key is the fix an auth / model-access icon asked for.
                 // If it is no better, the next dictation raises it again.

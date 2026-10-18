@@ -105,7 +105,7 @@ any of these, each with your own key for it:
 | ElevenLabs | `scribe_v2` | ✓ | — |
 | OpenAI | `gpt-transcribe` | — | — |
 | Meta | `muse-voice-transcribe-1.0` | — | — |
-| NVIDIA, on this Mac | Parakeet TDT 0.6B v3 (no key, no network after a ~480 MB download) | — | — |
+| NVIDIA, on this Mac | Parakeet TDT 0.6B v3, Parakeet Ultra (more accurate) or Phonon-2 (English, fastest) — no key, no network after a one-time 360–630 MB download | — | — |
 
 Your Dictionary rides along as each service's keyword biasing (except
 Parakeet, where it still corrects spellings afterwards), and tone matching

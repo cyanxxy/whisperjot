@@ -13,12 +13,15 @@
 // limitations under the License.
 
 import Foundation
+import JotCore
 
 /// Every outbound link in one place, so the About panel, the Settings pane and
 /// the docs can never drift apart.
 enum JotLinks {
     static let author = URL(string: "https://x.com/ammaar")!
-    static let repository = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS")!
-    static let issues = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS/issues")!
-    static let privacy = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS/blob/main/docs/PRIVACY.md")!
+    /// A derivative build points these at its own repository (JotRepositoryURL).
+    static let repository = AppIdentity.repositoryURL
+        ?? URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS")!
+    static let issues = repository.appendingPathComponent("issues")
+    static let privacy = repository.appendingPathComponent("blob/main/docs/PRIVACY.md")
 }

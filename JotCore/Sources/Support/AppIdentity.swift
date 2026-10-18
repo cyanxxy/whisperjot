@@ -34,6 +34,12 @@ public enum AppIdentity {
         info("JotKeychainService") ?? "com.ammaar.jot"
     }
 
+    /// Who the About page credits, when a build is someone else's take on Jot
+    /// (`JotCreator` in project.yml). nil = Jot itself, credited to its author.
+    public static var creator: String? {
+        info("JotCreator")
+    }
+
     private static func info(_ key: String) -> String? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
               !value.isEmpty else { return nil }

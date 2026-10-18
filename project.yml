@@ -30,7 +30,7 @@ targets:
     platform: macOS
     settings:
       base:
-        PRODUCT_NAME: Jot2
+        PRODUCT_NAME: WhisperJot
         PRODUCT_BUNDLE_IDENTIFIER: com.ammaar.jot2
         # Ammaar's PERSONAL Apple team. A personal open-source project must not
         # be signed under Google LLC's team, in development or in distribution.
@@ -70,9 +70,12 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Jot2
+        CFBundleDisplayName: WhisperJot
         # Side-by-side identity: its own History folder and Keychain item, so it
         # never recovers or drains the installed Jot's sessions (AppIdentity.swift).
+        # These and the bundle id keep their Jot2 values through the rename to
+        # WhisperJot: changing them would orphan the saved keys, History,
+        # Dictionary and settings.
         JotStorageFolder: Jot2
         JotKeychainService: com.ammaar.jot2
         CFBundleIconFile: Jot
@@ -87,7 +90,7 @@ targets:
         LSMinimumSystemVersion: "27.0"
         CFBundleURLTypes:
           - CFBundleURLName: com.ammaar.jot2.url
-            CFBundleURLSchemes: [jot2]
+            CFBundleURLSchemes: [whisperjot, jot2]
     scheme:
       testTargets: []
       gatherCoverageData: false

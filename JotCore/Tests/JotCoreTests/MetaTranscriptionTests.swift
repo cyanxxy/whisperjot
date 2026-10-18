@@ -184,7 +184,7 @@ final class MetaTranscriptionTests: XCTestCase {
         XCTAssertTrue(settings.hasTranscriptionKey)
         settings.setTranscriptionProvider(.meta)
         XCTAssertFalse(settings.hasTranscriptionKey)
-        XCTAssertEqual(SetupGap.apiKey.message, "Add your Meta Muse API key in Settings → Advanced")
+        XCTAssertEqual(SetupGap.apiKey.message, "Add your Meta Muse API key in Settings → Transcription")
     }
 
     func testEachServiceKeepsItsOwnKeyInMemory() {

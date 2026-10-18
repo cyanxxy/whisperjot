@@ -19,7 +19,8 @@ import SwiftUI
 import JotCore
 
 /// The one app window — System Settings idiom: icon-tile sidebar, grouped detail.
-/// Your data (History, Dictionary) on top; app configuration below.
+/// Your data (History, Dictionary) on top; app configuration below; About at
+/// the foot. Each settings pane opens with a header saying what it is for.
 @MainActor
 final class MainWindowController: NSWindowController {
     private var hosting: NSHostingView<MainView>?
@@ -33,17 +34,19 @@ final class MainWindowController: NSWindowController {
     ) {
         model = MainWindowModel()
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: JotUI.Settings.windowWidth, height: JotUI.Settings.windowHeight),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = model.selection.title
         window.titlebarAppearsTransparent = true
+        // The pane header names the pane; a second title in the bar above it
+        // would only repeat it. The title is still set for the Window menu,
+        // Mission Control and VoiceOver.
+        window.titleVisibility = .hidden
         window.center()
         super.init(window: window)
-        // System Settings idiom: the titlebar names the selected pane (the app
-        // name already anchors the sidebar header).
         titleObserver = model.$selection.sink { [weak window] section in
             window?.title = section.title
         }
@@ -67,7 +70,7 @@ final class MainWindowController: NSWindowController {
 
 enum MainSection: String, CaseIterable, Identifiable {
     case history, dictionary
-    case general, dictation, privacy, advanced
+    case general, dictation, transcription, privacy, advanced
     case about
     var id: String { rawValue }
 
@@ -77,43 +80,78 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .dictionary: return "Dictionary"
         case .general: return "General"
         case .dictation: return "Dictation"
+        case .transcription: return "Transcription"
         case .privacy: return "Privacy & Storage"
         case .advanced: return "Advanced"
         case .about: return "About"
         }
     }
 
+    /// One line under the pane title: what the pane is for.
+    var subtitle: String {
+        switch self {
+        case .history: return "Everything you've dictated."
+        case .dictionary: return "Names and words to always get right."
+        case .general: return "Your dictation key and how \(AppIdentity.displayName) starts."
+        case .dictation: return "How your words are tidied up as you speak."
+        case .transcription: return "Which service turns your voice into text, and its key."
+        case .privacy: return "What stays on this Mac and what leaves it."
+        case .advanced: return "Model overrides and fallbacks, for troubleshooting."
+        case .about: return ""
+        }
+    }
+
     var icon: String {
         switch self {
-        case .history: return "clock.arrow.circlepath"
+        case .history: return "clock.fill"
         case .dictionary: return "character.book.closed.fill"
         case .general: return "gearshape.fill"
-        case .dictation: return "waveform"
+        case .dictation: return "mic.fill"
+        case .transcription: return "waveform"
         case .privacy: return "hand.raised.fill"
-        case .advanced: return "wrench.and.screwdriver.fill"
+        case .advanced: return "slider.horizontal.3"
         case .about: return "info.circle.fill"
         }
     }
 
     var tileColor: Color {
         switch self {
-        case .history: return JotUI.Colors.gBlue
-        case .dictionary: return Color(nsColor: .systemOrange)
-        case .general: return Color(nsColor: .systemGray)
-        case .dictation: return Color(nsColor: .systemTeal)
-        case .privacy: return Color(nsColor: .systemGreen)
-        case .advanced: return Color(nsColor: .systemIndigo)
-        case .about: return Color(nsColor: .systemPink)
+        case .history: return JotUI.Colors.Tile.history
+        case .dictionary: return JotUI.Colors.Tile.dictionary
+        case .general: return JotUI.Colors.Tile.general
+        case .dictation: return JotUI.Colors.Tile.dictation
+        case .transcription: return JotUI.Colors.Tile.transcription
+        case .privacy: return JotUI.Colors.Tile.privacy
+        case .advanced: return JotUI.Colors.Tile.advanced
+        case .about: return JotUI.Colors.Tile.about
         }
     }
 
     static let dataSections: [MainSection] = [.history, .dictionary]
-    static let settingsSections: [MainSection] = [.general, .dictation, .privacy, .advanced, .about]
+    static let settingsSections: [MainSection] = [.general, .dictation, .transcription, .privacy, .advanced]
 }
 
 @MainActor
 final class MainWindowModel: ObservableObject {
     @Published var selection: MainSection = .history
+}
+
+/// A rounded, softly lit square with a white glyph — the System Settings tile.
+struct IconTile: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = JotUI.Settings.tileSize
+    var glyph: CGFloat = JotUI.Settings.tileGlyph
+    var radius: CGFloat = JotUI.Settings.tileRadius
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: glyph, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(color.gradient))
+            .accessibilityHidden(true)
+    }
 }
 
 private struct MainView: View {
@@ -128,37 +166,51 @@ private struct MainView: View {
             Divider()
             detail
         }
-        .frame(minWidth: 880, minHeight: 580)
+        .frame(minWidth: JotUI.Settings.windowWidth, minHeight: JotUI.Settings.windowHeight)
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(AppIdentity.displayName)
-                .font(JotUI.TypeScale.title())
-                .padding(.horizontal, 14)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
-            ForEach(MainSection.dataSections) { section in
-                SidebarRow(section: section, selected: model.selection == section) {
-                    model.selection = section
+        VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+            HStack(spacing: JotUI.Spacing.xs) {
+                if let icon = AboutPane.appIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: JotUI.Settings.sidebarAppIcon, height: JotUI.Settings.sidebarAppIcon)
+                        .accessibilityHidden(true)
                 }
+                Text(AppIdentity.displayName)
+                    .font(JotUI.TypeScale.title())
             }
-            Text("Settings")
-                .font(JotUI.TypeScale.labelSmall())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.top, 16)
-                .padding(.bottom, 4)
-            ForEach(MainSection.settingsSections) { section in
-                SidebarRow(section: section, selected: model.selection == section) {
-                    model.selection = section
-                }
-            }
+            .padding(.horizontal, JotUI.Spacing.xs)
+            .padding(.top, JotUI.Spacing.xxxl)
+            .padding(.bottom, JotUI.Spacing.s)
+
+            sidebarGroup("Library")
+            ForEach(MainSection.dataSections) { row($0) }
+            sidebarGroup("Settings")
+            ForEach(MainSection.settingsSections) { row($0) }
             Spacer()
+            row(.about)
+                .padding(.bottom, JotUI.Spacing.s)
         }
-        .padding(.horizontal, 8)
-        .frame(width: 210)
+        .padding(.horizontal, JotUI.Spacing.xs)
+        .frame(width: JotUI.Settings.sidebarWidth)
         .background(.thickMaterial)
+    }
+
+    private func sidebarGroup(_ title: String) -> some View {
+        Text(title)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, JotUI.Spacing.xs)
+            .padding(.top, JotUI.Spacing.s)
+            .padding(.bottom, JotUI.Spacing.xxs)
+    }
+
+    private func row(_ section: MainSection) -> some View {
+        SidebarRow(section: section, selected: model.selection == section) {
+            model.selection = section
+        }
     }
 
     @ViewBuilder
@@ -174,19 +226,54 @@ private struct MainView: View {
             case .dictionary:
                 DictionaryView()
             case .general:
-                GeneralPane().formStyle(.grouped)
+                SettingsPage(section: .general) { GeneralPane() }
             case .dictation:
-                DictationPane().formStyle(.grouped)
+                SettingsPage(section: .dictation) { DictationPane() }
+            case .transcription:
+                SettingsPage(section: .transcription) { TranscriptionPane() }
             case .privacy:
-                PrivacyPane(onDeleteAllHistory: onDeleteAllHistory).formStyle(.grouped)
+                SettingsPage(section: .privacy) { PrivacyPane(onDeleteAllHistory: onDeleteAllHistory) }
             case .advanced:
-                AdvancedPane().formStyle(.grouped)
+                SettingsPage(section: .advanced) { AdvancedPane() }
             case .about:
                 AboutPane()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// A settings pane under its header: tile, title, and what the pane is for.
+private struct SettingsPage<Content: View>: View {
+    let section: MainSection
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: JotUI.Spacing.s) {
+                IconTile(
+                    symbol: section.icon, color: section.tileColor,
+                    size: JotUI.Settings.headerTileSize, glyph: JotUI.Settings.headerTileGlyph,
+                    radius: JotUI.Settings.headerTileRadius
+                )
+                VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+                    Text(section.title)
+                        .font(JotUI.TypeScale.headline())
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                    Text(section.subtitle)
+                        .font(JotUI.TypeScale.body())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, JotUI.Spacing.xl)
+            .padding(.top, JotUI.Spacing.xxxl)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            content.formStyle(.grouped)
+        }
     }
 }
 
@@ -198,22 +285,19 @@ private struct SidebarRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: section.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(section.tileColor))
+            HStack(spacing: JotUI.Spacing.xs) {
+                IconTile(symbol: section.icon, color: section.tileColor)
                 Text(section.title)
                     .font(JotUI.TypeScale.body())
-                    .foregroundStyle(selected ? Color.white : .primary)
+                    .foregroundStyle(selected ? JotUI.Colors.onPrimaryContainer : JotUI.Colors.onSurface)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, JotUI.Spacing.xs)
+            .padding(.vertical, JotUI.Spacing.xxs)
+            .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: JotUI.Radius.small)
-                    .fill(selected ? JotUI.Colors.primary
+                RoundedRectangle(cornerRadius: JotUI.Radius.small, style: .continuous)
+                    .fill(selected ? JotUI.Colors.primaryContainer
                           : hovering ? Color.primary.opacity(JotUI.StateLayer.hover)
                           : .clear)
             )
@@ -434,6 +518,20 @@ struct PrivacyPane: View {
     private let settings = SettingsStore()
     @State private var retentionDays = SettingsStore().audioRetentionDays
     @State private var confirmingDelete = false
+    @State private var provider = SettingsStore().transcriptionProvider
+
+    /// Where recordings go with the service picked in Transcription.
+    private var audioDestination: String {
+        switch provider {
+        case .gemini: return "Sent to Google's Gemini API with your key"
+        case .meta: return "Sent to Meta (api.meta.ai) with your key"
+        case .microsoft: return "Sent to your Azure Speech resource with your key"
+        case .elevenLabs: return "Sent to ElevenLabs (api.elevenlabs.io) with your key"
+        case .openAI: return "Sent to OpenAI (api.openai.com) with your key"
+        case .xai: return "Sent to xAI (api.x.ai) with your key"
+        case .parakeet: return "Never leaves — transcribed on this Mac"
+        }
+    }
 
     var body: some View {
         Form {
@@ -459,14 +557,14 @@ struct PrivacyPane: View {
             }
 
             Section {
-                LabeledContent("Audio") { Text("Sent to the Gemini API with your key") }
-                LabeledContent("Transcript text") { Text("Only if tone matching is on — otherwise it never leaves") }
-                LabeledContent("Dictionary terms") { Text("Sent with the audio, so names are spelled right as you speak") }
+                LabeledContent("Audio") { Text(audioDestination) }
+                LabeledContent("Transcript text") { Text("Only if tone matching is on — then to Google, once. Otherwise it never leaves") }
+                LabeledContent("Dictionary terms") { Text(provider == .parakeet ? "Never leave — applied on this Mac" : "Sent with the audio, so names are spelled right as you speak") }
                 LabeledContent("Everything else") { Text("Never leaves this Mac") }
             } header: {
                 Text("What leaves your Mac")
             } footer: {
-                Text("No middleman server, no account, no analytics, no screenshots, no keystroke logging. One network host.")
+                Text("No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
             }
 
             Section {
@@ -484,6 +582,136 @@ struct PrivacyPane: View {
     }
 }
 
+// MARK: - Transcription
+
+/// Where an API key stands, as the Settings rows show it.
+enum KeyStatus { case missing, stored, validating, valid, invalid, saveFailed, savedOffline }
+
+/// Which service transcribes — the service cards and that service's setup —
+/// then the Gemini key, which also carries tone matching for every service.
+struct TranscriptionPane: View {
+    var body: some View {
+        Form {
+            TranscriptionServiceSection()
+            GeminiKeySection()
+        }
+    }
+}
+
+struct GeminiKeySection: View {
+    private let settings = SettingsStore()
+    @State private var apiKey = ""
+    @State private var keyStatus: KeyStatus = KeychainStore.hasAPIKey ? .stored : .missing
+    @State private var provider = SettingsStore().transcriptionProvider
+
+    private var hasStoredKey: Bool { keyStatus == .stored || keyStatus == .valid || keyStatus == .savedOffline }
+
+    var body: some View {
+        Section {
+            HStack {
+                SecureField("API key", text: $apiKey,
+                            prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your key"))
+                    .font(JotUI.TypeScale.code)
+                keyStatusBadge
+            }
+            if keyStatus == .invalid, KeychainStore.hasAPIKey {
+                Text("That key didn't work — your saved key is unchanged.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+            }
+            if keyStatus == .missing, KeychainStore.isSavedKeyUnreadable {
+                Text("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(.secondary)
+            }
+            if keyStatus == .saveFailed {
+                Text("The key validated but couldn't be saved to your Keychain — try again.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+            }
+            if keyStatus == .savedOffline {
+                Text("You look offline — key saved; it'll be checked on your first dictation.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Save & Validate") { saveAndValidate() }
+                    .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                if hasStoredKey {
+                    Button("Remove Key…", role: .destructive) { removeKey() }
+                }
+                Spacer()
+                Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                    .font(JotUI.TypeScale.labelSmall())
+            }
+        } header: {
+            Text(provider == .gemini ? "Gemini API key" : "Gemini API key — tone matching")
+        } footer: {
+            Text(provider == .gemini
+                 ? "Stored in your Mac's Keychain and only ever sent to Google."
+                 : "Optional while \(provider.displayName) transcribes: Gemini is then used only to match tone to the app you're in. Stored in your Mac's Keychain and only ever sent to Google.")
+        }
+        // Key saved elsewhere (onboarding, dev-file migration) while this pane is
+        // open: refresh the badge — but never clobber in-flight feedback.
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            if note.object as? String == "apiKey", keyStatus == .missing || keyStatus == .stored {
+                keyStatus = KeychainStore.hasAPIKey ? .stored : .missing
+            }
+            if note.object as? String == "transcriptionProvider" {
+                provider = settings.transcriptionProvider
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var keyStatusBadge: some View {
+        switch keyStatus {
+        case .missing:
+            Image(systemName: "key.slash").foregroundStyle(.secondary)
+        case .stored, .savedOffline:
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+        case .validating:
+            ProgressView().controlSize(.small)
+        case .valid:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
+        case .invalid, .saveFailed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
+        }
+    }
+
+    private func saveAndValidate() {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        keyStatus = .validating
+        Task {
+            let client = GeminiClient(apiKey: { key })
+            let check = await client.validateKey(endpoint: settings.geminiConfig.endpoint)
+            // Same rule as onboarding: a key the server REJECTED never gets
+            // saved, but a check we simply could not perform must not wall the
+            // user out. The distinction now comes from the response itself
+            // instead of a reachability probe that false-negatives.
+            switch check {
+            case .valid, .unreachable:
+                if KeychainStore.saveAPIKey(key) {
+                    apiKey = ""
+                    keyStatus = check == .valid ? .valid : .savedOffline
+                } else {
+                    // A green check over a lost key is the worst possible lie.
+                    keyStatus = .saveFailed
+                }
+            case .rejected:
+                keyStatus = .invalid
+            }
+        }
+    }
+
+    private func removeKey() {
+        KeychainStore.deleteAPIKey(notify: true)
+        apiKey = ""
+        keyStatus = .missing
+    }
+}
+
 // MARK: - Advanced
 
 struct AdvancedPane: View {
@@ -491,15 +719,9 @@ struct AdvancedPane: View {
     /// Placeholders derive from the REAL defaults — a hardcoded string went
     /// stale the day the preview model was retired (dogfood).
     private static let defaultConfig = GeminiConfig()
-    @State private var apiKey = ""
-    @State private var keyStatus: KeyStatus = KeychainStore.hasAPIKey ? .stored : .missing
     @State private var endpoint = SettingsStore().endpointOverride ?? ""
     @State private var transcribeModel = SettingsStore().transcribeModelOverride ?? ""
     @State private var cleanupModel = SettingsStore().cleanupModelOverride ?? ""
-
-    enum KeyStatus { case missing, stored, validating, valid, invalid, saveFailed, savedOffline }
-
-    private var hasStoredKey: Bool { keyStatus == .stored || keyStatus == .valid || keyStatus == .savedOffline }
 
     /// Override fields are DRAFTS: they commit on Return, on leaving the field,
     /// or on Apply — and only when valid. Saving every keystroke made
@@ -531,51 +753,6 @@ struct AdvancedPane: View {
 
     var body: some View {
         Form {
-            TranscriptionServiceSection()
-
-            Section {
-                HStack {
-                    SecureField("API key", text: $apiKey,
-                                prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your key"))
-                        .font(JotUI.TypeScale.code)
-                    keyStatusBadge
-                }
-                if keyStatus == .invalid, KeychainStore.hasAPIKey {
-                    Text("That key didn't work — your saved key is unchanged.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.error)
-                }
-                if keyStatus == .missing, KeychainStore.isSavedKeyUnreadable {
-                    Text("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(.secondary)
-                }
-                if keyStatus == .saveFailed {
-                    Text("The key validated but couldn't be saved to your Keychain — try again.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.error)
-                }
-                if keyStatus == .savedOffline {
-                    Text("You look offline — key saved; it'll be checked on your first dictation.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Save & Validate") { saveAndValidate() }
-                        .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if hasStoredKey {
-                        Button("Remove Key…", role: .destructive) { removeKey() }
-                    }
-                    Spacer()
-                    Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                        .font(JotUI.TypeScale.labelSmall())
-                }
-            } header: {
-                Text("Gemini API key")
-            } footer: {
-                Text("Stored in your Mac's Keychain and only ever sent to Google. With another service transcribing, it is used only for tone matching.")
-            }
-
             Section {
                 TextField("Endpoint", text: $endpoint,
                           prompt: Text(Self.defaultConfig.endpoint.absoluteString))
@@ -630,55 +807,6 @@ struct AdvancedPane: View {
                 Text("\(AppIdentity.displayName) transcribes through Gemini's newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but it will be word-for-word and Smart transcription will have no effect.")
             }
         }
-        // Key saved elsewhere (onboarding, dev-file migration) while this pane is
-        // open: refresh the badge — but never clobber in-flight feedback.
-        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            if note.object as? String == "apiKey", keyStatus == .missing || keyStatus == .stored {
-                keyStatus = KeychainStore.hasAPIKey ? .stored : .missing
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var keyStatusBadge: some View {
-        switch keyStatus {
-        case .missing:
-            Image(systemName: "key.slash").foregroundStyle(.secondary)
-        case .stored, .savedOffline:
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-        case .validating:
-            ProgressView().controlSize(.small)
-        case .valid:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
-        case .invalid, .saveFailed:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
-        }
-    }
-
-    private func saveAndValidate() {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        keyStatus = .validating
-        Task {
-            let client = GeminiClient(apiKey: { key })
-            let check = await client.validateKey(endpoint: settings.geminiConfig.endpoint)
-            // Same rule as onboarding: a key the server REJECTED never gets
-            // saved, but a check we simply could not perform must not wall the
-            // user out. The distinction now comes from the response itself
-            // instead of a reachability probe that false-negatives.
-            switch check {
-            case .valid, .unreachable:
-                if KeychainStore.saveAPIKey(key) {
-                    apiKey = ""
-                    keyStatus = check == .valid ? .valid : .savedOffline
-                } else {
-                    // A green check over a lost key is the worst possible lie.
-                    keyStatus = .saveFailed
-                }
-            case .rejected:
-                keyStatus = .invalid
-            }
-        }
     }
 
     /// `live`: the flawed value was saved by an older build and is still in use
@@ -707,12 +835,6 @@ struct AdvancedPane: View {
             settings.setCleanupModelOverride(appliedCleanupModel)
         }
     }
-
-    private func removeKey() {
-        KeychainStore.deleteAPIKey(notify: true)
-        apiKey = ""
-        keyStatus = .missing
-    }
 }
 
 /// Which service transcribes, and what it needs: a key (plus the Azure
@@ -724,7 +846,7 @@ struct TranscriptionServiceSection: View {
     private let settings = SettingsStore()
     @State private var provider = SettingsStore().transcriptionProvider
     @State private var key = ""
-    @State private var status: AdvancedPane.KeyStatus = .missing
+    @State private var status: KeyStatus = .missing
     @State private var resource = SettingsStore().microsoftResource
     @State private var deployment = SettingsStore().microsoftStreamingDeployment
     @State private var downloadProgress: Double?
@@ -739,38 +861,80 @@ struct TranscriptionServiceSection: View {
         status == .stored || status == .valid || status == .savedOffline
     }
 
+    /// Whether each service could transcribe right now: key saved (and, for
+    /// Microsoft, a valid resource), or for Parakeet, the model downloaded.
+    @State private var readiness: [Provider: Bool] = [:]
+
     var body: some View {
-        Section {
-            Picker("Transcribe with", selection: $provider) {
-                ForEach(Provider.allCases, id: \.self) { option in
-                    Text(option.modelName).tag(option)
+        Group {
+            Section {
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: JotUI.Spacing.s), GridItem(.flexible(), spacing: JotUI.Spacing.s)],
+                    spacing: JotUI.Spacing.s
+                ) {
+                    ForEach(Provider.allCases, id: \.self) { option in
+                        ServiceCard(provider: option, selected: option == provider, ready: readiness[option] ?? false) {
+                            withAnimation(JotMotion.fastEffects) { provider = option }
+                        }
+                    }
+                }
+                .padding(.vertical, JotUI.Spacing.xxs)
+            } header: {
+                Text("Service")
+            } footer: {
+                Text(footer)
+            }
+
+            if provider != .gemini {
+                Section {
+                    if provider == .parakeet {
+                        parakeetRows
+                    } else if let account = provider.keychainAccount {
+                        if provider == .microsoft { microsoftRows }
+                        keyRows(account)
+                    }
+                } header: {
+                    Text(provider == .parakeet ? "On-device model" : "\(provider.displayName) setup")
                 }
             }
-            .onChange(of: provider) { _, chosen in
-                refreshStatus(for: chosen)
-                guard chosen != settings.transcriptionProvider else { return }
-                settings.setTranscriptionProvider(chosen)
-            }
-            if provider == .parakeet {
-                parakeetRows
-            } else if let account = provider.keychainAccount, provider != .gemini {
-                if provider == .microsoft { microsoftRows }
-                keyRows(account)
-            }
-        } header: {
-            Text("Transcription service")
-        } footer: {
-            Text(footer)
         }
-        .onAppear { refreshStatus(for: provider) }
+        .onChange(of: provider) { _, chosen in
+            refreshStatus(for: chosen)
+            guard chosen != settings.transcriptionProvider else { return }
+            settings.setTranscriptionProvider(chosen)
+        }
+        .onAppear {
+            refreshStatus(for: provider)
+            refreshReadiness()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            if note.object as? String == "transcriptionProvider" {
+            switch note.object as? String {
+            case "transcriptionProvider":
                 provider = settings.transcriptionProvider
-            }
-            if note.object as? String == "apiKey" {
+            case "apiKey":
                 modelInstalled = ParakeetModel.isInstalled
+                refreshReadiness()
+            case "microsoftResource":
+                refreshReadiness()
+            default:
+                break
             }
         }
+    }
+
+    private func refreshReadiness() {
+        readiness = Dictionary(uniqueKeysWithValues: Provider.allCases.map { option in
+            let ready: Bool
+            switch option {
+            case .parakeet:
+                ready = ParakeetModel.isInstalled
+            case .microsoft:
+                ready = KeychainStore.hasKey(.microsoft) && Microsoft.resourceNameProblem(settings.microsoftResource) == nil
+            default:
+                ready = option.keychainAccount.map { KeychainStore.hasKey($0) } ?? false
+            }
+            return (option, ready)
+        })
     }
 
     // MARK: Key
@@ -986,6 +1150,134 @@ struct TranscriptionServiceSection: View {
         if !provider.supportsLive { notes.append("Live transcription isn't available.") }
         notes.append("Tone matching still runs through Gemini if you've added a Gemini key.")
         return " " + notes.joined(separator: " ")
+    }
+}
+
+/// How a service is drawn in Settings. Generic symbols, never the vendors'
+/// logos (trademarks).
+extension SettingsStore.TranscriptionProvider {
+    var symbol: String {
+        switch self {
+        case .gemini: return "sparkles"
+        case .meta: return "infinity"
+        case .microsoft: return "square.grid.2x2.fill"
+        case .elevenLabs: return "waveform"
+        case .openAI: return "circle.hexagongrid.fill"
+        case .xai: return "bolt.fill"
+        case .parakeet: return "cpu"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .gemini: return JotUI.Colors.Tile.gemini
+        case .meta: return JotUI.Colors.Tile.meta
+        case .microsoft: return JotUI.Colors.Tile.microsoft
+        case .elevenLabs: return JotUI.Colors.Tile.elevenLabs
+        case .openAI: return JotUI.Colors.Tile.openAI
+        case .xai: return JotUI.Colors.Tile.xai
+        case .parakeet: return JotUI.Colors.Tile.parakeet
+        }
+    }
+}
+
+/// One selectable service: who, which model, what it can do, and whether it
+/// is ready to use.
+private struct ServiceCard: View {
+    typealias Provider = SettingsStore.TranscriptionProvider
+
+    let provider: Provider
+    let selected: Bool
+    let ready: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
+                HStack(alignment: .top) {
+                    IconTile(
+                        symbol: provider.symbol, color: provider.tint,
+                        size: JotUI.Settings.serviceTileSize, glyph: JotUI.Settings.serviceTileGlyph,
+                        radius: JotUI.Settings.serviceTileRadius
+                    )
+                    Spacer(minLength: 0)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+                    Text(provider.displayName)
+                        .font(JotUI.TypeScale.title())
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                    Text(provider.modelName)
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                HStack(spacing: JotUI.Spacing.xxs) {
+                    if provider == .parakeet { Chip("On this Mac") } else { Chip("Cloud") }
+                    if provider.supportsSmart { Chip("Smart") }
+                    if provider.supportsLive { Chip("Live") }
+                    Spacer(minLength: 0)
+                    readinessLabel
+                }
+            }
+            .padding(JotUI.Spacing.s)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
+                    .fill(selected ? JotUI.Colors.primaryContainer.opacity(JotUI.Settings.selectedCardTint)
+                          : hovering ? Color.primary.opacity(JotUI.StateLayer.hover)
+                          : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
+                    .strokeBorder(
+                        selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant,
+                        lineWidth: selected ? JotUI.Settings.selectedCardBorder : JotUI.Settings.cardBorder
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(JotMotion.fastEffects, value: hovering)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(provider.displayName), \(provider.modelName), \(readinessText)")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var readinessText: String {
+        if ready { return "Ready" }
+        return provider == .parakeet ? "Not downloaded" : "Needs a key"
+    }
+
+    private var readinessLabel: some View {
+        HStack(spacing: JotUI.Spacing.xxs) {
+            Circle()
+                .fill(ready ? JotUI.Colors.success : JotUI.Colors.outline)
+                .frame(width: JotUI.Onboarding.dotSize, height: JotUI.Onboarding.dotSize)
+            Text(readinessText)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(ready ? JotUI.Colors.success : JotUI.Colors.onSurfaceVariant)
+        }
+    }
+}
+
+/// A small capability label on a service card.
+private struct Chip: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            .padding(.horizontal, JotUI.Settings.chipHorizontalPadding)
+            .padding(.vertical, JotUI.Settings.chipVerticalPadding)
+            .background(Capsule().fill(JotUI.Colors.surfaceContainer))
     }
 }
 

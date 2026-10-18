@@ -65,7 +65,7 @@ Everything else stays on your Mac. The code is open — verify all of this.
 
 ## What's stored locally, and your controls
 
-- One folder per dictation (`~/Library/Application Support/Jot/recordings/`):
+- One folder per dictation (`~/Library/Application Support/WhisperJot/recordings/`):
   crash-safe audio, transcript, metadata — this is what makes Retry and recovery work.
 - Settings → Privacy & Storage: audio retention (24h / 7d / 30d / forever / never —
   "never" disables Retry), plus one-click **Delete all history**.

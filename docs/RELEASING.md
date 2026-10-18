@@ -1,4 +1,4 @@
-# Releasing Jot
+# Releasing WhisperJot
 
 Current posture: **public, in the google-gemini org.** Releases are cut by hand
 from a local machine —
@@ -9,7 +9,7 @@ before trusting it.
 
 ## Gates before anyone else gets a build
 
-1. **Model availability** — Jot ships on `gemini-3.5-transcribe`. This is the
+1. **Model availability** — the default service, Gemini, ships on `gemini-3.5-transcribe`. This is the
    product's model, not a default to tune: there is no automatic substitution
    anywhere in the pipeline. Before a release, dictate once and confirm a
    transcript lands. Preview model names get retired without warning (the
@@ -17,9 +17,11 @@ before trusting it.
    404s, pick its successor deliberately and update `GeminiConfig`.
 
 
-2. **Brand/OSS review** (public release only) — the Jot name, the
-   four-color processing treatment, and the repo going public all ride on it.
-   README carries "not an official Google product" until resolved.
+2. **Brand review** (public release only) — WhisperJot still uses Jot's
+   four-color processing treatment (Google's brand colors) and the Google Sans
+   fonts. Both are fine under their licenses for an open-source fork, but
+   decide deliberately before a public release; the README credits Jot and
+   says neither app is an official Google product.
 
 ## The DMG needs a LOCAL Developer ID certificate
 
@@ -81,7 +83,7 @@ and accept the agreement. Nothing below can be issued until that is done.
 ./scripts/release.sh
 ```
 
-Produces `build/release/Jot-<version>.dmg`, notarized + stapled when the
+Produces `build/release/WhisperJot-<version>.dmg`, notarized + stapled when the
 `jot-notary` profile exists. Verify with `spctl -a -t exec -vv` on the app.
 
 No identity variable: signing is cloud-managed through the Apple account Xcode is

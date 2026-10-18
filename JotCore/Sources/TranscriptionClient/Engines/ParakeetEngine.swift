@@ -213,7 +213,7 @@ actor ParakeetRuntime {
     private func loaded(_ variant: ParakeetVariant) async throws -> AsrManager {
         if let manager, loadedVariant == variant { return manager }
         if let loading, loadingVariant == variant { return try await loading.value }
-        let task = Task<AsrManager, Error> {
+        let task = Task<AsrManager, Error>(executorPreference: Self.loadExecutor) {
             let started = ContinuousClock.now
             // Neural Engine only. The GPU encoder option was removed: its
             // Core ML compile wrote a 1.1 GB cache over ~7 minutes at full CPU
@@ -247,6 +247,14 @@ actor ParakeetRuntime {
         }
     }
 
+    /// FluidAudio 0.17.7 builds each model with the blocking
+    /// `MLModel(contentsOf:configuration:)`, not the async `MLModel.load`, and a
+    /// first compile holds that call for minutes. Swift's shared pool has one
+    /// thread per core and its tasks must not block, so the load prefers a
+    /// queue of its own (TaskExecutor reference, checked 2026-10-18: nonisolated
+    /// async code — FluidAudio's loaders — runs on the preferred executor).
+    private static let loadExecutor = QueueTaskExecutor(label: "whisperjot.parakeet.load")
+
     /// nil = whatever is loaded.
     func unload(_ variant: ParakeetVariant?) {
         guard variant == nil || variant == loadedVariant else { return }
@@ -257,6 +265,22 @@ actor ParakeetRuntime {
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
         let elapsed = ContinuousClock.now - start
         return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+    }
+}
+
+/// Runs a task's nonisolated work on its own dispatch queue instead of
+/// Swift's shared concurrency pool, for work that blocks a thread.
+final class QueueTaskExecutor: TaskExecutor {
+    private let queue: DispatchQueue
+
+    init(label: String) {
+        queue = DispatchQueue(label: label, qos: .utility)
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        let executor = asUnownedTaskExecutor()
+        queue.async { job.runSynchronously(on: executor) }
     }
 }
 

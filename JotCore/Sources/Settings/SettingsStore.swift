@@ -297,7 +297,8 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return "ElevenLabs Scribe v2"
             case .openAI: return "OpenAI GPT-Transcribe"
             case .xai: return "xAI Grok Voice Transcribe 2.0"
-            case .parakeet: return "NVIDIA Parakeet TDT 0.6B v3 (on this Mac)"
+            // The model picked in Transcription (v3, Ultra or Phonon-2).
+            case .parakeet: return "\(SettingsStore().parakeetVariant.displayName) (on this Mac)"
             }
         }
 

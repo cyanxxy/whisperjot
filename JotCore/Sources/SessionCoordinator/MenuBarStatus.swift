@@ -90,7 +90,13 @@ public struct MenuBarStatus: Equatable, Sendable {
     public var gap: SetupGap?
 
     /// `.modelAccess`, said without guessing which setting caused it.
-    public static let modelRefusedLine = "Gemini refused the transcription model — check Settings → Advanced"
+    /// Gemini's model and endpoint overrides are in Advanced; every other
+    /// service's model and region live in Transcription.
+    public static var modelRefusedLine: String {
+        let provider = SettingsStore().transcriptionProvider
+        let page = provider == .gemini ? "Advanced" : "Transcription"
+        return "\(provider.displayName) refused the transcription model — check Settings → \(page)"
+    }
 
     /// - Parameters:
     ///   - keyProblem: the last `.auth` / `.modelAccess` failure, held until a

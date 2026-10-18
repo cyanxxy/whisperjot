@@ -20,9 +20,11 @@ public struct MetaConfig: Sendable, Equatable {
     public var endpoint: URL
     public var transcribeModel: String
 
+    public static let defaultModel = "muse-voice-transcribe-1.0"
+
     public init(
         endpoint: URL = URL(string: "https://api.meta.ai")!,
-        transcribeModel: String = "muse-voice-transcribe-1.0"
+        transcribeModel: String = SettingsStore().modelOverride(for: .meta) ?? MetaConfig.defaultModel
     ) {
         self.endpoint = endpoint
         self.transcribeModel = transcribeModel
@@ -224,17 +226,18 @@ public actor MetaClient {
 /// Muse Voice Transcribe as an engine: the capture CAF re-wrapped as WAV.
 public struct MetaEngine: TranscriptionEngine {
     private let client: MetaClient
-    private let config: MetaConfig
+    /// Read per request, so a model pinned in Advanced applies at once.
+    private let config: @Sendable () -> MetaConfig
 
-    public init(client: MetaClient, config: MetaConfig = MetaConfig()) {
+    public init(client: MetaClient, config: @autoclosure @escaping @Sendable () -> MetaConfig = MetaConfig()) {
         self.client = client
         self.config = config
     }
 
-    public var modelID: String { config.transcribeModel }
+    public var modelID: String { config().transcribeModel }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let wav = try WAVEncoder.encode(cafURL: cafURL)
-        return try await client.transcribe(wav: wav, config: config, keywords: keywords, deadline: deadline)
+        return try await client.transcribe(wav: wav, config: config(), keywords: keywords, deadline: deadline)
     }
 }

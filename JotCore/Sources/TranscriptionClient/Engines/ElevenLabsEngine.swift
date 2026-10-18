@@ -19,7 +19,9 @@ import Foundation
 /// body was confirmed against the live API with a fake key).
 public enum ElevenLabs {
     public static let host = URL(string: "https://api.elevenlabs.io")!
-    public static let model = "scribe_v2"
+    public static let defaultModel = "scribe_v2"
+    /// The default, or the model pinned in Settings → Advanced; read per request.
+    public static var model: String { SettingsStore().modelOverride(for: .elevenLabs) ?? defaultModel }
     /// Past 100 keyterms a request bills at least 20 seconds, which for a
     /// three-second dictation is a sevenfold price. The documented hard caps
     /// are 1,000 terms, under 50 characters, at most five words.

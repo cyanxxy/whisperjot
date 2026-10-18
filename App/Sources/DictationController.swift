@@ -489,7 +489,7 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey", "transcriptionProvider", "parakeetVariant":
+        case "apiKey", "transcriptionProvider", "parakeetVariant", "parakeetOnGPU":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
             // Parakeet loads as soon as it is chosen (or released when it no
@@ -515,7 +515,8 @@ final class DictationController {
                 // menu stayed on "Add your Gemini API key" for good.
                 refreshStatus()
             }
-        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint", "microsoftResource":
+        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint", "microsoftResource",
+             _ where key?.hasPrefix("modelOverride.") == true:
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these
             // on Return/Apply, never per keystroke.)
@@ -576,7 +577,7 @@ final class DictationController {
             case .auth:
                 message = "Queued dictations are waiting — fix your API key in Settings → Transcription"
             case .modelUnavailable:
-                message = "Queued dictations can't reach the transcription model — check Settings → Advanced"
+                message = "Queued dictations can't reach the transcription model — check Settings → \(SettingsStore().transcriptionProvider == .gemini ? "Advanced" : "Transcription")"
             default:
                 message = "Daily quota reached — queued dictations will retry tomorrow"
             }
@@ -1188,7 +1189,7 @@ final class DictationController {
         case .badRequest: return "\(SettingsStore().transcriptionProvider.displayName) rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
         case .noMicrophone: return "No microphone found — connect one to dictate"
-        case .quotaExhausted: return "Daily quota reached for your key — check Google AI Studio. Saved to History"
+        case .quotaExhausted: return "Out of quota or credit on your \(SettingsStore().transcriptionProvider.displayName) key — saved to History"
         case .timeout: return "Timed out — saved to History"
         case .validation: return "Couldn't transcribe — saved to History"
         case .safetyBlocked: return "The API declined this one — saved to History"

@@ -1290,7 +1290,7 @@ struct AboutPane: View {
     /// launch but the standard About panel ignores it for an LSUIElement app,
     /// which is exactly why this pane exists.
     static let appIcon: NSImage? = Bundle.main
-        .url(forResource: "Jot", withExtension: "icns")
+        .url(forResource: AppIdentity.iconName, withExtension: "icns")
         .flatMap(NSImage.init(contentsOf:))
 
     private var version: String {
@@ -1317,9 +1317,17 @@ struct AboutPane: View {
             }
             if let creator = AppIdentity.creator {
                 VStack(spacing: 4) {
-                    Text("Created by \(creator)")
-                        .font(JotUI.TypeScale.body())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    HStack(spacing: 4) {
+                        Text("Created by")
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        if let url = AppIdentity.creatorURL {
+                            Link(creator, destination: url)
+                        } else {
+                            Text(creator)
+                                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        }
+                    }
+                    .font(JotUI.TypeScale.body())
                     // Apache 2.0 derivative: the original stays credited.
                     HStack(spacing: 4) {
                         Text("Based on Jot by")
@@ -1344,7 +1352,9 @@ struct AboutPane: View {
             }
             .font(JotUI.TypeScale.body())
 
-            Text("Open source under the Apache License 2.0.\nThis is not an officially supported Google product.")
+            Text(AppIdentity.creator == nil
+                 ? "Open source under the Apache License 2.0.\nThis is not an officially supported Google product."
+                 : "Open source under the Apache License 2.0.\nIncludes Jot, © 2026 Google LLC — not an officially supported Google product.")
                 .font(JotUI.TypeScale.labelSmall())
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)

@@ -47,12 +47,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // An accessory app does not reliably adopt CFBundleIconFile for the
         // standard About panel — it showed the generic placeholder. Load it
         // from the bundle explicitly.
-        if let iconURL = Bundle.main.url(forResource: "Jot", withExtension: "icns"),
+        if let iconURL = Bundle.main.url(forResource: AppIdentity.iconName, withExtension: "icns"),
            let icon = NSImage(contentsOf: iconURL) {
             NSApp.applicationIconImage = icon
             Log.ui.info("app icon set from \(iconURL.lastPathComponent, privacy: .public) size \(icon.size.width, format: .fixed(precision: 0))")
         } else {
-            Log.ui.error("app icon NOT set — url: \(Bundle.main.url(forResource: "Jot", withExtension: "icns")?.path ?? "nil", privacy: .public)")
+            Log.ui.error("app icon NOT set — url: \(Bundle.main.url(forResource: AppIdentity.iconName, withExtension: "icns")?.path ?? "nil", privacy: .public)")
         }
         FontLoader.registerBundledFonts()
         let controller = DictationController()

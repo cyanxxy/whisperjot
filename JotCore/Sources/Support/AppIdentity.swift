@@ -34,6 +34,21 @@ public enum AppIdentity {
         info("JotKeychainService") ?? "com.ammaar.jot"
     }
 
+    /// The icon file in Resources (CFBundleIconFile, without extension).
+    public static var iconName: String {
+        info("CFBundleIconFile") ?? "Jot"
+    }
+
+    /// The source repository the About page links to (`JotRepositoryURL`).
+    public static var repositoryURL: URL? {
+        info("JotRepositoryURL").flatMap(URL.init(string:))
+    }
+
+    /// Where the creator credit links (`JotCreatorURL`).
+    public static var creatorURL: URL? {
+        info("JotCreatorURL").flatMap(URL.init(string:))
+    }
+
     /// Who the About page credits, when a build is someone else's take on Jot
     /// (`JotCreator` in project.yml). nil = Jot itself, credited to its author.
     public static var creator: String? {

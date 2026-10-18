@@ -34,6 +34,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>JotCreator</key>
+	<string>Mansour Damanpak</string>
 	<key>JotKeychainService</key>
 	<string>com.ammaar.jot2</string>
 	<key>JotStorageFolder</key>

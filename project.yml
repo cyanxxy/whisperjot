@@ -71,6 +71,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: WhisperJot
+        JotCreator: Mansour Damanpak
         # Side-by-side identity: its own History folder and Keychain item, so it
         # never recovers or drains the installed Jot's sessions (AppIdentity.swift).
         # These and the bundle id keep their Jot2 values through the rename to

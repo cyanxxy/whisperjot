@@ -852,6 +852,8 @@ struct TranscriptionServiceSection: View {
     @State private var downloadProgress: Double?
     @State private var downloadFailed = false
     @State private var modelInstalled = ParakeetModel.isInstalled
+    @State private var parakeetVariant = SettingsStore().parakeetVariant
+    @State private var installedVariants: Set<ParakeetVariant> = []
     /// The Azure fields are drafts, like the Gemini overrides: they commit on
     /// Return or on leaving the field, never per keystroke.
     private enum AzureField: Hashable { case resource, deployment }
@@ -916,6 +918,10 @@ struct TranscriptionServiceSection: View {
                 refreshReadiness()
             case "microsoftResource":
                 refreshReadiness()
+            case "parakeetVariant":
+                parakeetVariant = settings.parakeetVariant
+                modelInstalled = ParakeetModel.isInstalled
+                refreshReadiness()
             default:
                 break
             }
@@ -923,6 +929,7 @@ struct TranscriptionServiceSection: View {
     }
 
     private func refreshReadiness() {
+        installedVariants = Set(ParakeetVariant.allCases.filter { ParakeetModel.isInstalled($0) })
         readiness = Dictionary(uniqueKeysWithValues: Provider.allCases.map { option in
             let ready: Bool
             switch option {
@@ -1079,6 +1086,24 @@ struct TranscriptionServiceSection: View {
 
     @ViewBuilder
     private var parakeetRows: some View {
+        Picker("Model", selection: $parakeetVariant) {
+            ForEach(ParakeetVariant.allCases, id: \.self) { variant in
+                Text(ParakeetModel.isInstalled(variant)
+                     ? variant.displayName
+                     : "\(variant.displayName) — \(variant.downloadSize)")
+                    .tag(variant)
+            }
+        }
+        .disabled(downloadProgress != nil)
+        .onChange(of: parakeetVariant) { _, chosen in
+            downloadFailed = false
+            modelInstalled = ParakeetModel.isInstalled(chosen)
+            guard chosen != settings.parakeetVariant else { return }
+            settings.setParakeetVariant(chosen)
+        }
+        Text(parakeetVariant.summary)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(.secondary)
         HStack {
             if let downloadProgress {
                 ProgressView(value: downloadProgress)
@@ -1090,12 +1115,25 @@ struct TranscriptionServiceSection: View {
                     .foregroundStyle(JotUI.Colors.success)
                 Spacer()
                 Button("Remove Model…", role: .destructive) {
-                    ParakeetModel.remove()
+                    ParakeetModel.remove(parakeetVariant)
                     modelInstalled = false
                 }
             } else {
-                Button("Download Model (\(ParakeetModel.downloadSize))") { downloadParakeet() }
+                Button("Download \(parakeetVariant.displayName) (\(parakeetVariant.downloadSize))") { downloadParakeet() }
                 Spacer()
+            }
+        }
+        // Switching model leaves the old one on disk; say so, and offer the space back.
+        ForEach(ParakeetVariant.allCases.filter { $0 != parakeetVariant && installedVariants.contains($0) }, id: \.self) { other in
+            HStack {
+                Text("\(other.displayName) is also on this Mac")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Remove", role: .destructive) {
+                    ParakeetModel.remove(other)
+                }
+                .controlSize(.small)
             }
         }
         if downloadFailed {
@@ -1110,11 +1148,11 @@ struct TranscriptionServiceSection: View {
         downloadProgress = 0
         Task {
             do {
-                try await ParakeetModel.download { fraction in
+                try await ParakeetModel.download(parakeetVariant) { fraction in
                     // A late update must not bring back a finished bar.
                     Task { @MainActor in if downloadProgress != nil { downloadProgress = fraction } }
                 }
-                modelInstalled = ParakeetModel.isInstalled
+                modelInstalled = ParakeetModel.isInstalled(parakeetVariant)
             } catch {
                 downloadFailed = true
             }
@@ -1129,7 +1167,7 @@ struct TranscriptionServiceSection: View {
         case .gemini:
             return "Gemini transcribes your recordings. Every other service uses your own key with that company, or for Parakeet, no key and no network at all."
         case .parakeet:
-            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. 25 European languages. Your Dictionary still corrects spellings afterwards, but isn't used while transcribing."
+            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary still corrects spellings afterwards, but isn't used while transcribing."
                 + Self.sharedNote(provider)
         case .meta:
             return "Recordings go to Meta's Model API (api.meta.ai) under your key and Meta's terms." + Self.sharedNote(provider)

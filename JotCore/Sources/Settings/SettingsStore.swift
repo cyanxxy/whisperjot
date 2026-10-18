@@ -339,6 +339,16 @@ public struct SettingsStore: Sendable {
         return KeychainStore.hasKey(account)
     }
 
+    /// Which Parakeet build runs on this Mac. An unknown stored value reads as
+    /// the original v3.
+    public var parakeetVariant: ParakeetVariant {
+        Self.defaults.string(forKey: "parakeetVariant").flatMap(ParakeetVariant.init(rawValue:)) ?? .v3
+    }
+
+    public func setParakeetVariant(_ variant: ParakeetVariant) {
+        Self.set(variant.rawValue, forKey: "parakeetVariant")
+    }
+
     /// The Azure resource that serves MAI-Transcribe-2 — its name, which both
     /// endpoints are built from. Not a secret; the key is in the Keychain.
     public var microsoftResource: String {

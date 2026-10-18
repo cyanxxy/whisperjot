@@ -182,8 +182,8 @@ private struct MainView: View {
                     .font(JotUI.TypeScale.title())
             }
             .padding(.horizontal, JotUI.Spacing.xs)
-            .padding(.top, JotUI.Spacing.xxxl)
-            .padding(.bottom, JotUI.Spacing.s)
+            .padding(.top, JotUI.Spacing.l)
+            .padding(.bottom, JotUI.Spacing.xs)
 
             sidebarGroup("Library")
             ForEach(MainSection.dataSections) { row($0) }
@@ -268,7 +268,7 @@ private struct SettingsPage<Content: View>: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, JotUI.Spacing.xl)
-            .padding(.top, JotUI.Spacing.xxxl)
+            .padding(.top, JotUI.Spacing.s)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
 
@@ -1195,26 +1195,26 @@ private struct ServiceCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
-                HStack(alignment: .top) {
+                HStack(spacing: JotUI.Spacing.xs) {
                     IconTile(
                         symbol: provider.symbol, color: provider.tint,
                         size: JotUI.Settings.serviceTileSize, glyph: JotUI.Settings.serviceTileGlyph,
                         radius: JotUI.Settings.serviceTileRadius
                     )
+                    VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+                        Text(provider.displayName)
+                            .font(JotUI.TypeScale.title())
+                            .foregroundStyle(JotUI.Colors.onSurface)
+                        Text(provider.modelName)
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     Spacer(minLength: 0)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
                         .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
-                    Text(provider.displayName)
-                        .font(JotUI.TypeScale.title())
-                        .foregroundStyle(JotUI.Colors.onSurface)
-                    Text(provider.modelName)
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                 }
                 HStack(spacing: JotUI.Spacing.xxs) {
                     if provider == .parakeet { Chip("On this Mac") } else { Chip("Cloud") }

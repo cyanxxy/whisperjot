@@ -138,7 +138,7 @@ private struct OnboardingFlow: View {
     private var currentScreen: some View {
         switch screen {
         case .welcome: WelcomeScreen(onNext: { advance() })
-        case .apiKey: APIKeyScreen(onNext: { advance() })
+        case .apiKey: ServiceSetupScreen(onNext: { advance() })
         case .microphone: MicScreen(onNext: { advance() })
         case .accessibility: AccessibilityScreen(onNext: { advance() })
         case .globeKey: GlobeKeyScreen(onNext: { advance() })
@@ -386,164 +386,363 @@ private struct WelcomeScreen: View {
     }
 }
 
-private struct APIKeyScreen: View {
+/// Step 2: pick how dictation is transcribed — a cloud service with the user's
+/// own key, or Parakeet on this Mac — and set it up. Every path can be put off
+/// ("I'll add it later"): mic and Accessibility setup must never wait on a key.
+private struct ServiceSetupScreen: View {
+    typealias Provider = SettingsStore.TranscriptionProvider
     let onNext: () -> Void
+
+    @State private var provider = SettingsStore().transcriptionProvider
     @State private var key = ""
+    @State private var resource = SettingsStore().microsoftResource
     @State private var validating = false
     @State private var failed = false
     @State private var saveFailed = false
-    /// The key authenticates but reaches no transcription model — say so here
-    /// rather than letting them discover it on their first dictation.
-    @State private var noModelAccess = false
-    /// Set when the server actively rejected the key, so we can say so instead of
-    /// the generic "didn't work".
+    /// The server actively rejected the key; its words, when it gave any.
     @State private var rejection: String?
     /// The check could not be performed. We let them past, but we say so.
     @State private var unverified = false
-    /// Replacing a key that is already stored — bug report: a user who saved a
-    /// bad key had to UNINSTALL the app to get another chance at this screen.
+    /// A Gemini key that authenticates but reaches no transcription model —
+    /// said here rather than on the first dictation.
+    @State private var noModelAccess = false
+    /// Replacing a stored key — a user who saved a bad key once had to
+    /// UNINSTALL the app to get another chance at this screen.
     @State private var replacing = false
-    @State private var storedKeyExists = KeychainStore.hasAPIKey
-    private var showingField: Bool { !storedKeyExists || replacing }
+    @State private var stored = false
+
+    @State private var variant = SettingsStore().parakeetVariant
+    @State private var downloadProgress: Double?
+    @State private var downloadFailed = false
+
+    private var showingField: Bool { !stored || replacing }
+    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var resourceProblem: String? {
+        provider == .microsoft ? Microsoft.resourceNameProblem(resource) : nil
+    }
 
     var body: some View {
-        ScreenScaffold("Bring your own key.", "\(AppIdentity.displayName) uses your Gemini API key. It's stored in your Mac's Keychain and only ever sent to Google.") {
+        ScreenScaffold(
+            "Choose how you transcribe.",
+            "Use your own key with a cloud service, or run Parakeet on this Mac — no key, and your voice never leaves it."
+        ) {
             VStack(spacing: JotUI.Spacing.s) {
-                if !showingField {
-                    Label("Key already in your Keychain", systemImage: "checkmark.circle.fill")
-                        .font(JotUI.TypeScale.body())
-                        .foregroundStyle(JotUI.Colors.success)
-                    // Without this the only way out of a stored-but-wrong key was
-                    // to uninstall the app (dogfood).
-                    Button("Use a different key") {
-                        replacing = true
-                        key = ""
-                        rejection = nil
-                        unverified = false
-                        noModelAccess = false
+                serviceGrid
+                Group {
+                    if provider == .parakeet {
+                        parakeetSetup
+                    } else {
+                        keySetup
                     }
-                    .buttonStyle(.plain)
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                } else {
-                    SecureField("Paste your key", text: $key)
-                        .textFieldStyle(.roundedBorder)
-                        .font(JotUI.TypeScale.code)
-                        .frame(width: 320)
-                    if failed {
-                        Text(rejection.map { "That key was rejected: \($0)" }
-                             ?? "That key didn't work — check it in AI Studio.")
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.error)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 320)
-                    }
-                    if saveFailed {
-                        Text("Couldn't save to your Mac's Keychain — try again.")
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.error)
-                    }
-                    Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                        .font(JotUI.TypeScale.labelSmall())
                 }
-                // Outside the field branch: both are about a key that was just
-                // SAVED, and saving hides the field — inside it, each notice
-                // vanished the instant it appeared.
-                if unverified {
-                    Text("Couldn't reach Google to check this key — saved it anyway. Your first dictation will tell you for sure.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 320)
-                }
-                if noModelAccess {
-                    Text("That key works, but it can't reach \(AppIdentity.displayName)'s transcription model yet. You can finish setup — ask for access, then try a dictation.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.error)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 320)
-                }
-                if validating {
-                    ProgressView().controlSize(.small)
-                } else {
-                    PrimaryButton(title: showingField ? "Save & continue" : "Continue",
-                                  disabled: showingField && key.trimmingCharacters(in: .whitespaces).isEmpty) {
-                        showingField ? validate() : onNext()
-                    }
-                    if showingField {
-                        // Don't wall off mic/accessibility setup behind the key —
-                        // the menu bar nudges toward Settings → Advanced until one exists.
-                        Button("I'll add it later", action: onNext)
-                            .buttonStyle(.plain)
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                    }
+                .frame(maxWidth: 360)
+            }
+        }
+        .onAppear(perform: refreshStored)
+        .onChange(of: provider) { _, _ in
+            key = ""
+            failed = false
+            saveFailed = false
+            rejection = nil
+            unverified = false
+            noModelAccess = false
+            replacing = false
+            downloadFailed = false
+            refreshStored()
+        }
+    }
+
+    // MARK: Choice
+
+    private var serviceGrid: some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: JotUI.Spacing.xs), GridItem(.flexible(), spacing: JotUI.Spacing.xs)],
+            spacing: JotUI.Spacing.xs
+        ) {
+            ForEach(Provider.allCases, id: \.self) { option in
+                ServiceChoice(provider: option, selected: option == provider) {
+                    guard !validating, downloadProgress == nil else { return }
+                    withAnimation(JotMotion.fastEffects) { provider = option }
                 }
             }
         }
     }
 
-    private func validate() {
-        // Guard the re-entry: `validating` swaps the button for a spinner, but a
-        // fast double-click can land two taps before SwiftUI redraws, and a user
-        // staring at a rejection WILL mash it.
-        guard !validating else { return }
-        let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: Cloud key
+
+    @ViewBuilder
+    private var keySetup: some View {
+        VStack(spacing: JotUI.Spacing.xs) {
+            if !showingField {
+                Label("\(provider.displayName) key already in your Keychain", systemImage: "checkmark.circle.fill")
+                    .font(JotUI.TypeScale.body())
+                    .foregroundStyle(JotUI.Colors.success)
+                Button("Use a different key") {
+                    replacing = true
+                    key = ""
+                    rejection = nil
+                    unverified = false
+                    noModelAccess = false
+                }
+                .buttonStyle(.plain)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            } else {
+                if provider == .microsoft {
+                    TextField("Azure resource name", text: $resource)
+                        .textFieldStyle(.roundedBorder)
+                        .font(JotUI.TypeScale.code)
+                    if !resource.isEmpty, let resourceProblem {
+                        note(resourceProblem, isError: true)
+                    }
+                }
+                SecureField("Paste your \(provider.displayName) API key", text: $key)
+                    .textFieldStyle(.roundedBorder)
+                    .font(JotUI.TypeScale.code)
+                    .onSubmit { if canSave { save() } }
+                if failed {
+                    note(rejection.map { "That key was rejected: \($0)" } ?? "That key didn't work — check it and try again.", isError: true)
+                }
+                if saveFailed {
+                    note("Couldn't save to your Mac's Keychain — try again.", isError: true)
+                }
+                if let page = provider.keyPage {
+                    Link("Get a \(provider.displayName) key", destination: page)
+                        .font(JotUI.TypeScale.labelSmall())
+                }
+            }
+            // Outside the field branch: both are about a key that was just
+            // SAVED, and saving hides the field.
+            if unverified {
+                note("Couldn't reach \(provider.displayName) to check this key — saved it anyway. Your first dictation will tell you for sure.", isError: false)
+            }
+            if noModelAccess {
+                note("That key works, but it can't reach Gemini's transcription model yet. You can finish setup — ask for access, then try a dictation.", isError: true)
+            }
+            if provider != .gemini, showingField {
+                note("Tone matching uses Gemini — add that key later in Settings if you want it.", isError: false)
+            }
+            if validating {
+                ProgressView().controlSize(.small)
+            } else {
+                PrimaryButton(title: showingField ? "Save & continue" : "Continue", disabled: showingField && !canSave) {
+                    if showingField {
+                        save()
+                    } else {
+                        choose()
+                        onNext()
+                    }
+                }
+                if showingField { laterButton }
+            }
+        }
+    }
+
+    private var canSave: Bool { !trimmedKey.isEmpty && resourceProblem == nil }
+
+    private func save() {
+        // A fast double-click can land two taps before the spinner draws.
+        guard !validating, let account = provider.keychainAccount else { return }
+        let candidate = trimmedKey
+        let chosen = provider
         validating = true
         failed = false
+        saveFailed = false
         rejection = nil
         unverified = false
         noModelAccess = false
+        if chosen == .microsoft { SettingsStore().setMicrosoftResource(resource) }
         Task {
-            let client = GeminiClient(apiKey: { candidate })
-            let check = await client.validateKey(endpoint: SettingsStore().geminiConfig.endpoint)
-
+            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)
             if case .rejected(let detail) = check {
-                // The server answered and said no. This is the case that used to
-                // slip through: validateKey returned a bare false, and a
-                // false-negative from a 1s reachability probe sent it down the
-                // "offline, save anyway" path — which then stored the bad key and
-                // advanced, with no way back to this screen.
                 rejection = detail
                 failed = true
                 validating = false
                 return
             }
-
-            if check == .valid {
-                // "Your key works" must mean dictation works. Check the model
-                // Jot actually ships on — and only report, never substitute.
+            if chosen == .gemini, check == .valid {
+                // "Your key works" must mean dictation works: check the model
+                // Gemini transcription ships on — report, never substitute.
                 let config = SettingsStore().geminiConfig
-                noModelAccess = await client.resolveAvailableModel(
+                noModelAccess = await GeminiClient(apiKey: { candidate }).resolveAvailableModel(
                     from: [config.transcribeModel], endpoint: config.endpoint
                 ) == nil
             }
             unverified = (check == .unreachable)
-
-            guard KeychainStore.saveAPIKey(candidate) else {
+            guard KeychainStore.saveAPIKey(candidate, account: account) else {
                 saveFailed = true
                 validating = false
                 return
             }
-            storedKeyExists = true
+            choose()
+            stored = true
             replacing = false
             validating = false
-            // No model access is a real problem with THIS key, and it needs
-            // reading, not a timed glimpse: stay put and let the Continue
-            // button (shown now the key is stored) be the user's own call.
+            // Needs reading, not a timed glimpse: stay, and let Continue be
+            // the user's own call.
             if noModelAccess { return }
-            // An unreachable check still advances — a captive portal must not
-            // wall someone out of setup — but the notice above says so plainly
-            // rather than implying the key was verified.
             if unverified {
-                // Let them read it before the screen changes.
                 try? await Task.sleep(nanoseconds: 1_600_000_000)
             }
             onNext()
         }
+    }
+
+    // MARK: On this Mac
+
+    @ViewBuilder
+    private var parakeetSetup: some View {
+        VStack(spacing: JotUI.Spacing.xs) {
+            Picker("Model", selection: $variant) {
+                ForEach(ParakeetVariant.allCases, id: \.self) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(downloadProgress != nil)
+            .onChange(of: variant) { _, chosen in
+                SettingsStore().setParakeetVariant(chosen)
+                downloadFailed = false
+                refreshStored()
+            }
+            Text("\(variant.summary) · \(variant.downloadSize)")
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+
+            if let downloadProgress {
+                ProgressView(value: downloadProgress)
+                Text("Downloading from Hugging Face — \(downloadProgress.formatted(.percent.precision(.fractionLength(0))))")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    .monospacedDigit()
+                // The download carries on without this screen; setup need not wait.
+                Button("Continue while it downloads") {
+                    choose()
+                    onNext()
+                }
+                .buttonStyle(.plain)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.primary)
+            } else if stored {
+                Label("\(variant.displayName) is on this Mac", systemImage: "checkmark.circle.fill")
+                    .font(JotUI.TypeScale.body())
+                    .foregroundStyle(JotUI.Colors.success)
+                PrimaryButton(title: "Continue") {
+                    choose()
+                    onNext()
+                }
+            } else {
+                if downloadFailed {
+                    note("The download didn't finish — check your connection and try again.", isError: true)
+                }
+                PrimaryButton(title: "Download \(variant.displayName)") { download() }
+                laterButton
+            }
+        }
+    }
+
+    private func download() {
+        guard downloadProgress == nil else { return }
+        let chosen = variant
+        downloadFailed = false
+        downloadProgress = 0
+        choose()
+        Task {
+            do {
+                try await ParakeetModel.download(chosen) { fraction in
+                    // A late update must not bring back a finished bar.
+                    Task { @MainActor in if downloadProgress != nil { downloadProgress = fraction } }
+                }
+                downloadProgress = nil
+                refreshStored()
+            } catch {
+                downloadProgress = nil
+                downloadFailed = true
+            }
+        }
+    }
+
+    // MARK: Shared
+
+    /// The choice is committed when it is set up (or deliberately continued
+    /// with), not on every tap in the grid.
+    private func choose() {
+        let settings = SettingsStore()
+        guard settings.transcriptionProvider != provider else { return }
+        settings.setTranscriptionProvider(provider)
+    }
+
+    private func refreshStored() {
+        if provider == .parakeet {
+            stored = ParakeetModel.isInstalled(variant)
+        } else {
+            stored = provider.keychainAccount.map { KeychainStore.hasKey($0) } ?? false
+        }
+    }
+
+    private var laterButton: some View {
+        // Don't wall off mic/Accessibility setup behind this step — the menu
+        // bar nudges toward Settings → Transcription until it is done.
+        Button("I'll add it later", action: onNext)
+            .buttonStyle(.plain)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+    }
+
+    private func note(_ text: String, isError: Bool) -> some View {
+        Text(text)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(isError ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// One service in the onboarding grid: tile, name, and where it runs.
+private struct ServiceChoice: View {
+    let provider: SettingsStore.TranscriptionProvider
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: JotUI.Spacing.xs) {
+                IconTile(symbol: provider.symbol, color: provider.tint)
+                Text(provider.displayName)
+                    .font(JotUI.TypeScale.body())
+                    .foregroundStyle(JotUI.Colors.onSurface)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if provider == .parakeet {
+                    Text("On this Mac")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.success)
+                }
+            }
+            .padding(.horizontal, JotUI.Spacing.s)
+            .padding(.vertical, JotUI.Spacing.xs)
+            .contentShape(RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
+                    .fill(selected ? JotUI.Colors.primaryContainer.opacity(JotUI.Settings.selectedCardTint)
+                          : hovering ? Color.primary.opacity(JotUI.StateLayer.hover)
+                          : JotUI.Colors.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
+                    .strokeBorder(
+                        selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant,
+                        lineWidth: selected ? JotUI.Settings.selectedCardBorder : JotUI.Settings.cardBorder
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(JotMotion.fastEffects, value: hovering)
+        .accessibilityLabel("\(provider.displayName), \(provider == .parakeet ? "on this Mac" : "cloud")")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
 

@@ -971,7 +971,7 @@ struct TranscriptionServiceSection: View {
                 }
             }
             Spacer()
-            if let link = Self.keyPage(provider) {
+            if let link = provider.keyPage {
                 Link("Get a key", destination: link)
                     .font(JotUI.TypeScale.labelSmall())
             }
@@ -1068,17 +1068,6 @@ struct TranscriptionServiceSection: View {
             case .rejected:
                 status = .invalid
             }
-        }
-    }
-
-    private static func keyPage(_ provider: Provider) -> URL? {
-        switch provider {
-        case .meta: return URL(string: "https://dev.meta.ai")
-        case .microsoft: return URL(string: "https://portal.azure.com")
-        case .elevenLabs: return URL(string: "https://elevenlabs.io/app/settings/api-keys")
-        case .openAI: return URL(string: "https://platform.openai.com/api-keys")
-        case .xai: return URL(string: "https://console.x.ai")
-        case .gemini, .parakeet: return nil
         }
     }
 
@@ -1203,6 +1192,19 @@ extension SettingsStore.TranscriptionProvider {
         case .openAI: return "circle.hexagongrid.fill"
         case .xai: return "bolt.fill"
         case .parakeet: return "cpu"
+        }
+    }
+
+    /// Where a user gets this service's API key.
+    var keyPage: URL? {
+        switch self {
+        case .gemini: return URL(string: "https://aistudio.google.com/apikey")
+        case .meta: return URL(string: "https://dev.meta.ai")
+        case .microsoft: return URL(string: "https://portal.azure.com")
+        case .elevenLabs: return URL(string: "https://elevenlabs.io/app/settings/api-keys")
+        case .openAI: return URL(string: "https://platform.openai.com/api-keys")
+        case .xai: return URL(string: "https://console.x.ai")
+        case .parakeet: return nil
         }
     }
 

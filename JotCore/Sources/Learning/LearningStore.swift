@@ -112,6 +112,15 @@ public struct LearningStore: @unchecked Sendable {
         return learned
     }
 
+    /// A fix made in History: accepted at once, never against an undo.
+    public func recordExplicit(_ corrections: [LearnedCorrection]) -> [LearnedCorrection] {
+        guard !corrections.isEmpty else { return [] }
+        var evidence = load()
+        let accepted = EditLearner.acceptExplicit(corrections, into: &evidence)
+        save(evidence)
+        return accepted
+    }
+
     public func decline(term: String) {
         var evidence = load()
         evidence.decline(term: term)

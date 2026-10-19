@@ -96,20 +96,26 @@ public final class EditLearningCoordinator {
     public func didInsert(_ text: String, targetPID: pid_t?, bundleID: String?) {
         stop()
         guard isEnabled(), !text.isEmpty, text.utf16.count <= EditLearner.maxInsertedUTF16 else { return }
+        let app = bundleID ?? "unknown app"
         captureTask = Task { [weak self, reader, timing] in
             var waited: TimeInterval = 0
+            var lastMiss = CaptureMiss.unreadable
             for delay in timing.captureAttempts {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 waited += delay
-                if let observation = await reader.capture(inserted: text, expectedPID: targetPID, bundleID: bundleID) {
+                switch await reader.capture(inserted: text, expectedPID: targetPID, bundleID: bundleID) {
+                case .success(let observation):
                     guard !Task.isCancelled, let self else { return }
                     self.pending = Pending(observation: observation)
                     self.armTimer(after: max(0, timing.check - waited), for: observation.id)
+                    Log.learning.info("watching the dictation in \(app, privacy: .public)")
                     return
+                case .failure(let miss):
+                    lastMiss = miss
                 }
             }
-            Log.learning.debug("couldn't pin down where the text landed — not watching this one")
+            Log.learning.info("not watching the dictation in \(app, privacy: .public): \(lastMiss.rawValue, privacy: .public)")
         }
     }
 
@@ -136,6 +142,19 @@ public final class EditLearningCoordinator {
             }
             // Otherwise the +10s check is still armed and still runs.
         }
+    }
+
+    /// The user corrected a transcript in History. This is the route for apps
+    /// the field re-read can never see into — terminals, canvases — so the
+    /// same diff and word filters apply, only the two-sightings rule does not.
+    public func learnFromFix(original: String, corrected: String) -> Learned? {
+        guard isEnabled() else { return nil }
+        let found = learner.corrections(inserted: original, contextBefore: "", window: corrected, windowIsClipped: false)
+        let entries = evidence.recordExplicit(found).compactMap { correction in
+            dictionary.addLearned(term: correction.right, wrongForm: ruleForm(of: correction))
+        }
+        Log.learning.info("history fix: \(found.count) correction(s), learned \(entries.count)")
+        return entries.isEmpty ? nil : Learned(entries: entries)
     }
 
     /// Undo from the toast: remove the words and never learn them again.
@@ -181,7 +200,7 @@ public final class EditLearningCoordinator {
             // Gone, secure, a different app now, or unreadable: nothing to
             // learn from this insertion, now or at the next dictation.
             if pending?.observation.id == id { pending = nil }
-            Log.learning.debug("re-read refused or failed — skipping")
+            Log.learning.info("re-read in \(current.observation.bundleID ?? "unknown app", privacy: .public) refused or failed — skipping")
             return
         }
         let found = learner.corrections(

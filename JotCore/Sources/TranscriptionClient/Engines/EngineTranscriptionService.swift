@@ -54,7 +54,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        let keywords = DictionaryStore().sanitizedVocabulary()
+        let keywords = DictionaryStore().sanitizedVocabulary(adding: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
 
         let raw = try await GeminiTranscriptionService.transcriptWithSecondChance(

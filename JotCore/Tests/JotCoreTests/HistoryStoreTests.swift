@@ -100,4 +100,24 @@ final class HistoryStoreTests: XCTestCase {
         store.reindex(recordingsRoot: recordings)
         XCTAssertEqual(store.allIDsForTesting(), [kept.id.uuidString])
     }
+
+    /// A fix lands in meta.json — what reindex rebuilds from — as well as the
+    /// row, and the model's raw transcript is kept.
+    func testUpdateTranscriptRewritesMetaAndRow() throws {
+        let meta = try makeSession(status: .inserted, transcript: "ask Mansur", onDisk: true)
+        let record = try XCTUnwrap(store.records().first { $0.id == meta.id.uuidString })
+
+        XCTAssertTrue(store.updateTranscript(of: record, to: "ask Mansour"))
+
+        XCTAssertEqual(store.records().first { $0.id == meta.id.uuidString }?.displayText, "ask Mansour")
+        let saved = try XCTUnwrap(SessionMeta.read(from: record.folderURL))
+        XCTAssertEqual(saved.cleanedTranscript, "ask Mansour")
+        XCTAssertEqual(saved.rawTranscript, "ask Mansur")
+    }
+
+    func testUpdateTranscriptRefusesARowWhoseFolderIsGone() throws {
+        let meta = try makeSession(status: .inserted, transcript: "ask Mansur", onDisk: false)
+        let record = try XCTUnwrap(store.records().first { $0.id == meta.id.uuidString })
+        XCTAssertFalse(store.updateTranscript(of: record, to: "ask Mansour"))
+    }
 }

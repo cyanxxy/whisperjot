@@ -174,10 +174,15 @@ public struct DictionaryStore: Sendable {
     /// the per-term caps allow. Only CORRECT terms — never misspellings; biasing
     /// a recogniser toward "cooper netties" is actively harmful, and spellings()
     /// sits close enough to be wired up by accident.
-    public func sanitizedVocabulary(maxBytes: Int = 2_048) -> [String] {
+    ///
+    /// `extra` (screen hints) goes after the Dictionary, so the user's own terms
+    /// keep the budget first, and a hint the Dictionary already has is dropped.
+    public func sanitizedVocabulary(adding extra: [String] = [], maxBytes: Int = 2_048) -> [String] {
+        let own = vocabulary()
+        let known = Set(own.map { $0.lowercased() })
         var used = 0
         var out: [String] = []
-        for term in vocabulary() {
+        for term in own + extra.filter({ !known.contains($0.lowercased()) }) {
             let clean = String(
                 term.replacingOccurrences(of: "\n", with: " ")
                     .replacingOccurrences(of: "\r", with: " ")

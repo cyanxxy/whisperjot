@@ -206,6 +206,10 @@ public final class DictationCoordinator: ObservableObject {
     /// Injected so the coordinator never needs to know about sockets or keys,
     /// and so tests can drive every live failure mode with no network.
     private let makeLiveSession: @MainActor () -> LiveTranscribing?
+    /// Vocabulary hints from the target window, gathered off the main actor
+    /// while the user speaks. Never awaited: a hint that isn't ready when the
+    /// recording ends is skipped rather than allowed to delay the words.
+    private let screenTerms: @Sendable (DictationContext) async -> [String]
 
     public init(
         audioFactory: @escaping @MainActor () -> AudioCapturing,
@@ -215,7 +219,8 @@ public final class DictationCoordinator: ObservableObject {
         now: @escaping () -> Date = Date.init,
         noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
-        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil }
+        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil },
+        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
     ) {
         self.audioFactory = audioFactory
         self.transcription = transcription
@@ -225,6 +230,7 @@ public final class DictationCoordinator: ObservableObject {
         self.noiseHandlingEnabled = noiseHandlingEnabled
         self.makeLiveSession = makeLiveSession
         self.secureInputActive = secureInputActive
+        self.screenTerms = screenTerms
     }
 
     // MARK: - Hotkey entry point
@@ -375,6 +381,11 @@ public final class DictationCoordinator: ObservableObject {
             meta.targetAppName = context.targetAppName
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
+            Task { [weak self, screenTerms] in
+                let terms = await screenTerms(context)
+                guard let self, !terms.isEmpty, self.session?.id == id else { return }
+                self.session?.context.screenTerms = terms
+            }
 
             noiseFloor = NoiseFloorEstimator()
             noiseHandlingActive = noiseHandlingEnabled()

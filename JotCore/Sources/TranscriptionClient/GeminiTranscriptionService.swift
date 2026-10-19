@@ -53,7 +53,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         let policy = settings.formattingPolicy
         // Read once per dictation: a toggle flipped mid-flight must not change
         // the rules this transcript is being produced under.
-        let vocabulary = Self.vocabularyIfEnabled()
+        let vocabulary = Self.vocabularyIfEnabled(screenTerms: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
         let trimmedRaw = try await Self.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
@@ -142,9 +142,12 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         }
     }
 
-    private static func vocabularyIfEnabled() -> [String] {
-        let vocabulary = DictionaryStore().sanitizedVocabulary()
-        return vocabularySuppressed.isBlocked(vocabulary) ? [] : vocabulary
+    /// Keyed on the Dictionary alone: screen hints change every dictation, so
+    /// a key that included them would never match again.
+    private static func vocabularyIfEnabled(screenTerms: [String]) -> [String] {
+        let dictionary = DictionaryStore()
+        guard !vocabularySuppressed.isBlocked(dictionary.sanitizedVocabulary()) else { return [] }
+        return dictionary.sanitizedVocabulary(adding: screenTerms)
     }
 
     /// The ONE place a transcription request is sent. Every caller — primary,
@@ -183,7 +186,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
             // fails, the vocabulary was innocent — and a bad API key returns 400
             // here, not 401, so latching eagerly would disable the Dictionary for
             // the rest of the launch over an auth problem.
-            Self.vocabularySuppressed.block(vocabulary)
+            Self.vocabularySuppressed.block(DictionaryStore().sanitizedVocabulary())
             return text
         }
     }

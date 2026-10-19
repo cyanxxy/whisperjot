@@ -19,10 +19,12 @@ import JotCore
 
 /// The History pane of the main window: proof that nothing is ever lost.
 /// Stats up top, day-grouped searchable list, row → detail sheet with
-/// Cleaned/Raw, audio playback, retry, delete.
+/// Cleaned/Raw, audio playback, retry, delete, and fixing the text.
 struct HistoryPane: View {
     let store: HistoryStore
     let onRetry: (DictationRecord) -> Void
+    /// Saves the user's fix and learns the words they corrected.
+    let onCorrect: (DictationRecord, String) -> Void
 
     @State private var query = ""
     @State private var records: [DictationRecord] = []
@@ -57,6 +59,7 @@ struct HistoryPane: View {
             RecordDetailSheet(
                 record: record,
                 onRetry: { onRetry(record) },
+                onSave: { text in onCorrect(record, text) },
                 onDelete: {
                     store.delete(id: record.id, removeFolder: true)
                     detailRecord = nil
@@ -403,11 +406,16 @@ struct HistoryPane: View {
 private struct RecordDetailSheet: View {
     let record: DictationRecord
     let onRetry: () -> Void
+    let onSave: (String) -> Void
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var showRaw = false
+    @State private var editing = false
+    @State private var draft = ""
+    /// The fix just saved; the record handed in predates it.
+    @State private var savedText: String?
     @State private var player: AVAudioPlayer?
     private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
@@ -419,7 +427,7 @@ private struct RecordDetailSheet: View {
                 // the two tabs would be byte-identical. A segmented control whose
                 // halves match reads as broken, so it only appears when a second
                 // model actually rewrote something.
-                if hasDistinctRaw {
+                if hasDistinctRaw && !editing {
                     Picker("", selection: $showRaw) {
                         Text("Cleaned").tag(false)
                         Text("Raw").tag(true)
@@ -428,22 +436,53 @@ private struct RecordDetailSheet: View {
                     .frame(width: 170)
                 }
                 Spacer()
-                Button {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(shownText, forType: .string)
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                if editing {
+                    Button("Cancel") { editing = false }
+                    Button("Save") {
+                        let fixed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        editing = false
+                        guard !fixed.isEmpty, fixed != editableText else { return }
+                        savedText = fixed
+                        onSave(fixed)
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                } else {
+                    if !editableText.isEmpty {
+                        Button {
+                            draft = editableText
+                            showRaw = false
+                            editing = true
+                        } label: {
+                            Label("Fix", systemImage: "pencil")
+                        }
+                        .help("Correct a word and \(AppIdentity.displayName) learns it for next time")
+                    }
+                    Button {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(shownText, forType: .string)
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
                 }
             }
 
-            ScrollView {
-                Text(shownText)
+            if editing {
+                TextEditor(text: $draft)
                     .font(JotUI.TypeScale.bodyLarge(grad: grad))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 120, maxHeight: 260)
+                Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    Text(shownText)
+                        .font(JotUI.TypeScale.bodyLarge(grad: grad))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 120, maxHeight: 260)
             }
-            .frame(minHeight: 120, maxHeight: 260)
 
             HStack(spacing: JotUI.Spacing.s) {
                 audioButton
@@ -501,7 +540,12 @@ private struct RecordDetailSheet: View {
 
     private var shownText: String {
         (showRaw && hasDistinctRaw) ? (record.rawTranscript ?? "—")
-                : (record.cleanedTranscript ?? record.rawTranscript ?? "—")
+                : (savedText ?? record.cleanedTranscript ?? record.rawTranscript ?? "—")
+    }
+
+    /// What a fix starts from and is compared against.
+    private var editableText: String {
+        savedText ?? record.displayText
     }
 
     @ViewBuilder

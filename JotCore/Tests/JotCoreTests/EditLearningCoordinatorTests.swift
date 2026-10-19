@@ -43,24 +43,24 @@ private final class StubReader: EditReading, @unchecked Sendable {
     }
     var reads: Int { lock.withLock { _reads } }
 
-    func capture(inserted: String, expectedPID: pid_t?, bundleID: String?) async -> InsertionObservation? {
+    func capture(inserted: String, expectedPID: pid_t?, bundleID: String?) async -> Result<InsertionObservation, CaptureMiss> {
         let fail = lock.withLock { () -> Bool in
             if _failCaptures > 0 { _failCaptures -= 1; return true }
             return false
         }
-        guard !fail else { return nil }
+        guard !fail else { return .failure(.textNotAtCursor) }
         let text = field as NSString
         let range = text.range(of: inserted, options: .backwards)
-        guard range.location != NSNotFound else { return nil }
+        guard range.location != NSNotFound else { return .failure(.textNotAtCursor) }
         let before = min(EditLearner.contextRadius, range.location)
-        return InsertionObservation(
+        return .success(InsertionObservation(
             pid: expectedPID ?? 1,
             bundleID: bundleID,
             element: nil,
             inserted: inserted,
             location: range.location,
             contextBefore: text.substring(with: NSRange(location: range.location - before, length: before))
-        )
+        ))
     }
 
     func read(_ observation: InsertionObservation) async -> ObservedWindow? {
@@ -253,5 +253,44 @@ final class EditLearningCoordinatorTests: XCTestCase {
         reader.field = "we moved to Kubernetes today"
         await settle(0.3)
         XCTAssertEqual(reader.reads, 0)
+    }
+
+    // MARK: - Fixes made in History
+
+    /// A History fix is deliberate, so a spelling swap is learned from one
+    /// sighting, rule and all — the route for terminals, which can't be re-read.
+    func testHistoryFixLearnsASpellingAtOnce() {
+        let coordinator = makeCoordinator()
+        let learned = coordinator.learnFromFix(
+            original: "ask Mansur about the release",
+            corrected: "ask Mansour about the release"
+        )
+        XCTAssertEqual(learned?.headline, "Mansour")
+        let entry = DictionaryStore().entries().first { $0.term == "Mansour" }
+        XCTAssertEqual(entry?.misspelling, "Mansur")
+        XCTAssertEqual(entry?.source, .auto)
+    }
+
+    func testHistoryFixNeverRelearnsAnUndoneWord() {
+        let coordinator = makeCoordinator()
+        let first = coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today")
+        XCTAssertNotNil(first)
+        coordinator.undo(first!)
+        XCTAssertNil(coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today"))
+    }
+
+    /// A rewrite in History is not a spelling lesson.
+    func testHistoryRewriteLearnsNothing() {
+        let coordinator = makeCoordinator()
+        XCTAssertNil(coordinator.learnFromFix(
+            original: "we should ship the new build on Friday",
+            corrected: "Deployment is postponed until further notice"
+        ))
+        XCTAssertTrue(DictionaryStore().entries().isEmpty)
+    }
+
+    func testHistoryFixRespectsTheSetting() {
+        enabled = false
+        XCTAssertNil(makeCoordinator().learnFromFix(original: "ask Mansur", corrected: "ask Mansour"))
     }
 }

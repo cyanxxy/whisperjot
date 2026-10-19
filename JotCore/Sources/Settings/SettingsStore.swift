@@ -234,6 +234,18 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "learnFromEdits")
     }
 
+    /// Names and terms from the window being dictated into, sent with that one
+    /// dictation as vocabulary hints. Off by default: unlike the Dictionary, it
+    /// reads text the user didn't write for this app, and the terms go to the
+    /// transcription service.
+    public var useScreenContext: Bool {
+        Self.defaults.bool(forKey: "useScreenContext")
+    }
+
+    public func setUseScreenContext(_ enabled: Bool) {
+        Self.set(enabled, forKey: "useScreenContext")
+    }
+
     /// Live streams to the chosen service's own streaming API, so it runs only
     /// where that exists. On Gemini it also needs the interactions-era
     /// transport: the legacy escape hatch is a different endpoint entirely, and

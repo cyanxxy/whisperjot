@@ -30,6 +30,7 @@ final class MainWindowController: NSWindowController {
     init(
         store: HistoryStore?,
         onRetry: @escaping (DictationRecord) -> Void,
+        onCorrect: @escaping (DictationRecord, String) -> Void,
         onDeleteAllHistory: @escaping () -> Void
     ) {
         model = MainWindowModel()
@@ -54,6 +55,7 @@ final class MainWindowController: NSWindowController {
             model: model,
             store: store,
             onRetry: onRetry,
+            onCorrect: onCorrect,
             onDeleteAllHistory: onDeleteAllHistory
         ))
     }
@@ -158,6 +160,7 @@ private struct MainView: View {
     @ObservedObject var model: MainWindowModel
     let store: HistoryStore?
     let onRetry: (DictationRecord) -> Void
+    let onCorrect: (DictationRecord, String) -> Void
     let onDeleteAllHistory: () -> Void
 
     var body: some View {
@@ -219,7 +222,7 @@ private struct MainView: View {
             switch model.selection {
             case .history:
                 if let store {
-                    HistoryPane(store: store, onRetry: onRetry)
+                    HistoryPane(store: store, onRetry: onRetry, onCorrect: onCorrect)
                 } else {
                     ContentUnavailableView("History unavailable", systemImage: "clock.badge.exclamationmark")
                 }
@@ -393,6 +396,7 @@ struct DictationPane: View {
     @State private var noiseHandling = SettingsStore().experimentalNoiseHandling
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
+    @State private var useScreenContext = SettingsStore().useScreenContext
     @State private var provider = SettingsStore().transcriptionProvider
     /// Tone matching runs on Gemini whatever transcribes, so without that key
     /// the switch would be a silent no-op.
@@ -434,8 +438,13 @@ struct DictationPane: View {
             Section {
                 Toggle("Learn words from your edits", isOn: $learnFromEdits)
                     .onChange(of: learnFromEdits) { _, enabled in settings.setLearnFromEdits(enabled) }
+                Toggle("Use words on screen", isOn: $useScreenContext)
+                    .onChange(of: useScreenContext) { _, enabled in settings.setUseScreenContext(enabled) }
             } footer: {
-                Text("Fix a name \(AppIdentity.displayName) got wrong and it's added to your Dictionary. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Fix a name \(AppIdentity.displayName) got wrong and it's added to your Dictionary. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
+                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service, so they're spelled right. Never from password fields; never anything with long numbers, links or email addresses. Off by default.")
+                }
             }
 
             Section {
@@ -503,6 +512,9 @@ struct DictationPane: View {
             }
             if note.object as? String == "learnFromEdits" {
                 learnFromEdits = settings.learnFromEdits
+            }
+            if note.object as? String == "useScreenContext" {
+                useScreenContext = settings.useScreenContext
             }
             // Auto-degrade flips this one off after three gate trips, so a stale
             // ON toggle would make the user's next tap a silent no-op.

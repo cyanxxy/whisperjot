@@ -56,7 +56,10 @@ final class DictationCoordinatorTests: XCTestCase {
             .success(TranscriptionResult(rawTranscript: "raw", cleanedTranscript: "clean", modelID: "test"))
         /// Simulates a slow round-trip so tests can act mid-flight.
         var delayNanos: UInt64 = 0
+        /// What the request was sent with.
+        var seenContext: ContextBox?
         func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+            seenContext?.set(context)
             if delayNanos > 0 {
                 try? await Task.sleep(nanoseconds: delayNanos)
             }
@@ -65,6 +68,13 @@ final class DictationCoordinatorTests: XCTestCase {
             case .failure(let e): throw e
             }
         }
+    }
+
+    final class ContextBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: DictationContext?
+        var value: DictationContext? { lock.withLock { _value } }
+        func set(_ context: DictationContext) { lock.withLock { _value = context } }
     }
 
     final class FakeInserter: TextInserting {
@@ -101,7 +111,8 @@ final class DictationCoordinatorTests: XCTestCase {
         transcription: FakeTranscription = FakeTranscription(),
         noiseHandling: Bool = false,
         secureInput: Bool = false,
-        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil }
+        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil },
+        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
     ) -> DictationCoordinator {
         capture = FakeCapture()
         inserter = FakeInserter()
@@ -120,7 +131,8 @@ final class DictationCoordinatorTests: XCTestCase {
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
             secureInputActive: { secureInput },
-            makeLiveSession: makeLiveSession
+            makeLiveSession: makeLiveSession,
+            screenTerms: screenTerms
         )
         lastCoordinator = coordinator
         return coordinator
@@ -235,6 +247,38 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertEqual(c.state, .done(.inserted))
         XCTAssertEqual(inserter.insertedText, "clean")
         XCTAssertEqual(c.lastResult, "clean")
+    }
+
+    /// Words on screen gathered while the user speaks ride with the request.
+    func testScreenTermsRideWithTheTranscription() async {
+        let seen = ContextBox()
+        var transcription = FakeTranscription()
+        transcription.seenContext = seen
+        let c = makeCoordinator(transcription: transcription, screenTerms: { _ in ["WhisperJot"] })
+        c.handle(.begin)
+        await pump()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(seen.value?.screenTerms, ["WhisperJot"])
+    }
+
+    /// A hung app's screen read must cost the hints, never the words.
+    func testSlowScreenTermsNeverDelayTheWords() async {
+        let seen = ContextBox()
+        var transcription = FakeTranscription()
+        transcription.seenContext = seen
+        let c = makeCoordinator(transcription: transcription, screenTerms: { _ in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            return ["TooLate"]
+        })
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(seen.value?.screenTerms, [])
     }
 
     func testLockInMarksHandsFree() async {

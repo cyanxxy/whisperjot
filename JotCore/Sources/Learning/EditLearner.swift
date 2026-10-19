@@ -235,6 +235,18 @@ public struct EditLearner: Sendable {
         return learned
     }
 
+    /// A fix the user made in History, on a transcript they opened to correct.
+    /// That is deliberate, not a field that may have been rephrased, so one
+    /// sighting is enough. An undone term stays undone.
+    public static func acceptExplicit(
+        _ corrections: [LearnedCorrection],
+        into evidence: inout LearningEvidence
+    ) -> [LearnedCorrection] {
+        let accepted = corrections.filter { !evidence.isDeclined($0.right) }
+        accepted.forEach { evidence.clear($0) }
+        return accepted
+    }
+
     // MARK: - Tokens
 
     struct Word {

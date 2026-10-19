@@ -104,4 +104,21 @@ final class DictionaryLearningTests: XCTestCase {
         XCTAssertNil(store.addLearned(term: "Kuber\nnetes"))
         XCTAssertNil(store.addLearned(term: String(repeating: "x", count: 61)))
     }
+
+    // MARK: - Screen hints
+
+    /// The user's own terms keep the budget; a hint they already have is not
+    /// sent twice, in any casing.
+    func testScreenHintsFollowTheDictionaryWithoutDuplicates() {
+        store.add(term: "Kubernetes")
+        XCTAssertEqual(
+            store.sanitizedVocabulary(adding: ["kubernetes", "Terraform"]),
+            ["Kubernetes", "Terraform"]
+        )
+    }
+
+    func testScreenHintsShareTheByteCeiling() {
+        store.add(term: "Kubernetes")
+        XCTAssertEqual(store.sanitizedVocabulary(adding: ["Terraform"], maxBytes: 12), ["Kubernetes"])
+    }
 }

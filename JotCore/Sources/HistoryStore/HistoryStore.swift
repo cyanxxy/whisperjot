@@ -154,6 +154,19 @@ public final class HistoryStore: @unchecked Sendable {
         return true
     }
 
+    /// The user's own correction of a transcript. meta.json is the source of
+    /// truth (reindex rebuilds from it), so the fix goes there first. The raw
+    /// transcript is kept as the model produced it.
+    @discardableResult
+    public func updateTranscript(of record: DictationRecord, to text: String) -> Bool {
+        guard var meta = SessionMeta.read(from: record.folderURL) else {
+            Log.history.error("HistoryStore: no meta for \(record.id, privacy: .public) — correction not saved")
+            return false
+        }
+        meta.cleanedTranscript = text
+        return persist(meta: meta, folder: record.folderURL)
+    }
+
     public func upsert(meta: SessionMeta, folder: URL) {
         let record = DictationRecord(meta: meta, folder: folder)
         do {

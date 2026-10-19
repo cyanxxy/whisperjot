@@ -58,6 +58,23 @@ final class DictationController {
     /// It lives here rather than in JotCore because it is the one place that
     /// needs both the Keychain and the Dictionary, and the coordinator should
     /// know about neither.
+    /// Hints from the window being dictated into, only with "Use words on
+    /// screen" on. The read runs off the main actor; the lexicon, which lives
+    /// on it, sees only the candidate words.
+    nonisolated private static func screenTerms(_ context: DictationContext) async -> [String] {
+        guard SettingsStore().useScreenContext, let pid = context.targetPID,
+              let text = await ScreenTextReader().read(pid: pid) else { return [] }
+        let known = Set(DictionaryStore().vocabulary().map { $0.lowercased() })
+        let terms = await MainActor.run {
+            ScreenVocabulary.terms(
+                in: text, excluding: known,
+                learner: EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
+            )
+        }
+        Log.learning.info("screen hints: \(terms.count) from \(context.targetAppBundleID ?? "unknown app", privacy: .public)")
+        return terms
+    }
+
     @MainActor
     private static func makeLiveSession() -> LiveTranscribing? {
         let settings = SettingsStore()
@@ -141,7 +158,8 @@ final class DictationController {
                     targetPID: app?.processIdentifier
                 )
             },
-            makeLiveSession: Self.makeLiveSession
+            makeLiveSession: Self.makeLiveSession,
+            screenTerms: { await Self.screenTerms($0) }
         )
     }
 
@@ -666,6 +684,16 @@ final class DictationController {
                         case .blocked, .deleted:
                             break // blocked → onDrainBlocked notice; deleted → the user's own action
                         }
+                    }
+                },
+                onCorrect: { [weak self] record, text in
+                    guard let self else { return }
+                    guard self.historyStore?.updateTranscript(of: record, to: text) == true else {
+                        self.showNotice("Couldn't save that fix — the original text is unchanged", for: 3.0, sound: nil)
+                        return
+                    }
+                    if let learned = self.learning.learnFromFix(original: record.displayText, corrected: text) {
+                        self.showLearned(learned)
                     }
                 },
                 onDeleteAllHistory: { [weak self] in

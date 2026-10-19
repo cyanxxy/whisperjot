@@ -57,11 +57,21 @@ public struct DictationContext: Equatable, Sendable {
     public var targetAppBundleID: String?
     public var targetAppName: String?
     public var targetPID: pid_t?
+    /// Vocabulary hints from the window being dictated into, when the user
+    /// opted in. Gathered while they speak; never persisted, so a retry or a
+    /// recovery transcribes without them.
+    public var screenTerms: [String]
 
-    public init(targetAppBundleID: String? = nil, targetAppName: String? = nil, targetPID: pid_t? = nil) {
+    public init(
+        targetAppBundleID: String? = nil,
+        targetAppName: String? = nil,
+        targetPID: pid_t? = nil,
+        screenTerms: [String] = []
+    ) {
         self.targetAppBundleID = targetAppBundleID
         self.targetAppName = targetAppName
         self.targetPID = targetPID
+        self.screenTerms = screenTerms
     }
 }
 

@@ -33,6 +33,9 @@ Everything else stays on your Mac. The code is open — verify all of this.
    dictation, including with Smart transcription off. Words WhisperJot learned from
    your edits (below) are dictionary terms like any other and travel the same
    way — that is the only way they ever leave the Mac.
+   *Only if* "Use words on screen" is on (off by default), up to 30 names and
+   terms picked from the window you're dictating into travel with that one
+   dictation the same way — see [Words on screen](#words-on-screen).
 3. **The formatting prompt**, *only if* "Match tone to the app you're in" is on
    in Settings → Dictation — off by default. It contains the transcript being
    formatted, the formatting rules, a coarse tone category derived from the
@@ -99,6 +102,34 @@ from your edits**. Here is exactly what it does:
 - Every learned word shows a ✨ in the Dictionary and a "Learned '…'" message
   with **Undo**. Undoing, or removing a ✨ word, also stops WhisperJot from learning
   it again.
+- Some apps can't be re-read at all — terminals and other apps that draw their
+  own text. There, open the dictation in History, click **Fix**, and correct
+  it. The fixed text replaces the transcript in History, and the corrected
+  words are learned the same way, on this Mac, from that one fix.
+
+## Words on screen
+
+**Off by default**; turn it on in Settings → Dictation → **Use words on
+screen**. It helps where learning can't: a terminal running a coding agent
+shows the file and project names you're about to say. Here is exactly what it
+does:
+
+- When you start a dictation, WhisperJot reads the focused window's title and
+  the text on screen in the focused element of the app you're dictating into —
+  at most 6,000 characters, and nothing from any other window or app. It never
+  reads a password field and never reads while secure input is on.
+- On your Mac, it picks up to 30 names and terms from that text: capitalised
+  names, identifiers like `snake_case` or `CamelCase`, and unusual words seen
+  more than once. Everyday words are skipped, and so is anything that could be
+  a secret or personal data: words with long runs of digits (keys, hashes,
+  IDs), links and email addresses.
+- Those terms — never the text they came from — are sent with that one
+  dictation to your transcription service, as vocabulary hints, the same way
+  your dictionary terms are. With on-device Parakeet, nothing is sent at all.
+- The screen text is held in memory only while the terms are picked, and the
+  terms only for that dictation. Neither is written to disk or stored in
+  History, and a retry later transcribes without them. The system log records
+  only how many terms were found.
 
 ## Google's side of the wire
 

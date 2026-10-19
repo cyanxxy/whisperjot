@@ -85,12 +85,26 @@ public struct ObservedWindow: Equatable, Sendable {
     }
 }
 
+/// Why a capture could not pin the insertion down. Logged, so "it never
+/// learns in app X" has an answer without attaching a debugger.
+public enum CaptureMiss: String, Error, Sendable {
+    case secureInput
+    case noFocusedElement
+    case otherApp
+    case notTextElement
+    case noCursor
+    case selection
+    case cursorBeforeText
+    case unreadable
+    case textNotAtCursor
+}
+
 /// The AX seam: AXReadBack in the app, a stub in tests.
 public protocol EditReading: Sendable {
-    /// Captures where `inserted` just landed, or nil when it can't be pinned
-    /// down exactly (no range support, secure field, different app, the text
-    /// isn't where the cursor says it should be yet).
-    func capture(inserted: String, expectedPID: pid_t?, bundleID: String?) async -> InsertionObservation?
+    /// Captures where `inserted` just landed, or why it can't be pinned down
+    /// exactly (no range support, secure field, different app, the text isn't
+    /// where the cursor says it should be yet).
+    func capture(inserted: String, expectedPID: pid_t?, bundleID: String?) async -> Result<InsertionObservation, CaptureMiss>
     /// Re-reads the scoped window, or nil when it must not or cannot be read.
     func read(_ observation: InsertionObservation) async -> ObservedWindow?
     /// Whether the system-wide focus is on the observed element right now.

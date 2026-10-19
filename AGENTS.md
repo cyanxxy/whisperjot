@@ -27,6 +27,7 @@ Needs macOS 27+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is generated from
 ```bash
 ./scripts/build.sh     # xcodegen + Debug build (ad-hoc signed)
 ./scripts/test.sh      # swift test on JotCore; must pass before any commit
+./scripts/install.sh   # Release build, team-signed if a certificate exists, into /Applications
 swift test --package-path JotCore --filter TranscriptionEngineTests   # one class
 ```
 

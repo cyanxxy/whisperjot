@@ -159,13 +159,19 @@ You need **macOS 27+**, **Xcode 27+** and [XcodeGen](https://github.com/yonaskol
 brew install xcodegen
 git clone git@github.com:cyanxxy/whisperjot.git
 cd whisperjot
-./scripts/build.sh DEVELOPMENT_TEAM=YOUR_TEAM_ID
-ditto ~/Library/Developer/Xcode/DerivedData/Jot-*/Build/Products/Debug/WhisperJot.app /Applications/WhisperJot.app
-open /Applications/WhisperJot.app
+./scripts/install.sh
 ```
 
-No Apple developer account? Run `./scripts/build.sh` on its own. It builds
-fine, but see the troubleshooting note on Accessibility below.
+That's it. `install.sh` builds an optimized copy, quits any WhisperJot
+that's running (saving a dictation in progress), installs it in
+`/Applications` and opens it. Run it again any time to update.
+
+It signs with the Apple Development certificate in your keychain and finds
+your team on its own, so macOS remembers WhisperJot's Accessibility
+permission across updates. Any Apple ID works: sign in once in
+**Xcode → Settings → Accounts**. The first signing asks for your login
+password; choose **Always Allow**. No certificate? It still installs, signed
+ad hoc, but then you'll grant Accessibility again after every install.
 
 A short setup walks you through picking a service, the microphone, and
 Accessibility, and ends with a place to try it:
@@ -181,11 +187,12 @@ Accessibility, and ends with a place to try it:
 
 <br>
 
-WhisperJot has lost its Accessibility permission. Builds without a developer
-team are signed ad hoc, and macOS treats every rebuild as a new app, even
-though the switch in System Settings still looks on. Build with
-`DEVELOPMENT_TEAM=…` so the permission survives rebuilds, keep a single
-copy of the app, then reset and grant it again:
+WhisperJot has lost its Accessibility permission. Ad-hoc builds (no
+certificate, or `./scripts/build.sh` on its own) look like a new app to macOS
+after every rebuild, even though the switch in System Settings still looks
+on. Install with `./scripts/install.sh` and a signing certificate so the
+permission survives updates, keep a single copy of the app, then reset and
+grant it again:
 
 ```bash
 tccutil reset Accessibility io.github.cyanxxy.whisperjot

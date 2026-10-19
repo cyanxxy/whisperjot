@@ -1558,7 +1558,7 @@ struct AboutPane: View {
 
             Text(AppIdentity.creator == nil
                  ? "Open source under the Apache License 2.0.\nThis is not an officially supported Google product."
-                 : "Open source under the Apache License 2.0.\nIncludes Jot, © 2026 Google LLC — not an officially supported Google product.")
+                 : "Open source under the Apache License 2.0.")
                 .font(JotUI.TypeScale.labelSmall())
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)

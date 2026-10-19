@@ -17,3 +17,7 @@ Jot.xcodeproj/
 Package.resolved
 build/
 xcuserdata/
+
+# Local agent files (AGENTS.md is the shared one)
+.claude/
+CLAUDE.md

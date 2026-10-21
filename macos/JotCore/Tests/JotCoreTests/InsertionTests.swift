@@ -142,6 +142,8 @@ final class InsertionCoordinatorTests: XCTestCase {
     private var keystrokes = 0
     private var secureInput = false
     private var frontmost: pid_t?
+    /// What each AX attempt was aimed at.
+    private var axTargets: [pid_t?] = []
     private var axResult: AXInserter.Result = .notPossible
     /// Runs inside the AX attempt — lets a test change the world mid-flight.
     private var duringAX: (() -> Void)?
@@ -152,6 +154,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         keystrokes = 0
         secureInput = false
         frontmost = target
+        axTargets = []
         axResult = .notPossible
         duringAX = nil
         canPost = true
@@ -164,13 +167,16 @@ final class InsertionCoordinatorTests: XCTestCase {
         })
         return InsertionCoordinator(
             paster: paster,
-            axInsert: { [weak self] _, _ in
+            axInsert: { [weak self] _, target in
                 guard let self else { return .notPossible }
+                self.axTargets.append(target.targetPID)
                 self.duringAX?()
                 return self.axResult
             },
             isSecureInputActive: { [weak self] in self?.secureInput ?? false },
-            frontmostPID: { [weak self] in self?.frontmost },
+            frontmostApp: { [weak self] in
+                self?.frontmost.map { DictationContext(targetAppBundleID: "com.example.app\($0)", targetAppName: "App \($0)", targetPID: $0) }
+            },
             canPostKeystrokes: { [weak self] in self?.canPost ?? false }
         )
     }
@@ -185,13 +191,22 @@ final class InsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(keystrokes, 1)
     }
 
-    func testFocusElsewhereNeverPastes() async {
+    /// A launcher panel holding the keys is where the user's cursor is.
+    func testFocusElsewherePastesWhereTheKeysAre() async {
         axResult = .focusElsewhere
-        board.userCopy("X")
         let outcome = await makeCoordinator().insert("hi", context: context)
-        XCTAssertEqual(outcome, .frontmostChanged)
-        XCTAssertEqual(keystrokes, 0)
-        XCTAssertEqual(board.string, "hi")
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(keystrokes, 1)
+    }
+
+    /// Never "press ⌘V": switching apps before the words arrive sends them to
+    /// the app in front now.
+    func testSwitchingAppsInsertsIntoTheAppInFrontNow() async {
+        frontmost = 99
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(axTargets, [99])
+        XCTAssertEqual(keystrokes, 1)
     }
 
     /// An untrusted (e.g. freshly rebuilt ad-hoc) app: the system would drop
@@ -206,12 +221,11 @@ final class InsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(board.string, "hi")
     }
 
-    func testUnknownFocusOwnerGoesToClipboardNotPaste() async {
+    func testUnknownFocusOwnerStillPastes() async {
         axResult = .focusUnknown
         let outcome = await makeCoordinator().insert("hi", context: context)
-        XCTAssertEqual(outcome, .fellBackToClipboard)
-        XCTAssertEqual(keystrokes, 0)
-        XCTAssertEqual(board.string, "hi")
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(keystrokes, 1)
     }
 
     /// P1: a password field that didn't turn on system secure input.
@@ -233,21 +247,13 @@ final class InsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(board.string, "X")
     }
 
-    /// P2: a SET that timed out or couldn't be read back may have landed — a
-    /// ⌘V on top would double-insert.
-    func testUnverifiedAXInsertNeverPastesASecondCopy() async {
-        axResult = .unverified
-        let outcome = await makeCoordinator().insert("hi", context: context)
-        XCTAssertEqual(outcome, .fellBackToClipboard)
-        XCTAssertEqual(keystrokes, 0)
-        XCTAssertEqual(board.string, "hi")
-    }
-
-    func testFrontmostChangeDuringAXNeverPastes() async {
+    /// A switch during the AX attempt: the ⌘V goes to the app in front, which
+    /// is where the keys are.
+    func testFrontmostChangeDuringAXStillPastesWhereTheKeysAre() async {
         duringAX = { [weak self] in self?.frontmost = 99 }
         let outcome = await makeCoordinator().insert("hi", context: context)
-        XCTAssertEqual(outcome, .frontmostChanged)
-        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(keystrokes, 1)
     }
 }
 
@@ -297,28 +303,20 @@ final class AXInserterDecisionTests: XCTestCase {
 
     // MARK: SET / read-back (P2: no double insert)
 
-    func testSetTimeoutIsUnverified() {
-        XCTAssertEqual(AXInserter.setFailedVerdict(.cannotComplete), .unverified)
-    }
-
-    func testSetRefusalFallsToPaste() {
-        XCTAssertEqual(AXInserter.setFailedVerdict(.attributeUnsupported), .notPossible)
-        XCTAssertEqual(AXInserter.setFailedVerdict(.failure), .notPossible)
-    }
-
     func testChangedValueIsLanded() {
-        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a hi", setSeconds: 0.01), .landed)
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a hi"), .landed)
     }
 
-    func testUnreadableValueAfterSetIsUnverified() {
-        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: nil, setSeconds: 0.01), .unverified)
+    /// Trusted, not pasted again: a second copy would be worse, and History keeps the text.
+    func testUnreadableValueAfterSetIsTrustedAsLanded() {
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: nil), .landed)
     }
 
     func testFastUnchangedValueIsTheElectronLieAndFallsToPaste() {
-        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a", setSeconds: 0.01), .notPossible)
+        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a"), .notPossible)
     }
 
-    func testSlowUnchangedValueIsUnverified() {
-        XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a", setSeconds: 1.2), .unverified)
+    func testASlowSetGetsTheLongerReadBack() {
+        XCTAssertGreaterThan(AXInserter.patientChecks, AXInserter.quickChecks)
     }
 }

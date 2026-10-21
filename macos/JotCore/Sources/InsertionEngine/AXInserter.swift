@@ -29,24 +29,26 @@ public enum AXInserter {
         case landed
         /// AX couldn't do it here — the paste tier is still appropriate.
         case notPossible
-        /// PROVEN focus theft: the focused element belongs to a different app.
-        /// A blind ⌘V would paste the transcript into the thief.
+        /// The focused element belongs to a different app than the target (a
+        /// launcher panel holding the keys). The ⌘V goes where the keys are.
         case focusElsewhere
-        /// Nobody could say who owns keyboard focus. Without that, a ⌘V is
-        /// blind — clipboard + chip instead.
+        /// Nobody could say who owns keyboard focus. The ⌘V still goes where
+        /// the keys are.
         case focusUnknown
         /// The focused element is a password field. Same treatment as system
         /// secure input: no insert, no paste, no clipboard.
         case secureField
-        /// The SET may have gone through (it reported success or timed out)
-        /// but we couldn't prove it either way. A ⌘V now could DOUBLE-insert
-        /// (audit #9) — clipboard + chip instead.
-        case unverified
     }
 
     /// A target that takes longer than this to answer the SET is slow enough
-    /// that an unchanged read-back is no proof the insert didn't happen.
+    /// that an unchanged read-back needs longer before it proves anything.
     static let slowSetThreshold: TimeInterval = 0.5
+
+    /// Read-back checks after a quick SET (40 ms apart) and after a slow or
+    /// timed-out one (100 ms apart, about a second): a slow app may still be
+    /// applying the insert, and a ⌘V on top would DOUBLE it (audit #9).
+    static let quickChecks = 3
+    static let patientChecks = 10
 
     public static func insert(_ text: String, targetPID: pid_t?, bundleID: String?) async -> Result {
         let forcePaste = bundleID.map { AppQuirks.forcePaste.contains($0) } ?? false
@@ -56,8 +58,8 @@ public enum AXInserter {
         // A hung target would park this @MainActor call until the system default
         // messaging timeout (seconds), stalling the pill, the status item and the
         // hotkey intent stream behind it. Bound it — a target that can't answer
-        // in 1.5s is demoted instead of freezing the app. A timed-out SET is
-        // never followed by ⌘V (`.unverified`): it may have landed (audit #9).
+        // in 1.5s is demoted instead of freezing the app. A timed-out SET gets
+        // a patient read-back before any ⌘V: it may have landed (audit #9).
         AXUIElementSetMessagingTimeout(system, 1.5)
         var focusedRef: CFTypeRef?
         let fetched = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focusedRef)
@@ -84,7 +86,7 @@ public enum AXInserter {
                 let owner = bundleIdentifier(ofPID: elementPID)
                 let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 if !ownsFocus(elementOwnerBundleID: owner, frontmostPID: frontPID, targetPID: targetPID) {
-                    Log.insertion.info("AXInserter: focused element belongs to a different app — chip, never blind paste")
+                    Log.insertion.info("AXInserter: focused element belongs to a different app — pasting where the keys are")
                     return .focusElsewhere
                 }
                 Log.insertion.info("AXInserter: focus is in a view service hosted by the target — treating as the target")
@@ -114,33 +116,28 @@ public enum AXInserter {
         let setStarted = Date()
         let setResult = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
         let setSeconds = Date().timeIntervalSince(setStarted)
-        guard setResult == .success else {
-            return setFailedVerdict(setResult)
-        }
+        // A timeout (.cannotComplete) means the target never answered — it may
+        // still apply the insert, so it gets the patient read-back too. Every
+        // other error is a clean refusal.
+        guard setResult == .success || setResult == .cannotComplete else { return .notPossible }
 
+        // Some apps (web content, async editors) update the AX value a beat
+        // late; re-check before falling to paste — a false negative here would
+        // DOUBLE-insert (AX landed + ⌘V lands again; audit #9). Poll rather than
+        // sleep the full budget: most apps answer on the first step.
+        let patient = setResult == .cannotComplete || setSeconds >= slowSetThreshold
+        let (checks, step): (Int, UInt64) = patient ? (patientChecks, 100_000_000) : (quickChecks, 40_000_000)
         var after = stringValue(of: element)
-        var landed = after != nil && after != before
-        if !landed {
-            // Some apps (web content, async editors) update the AX value a beat
-            // late; re-check before falling to paste — a false negative here
-            // would DOUBLE-insert (AX landed + ⌘V lands again; audit #9). Poll
-            // rather than sleep the full budget: most apps answer on the first
-            // step, and only the slow ones pay the rest.
-            for _ in 0..<3 {
-                try? await Task.sleep(nanoseconds: 40_000_000)
-                after = stringValue(of: element)
-                landed = after != nil && after != before
-                if landed { break }
-            }
+        var verdict = readBackVerdict(before: before, after: after)
+        var check = 0
+        while verdict == .notPossible && check < checks {
+            try? await Task.sleep(nanoseconds: step)
+            after = stringValue(of: element)
+            verdict = readBackVerdict(before: before, after: after)
+            check += 1
         }
-        let verdict = readBackVerdict(before: before, after: after, setSeconds: setSeconds)
-        switch verdict {
-        case .notPossible:
-            Log.insertion.info("AXInserter: set reported success but value unchanged after re-check — falling to paste")
-        case .unverified:
-            Log.insertion.info("AXInserter: set reported success but read-back was unavailable or slow — clipboard, no second insert")
-        default:
-            break
+        if verdict == .notPossible {
+            Log.insertion.info("AXInserter: value unchanged after re-check — falling to paste")
         }
         return verdict
     }
@@ -159,44 +156,32 @@ public enum AXInserter {
         return frontmostPID == targetPID
     }
 
-    /// The focused element couldn't be fetched. Ownership can still be proven
-    /// from the focused application; if THAT fails too, only force-paste apps
-    /// (terminals whose AX is known to be thin) keep the paste rung, guarded
-    /// by the coordinator's frontmost re-check. Anything else gets the chip:
-    /// focus we can't attribute is focus we must not ⌘V into.
+    /// The focused element couldn't be fetched. Ownership can still be told
+    /// from the focused application; terminals, whose AX is known to be thin,
+    /// are the target even when that fails too. The verdict only names the
+    /// case: every one of them ends in a paste where the keys are.
     static func focusFetchFailedVerdict(focusedAppPID: pid_t?, targetPID: pid_t?, forcePaste: Bool) -> Result {
         guard let targetPID else { return .notPossible }
         if let focusedAppPID {
             if focusedAppPID != targetPID {
-                Log.insertion.info("AXInserter: focused app is not the target — chip, never blind paste")
+                Log.insertion.info("AXInserter: focused app is not the target — pasting where the keys are")
                 return .focusElsewhere
             }
             return .notPossible
         }
         if forcePaste { return .notPossible }
-        Log.insertion.info("AXInserter: focus owner unknown — chip, never blind paste")
+        Log.insertion.info("AXInserter: focus owner unknown — pasting where the keys are")
         return .focusUnknown
     }
 
-    /// A SET that returned an error. A timeout (`.cannotComplete`) means the
-    /// target never answered — it may still apply the insert, so pasting on
-    /// top could double it. Every other error is a clean refusal.
-    static func setFailedVerdict(_ error: AXError) -> Result {
-        if error == .cannotComplete {
-            Log.insertion.info("AXInserter: set timed out — clipboard, no second insert")
-            return .unverified
-        }
-        return .notPossible
-    }
-
-    /// After a SET that reported success: a changed value is proof; a value we
-    /// can't read is not proof of anything; an unchanged value is the Electron
-    /// lie (paste is right) — unless the SET was so slow that the value may
-    /// simply not have caught up yet.
-    static func readBackVerdict(before: String, after: String?, setSeconds: TimeInterval) -> Result {
-        guard let after else { return .unverified }
-        if after != before { return .landed }
-        return setSeconds >= slowSetThreshold ? .unverified : .notPossible
+    /// After the SET: a changed value is proof it landed. A value that stopped
+    /// being readable is trusted as landed too: a ⌘V on top could double the
+    /// insert, and History keeps the text either way. An unchanged value is the
+    /// Electron lie (paste is right) — the caller re-checks it first, longer
+    /// when the SET was slow.
+    static func readBackVerdict(before: String, after: String?) -> Result {
+        guard let after else { return .landed }
+        return after != before ? .landed : .notPossible
     }
 
     // MARK: - Plumbing

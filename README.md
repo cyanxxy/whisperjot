@@ -145,13 +145,16 @@ flowchart LR
     F --> G{Insert}
     G -->|1| H[Accessibility API]
     G -->|2| I[Guarded paste]
-    G -->|3| J["Copied — press ⌘V" chip]
+    G -->|3| J[Clipboard, only if the OS forbids typing]
     F --> K[(History)]
 ```
 
-Insertion tries the cleanest method first and never pastes blindly: if you
-switched apps mid-dictation, or macOS won't let it type, your text waits on
-the clipboard with a visible hint instead of landing in the wrong place.
+Your words go where your cursor is when they're ready, even if you switched
+apps while they were transcribing; you never have to press ⌘V. Insertion tries
+the cleanest method first and pastes only after checking the text didn't
+already land, so nothing arrives twice. The clipboard is used only when the
+system forbids typing: macOS without the Accessibility permission, or on
+Windows a window running as administrator. Password fields get nothing.
 
 ## 🚀 Install
 

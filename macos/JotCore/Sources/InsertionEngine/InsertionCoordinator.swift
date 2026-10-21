@@ -15,20 +15,24 @@
 import AppKit
 import Foundation
 
-/// The 3-tier ladder with the two guards that fix Wispr's most-reported bugs:
+/// The insertion ladder. The words go where the cursor is when they are
+/// ready: the user's call is "never make me press ⌘V". So:
 ///
-///   guard 1: frontmost app changed since dictation started → NEVER paste blind
-///            (text goes to the clipboard; the HUD offers it — F17)
-///   guard 2: secure input active → refuse entirely, no clipboard leak (F18)
+///   target: the app in front NOW, not the one in front at key-down. Switching
+///           apps while it transcribes sends the words to the app switched to.
+///   guard:  secure input active, or a password field → refuse entirely, no
+///           clipboard leak (F18)
 ///
 ///   tier 1: AX kAXSelectedTextAttribute with read-back verification
-///   tier 2: pasteboard + synthesized ⌘V with guarded restore
-///   tier 3: text left on the clipboard, visible hint
+///   tier 2: pasteboard + synthesized ⌘V with guarded restore, into whatever
+///           has the keys (a launcher panel the user is typing in included)
+///   tier 3: the clipboard and the "press ⌘V" hint, only when macOS makes the
+///           paste impossible (no Accessibility permission to post keys)
 public struct InsertionCoordinator: TextInserting {
     private let paster: PasteInserter
     private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
     private let isSecureInputActive: @MainActor () -> Bool
-    private let frontmostPID: @MainActor () -> pid_t?
+    private let frontmostApp: @MainActor () -> DictationContext?
     private let canPostKeystrokes: @MainActor () -> Bool
 
     /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
@@ -41,7 +45,11 @@ public struct InsertionCoordinator: TextInserting {
                 await AXInserter.insert(text, targetPID: context.targetPID, bundleID: context.targetAppBundleID)
             },
             isSecureInputActive: { SecureInput.isActive },
-            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            frontmostApp: {
+                NSWorkspace.shared.frontmostApplication.map {
+                    DictationContext(targetAppBundleID: $0.bundleIdentifier, targetAppName: $0.localizedName, targetPID: $0.processIdentifier)
+                }
+            },
             canPostKeystrokes: { CGPreflightPostEventAccess() }
         )
     }
@@ -50,65 +58,55 @@ public struct InsertionCoordinator: TextInserting {
         paster: PasteInserter,
         axInsert: @escaping @MainActor (String, DictationContext) async -> AXInserter.Result,
         isSecureInputActive: @escaping @MainActor () -> Bool,
-        frontmostPID: @escaping @MainActor () -> pid_t?,
+        frontmostApp: @escaping @MainActor () -> DictationContext?,
         canPostKeystrokes: @escaping @MainActor () -> Bool
     ) {
         self.paster = paster
         self.axInsert = axInsert
         self.isSecureInputActive = isSecureInputActive
-        self.frontmostPID = frontmostPID
+        self.frontmostApp = frontmostApp
         self.canPostKeystrokes = canPostKeystrokes
     }
 
     @MainActor
     public func insert(_ text: String, context: DictationContext) async -> InsertionOutcome {
-        // Guard 2: secure input — the transcript stays in History only.
+        // Secure input — the transcript stays in History only.
         if isSecureInputActive() {
             Log.insertion.warning("secure input active at insert time — refusing (text in History only)")
             return .blockedSecureField
         }
 
-        // Guard 1: is the user still where they started dictating?
-        if let expectedPID = context.targetPID, let front = frontmostPID(), front != expectedPID {
-            Log.insertion.info("frontmost changed (\(context.targetAppName ?? "?", privacy: .private) → pid \(front)) — no blind paste")
-            paster.copyOnly(text)
-            return .frontmostChanged
+        // The target is the app in front now; the session's screen terms ride along.
+        var target = context
+        if let front = frontmostApp(), front.targetPID != context.targetPID {
+            Log.insertion.info("frontmost changed since dictation began — inserting into \(front.targetAppName ?? "?", privacy: .private) instead")
+            target = DictationContext(
+                targetAppBundleID: front.targetAppBundleID,
+                targetAppName: front.targetAppName,
+                targetPID: front.targetPID,
+                screenTerms: context.screenTerms
+            )
         }
 
         // Tier 1: AX direct insertion.
-        switch await axInsert(text, context) {
+        switch await axInsert(text, target) {
         case .landed:
             Log.insertion.info("inserted via AX")
             return .inserted
-        case .focusElsewhere:
-            // PROVEN focus theft — a blind ⌘V would paste into the thief.
-            // Same treatment as the frontmost-changed guard: chip, never blind.
-            paster.copyOnly(text)
-            return .frontmostChanged
         case .secureField:
             // A password field without system secure input — same refusal,
-            // same no-clipboard rule as guard 2.
+            // same no-clipboard rule as the guard.
             return .blockedSecureField
-        case .unverified, .focusUnknown:
-            // The AX write may already have landed, or we can't say where the
-            // keys would go. Either way a ⌘V could be wrong; the clipboard +
-            // chip lets the user finish it if it didn't.
-            paster.copyOnly(text)
-            return .fellBackToClipboard
-        case .notPossible:
+        case .focusElsewhere:
+            // A launcher panel (Spotlight, Raycast) holds the keys: that is
+            // where the user's cursor is, so that is where the ⌘V goes.
+            Log.insertion.info("keys are with another app's panel — pasting there")
+        case .focusUnknown, .notPossible:
             break
         }
 
-        // Guard 1 re-check: the AX attempt takes up to ~350ms — a ⌘Tab in that
-        // window would land the ⌘V in the wrong app (production pass 2).
-        if let expectedPID = context.targetPID, let nowFront = frontmostPID(), nowFront != expectedPID {
-            Log.insertion.info("frontmost changed during AX attempt — no blind paste")
-            paster.copyOnly(text)
-            return .frontmostChanged
-        }
-
-        // Guard 2 re-check, immediately before the clipboard write and ⌘V: a
-        // password prompt that came up during the AX attempt must not receive
+        // Secure input re-check, immediately before the clipboard write and ⌘V:
+        // a password prompt that came up during the AX attempt must not receive
         // the transcript (nor the clipboard hold it).
         if isSecureInputActive() {
             Log.insertion.warning("secure input came on during AX attempt — refusing (text in History only)")
@@ -120,15 +118,16 @@ public struct InsertionCoordinator: TextInserting {
         // then took the transcript away too. A rebuilt ad-hoc binary loses its
         // grant exactly this way. CGPreflightPostEventAccess (macOS 10.15+,
         // CoreGraphics; Apple's reference has a declaration only, checked
-        // 2026-10-18) is the check for event posting specifically.
+        // 2026-10-18) is the check for event posting specifically. The one case
+        // left for "press ⌘V": macOS itself forbids the paste.
         guard canPostKeystrokes() else {
             Log.insertion.warning("not allowed to post keystrokes (Accessibility) — clipboard, no ⌘V")
             paster.copyOnly(text)
             return .fellBackToClipboard
         }
 
-        // Tier 2: guarded paste. Note: "true" means the ⌘V was POSTED — there is
-        // no OS-level delivery receipt for synthetic paste (industry-wide floor;
+        // Tier 2: paste. Note: "true" means the ⌘V was POSTED — there is no
+        // OS-level delivery receipt for synthetic paste (industry-wide floor;
         // the text also stays recoverable in History).
         if await paster.paste(text) {
             Log.insertion.info("⌘V posted (delivery is best-effort)")

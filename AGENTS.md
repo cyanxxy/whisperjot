@@ -118,9 +118,13 @@ changing code that talks to an external API, framework or dependency:
 
 ### C# (windows/)
 
-- The build treats warnings as errors with the recommended analyzers on; keep
-  it warning-free rather than suppressing (a suppression needs a
-  `Justification`).
+- The build treats warnings as errors with every .NET analyzer on
+  (`AnalysisLevel` `latest-all`); keep it warning-free rather than
+  suppressing. A suppression goes on the narrowest scope with a
+  `Justification`. The rules that are off say why in `windows/.editorconfig`.
+- Events are `EventHandler<T>` with a named `EventArgs`. Never leave a task
+  that can fault unobserved: fire-and-forget work catches, logs and reaches a
+  terminal state.
 - Everything must stay Native-AOT compatible: System.Text.Json source
   generation, `[LoggerMessage]` logging, no reflection-based serializers or
   mocking libraries, CsWin32 (`LibraryImport` / `GeneratedComInterface`) for

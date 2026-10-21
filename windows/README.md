@@ -6,9 +6,9 @@ the same session rules, hotkey grammar, failure handling and prompts, checked
 against the macOS implementation by shared test vectors.
 
 **Status: in development.** The logic, the Windows platform layer, a headless
-harness and a first WinUI app (tray icon, pill, Settings, History) exist; CI
-builds them and an unsigned MSIX on Windows. Nothing has been tried by hand on
-a Windows PC yet.
+harness and the WinUI app (tray icon, pill, Settings, History, sounds, start at
+sign-in) exist; CI builds them, AOT-publishes the harness and packages an
+unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 
 | Piece | State |
 |---|---|
@@ -19,7 +19,7 @@ a Windows PC yet.
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
 | WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete) | Written; built by CI on Windows |
-| MSIX packaging | Unsigned package built by CI; signing next |
+| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) built by CI; signing next |
 | Earcons, start at sign-in | Done |
 | Guided first-run setup, Dictionary editor | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
@@ -35,6 +35,32 @@ a Windows PC yet.
   the AOT-safe way; nothing uses `[ComImport]`.
 - **Microsoft.Data.Sqlite** for the History index, **System.Text.Json** with
   source generation for every file and request, **xUnit v3** for tests.
+
+## Code standards
+
+The code follows Microsoft's .NET guidance, and the build enforces it: every
+.NET analyzer is on (`AnalysisLevel` `latest-all`) and warnings are errors.
+In practice:
+
+- **Framework Design Guidelines**: events are `EventHandler<T>` with named
+  `EventArgs`, `Dispose` is idempotent, and nothing that can throw is left on
+  an unawaited task. Every fire-and-forget path ends in a logged, terminal
+  state.
+- **Async**: no blocking on the UI thread. The microphone opens
+  asynchronously, clipboard retries await, and History queries run on the
+  thread pool. `ConfigureAwait(false)` is used where code is context-free
+  (Transcription, History), never where the owner thread keeps state safe
+  (the coordinator, the insertion ladder).
+- **Exceptions**: specific types are caught. The few catch-alls are fault
+  boundaries (OS callbacks that must not throw, the never-lose-words paths),
+  each suppressed in place with its reason.
+- **Native AOT and trimming**: source-generated JSON and logging, CsWin32
+  interop, no reflection.
+- **WinUI**: single-instancing per the Windows App SDK guide (the redirect
+  happens in `Program.Main`, before XAML starts), and only the Windows App SDK
+  components the app uses.
+
+The few rules that are off say why in [`.editorconfig`](.editorconfig).
 
 ## Layout
 
@@ -98,6 +124,12 @@ dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # t
 - **The coordinator** runs on one owner `SynchronizationContext` (the UI
   thread), as the macOS one runs on `@MainActor`. Audio and hook threads post to
   it; nothing locks.
+- **One instance.** A second launch (the Start menu, a `whisperjot://` link) is
+  handed to the running app before any XAML starts, so it never installs a
+  second keyboard hook. `whisperjot://history` opens History; anything else
+  opens Settings.
+- **The pill** appears on the monitor of the window you are typing in, sized
+  for that monitor's DPI.
 - **The keyboard hook** runs on its own message-loop thread and answers in
   microseconds. Windows removes a hook that answers too slowly, without telling
   anyone, so it is also reinstalled every 30 seconds and resynced with the key's

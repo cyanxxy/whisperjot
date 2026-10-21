@@ -188,7 +188,8 @@ A Windows version is being built in [`windows/`](windows/README.md): the same
 app, ported rather than rewritten, in C# on .NET 10 with a WinUI 3 interface.
 Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
 
-**Not ready to install yet.** What exists today:
+**Not ready to install yet.** Every push builds it on Windows in CI, but it
+has not yet been tried by hand on a Windows PC. What exists today:
 
 - All of the app's logic (sessions, the hotkey, Gemini and OpenAI
   transcription, the tone pass, History, retries, crash recovery, the
@@ -197,9 +198,12 @@ Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
 - The Windows layer (keyboard hook, microphone, typing and pasting, Credential
   Manager for keys) and a command-line harness that runs the whole pipeline
   without a UI.
+- The app itself: a tray icon, the pill (on the monitor you are typing on),
+  Settings, History, sounds, and starting at sign-in. It is packaged as an
+  unsigned 7.6 MB MSIX that uses the shared Windows App Runtime.
 
-Next come the tray icon, the pill, Settings and an installer. Developers can
-follow along in [windows/README.md](windows/README.md).
+Next come a guided first-run setup, the Dictionary editor and a signed
+installer. Developers can follow along in [windows/README.md](windows/README.md).
 
 ## 🩺 Troubleshooting
 

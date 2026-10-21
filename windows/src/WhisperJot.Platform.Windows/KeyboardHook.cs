@@ -53,13 +53,6 @@ public sealed partial class KeyboardHook : IDisposable
     /// <summary>Reinstalling is cheap and invisible, and it repairs a hook Windows dropped without telling us.</summary>
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
 
-    private static readonly VIRTUAL_KEY[] ChordModifiers =
-    [
-        VIRTUAL_KEY.VK_LCONTROL, VIRTUAL_KEY.VK_RCONTROL,
-        VIRTUAL_KEY.VK_LMENU, VIRTUAL_KEY.VK_RMENU,
-        VIRTUAL_KEY.VK_LWIN, VIRTUAL_KEY.VK_RWIN,
-    ];
-
     /// <summary>The hook callback is static (unmanaged callers can't capture), so it finds its owner here. One hook per process.</summary>
     private static KeyboardHook? s_current;
 
@@ -69,7 +62,7 @@ public sealed partial class KeyboardHook : IDisposable
     private readonly TimeProvider _time;
     private readonly ILogger _log;
     private readonly long _epoch;
-    private readonly HotkeyRouter _router;
+    private readonly HotkeyKeyboard _keyboard;
     private readonly Thread _thread;
 
     /// <summary>The scan code of the Left Ctrl that AltGr keyboard layouts synthesize alongside Right Alt.</summary>
@@ -94,7 +87,7 @@ public sealed partial class KeyboardHook : IDisposable
     /// <param name="logger">Diagnostics.</param>
     public KeyboardHook(HotkeyKey key, Action<HotkeyIntent> onIntent, TimeProvider time, ILogger logger)
     {
-        _router = new HotkeyRouter(key);
+        _keyboard = new HotkeyKeyboard(key, IsDown);
         _onIntent = onIntent;
         _time = time;
         _log = logger;
@@ -114,19 +107,19 @@ public sealed partial class KeyboardHook : IDisposable
     }
 
     /// <summary>Changes the dictation key; a press of the old key in progress is ended (its words are kept).</summary>
-    public void SetKey(HotkeyKey key) => Post(() => Emit(_router.SetKey(key, Now)));
+    public void SetKey(HotkeyKey key) => Post(() => Emit(_keyboard.SetKey(key, Now)));
 
     /// <summary>Turns the opt-in double-tap lock on or off.</summary>
-    public void SetDoubleTapLock(bool enabled) => Post(() => _router.DoubleTapLockEnabled = enabled);
+    public void SetDoubleTapLock(bool enabled) => Post(() => _keyboard.Router.DoubleTapLockEnabled = enabled);
 
     /// <summary>Tells the hook a session it cannot see is in flight, so Esc still cancels it.</summary>
-    public void SetExternalSessionActive(bool active) => Post(() => _router.ExternalSessionActive = active);
+    public void SetExternalSessionActive(bool active) => Post(() => _keyboard.Router.ExternalSessionActive = active);
 
     /// <summary>The coordinator refused the begin (see <see cref="HotkeySessionSync.ShouldResetGrammar"/>).</summary>
-    public void ResetGrammar() => Post(_router.ResetGrammar);
+    public void ResetGrammar() => Post(_keyboard.Router.ResetGrammar);
 
     /// <summary>The coordinator stopped capturing by other means (see <see cref="HotkeySessionSync.ShouldEndGrammarSession"/>).</summary>
-    public void SessionEnded() => Post(() => Emit(_router.SessionEnded()));
+    public void SessionEnded() => Post(() => Emit(_keyboard.Router.SessionEnded()));
 
     /// <summary>Reinstalls the hook now: call after resume from sleep or a session unlock.</summary>
     public void Refresh()
@@ -221,8 +214,8 @@ public sealed partial class KeyboardHook : IDisposable
             return;
         }
         PInvoke.UnhookWindowsHookEx(old);
-        _router.ForgetReleasedKeys(key => IsPhysicallyDown((VIRTUAL_KEY)key));
-        Emit(_router.Resync(IsPhysicallyDown(VirtualKeyFor(_router.Key)), Now));
+        _keyboard.ForgetReleasedKeys(key => IsPhysicallyDown((VIRTUAL_KEY)key));
+        Emit(_keyboard.Resync(Now));
     }
 
     private void DrainCommands()
@@ -270,72 +263,58 @@ public sealed partial class KeyboardHook : IDisposable
         {
             _altGrControlDown = isDown;
         }
-        var stroke = new KeyStroke(Classify(key), (int)key, OtherModifiersDown(key));
-        var wasHotkeyDown = _router.KeyIsDown;
-        var decision = isDown ? _router.KeyDown(stroke, Now) : _router.KeyUp(stroke, Now);
+        var physical = Classify(key, info.scanCode);
+        var decision = isDown ? _keyboard.KeyDown(physical, (int)key, Now) : _keyboard.KeyUp(physical, (int)key, Now);
         Emit(decision.Effects);
 
-        // Right Alt released on its own would activate the focused app's menu
-        // bar. Swallow the release and replay it behind an unassigned key, the
-        // standard menu mask.
-        if (!isDown && wasHotkeyDown && stroke.Class == KeyClass.Hotkey && _router.Key == HotkeyKey.RightAlt)
+        // An Alt released with nothing in between would activate the focused
+        // app's menu bar. Swallow the release and replay it behind an unassigned
+        // key, the standard menu mask.
+        if (decision.MaskMenu)
         {
             return SyntheticInput.Send(
             [
                 SyntheticInput.Key(SyntheticInput.MenuMaskKey, up: false),
                 SyntheticInput.Key(SyntheticInput.MenuMaskKey, up: true),
-                SyntheticInput.Key(VIRTUAL_KEY.VK_RMENU, up: true, extended: true),
+                SyntheticInput.Key(key, up: true, extended: key == VIRTUAL_KEY.VK_RMENU),
             ]);
         }
         return decision.Consume;
     }
 
-    private KeyClass Classify(VIRTUAL_KEY key)
+    private static PhysicalKey Classify(VIRTUAL_KEY key, uint scanCode) => key switch
     {
-        if (key == VirtualKeyFor(_router.Key))
-        {
-            return KeyClass.Hotkey;
-        }
-        return key switch
-        {
-            VIRTUAL_KEY.VK_SPACE => KeyClass.Space,
-            VIRTUAL_KEY.VK_ESCAPE => KeyClass.Escape,
-            VIRTUAL_KEY.VK_LSHIFT or VIRTUAL_KEY.VK_RSHIFT or VIRTUAL_KEY.VK_SHIFT
-                or VIRTUAL_KEY.VK_LCONTROL or VIRTUAL_KEY.VK_RCONTROL or VIRTUAL_KEY.VK_CONTROL
-                or VIRTUAL_KEY.VK_LMENU or VIRTUAL_KEY.VK_RMENU or VIRTUAL_KEY.VK_MENU
-                or VIRTUAL_KEY.VK_LWIN or VIRTUAL_KEY.VK_RWIN or VIRTUAL_KEY.VK_CAPITAL => KeyClass.Modifier,
-            _ => KeyClass.Other,
-        };
-    }
+        // On AltGr layouts the driver sends a phantom Left Ctrl with every Right
+        // Alt; it is part of Right Alt, never Left Ctrl.
+        VIRTUAL_KEY.VK_LCONTROL when scanCode == AltGrControlScanCode => PhysicalKey.OtherModifier,
+        VIRTUAL_KEY.VK_LCONTROL => PhysicalKey.LeftControl,
+        VIRTUAL_KEY.VK_RCONTROL => PhysicalKey.RightControl,
+        VIRTUAL_KEY.VK_LMENU => PhysicalKey.LeftAlt,
+        VIRTUAL_KEY.VK_RMENU => PhysicalKey.RightAlt,
+        VIRTUAL_KEY.VK_LWIN => PhysicalKey.LeftWin,
+        VIRTUAL_KEY.VK_RWIN => PhysicalKey.RightWin,
+        VIRTUAL_KEY.VK_SPACE => PhysicalKey.Space,
+        VIRTUAL_KEY.VK_ESCAPE => PhysicalKey.Escape,
+        VIRTUAL_KEY.VK_LSHIFT or VIRTUAL_KEY.VK_RSHIFT or VIRTUAL_KEY.VK_SHIFT
+            or VIRTUAL_KEY.VK_CONTROL or VIRTUAL_KEY.VK_MENU or VIRTUAL_KEY.VK_CAPITAL => PhysicalKey.OtherModifier,
+        _ => PhysicalKey.Other,
+    };
 
-    /// <summary>Ctrl, Alt or Win held other than the dictation key itself.</summary>
-    private bool OtherModifiersDown(VIRTUAL_KEY current)
+    /// <summary>Whether <paramref name="key"/> is physically down, the AltGr phantom Ctrl excluded.</summary>
+    private bool IsDown(PhysicalKey key) => key switch
     {
-        var hotkey = VirtualKeyFor(_router.Key);
-        foreach (var modifier in ChordModifiers)
-        {
-            // On AltGr layouts the driver sends a phantom Left Ctrl with every
-            // Right Alt; it is part of the dictation key, not a chord.
-            if (modifier == VIRTUAL_KEY.VK_LCONTROL && _altGrControlDown)
-            {
-                continue;
-            }
-            if (modifier != hotkey && modifier != current && IsPhysicallyDown(modifier))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+        PhysicalKey.LeftControl => !_altGrControlDown && IsPhysicallyDown(VIRTUAL_KEY.VK_LCONTROL),
+        PhysicalKey.RightControl => IsPhysicallyDown(VIRTUAL_KEY.VK_RCONTROL),
+        PhysicalKey.LeftAlt => IsPhysicallyDown(VIRTUAL_KEY.VK_LMENU),
+        PhysicalKey.RightAlt => IsPhysicallyDown(VIRTUAL_KEY.VK_RMENU),
+        PhysicalKey.LeftWin => IsPhysicallyDown(VIRTUAL_KEY.VK_LWIN),
+        PhysicalKey.RightWin => IsPhysicallyDown(VIRTUAL_KEY.VK_RWIN),
+        PhysicalKey.Space => IsPhysicallyDown(VIRTUAL_KEY.VK_SPACE),
+        PhysicalKey.Escape => IsPhysicallyDown(VIRTUAL_KEY.VK_ESCAPE),
+        _ => false,
+    };
 
     private static bool IsPhysicallyDown(VIRTUAL_KEY key) => PInvoke.GetAsyncKeyState((int)key) < 0;
-
-    private static VIRTUAL_KEY VirtualKeyFor(HotkeyKey key) => key switch
-    {
-        HotkeyKey.RightControl => VIRTUAL_KEY.VK_RCONTROL,
-        HotkeyKey.RightAlt => VIRTUAL_KEY.VK_RMENU,
-        _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown hotkey."),
-    };
 
     /// <summary>Delivers an intent and runs the timer side effects. Hook thread only.</summary>
     private void Emit(HotkeyEffects effects)
@@ -354,7 +333,7 @@ public sealed partial class KeyboardHook : IDisposable
                     // A timer disarmed after it fired must not deliver a stale timeout.
                     if (generation == _doubleTapGeneration)
                     {
-                        Emit(_router.DoubleTapTimeout(Now));
+                        Emit(_keyboard.Router.DoubleTapTimeout(Now));
                     }
                 }),
                 null, delay, Timeout.InfiniteTimeSpan);

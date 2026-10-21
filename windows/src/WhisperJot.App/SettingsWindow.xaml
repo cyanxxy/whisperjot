@@ -28,8 +28,8 @@
                     OnContent="On (uses your Gemini key)" OffContent="Off" Toggled="OnTonePassToggled" />
 
       <TextBlock Text="Dictation" Style="{StaticResource SubtitleTextBlockStyle}" />
-      <ComboBox x:Name="HotkeyPicker" Header="Hold this key to dictate" SelectionChanged="OnHotkeyChanged" MinWidth="240" />
-      <TextBlock Text="Tap Space while holding it for hands-free; press it again to stop. Esc cancels."
+      <ComboBox x:Name="HotkeyPicker" Header="Hold this to dictate" SelectionChanged="OnHotkeyChanged" MinWidth="240" />
+      <TextBlock Text="For a combo, hold the first key, then press the second; let go of the first to stop. Tap Space while holding for hands-free; press it again to stop. Esc cancels."
                  TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
       <ToggleSwitch x:Name="SoundsToggle" Header="Sounds" OnContent="Play a sound when dictation starts and ends" OffContent="Silent" Toggled="OnSoundsToggled" />
 

@@ -33,7 +33,7 @@ public sealed partial class SettingsWindow : Window
     /// <summary>The services available on Windows today, in the order shown.</summary>
     private static readonly TranscriptionProvider[] Services = [TranscriptionProvider.Gemini, TranscriptionProvider.OpenAI];
 
-    private static readonly HotkeyKey[] Hotkeys = [HotkeyKey.RightControl, HotkeyKey.RightAlt];
+    private static readonly HotkeyKey[] Hotkeys = [.. HotkeyKeyPolicy.All];
 
     /// <summary>Retention choices: days, with 0 keeping forever and -1 never keeping audio.</summary>
     private static readonly (string Label, int Days)[] Retentions =

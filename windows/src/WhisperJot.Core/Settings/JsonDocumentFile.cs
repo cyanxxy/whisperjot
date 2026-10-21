@@ -174,6 +174,11 @@ internal static class HotkeyKeyIds
     {
         Hotkey.HotkeyKey.RightControl => "rightControl",
         Hotkey.HotkeyKey.RightAlt => "rightAlt",
+        Hotkey.HotkeyKey.LeftControl => "leftControl",
+        Hotkey.HotkeyKey.LeftAlt => "leftAlt",
+        Hotkey.HotkeyKey.ControlWin => "controlWin",
+        Hotkey.HotkeyKey.ControlSpace => "controlSpace",
+        Hotkey.HotkeyKey.AltSpace => "altSpace",
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, null),
     };
 

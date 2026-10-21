@@ -1,0 +1,441 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Formatting;
+using WhisperJot.Core.Storage;
+using WhisperJot.Core.Text;
+using WhisperJot.Core.Transcription;
+
+namespace WhisperJot.Core.Settings;
+
+/// <summary>Where a Dictionary entry came from.</summary>
+public enum DictionarySource
+{
+    /// <summary>Typed by the user.</summary>
+    Manual,
+    /// <summary>Imported from a CSV file.</summary>
+    Csv,
+    /// <summary>Learned from the user's own edit. The only kind undo may remove.</summary>
+    Auto,
+}
+
+/// <summary>Stable names for <see cref="DictionarySource"/>.</summary>
+internal static class DictionarySourceIds
+{
+    public static string StableId(DictionarySource source) => source switch
+    {
+        DictionarySource.Manual => "manual",
+        DictionarySource.Csv => "csv",
+        DictionarySource.Auto => "auto",
+        _ => throw new ArgumentOutOfRangeException(nameof(source), source, null),
+    };
+
+    public static bool TryParse(string? id, out DictionarySource source)
+    {
+        foreach (var candidate in Enum.GetValues<DictionarySource>())
+        {
+            if (string.Equals(StableId(candidate), id, StringComparison.Ordinal))
+            {
+                source = candidate;
+                return true;
+            }
+        }
+        source = default;
+        return false;
+    }
+}
+
+/// <summary>A term the user wants spelled their way.</summary>
+/// <param name="Id">The entry id.</param>
+/// <param name="Term">The correct term ("Kubernetes", "gRPC"), 1–60 characters.</param>
+/// <param name="Misspelling">What the model tends to produce instead ("cooper netties"), if known.</param>
+/// <param name="Starred">Starred terms get priority in the request.</param>
+/// <param name="CreatedAt">When it was added; newer terms come first after starred ones.</param>
+/// <param name="Source">Where it came from.</param>
+public sealed record DictionaryEntry(
+    Guid Id,
+    string Term,
+    string? Misspelling,
+    bool Starred,
+    DateTimeOffset CreatedAt,
+    [property: JsonConverter(typeof(DictionarySourceJsonConverter))] DictionarySource Source = DictionarySource.Manual);
+
+
+/// <summary>The on-disk shape of dictionary.json.</summary>
+internal sealed record DictionaryDocument
+{
+    public IReadOnlyList<DictionaryEntry> Entries { get; init; } = [];
+}
+
+/// <summary>
+/// The user's Dictionary, persisted as dictionary.json. It feeds three
+/// pipeline inputs: vocabulary for the recogniser and the cleanup prompt,
+/// spelling hints for the prompt, and deterministic replacement rules applied
+/// after the model. Thread-safe; reads never block.
+/// </summary>
+public sealed class DictionaryStore : IDictionarySource, IDisposable
+{
+    /// <summary>The longest term, in characters (user-perceived, not UTF-16 units).</summary>
+    public const int MaxTermLength = 60;
+
+    /// <summary>
+    /// Learned entries are capped so a long-lived install can't drown the terms
+    /// the user typed out of the 100-term vocabulary.
+    /// </summary>
+    public const int MaxLearnedEntries = 200;
+
+    /// <summary>Vocabulary terms sent per request.</summary>
+    public const int MaxVocabularyTerms = 100;
+
+    /// <summary>Spelling hints sent per cleanup prompt.</summary>
+    public const int MaxSpellings = 10;
+
+    /// <summary>The default byte ceiling for <see cref="SanitizedVocabulary"/>.</summary>
+    public const int DefaultVocabularyBytes = 2_048;
+
+    private const int MaxImportRows = 1_000;
+    private static readonly string[] HeaderWords = ["term", "word", "phrase"];
+
+    private readonly JsonDocumentFile<DictionaryDocument> _file;
+    private readonly TimeProvider _time;
+
+    /// <summary>Loads the Dictionary from <paramref name="layout"/>'s data folder (empty when absent).</summary>
+    public DictionaryStore(FileLayout layout, TimeProvider? time = null, ILogger<DictionaryStore>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        _time = time ?? TimeProvider.System;
+        _file = new JsonDocumentFile<DictionaryDocument>(
+            Path.Combine(layout.Root, "dictionary.json"),
+            SettingsJsonContext.Default.DictionaryDocument,
+            static () => new DictionaryDocument(),
+            (ILogger?)logger ?? NullLogger.Instance,
+            _time);
+    }
+
+    /// <summary>
+    /// Raised after every write. Words arrive from outside the Dictionary view
+    /// (learned from an edit, undone from the pill), so an open view must hear about them.
+    /// </summary>
+    public event Action? Changed;
+
+    /// <summary>Every entry, in stored order.</summary>
+    public IReadOnlyList<DictionaryEntry> Entries => _file.Current.Entries;
+
+    /// <summary>Replaces every entry.</summary>
+    public void Save(IEnumerable<DictionaryEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var list = entries.ToList();
+        Mutate(_ => list);
+    }
+
+    /// <summary>Adds a typed term; false when it is empty, too long, or already there (case-insensitively).</summary>
+    public bool Add(string term, string? misspelling = null)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        var trimmed = term.Trim();
+        if (!IsValidLength(trimmed))
+        {
+            return false;
+        }
+        var added = false;
+        Mutate(entries =>
+        {
+            added = !entries.Any(e => SameTerm(e.Term, trimmed));
+            return added ? [.. entries, NewEntry(trimmed, misspelling?.Trim(), DictionarySource.Manual)] : entries;
+        });
+        return added;
+    }
+
+    /// <summary>Removes the entry with <paramref name="id"/>.</summary>
+    public void Remove(Guid id) => Mutate(entries => entries.Any(e => e.Id == id) ? [.. entries.Where(e => e.Id != id)] : entries);
+
+    /// <summary>Flips an entry's star.</summary>
+    public void ToggleStar(Guid id) => Mutate(entries => entries.Any(e => e.Id == id)
+        ? [.. entries.Select(e => e.Id == id ? e with { Starred = !e.Starred } : e)]
+        : entries);
+
+    /// <summary>
+    /// Adds a word learned from the user's edit. Returns null, and adds
+    /// nothing, when the term or that wrong form is already known, or at the
+    /// cap: the user's own entries always win over a guess.
+    /// </summary>
+    public DictionaryEntry? AddLearned(string term, string? wrongForm = null)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        var trimmed = term.Trim();
+        if (!IsValidLength(trimmed) || ContainsLineBreak(trimmed))
+        {
+            return null;
+        }
+        var rule = wrongForm?.Trim();
+        if (rule is not null && (!IsValidLength(rule) || SameTerm(rule, trimmed)))
+        {
+            rule = null;
+        }
+        DictionaryEntry? added = null;
+        Mutate(entries =>
+        {
+            added = null;
+            if (entries.Any(e => SameTerm(e.Term, trimmed))
+                || (rule is not null && entries.Any(e => e.Misspelling is { } m && SameTerm(m, rule)))
+                || entries.Count(e => e.Source == DictionarySource.Auto) >= MaxLearnedEntries)
+            {
+                return entries;
+            }
+            added = NewEntry(trimmed, rule, DictionarySource.Auto);
+            return [.. entries, added];
+        });
+        return added;
+    }
+
+    /// <summary>
+    /// Undo for a learned word. Returns the removed entry so the caller can
+    /// tell the learner never to learn it again (or the next identical edit
+    /// brings it straight back); null, removing nothing, for any entry that was
+    /// not learned.
+    /// </summary>
+    public DictionaryEntry? RemoveLearned(Guid id)
+    {
+        DictionaryEntry? removed = null;
+        Mutate(entries =>
+        {
+            removed = entries.FirstOrDefault(e => e.Id == id && e.Source == DictionarySource.Auto);
+            return removed is null ? entries : [.. entries.Where(e => e.Id != id)];
+        });
+        return removed;
+    }
+
+    // MARK: - Pipeline inputs
+
+    /// <summary>Vocabulary for the cleanup prompt: starred first, then newest. At most 100.</summary>
+    public IReadOnlyList<string> Vocabulary() => Prioritized().Take(MaxVocabularyTerms).Select(e => e.Term).ToList();
+
+    /// <inheritdoc/>
+    IReadOnlyList<string> IDictionarySource.SanitizedVocabulary(IReadOnlyList<string> extra) => SanitizedVocabulary(extra);
+
+    /// <summary>
+    /// Vocabulary as it goes over the wire: the shared sanitizer for both the
+    /// cleanup prompt and the transcription request's custom vocabulary.
+    /// Entries are user and CSV data, so line breaks are stripped and each term
+    /// capped (a crafted entry must not smuggle its own instruction line into
+    /// the prompt), and a total byte ceiling bounds the request. Only correct
+    /// terms, never misspellings: biasing a recogniser toward "cooper netties"
+    /// is actively harmful. <paramref name="extra"/> (screen hints) follows the
+    /// Dictionary, so the user's own terms keep the budget, and a hint the
+    /// Dictionary already has is dropped.
+    /// </summary>
+    public IReadOnlyList<string> SanitizedVocabulary(IEnumerable<string>? extra = null, int maxBytes = DefaultVocabularyBytes)
+    {
+        var own = Vocabulary();
+        var known = new HashSet<string>(own.Select(t => t.ToLowerInvariant()), StringComparer.Ordinal);
+        var used = 0;
+        var output = new List<string>();
+        foreach (var term in own.Concat((extra ?? []).Where(t => !known.Contains(t.ToLowerInvariant()))))
+        {
+            var clean = TextElements.Prefix(term.Replace('\n', ' ').Replace('\r', ' '), MaxTermLength).Trim();
+            if (clean.Length == 0)
+            {
+                continue;
+            }
+            var cost = Encoding.UTF8.GetByteCount(clean) + 1;
+            if (used + cost > maxBytes)
+            {
+                break; // truncate from the end, so starred terms survive
+            }
+            used += cost;
+            output.Add(clean);
+        }
+        return output;
+    }
+
+    /// <summary>
+    /// Spelling hints for the prompt: the top 10 entries with misspellings,
+    /// starred first, matching <see cref="Vocabulary"/>.
+    /// </summary>
+    public IReadOnlyList<ReplacementRule> Spellings() => Prioritized()
+        .Where(e => !string.IsNullOrEmpty(e.Misspelling))
+        .Take(MaxSpellings)
+        .Select(e => new ReplacementRule(e.Misspelling!, e.Term))
+        .ToList();
+
+    /// <summary>Deterministic rules for the replacement engine: every entry with a misspelling.</summary>
+    public IReadOnlyList<ReplacementRule> ReplacementRules() => Entries
+        .Where(e => !string.IsNullOrEmpty(e.Misspelling))
+        .Select(e => new ReplacementRule(e.Misspelling!, e.Term))
+        .ToList();
+
+    // MARK: - CSV (data portability)
+
+    /// <summary>Every entry as <c>term,misspelling</c> CSV with RFC 4180 quoting.</summary>
+    public string ExportCsv()
+    {
+        var lines = new List<string> { "term,misspelling" };
+        foreach (var entry in Entries)
+        {
+            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\"");
+        }
+        return string.Join('\n', lines);
+
+        static string Quote(string value) => value.Replace("\"", "\"\"", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Imports <c>term[,misspelling]</c> rows, skipping duplicates (against the
+    /// Dictionary and the file itself), empty and over-long terms, and a header
+    /// row. At most 1,000 rows.
+    /// </summary>
+    /// <returns>How many entries were added.</returns>
+    public int ImportCsv(string csv)
+    {
+        ArgumentNullException.ThrowIfNull(csv);
+        var records = SplitRecords(csv);
+        // Only drop the first line when its first cell is exactly a header
+        // word: a prefix test would eat a real first entry like "terminal".
+        if (records.Count > 0 && ParseCsvLine(records[0]) is [var firstCell, ..]
+            && HeaderWords.Contains(firstCell.ToLowerInvariant()))
+        {
+            records.RemoveAt(0);
+        }
+        var imported = 0;
+        Mutate(entries =>
+        {
+            imported = 0;
+            var current = entries.ToList();
+            var seen = new HashSet<string>(current.Select(e => e.Term.ToLowerInvariant()), StringComparer.Ordinal);
+            foreach (var record in records)
+            {
+                if (imported >= MaxImportRows)
+                {
+                    break;
+                }
+                var columns = ParseCsvLine(record);
+                var term = columns[0].Trim();
+                if (!IsValidLength(term) || !seen.Add(term.ToLowerInvariant()))
+                {
+                    continue;
+                }
+                var misspelling = columns.Count > 1 && columns[1].Length > 0 ? columns[1] : null;
+                current.Add(NewEntry(term, misspelling, DictionarySource.Csv));
+                imported++;
+            }
+            return imported > 0 ? current : entries;
+        });
+        return imported;
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => _file.Dispose();
+
+    // MARK: - Helpers
+
+    private IEnumerable<DictionaryEntry> Prioritized() => Entries
+        .OrderByDescending(e => e.Starred)
+        .ThenByDescending(e => e.CreatedAt);
+
+    private DictionaryEntry NewEntry(string term, string? misspelling, DictionarySource source) =>
+        new(Guid.NewGuid(), term, misspelling, Starred: false, _time.GetUtcNow(), source);
+
+    private void Mutate(Func<IReadOnlyList<DictionaryEntry>, IReadOnlyList<DictionaryEntry>> change)
+    {
+        var (before, after) = _file.Update(document =>
+        {
+            var entries = change(document.Entries);
+            return ReferenceEquals(entries, document.Entries) ? document : document with { Entries = entries };
+        });
+        if (!ReferenceEquals(before, after))
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    private static bool IsValidLength(string term) => TextElements.Length(term) is >= 1 and <= MaxTermLength;
+
+    private static bool SameTerm(string a, string b) => string.Equals(a.ToLowerInvariant(), b.ToLowerInvariant(), StringComparison.Ordinal);
+
+    private static bool ContainsLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\u0085\u2028\u2029") >= 0;
+
+    /// <summary>
+    /// Quote-aware record splitter: CRLF endings and RFC 4180 quoted newlines
+    /// both break a naive line split (rows dropped or mangled while reporting success).
+    /// </summary>
+    private static List<string> SplitRecords(string csv)
+    {
+        var records = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+        foreach (var c in csv)
+        {
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                current.Append(c);
+            }
+            else if (!inQuotes && c is '\n' or '\r')
+            {
+                if (current.Length > 0)
+                {
+                    records.Add(current.ToString());
+                }
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        if (current.Length > 0)
+        {
+            records.Add(current.ToString());
+        }
+        return records;
+    }
+
+    private static List<string> ParseCsvLine(string line)
+    {
+        var columns = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (c == '"' && inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+            {
+                current.Append('"'); // RFC 4180 escaped quote
+                i++;
+            }
+            else if (c == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (c == ',' && !inQuotes)
+            {
+                columns.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        columns.Add(current.ToString());
+        return columns.Select(TextElements.TrimSpaces).ToList();
+    }
+}

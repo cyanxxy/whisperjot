@@ -7,11 +7,13 @@
 ### Hold a key. Speak. It types.
 
 Dictation for macOS that lives in your menu bar. Hold `fn`, talk, let go:<br>
-clean, punctuated text lands at your cursor, in any app.
+clean, punctuated text lands at your cursor, in any app.<br>
+<sub>A Windows version is in development (<a href="#-windows">status</a>).</sub>
 
 <br>
 
 ![macOS 27+](https://img.shields.io/badge/macOS-27%2B-000000?logo=apple&logoColor=white)
+![Windows: in development](https://img.shields.io/badge/Windows-in%20development-0078D4?logo=windows&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.10-F05138?logo=swift&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-Neural%20Engine-1F6FEB)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
@@ -159,7 +161,7 @@ You need **macOS 27+**, **Xcode 27+** and [XcodeGen](https://github.com/yonaskol
 brew install xcodegen
 git clone git@github.com:cyanxxy/whisperjot.git
 cd whisperjot
-./scripts/install.sh
+./macos/scripts/install.sh
 ```
 
 That's it. `install.sh` builds an optimized copy, quits any WhisperJot
@@ -180,6 +182,25 @@ Accessibility, and ends with a place to try it:
 <img src="docs/images/try-it.png" width="520" alt="Setup's Try it screen">
 </div>
 
+## 🪟 Windows
+
+A Windows version is being built in [`windows/`](windows/README.md): the same
+app, ported rather than rewritten, in C# on .NET 10 with a WinUI 3 interface.
+Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
+
+**Not ready to install yet.** What exists today:
+
+- All of the app's logic (sessions, the hotkey, Gemini and OpenAI
+  transcription, the tone pass, History, retries, crash recovery, the
+  Dictionary), tested and checked against the Mac app's behaviour by shared
+  test vectors.
+- The Windows layer (keyboard hook, microphone, typing and pasting, Credential
+  Manager for keys) and a command-line harness that runs the whole pipeline
+  without a UI.
+
+Next come the tray icon, the pill, Settings and an installer. Developers can
+follow along in [windows/README.md](windows/README.md).
+
 ## 🩺 Troubleshooting
 
 <details>
@@ -188,9 +209,9 @@ Accessibility, and ends with a place to try it:
 <br>
 
 WhisperJot has lost its Accessibility permission. Ad-hoc builds (no
-certificate, or `./scripts/build.sh` on its own) look like a new app to macOS
+certificate, or `./macos/scripts/build.sh` on its own) look like a new app to macOS
 after every rebuild, even though the switch in System Settings still looks
-on. Install with `./scripts/install.sh` and a signing certificate so the
+on. Install with `./macos/scripts/install.sh` and a signing certificate so the
 permission survives updates, keep a single copy of the app, then reset and
 grant it again:
 
@@ -223,18 +244,21 @@ another dictation key in WhisperJot's Settings.
 ## 🧑‍💻 Development
 
 ```bash
-./scripts/build.sh    # xcodegen + Debug build
-./scripts/test.sh     # the JotCore test suite (what CI runs)
-swift test --package-path JotCore --filter InsertionCoordinatorTests   # one class
+./scripts/test.sh            # every suite this machine can run
+./scripts/build.sh macos     # xcodegen + Debug build of the Mac app
+./scripts/build.sh windows   # build the Windows projects
+swift test --package-path macos/JotCore --filter InsertionCoordinatorTests   # one class
 ```
 
 | Folder | What's in it |
 |---|---|
-| `JotCore/` | All the logic, as a headless Swift package, tested without launching the app |
-| `App/` | The AppKit/SwiftUI shell: menu bar, pill, windows |
+| `macos/JotCore/` | All the Mac logic, as a headless Swift package, tested without launching the app |
+| `macos/App/` | The AppKit/SwiftUI shell: menu bar, pill, windows |
+| `windows/` | The Windows app in progress (.NET 10, WinUI 3); see [windows/README.md](windows/README.md) |
+| `shared/` | What both apps read: test vectors that keep the two in step, and the app's identity |
 | `docs/` | Privacy, releasing, and design notes |
 
-The Xcode project is generated from `project.yml`; never edit the
+The Xcode project is generated from `macos/project.yml`; never edit the
 `.xcodeproj`. Contributors and coding agents: start with
 [AGENTS.md](AGENTS.md).
 

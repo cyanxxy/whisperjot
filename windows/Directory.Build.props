@@ -1,0 +1,34 @@
+<Project>
+  <!-- Settings every project in windows/ shares. Per-project files only say
+       what is different about that project. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+
+    <Company>Mansour Damanpak</Company>
+    <Product>WhisperJot</Product>
+    <Copyright>Copyright 2026 Mansour Damanpak. Based on Jot, copyright 2026 Google LLC.</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <!-- Windows projects: one SDK and one projection version for all of them.
+       The default projection for older SDKs predates .NET 9 and is not
+       trim-clean; this one is. The minimum supported OS stays Windows 10 2004. -->
+  <PropertyGroup>
+    <WindowsTargetFramework>net10.0-windows10.0.26100.0</WindowsTargetFramework>
+    <WindowsMinVersion>10.0.19041.0</WindowsMinVersion>
+    <WindowsSdkProjectionVersion>10.0.26100.87</WindowsSdkProjectionVersion>
+  </PropertyGroup>
+
+  <!-- The shared, language-neutral fixtures that the Swift and C# suites both
+       read, so the two ports cannot drift apart silently. -->
+  <PropertyGroup>
+    <SharedVectorsDir>$(MSBuildThisFileDirectory)..\shared\vectors\</SharedVectorsDir>
+  </PropertyGroup>
+</Project>

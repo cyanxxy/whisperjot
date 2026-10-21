@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The whole pipeline with no UI: hold the dictation key, speak, release,
+       and the text lands at the cursor. Proves the Windows layer before any
+       XAML exists, and stays useful for diagnosing a machine. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(WindowsTargetFramework)</TargetFramework>
+    <WindowsSdkPackageVersion>$(WindowsSdkProjectionVersion)</WindowsSdkPackageVersion>
+    <TargetPlatformMinVersion>$(WindowsMinVersion)</TargetPlatformMinVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>WhisperJot.Headless</RootNamespace>
+    <AssemblyName>whisperjot-headless</AssemblyName>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WhisperJot.Platform.Windows\WhisperJot.Platform.Windows.csproj" />
+  </ItemGroup>
+</Project>

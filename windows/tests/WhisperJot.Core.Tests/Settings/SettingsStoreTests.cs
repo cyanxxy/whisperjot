@@ -1,0 +1,204 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using Microsoft.Extensions.Time.Testing;
+using WhisperJot.Core.Hotkey;
+using WhisperJot.Core.Secrets;
+using WhisperJot.Core.Settings;
+using WhisperJot.Core.Tests.History;
+
+namespace WhisperJot.Core.Tests.Settings;
+
+public sealed class SettingsStoreTests : IDisposable
+{
+    private readonly TempLayout _temp = new();
+    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 10, 1, 9, 0, 0, TimeSpan.Zero));
+
+    private string SettingsPath => Path.Combine(_temp.Layout.Root, "settings.json");
+
+    public void Dispose() => _temp.Dispose();
+
+    private SettingsStore Open() => new(_temp.Layout, _clock);
+
+    [Fact]
+    public void A_fresh_install_has_the_documented_defaults()
+    {
+        using var store = Open();
+        var s = store.Current;
+
+        Assert.Equal(TranscriptionProvider.Gemini, s.TranscriptionProvider);
+        Assert.Equal(new FormattingPolicy(NativeSmart: true, CleanupPass: false), s.FormattingPolicy);
+        Assert.Equal(HotkeyKey.RightControl, s.HotkeyKey);
+        Assert.Equal(7, s.AudioRetentionDays);
+        Assert.False(s.DoubleTapLock);
+        Assert.True(s.ShowIdleIndicator);
+        Assert.True(s.SoundsEnabled);
+        Assert.True(s.LearnFromEdits);
+        Assert.False(s.UseScreenContext);
+        Assert.False(s.LiveTranscriptionActive);
+        Assert.False(File.Exists(SettingsPath), "reading defaults must not write a file");
+    }
+
+    [Fact]
+    public void Changes_persist_and_announce_themselves()
+    {
+        using (var store = Open())
+        {
+            SettingsSnapshot? announced = null;
+            store.Changed += s => announced = s;
+
+            store.Update(s => s with { SoundsEnabled = false, HotkeyKey = HotkeyKey.RightAlt, TranscriptionProvider = TranscriptionProvider.OpenAI });
+
+            Assert.NotNull(announced);
+            Assert.False(announced.SoundsEnabled);
+        }
+        using var reopened = Open();
+        Assert.False(reopened.Current.SoundsEnabled);
+        Assert.Equal(HotkeyKey.RightAlt, reopened.Current.HotkeyKey);
+        Assert.Equal(TranscriptionProvider.OpenAI, reopened.Current.TranscriptionProvider);
+        Assert.Contains("\"openAI\"", File.ReadAllText(SettingsPath), StringComparison.Ordinal);
+        Assert.False(File.Exists(SettingsPath + ".tmp"));
+    }
+
+    [Fact]
+    public void A_no_op_update_neither_writes_nor_announces()
+    {
+        using var store = Open();
+        var changes = 0;
+        store.Changed += _ => changes++;
+        store.Update(s => s);
+        Assert.Equal(0, changes);
+        Assert.False(File.Exists(SettingsPath));
+    }
+
+    [Fact]
+    public void Unknown_values_from_a_newer_build_fall_back_instead_of_failing()
+    {
+        Directory.CreateDirectory(_temp.Layout.Root);
+        File.WriteAllText(SettingsPath, """{"transcriptionProvider":"someday","hotkeyKey":"leftFoot","soundsEnabled":false,"brandNewSetting":42}""");
+
+        using var store = Open();
+
+        Assert.Equal(TranscriptionProvider.Gemini, store.Current.TranscriptionProvider);
+        Assert.Equal(HotkeyKeyPolicy.Default, store.Current.HotkeyKey);
+        Assert.False(store.Current.SoundsEnabled, "known keys still load");
+    }
+
+    [Fact]
+    public void A_corrupt_file_is_kept_aside_and_defaults_load()
+    {
+        Directory.CreateDirectory(_temp.Layout.Root);
+        File.WriteAllText(SettingsPath, "{ not json");
+
+        using var store = Open();
+
+        Assert.True(store.Current.SoundsEnabled);
+        Assert.Single(Directory.GetFiles(_temp.Layout.Root, "settings.corrupt-*.json"));
+    }
+
+    [Fact]
+    public void Gate_trips_count_within_24_hours_and_re_enabling_clears_them()
+    {
+        using var store = Open();
+        store.SetSmartCleanupPass(true);
+        var changes = 0;
+        store.Changed += _ => changes++;
+
+        Assert.Equal(1, store.RecordGateTrip());
+        _clock.Advance(TimeSpan.FromHours(23));
+        Assert.Equal(2, store.RecordGateTrip());
+        _clock.Advance(TimeSpan.FromHours(2));
+        Assert.Equal(2, store.RecordGateTrip());
+        Assert.Equal(0, changes);
+
+        store.SetSmartCleanupPass(false);
+        Assert.Equal(2, store.Current.GateTrips.Count);
+        store.SetSmartCleanupPass(true);
+        Assert.Empty(store.Current.GateTrips);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
+    public void Model_overrides_are_per_service()
+    {
+        using var store = Open();
+        store.SetModelOverride(TranscriptionProvider.Gemini, "  gemini-next  ");
+        store.SetModelOverride(TranscriptionProvider.OpenAI, "gpt-transcribe-2");
+        store.SetModelOverride(TranscriptionProvider.Parakeet, "ignored");
+
+        Assert.Equal("gemini-next", store.Current.ModelOverride(TranscriptionProvider.Gemini));
+        Assert.Equal("gpt-transcribe-2", store.Current.ModelOverride(TranscriptionProvider.OpenAI));
+        Assert.Null(store.Current.ModelOverride(TranscriptionProvider.Parakeet));
+        Assert.Null(store.Current.ModelOverride(TranscriptionProvider.Xai));
+
+        store.SetModelOverride(TranscriptionProvider.OpenAI, " ");
+        Assert.Null(store.Current.ModelOverride(TranscriptionProvider.OpenAI));
+    }
+
+    [Theory]
+    [InlineData("https://proxy.example.com", true)]
+    [InlineData("http://localhost:8080", false)] // the key would travel in clear text
+    [InlineData("  https://trimmed.example  ", true)]
+    [InlineData("ftp://example.com", false)]
+    [InlineData("not a url", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void The_endpoint_override_is_used_only_when_it_is_https_to_a_real_host(string? raw, bool usable)
+    {
+        Assert.Equal(usable, new SettingsSnapshot { EndpointOverride = raw }.UsableEndpoint is not null);
+    }
+
+    [Theory]
+    [InlineData(TranscriptionProvider.Gemini, false, true)]
+    [InlineData(TranscriptionProvider.Gemini, true, false)]
+    [InlineData(TranscriptionProvider.Microsoft, true, true)]
+    [InlineData(TranscriptionProvider.OpenAI, false, false)]
+    public void Live_runs_only_where_it_can(TranscriptionProvider provider, bool legacy, bool active)
+    {
+        var settings = new SettingsSnapshot { LiveTranscription = true, TranscriptionProvider = provider, UseLegacyTranscribeEndpoint = legacy };
+        Assert.Equal(active, settings.LiveTranscriptionActive);
+    }
+
+    [Fact]
+    public void Concurrent_updates_are_never_lost()
+    {
+        using var store = Open();
+        Parallel.For(0, 200, i => store.Update(s => s with
+        {
+            ModelOverrides = new Dictionary<string, string>(s.ModelOverrides) { [$"k{i}"] = "v" },
+        }));
+
+        Assert.Equal(200, store.Current.ModelOverrides.Count);
+        using var reopened = Open();
+        Assert.Equal(200, reopened.Current.ModelOverrides.Count);
+    }
+
+    [Fact]
+    public void Provider_ids_and_accounts_match_the_macOS_raw_values()
+    {
+        Assert.Equal(
+            ["gemini", "meta", "microsoft", "elevenLabs", "openAI", "xai", "parakeet"],
+            Enum.GetValues<TranscriptionProvider>().Select(p => p.StableId()));
+        Assert.Equal(
+            ["gemini-api-key", "meta-model-api-key", "azure-speech-key", "elevenlabs-api-key", "openai-api-key", "xai-api-key"],
+            Enum.GetValues<SecretAccount>().Select(a => a.StableId()));
+        Assert.All(Enum.GetValues<TranscriptionProvider>(), p =>
+        {
+            Assert.True(TranscriptionProviderInfo.TryParse(p.StableId(), out var parsed));
+            Assert.Equal(p, parsed);
+        });
+        Assert.Null(TranscriptionProvider.Parakeet.SecretAccount());
+        Assert.Equal(SecretAccount.OpenAI, TranscriptionProvider.OpenAI.SecretAccount());
+    }
+}

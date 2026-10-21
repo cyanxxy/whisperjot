@@ -148,11 +148,37 @@ When a password field is focused (secure input), dictation refuses to start, and
 a transcript in flight is held in History only — never inserted, never placed on
 the clipboard.
 
+## On Windows
+
+The Windows app (in development) keeps every promise above. The hosts are the
+same: the transcription service you chose, Gemini for the optional tone pass,
+and nothing else. Where Windows works differently:
+
+- **API keys** are stored in Windows Credential Manager, encrypted by Windows
+  with your logon credentials, never in files or settings. Unlike the macOS
+  Keychain, Credential Manager has no per-app access list: any program running
+  under your Windows account can read them.
+- **Recordings and History** live in `%LOCALAPPDATA%\WhisperJot` (an installed
+  app uses its package's local folder instead). They are local only and never
+  roam with your profile.
+- **The clipboard.** A transcript placed on the clipboard (for a paste, or as
+  the "press Ctrl+V" fallback) is marked so that Windows clipboard history,
+  the cloud clipboard and clipboard managers that honour the standard markers
+  do not keep it. After a paste, your previous clipboard is put back.
+- **Keystrokes.** A low-level keyboard hook replaces the macOS event tap and
+  follows the same rules: it reacts to your dictation key, and only while a
+  dictation is active to Esc, Space and the fact that another key was pressed.
+  Your dictation key itself is always passed on to the app you are using.
+- **Password fields.** Windows has no system-wide secure input, so the app asks
+  UI Automation whether the focused field is a password field. If it is, the
+  transcript is held in History only: not typed, not pasted, not put on the
+  clipboard.
+
 ## Verify it
 
-- Build from source (`./scripts/build.sh`).
+- Build from source (`./macos/scripts/build.sh`).
 - Watch traffic with Little Snitch or `nettop` — you'll see exactly one host for
   transcription (the service you chose; none for Parakeet), plus Google for the
   optional tone pass.
 - Read the prompt: it's a source file — note it governs only the optional tone pass; with that off, formatting happens inside Google's transcription model and there is no local prompt to read
-  ([PromptV1.swift](../JotCore/Sources/FormattingPipeline/PromptV1.swift)).
+  ([PromptV1.swift](../macos/JotCore/Sources/FormattingPipeline/PromptV1.swift)).

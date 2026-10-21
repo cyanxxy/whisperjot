@@ -1,0 +1,39 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>
+/// Why a key check came out as it did, because "false" is not enough to act on.
+/// Onboarding must let someone past a check it could not perform (a captive
+/// portal, a VPN coming up) while hard-blocking a key the server actively
+/// rejected; collapsing both into one value is what once let a bad key through.
+/// </summary>
+public abstract record KeyCheck
+{
+    private KeyCheck()
+    {
+    }
+
+    /// <summary>The key works.</summary>
+    public sealed record Valid : KeyCheck;
+
+    /// <summary>The server answered, and the answer was no. Never advance on this.</summary>
+    /// <param name="Message">The server's reason, if it gave one.</param>
+    public sealed record Rejected(string? Message) : KeyCheck;
+
+    /// <summary>No answer came back. Not the key's fault: let the user continue.</summary>
+    public sealed record Unreachable : KeyCheck;
+}

@@ -1,0 +1,126 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>A complete HTTP response: status, headers and body.</summary>
+/// <param name="Status">The HTTP status code.</param>
+/// <param name="Body">The full body.</param>
+/// <param name="RetryAfter">The Retry-After header, as seconds, when present.</param>
+internal sealed record HttpReply(int Status, byte[] Body, double? RetryAfter);
+
+/// <summary>
+/// The one place a request meets the network: a true wall-clock deadline over
+/// the whole exchange (connect, upload, response) and the transport-failure
+/// mapping every engine shares. <see cref="HttpClient.Timeout"/> is an
+/// unrelated per-client value, so the app sets it to infinite and leaves
+/// budgets to the caller.
+/// </summary>
+internal static class HttpTransport
+{
+    /// <summary>
+    /// Sends the request built by <paramref name="build"/> and reads the whole
+    /// body before <paramref name="deadline"/>. Throws
+    /// <see cref="TranscriptionException"/> for transport failures
+    /// (<see cref="TranscriptionErrorKind.Offline"/>,
+    /// <see cref="TranscriptionErrorKind.Network"/>,
+    /// <see cref="TranscriptionErrorKind.Timeout"/>), and
+    /// <see cref="OperationCanceledException"/> only when the caller cancelled.
+    /// </summary>
+    public static async Task<HttpReply> SendAsync(
+        HttpClient http,
+        Func<HttpRequestMessage> build,
+        TimeSpan deadline,
+        TimeProvider time,
+        CancellationToken cancellationToken)
+    {
+        using var deadlineSource = new CancellationTokenSource(deadline, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineSource.Token);
+        try
+        {
+            using var request = build();
+            using var response = await http
+                .SendAsync(request, HttpCompletionOption.ResponseContentRead, linked.Token)
+                .ConfigureAwait(false);
+            var body = await response.Content.ReadAsByteArrayAsync(linked.Token).ConfigureAwait(false);
+            return new HttpReply((int)response.StatusCode, body, RetryAfterSeconds(response.Headers.RetryAfter));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Our deadline, or the client's own timeout: either way the request ran out of time.
+            throw new TranscriptionException(TranscriptionErrorKind.Timeout);
+        }
+        catch (HttpRequestException e)
+        {
+            throw Map(e);
+        }
+    }
+
+    /// <summary>For key checks: the reply, or null when no answer came back at all.</summary>
+    public static async Task<HttpReply?> TryGetAsync(
+        HttpClient http,
+        Func<HttpRequestMessage> build,
+        TimeSpan timeout,
+        TimeProvider time,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await SendAsync(http, build, timeout, time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Transport failure → failure class. Only failures that mean "there is no
+    /// network path" are <see cref="TranscriptionErrorKind.Offline"/>: those
+    /// queue and drain on reconnect, so a server problem misread as offline
+    /// would wait forever for a network that is already there.
+    /// </summary>
+    internal static TranscriptionException Map(HttpRequestException error)
+    {
+        var socket = FindSocketError(error);
+        var offline = error.HttpRequestError == HttpRequestError.NameResolutionError
+            || socket is SocketError.NetworkDown or SocketError.NetworkUnreachable or SocketError.HostUnreachable
+                or SocketError.HostNotFound or SocketError.TryAgain;
+        if (offline)
+        {
+            return new TranscriptionException(TranscriptionErrorKind.Offline, innerException: error);
+        }
+        var code = socket?.ToString() ?? error.HttpRequestError.ToString();
+        return new TranscriptionException(TranscriptionErrorKind.Network, code, innerException: error);
+    }
+
+    private static SocketError? FindSocketError(Exception error)
+    {
+        for (var current = error.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is SocketException socket)
+            {
+                return socket.SocketErrorCode;
+            }
+        }
+        return null;
+    }
+
+    private static double? RetryAfterSeconds(RetryConditionHeaderValue? header) =>
+        header?.Delta is TimeSpan delta ? delta.TotalSeconds : null;
+}

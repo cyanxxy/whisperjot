@@ -1,0 +1,208 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using WhisperJot.Core.History;
+using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
+
+namespace WhisperJot.Core.Tests.History;
+
+/// <summary>Retry classification, retention and meta.json, replayed from the macOS-generated vectors.</summary>
+public sealed class HistoryVectorTests
+{
+    private sealed record DispositionVector(IReadOnlyList<DispositionCase> Cases);
+
+    public sealed record DispositionCase(ErrorSpec Error, bool Online, DispositionExpectation Expect)
+    {
+        public override string ToString() => $"{Error.Kind} (online: {Online})";
+    }
+
+    public sealed record ErrorSpec(string Kind, string? Detail, string? Model);
+
+    public sealed record DispositionExpectation(string Disposition, string? Code, string? Message);
+
+    private sealed record RetentionVector(IReadOnlyList<RetentionCase> Cases);
+
+    public sealed record RetentionCase(
+        string Name, int AudioRetentionDays, double AgeSeconds, string Status, bool HasTranscript, bool SweepPurges, bool FinishPurges)
+    {
+        public override string ToString() => Name;
+    }
+
+    public static TheoryData<DispositionCase> DispositionCases() =>
+        [.. SharedVectors.Load<DispositionVector>("retry-disposition.json").Cases];
+
+    public static TheoryData<RetentionCase> RetentionCases() =>
+        [.. SharedVectors.Load<RetentionVector>("retention.json").Cases];
+
+    [Theory]
+    [MemberData(nameof(DispositionCases))]
+    public void Retry_disposition_matches_the_macOS_classifier(DispositionCase vector)
+    {
+        Exception error = vector.Error.Kind switch
+        {
+            "audioUnreadable" => new InvalidDataException(vector.Error.Detail),
+            "unexpected" => new InvalidOperationException(vector.Error.Detail),
+            var kind => new TranscriptionException(
+                Enum.Parse<TranscriptionErrorKind>(kind, ignoreCase: true), vector.Error.Detail, vector.Error.Model),
+        };
+
+        var (name, code, message) = RetryDisposition.Classify(error, vector.Online) switch
+        {
+            RetryDisposition.Offline => ("offline", null, null),
+            RetryDisposition.Throttled => ("throttled", null, null),
+            RetryDisposition.AccountWall wall => ("accountWall", wall.Code, null),
+            RetryDisposition.ConfigWall config => ("configWall", null, config.Message),
+            RetryDisposition.Transient transient => ("transient", transient.Code, null),
+            RetryDisposition.Permanent permanent => ("permanent", permanent.Code, (string?)permanent.Message),
+            var other => throw new InvalidOperationException($"Unexpected {other}"),
+        };
+
+        Assert.Equal(vector.Expect.Disposition, name);
+        Assert.Equal(vector.Expect.Code, code);
+        if (error is TranscriptionException)
+        {
+            Assert.Equal(vector.Expect.Message, message);
+        }
+    }
+
+    [Fact]
+    public void Every_error_kind_is_covered_by_the_vector()
+    {
+        var covered = SharedVectors.Load<DispositionVector>("retry-disposition.json").Cases
+            .Select(c => c.Error.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.All(Enum.GetNames<TranscriptionErrorKind>(), kind => Assert.Contains(kind, covered));
+    }
+
+    [Theory]
+    [MemberData(nameof(RetentionCases))]
+    public void Retention_matches_the_macOS_policy(RetentionCase vector)
+    {
+        Assert.Equal(vector.SweepPurges, Purges(vector, sweep: true));
+        Assert.Equal(vector.FinishPurges, Purges(vector, sweep: false));
+    }
+
+    private static bool Purges(RetentionCase vector, bool sweep)
+    {
+        using var temp = new TempLayout();
+        var now = new DateTimeOffset(2026, 9, 21, 14, 13, 20, TimeSpan.Zero);
+        Assert.True(SessionStatusIds.TryParse(vector.Status, out var status));
+        var meta = new SessionMeta
+        {
+            Id = Guid.NewGuid(),
+            StartedAt = now.AddSeconds(-vector.AgeSeconds),
+            Status = status,
+            RawTranscript = vector.HasTranscript ? "words" : null,
+        };
+        var folder = Path.Combine(temp.Layout.RecordingsRoot, "session");
+        Directory.CreateDirectory(folder);
+        SessionMetaFile.Write(meta, folder);
+        var audio = FileLayout.AudioPcm(folder);
+        File.WriteAllBytes(audio, new byte[8192]);
+
+        if (sweep)
+        {
+            new RetentionPolicy(temp.Layout, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(now)).PurgeExpiredAudio(vector.AudioRetentionDays);
+        }
+        else
+        {
+            RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, vector.AudioRetentionDays);
+        }
+        return !File.Exists(audio);
+    }
+
+    [Fact]
+    public void Retention_sweep_also_removes_derived_upload_copies()
+    {
+        using var temp = new TempLayout();
+        var folder = Path.Combine(temp.Layout.RecordingsRoot, "session");
+        Directory.CreateDirectory(folder);
+        SessionMetaFile.Write(new SessionMeta { Id = Guid.NewGuid(), StartedAt = DateTimeOffset.UtcNow, Status = SessionStatus.Inserted, RawTranscript = "w" }, folder);
+        File.WriteAllBytes(FileLayout.AudioPcm(folder), [1]);
+        File.WriteAllBytes(Path.Combine(folder, "audio.wav"), [1]);
+
+        Assert.Equal(2, new RetentionPolicy(temp.Layout).PurgeExpiredAudio(RetentionPolicy.NeverKeep));
+        Assert.True(File.Exists(FileLayout.MetaJson(folder)));
+    }
+
+    // MARK: - meta.json written by the macOS app
+
+    [Fact]
+    public void A_full_macOS_meta_decodes_and_ignores_the_bundle_id()
+    {
+        var meta = LoadMeta("full.json");
+
+        Assert.Equal(Guid.Parse("6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60"), meta.Id);
+        Assert.Equal(new DateTimeOffset(2026, 9, 21, 14, 13, 20, TimeSpan.Zero), meta.StartedAt);
+        Assert.Equal(SessionStatus.Inserted, meta.Status);
+        Assert.Null(meta.TargetProcessName);
+        Assert.Equal("Slack", meta.TargetAppName);
+        Assert.Equal(4.25, meta.AudioDurationSeconds);
+        Assert.Equal([1.5], meta.GapMarkers);
+        Assert.Equal("um so let's meet at 2 actually 3", meta.RawTranscript);
+        Assert.Equal("Let's meet at 3.", meta.CleanedTranscript);
+        Assert.Equal("gemini-3.5-transcribe/smart", meta.ModelId);
+        Assert.Equal(0.75, meta.PipelineSeconds);
+        Assert.Equal(-52.5, meta.NoiseFloorDbfs);
+        Assert.Equal(-18, meta.SpeechPeakDbfs);
+        Assert.Equal(2, meta.RetryAttempts);
+        Assert.Equal(meta.StartedAt.AddSeconds(60), meta.FirstRetryAt);
+        Assert.Equal(meta.StartedAt.AddSeconds(120), meta.LastRetryAt);
+    }
+
+    [Fact]
+    public void A_minimal_macOS_meta_decodes_with_absent_optionals()
+    {
+        var meta = LoadMeta("legacy-minimal.json");
+        Assert.Equal(SessionStatus.QueuedForRetry, meta.Status);
+        Assert.Empty(meta.GapMarkers);
+        Assert.Null(meta.RetryAttempts);
+        Assert.Null(meta.AudioDurationSeconds);
+    }
+
+    [Fact]
+    public void A_failed_macOS_meta_keeps_its_error()
+    {
+        var meta = LoadMeta("failed.json");
+        Assert.Equal(SessionStatus.Failed, meta.Status);
+        Assert.Equal("model", meta.ErrorCode);
+        Assert.Equal("model gemini-x not accessible", meta.ErrorMessage);
+    }
+
+    [Fact]
+    public void Meta_round_trips_through_disk()
+    {
+        using var temp = new TempLayout();
+        var folder = Path.Combine(temp.Layout.RecordingsRoot, "s");
+        Directory.CreateDirectory(folder);
+        var meta = LoadMeta("full.json") with { TargetProcessName = "slack" };
+
+        SessionMetaFile.Write(meta, folder);
+        var read = SessionMetaFile.TryRead(folder);
+
+        Assert.NotNull(read);
+        Assert.Equal(meta with { GapMarkers = read.GapMarkers }, read);
+        Assert.Equal(meta.GapMarkers, read.GapMarkers);
+        Assert.False(File.Exists(FileLayout.MetaJson(folder) + ".tmp"));
+    }
+
+    private static SessionMeta LoadMeta(string name)
+    {
+        using var temp = new TempLayout();
+        var folder = Path.Combine(temp.Layout.RecordingsRoot, "s");
+        Directory.CreateDirectory(folder);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "vectors", "meta", name), FileLayout.MetaJson(folder));
+        return SessionMetaFile.TryRead(folder) ?? throw new InvalidDataException($"{name} did not decode");
+    }
+}

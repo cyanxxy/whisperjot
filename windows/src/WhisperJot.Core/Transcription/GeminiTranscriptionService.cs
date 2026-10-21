@@ -1,0 +1,159 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Formatting;
+using WhisperJot.Core.Session;
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>
+/// Transcription with Gemini: native smart or verbatim transcription, then the
+/// optional tone pass, then the Dictionary.
+/// </summary>
+/// <remarks>
+/// The macOS app uploads FLAC. This port starts with WAV through the same
+/// <see cref="IAudioEncoder"/> seam (Gemini accepts audio/wav), which is about
+/// twice the bytes; swap in a FLAC encoder without touching this class.
+/// </remarks>
+public sealed class GeminiTranscriptionService : ITranscriptionService
+{
+    private readonly GeminiClient _client;
+    private readonly GeminiCleanupPass _cleanup;
+    private readonly ITranscriptionPolicySource _policy;
+    private readonly IDictionarySource _dictionary;
+    private readonly IAudioEncoder _encoder;
+    private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+
+    /// <summary>
+    /// The Dictionary vocabulary that PROVABLY broke a request, as a key. Keyed on
+    /// the vocabulary itself rather than a flag: editing the Dictionary changes
+    /// the key and the next dictation tries again, so one bad entry cannot
+    /// silently disable the feature with nothing telling the user why.
+    /// </summary>
+    private string? _suppressedVocabulary;
+
+    /// <summary>Creates the service.</summary>
+    public GeminiTranscriptionService(
+        GeminiClient client,
+        GeminiCleanupPass cleanup,
+        ITranscriptionPolicySource policy,
+        IDictionarySource dictionary,
+        IAudioEncoder encoder,
+        TimeProvider? time = null,
+        ILogger<GeminiTranscriptionService>? logger = null)
+    {
+        _client = client;
+        _cleanup = cleanup;
+        _policy = policy;
+        _dictionary = dictionary;
+        _encoder = encoder;
+        _time = time ?? TimeProvider.System;
+        _logger = logger ?? (ILogger)NullLogger.Instance;
+    }
+
+    /// <inheritdoc />
+    public async Task<TranscriptionResult> TranscribeAsync(
+        string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
+    {
+        var policy = _policy.Current;
+        var config = policy.Gemini;
+
+        var started = Stopwatch.GetTimestamp();
+        var upload = await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
+        var encodeMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        TranscriptionLog.AudioEncoded(_logger, upload.Data.Length, upload.MimeType, encodeMilliseconds);
+
+        var vocabulary = VocabularyIfEnabled(context.Terms);
+        var deadline = TimeoutPolicy.OverallDeadline(duration);
+        // The primary, its silent retry and the second chance all go through
+        // SendAsync, so a rare branch can never end up on a different pipeline.
+        var raw = await TranscriptionRetry.WithSecondChanceAsync(
+                duration,
+                primary: ct => TranscriptionRetry.WithSilentRetryAsync(
+                    c => SendAsync(upload, policy, vocabulary, deadline, c), config.TranscribeModel, _time, _logger, ct),
+                resend: ct => SendAsync(upload, policy, vocabulary, deadline, ct),
+                _logger,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        var modelId = $"{config.TranscribeModel}/{GeminiConfig.WireName(policy.Mode)}";
+        if (!policy.CleanupPass)
+        {
+            // The Dictionary is a HARD guarantee on every path. The gate is
+            // deliberately not run here: with no second model there is no
+            // independent reference, and Validate(x, x) passes trivially.
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), modelId);
+        }
+        var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, config, cancellationToken).ConfigureAwait(false);
+        return new TranscriptionResult(raw, cleaned, $"{modelId}+{config.CleanupModel}");
+    }
+
+    /// <summary>
+    /// The ONE place a transcription request is sent. A 400 with vocabulary
+    /// attached fails open: one strange Dictionary entry must never break a
+    /// dictation, so it is re-sent once without vocabulary. Covers both
+    /// transports, because the legacy endpoint carries vocabulary too.
+    /// </summary>
+    private async Task<string> SendAsync(
+        AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await TransportAsync(upload, policy, vocabulary, deadline, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Count > 0)
+        {
+            TranscriptionLog.VocabularyRejected(_logger, policy.Gemini.TranscribeModel);
+            var text = await TransportAsync(upload, policy, [], deadline, cancellationToken).ConfigureAwait(false);
+            // Latch only once the vocabulary-free retry SUCCEEDS. If it also
+            // failed, the vocabulary was innocent; and a bad key is 400 here, not
+            // 401, so latching eagerly would disable the Dictionary over an auth problem.
+            Volatile.Write(ref _suppressedVocabulary, Key(_dictionary.SanitizedVocabulary([])));
+            return text;
+        }
+    }
+
+    /// <summary>The transport decision lives in one place, so a recovery cannot switch endpoints half way.</summary>
+    private Task<string> TransportAsync(
+        AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        var config = policy.Gemini;
+        return policy.UsesLegacyTranscribeEndpoint
+            // Verbatim only there; the tone pass, if enabled, still runs on top.
+            ? _client.TranscribeLegacyAsync(upload, config.TranscribeModel, config.Endpoint, vocabulary, deadline, cancellationToken)
+            : _client.TranscribeInteractionAsync(upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, deadline, cancellationToken);
+    }
+
+    /// <summary>
+    /// The vocabulary for this dictation, unless the Dictionary's own vocabulary
+    /// is the one that broke a request. Keyed on the Dictionary alone: screen
+    /// hints change every dictation, so a key that included them would never match.
+    /// </summary>
+    private IReadOnlyList<string> VocabularyIfEnabled(IReadOnlyList<string> screenTerms)
+    {
+        var suppressed = Volatile.Read(ref _suppressedVocabulary);
+        if (suppressed is not null && suppressed == Key(_dictionary.SanitizedVocabulary([])))
+        {
+            return [];
+        }
+        return _dictionary.SanitizedVocabulary(screenTerms);
+    }
+
+    private static string Key(IReadOnlyList<string> vocabulary) => string.Join('\n', vocabulary);
+}

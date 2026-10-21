@@ -3,25 +3,25 @@
 ## Fonts
 
 ### Google Sans Flex
-- File: `App/Resources/Fonts/GoogleSansFlex/GoogleSansFlex-Regular.ttf` (variable font)
+- File: `macos/App/Resources/Fonts/GoogleSansFlex/GoogleSansFlex-Regular.ttf` (variable font)
 - Copyright: Google LLC / Font Bureau (David Berlow)
-- License: SIL Open Font License 1.1 — see `App/Resources/Fonts/GoogleSansFlex/OFL-GoogleSansFlex.txt`
+- License: SIL Open Font License 1.1 — see `macos/App/Resources/Fonts/GoogleSansFlex/OFL-GoogleSansFlex.txt`
 - Source: served via Google Fonts (fonts.google.com/specimen/Google+Sans+Flex); binary
   pinned in-repo. The font is used unmodified (the OFL Reserved Font Name clause
   requires renaming if modified).
 
 ### Google Sans Code
-- File: `App/Resources/Fonts/GoogleSansCode/GoogleSansCode-VF.ttf` (variable font, v7.001)
+- File: `macos/App/Resources/Fonts/GoogleSansCode/GoogleSansCode-VF.ttf` (variable font, v7.001)
 - Copyright: Google LLC
-- License: SIL Open Font License 1.1 — see `App/Resources/Fonts/GoogleSansCode/OFL-GoogleSansCode.txt`
+- License: SIL Open Font License 1.1 — see `macos/App/Resources/Fonts/GoogleSansCode/OFL-GoogleSansCode.txt`
 - Source: github.com/googlefonts/googlesans-code (release v7.001), unmodified.
 
 ## Sounds
 
 None — no third-party audio ships in this app. The earcons are original works,
-synthesized from scratch by `scripts/generate-earcons.py` (sine fundamentals plus
+synthesized from scratch by `macos/scripts/generate-earcons.py` (sine fundamentals plus
 soft harmonics; no samples, no recorded material) and covered by this
-repository's Apache 2.0 license. See `App/Resources/Sounds/ATTRIBUTION.md`.
+repository's Apache 2.0 license. See `macos/App/Resources/Sounds/ATTRIBUTION.md`.
 
 ## Swift packages
 
@@ -32,6 +32,25 @@ repository's Apache 2.0 license. See `App/Resources/Sounds/ATTRIBUTION.md`.
 | [GRDB.swift](https://github.com/groue/GRDB.swift) (Gwendal Roué) | MIT |
 | [FluidAudio](https://github.com/FluidInference/FluidAudio) (FluidInference) | Apache 2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) (from M8) | Sparkle License (permissive, MIT-style) |
+
+## .NET packages (Windows app)
+
+Shipped in the app:
+
+| Package | License |
+|---|---|
+| [Microsoft.Extensions.Logging.Abstractions](https://github.com/dotnet/runtime) (.NET Foundation) | MIT |
+| [Microsoft.Data.Sqlite](https://github.com/dotnet/efcore) (.NET Foundation) | MIT |
+| [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw) (Eric Sink), bundling SQLite | Apache 2.0 (SQLite itself is public domain) |
+| Microsoft.Windows.SDK.NET.Ref (the Windows Runtime projection) | MIT |
+
+Build and test only, not shipped:
+
+| Package | License |
+|---|---|
+| [Microsoft.Windows.CsWin32](https://github.com/microsoft/CsWin32) (source generator) | MIT |
+| [xUnit.net v3](https://github.com/xunit/xunit) | Apache 2.0 |
+| [Microsoft.Extensions.TimeProvider.Testing](https://github.com/dotnet/extensions) | MIT |
 
 ## On-device models
 

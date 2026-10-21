@@ -1,0 +1,671 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Network;
+using WhisperJot.Core.Session;
+using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
+
+namespace WhisperJot.Core.History;
+
+/// <summary>Why a drain is running; it decides which failed rows are worth re-sending.</summary>
+public enum DrainTrigger
+{
+    /// <summary>The app started.</summary>
+    Launch,
+    /// <summary>The network came back.</summary>
+    NetworkRestored,
+    /// <summary>A key was saved: "auth" walls may have lifted, and a new key has its own quota and model access.</summary>
+    ApiKeyChanged,
+    /// <summary>Model, endpoint or transport changed in Settings → Advanced.</summary>
+    TranscriptionConfigChanged,
+}
+
+/// <summary>What a manual Retry from History did. Every case is shown; a silent no-op reads as broken.</summary>
+public enum RetryOutcome
+{
+    /// <summary>Re-transcribed; the new text is in History.</summary>
+    Recovered,
+    /// <summary>Offline: the row now waits for the network and drains automatically.</summary>
+    QueuedForNetwork,
+    /// <summary>Offline, and the row already has its words; nothing changed.</summary>
+    Offline,
+    /// <summary>Account or config wall; <see cref="RetryQueue.DrainBlocked"/> has told the user which.</summary>
+    Blocked,
+    /// <summary>Re-transcription failed; the row carries the details.</summary>
+    Failed,
+    /// <summary>Re-transcription failed; the row's existing text is untouched.</summary>
+    FailedKeptText,
+    /// <summary>No audio left to transcribe, and no text either.</summary>
+    AudioGone,
+    /// <summary>No audio left to transcribe; the existing text is kept.</summary>
+    AudioGoneKeptText,
+    /// <summary>The row was deleted while the retry ran.</summary>
+    Deleted,
+    /// <summary>A drain is running; try again in a moment.</summary>
+    Busy,
+    /// <summary>The row is still being dictated or transcribed; nothing was sent.</summary>
+    InFlight,
+}
+
+/// <summary>Per-trigger rules.</summary>
+public static class DrainTriggerRules
+{
+    /// <summary>The failed-row error codes a drain for <paramref name="trigger"/> re-sends.</summary>
+    public static IReadOnlySet<string> FailedCodes(this DrainTrigger trigger)
+    {
+        var codes = new HashSet<string>(HistoryStore.TransientErrorCodes, StringComparer.Ordinal);
+        switch (trigger)
+        {
+            case DrainTrigger.Launch:
+                codes.UnionWith(["auth", "quota"]);
+                break;
+            case DrainTrigger.ApiKeyChanged:
+                codes.UnionWith(["auth", "quota", "model"]);
+                break;
+            case DrainTrigger.TranscriptionConfigChanged:
+                codes.Add("model");
+                break;
+        }
+        return codes;
+    }
+
+    /// <summary>Whether a "quota" row may be re-sent even on the same quota day.</summary>
+    public static bool MayLiftQuota(this DrainTrigger trigger) =>
+        trigger is DrainTrigger.Launch or DrainTrigger.ApiKeyChanged;
+}
+
+/// <summary>
+/// Re-sends recordings that could not be transcribed: offline dictations, and
+/// failures that a later signal (network, key change, settings change, a new
+/// quota day) may have fixed.
+/// </summary>
+/// <remarks>
+/// One drain or manual retry runs at a time. Triggers that arrive while one
+/// runs are recorded and run after it rather than dropped: a key fixed during
+/// a long drain must still re-open its "auth" rows. Safe to call from any thread.
+/// </remarks>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Naming", "CA1711:Identifiers should not have incorrect suffix",
+    Justification = "It is a queue of retries; the name matches the macOS app and the docs.")]
+public sealed class RetryQueue : IDisposable
+{
+    /// <summary>Automatic attempts before a row is failed as "retry_exhausted".</summary>
+    public const int MaxAttempts = 5;
+
+    /// <summary>How long after the first real attempt automatic retries continue.</summary>
+    public static readonly TimeSpan RetryWindow = TimeSpan.FromHours(24);
+
+    private static readonly TimeSpan FallbackDuration = TimeSpan.FromSeconds(60);
+    private static readonly Lazy<TimeZoneInfo> QuotaTimeZone = new(FindPacificTime);
+
+    private readonly HistoryStore _store;
+    private readonly ITranscriptionService _transcription;
+    private readonly INetworkReachability _network;
+    private readonly Func<int> _audioRetentionDays;
+    private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _lifetime = new();
+
+    /// <summary>Bit per <see cref="DrainTrigger"/> waiting to run.</summary>
+    private int _pending;
+    private int _started;
+    private int _lastOnline;
+
+    /// <summary>Creates the queue and starts watching the network.</summary>
+    /// <param name="store">The History index.</param>
+    /// <param name="transcription">The service re-sends go through.</param>
+    /// <param name="network">The OS's network view.</param>
+    /// <param name="audioRetentionDays">The retention setting, read per finished row.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="logger">Logs counts and codes, never text.</param>
+    public RetryQueue(
+        HistoryStore store,
+        ITranscriptionService transcription,
+        INetworkReachability network,
+        Func<int> audioRetentionDays,
+        TimeProvider? time = null,
+        ILogger<RetryQueue>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(transcription);
+        ArgumentNullException.ThrowIfNull(network);
+        ArgumentNullException.ThrowIfNull(audioRetentionDays);
+        _store = store;
+        _transcription = transcription;
+        _network = network;
+        _audioRetentionDays = audioRetentionDays;
+        _time = time ?? TimeProvider.System;
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
+        _lastOnline = network.Status == NetworkStatus.Online ? 1 : 0;
+        // Watching from creation, not from Start(): the app starts the queue only
+        // once crash recovery finished, and a manual Retry or key-change drain in
+        // that window must already see the real path state.
+        _network.StatusChanged += OnNetworkStatusChanged;
+    }
+
+    /// <summary>A drain recovered this many rows.</summary>
+    public event Action<int>? Drained;
+
+    /// <summary>
+    /// A drain hit an account wall (key, daily quota) or a configuration wall
+    /// (model, endpoint). Rows keep their promise and retry on the next signal
+    /// that can lift it. Raised once per blocked drain.
+    /// </summary>
+    public event Action<TranscriptionException>? DrainBlocked;
+
+    /// <summary>
+    /// A request really went out and came back with words: proof the key,
+    /// model and endpoint work, so the app clears a held auth or model notice.
+    /// </summary>
+    public event Action? TranscriptionSucceeded;
+
+    /// <summary>
+    /// The live session's folder. That row belongs to the coordinator until it
+    /// lets go, whatever its meta says.
+    /// </summary>
+    public Func<string?> ActiveSessionFolder { get; set; } = static () => null;
+
+    private bool IsOnline => _network.Status.IsUsable();
+
+    /// <summary>Runs the launch drain and lets network-restored drains go from now on.</summary>
+    public Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        Interlocked.Exchange(ref _started, 1);
+        return DrainAsync(DrainTrigger.Launch, cancellationToken);
+    }
+
+    /// <summary>
+    /// Drains for <paramref name="trigger"/>. When a drain or manual retry is
+    /// already running, the trigger is queued behind it and this returns at once.
+    /// </summary>
+    public Task DrainAsync(DrainTrigger trigger = DrainTrigger.NetworkRestored, CancellationToken cancellationToken = default)
+    {
+        Interlocked.Or(ref _pending, 1 << (int)trigger);
+        return RunPendingAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Manual Retry from History: always re-transcribes from the audio, for any
+    /// row, including ones with text (the user asks for a second opinion, not
+    /// for the stored transcript back).
+    /// </summary>
+    public async Task<RetryOutcome> RetrySingleAsync(DictationRecord record, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (!_gate.Wait(0, cancellationToken))
+        {
+            return RetryOutcome.Busy;
+        }
+        RetryOutcome outcome;
+        try
+        {
+            // History shows a row as soon as it has a transcript, while the
+            // coordinator is still inserting it. A re-upload then races the
+            // coordinator's own final meta write.
+            outcome = IsInFlight(record) ? RetryOutcome.InFlight : await ProcessManualAsync(record, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        // Signals that arrived meanwhile still run, but the user's notice for
+        // this row must not wait behind a whole drain.
+        if (Volatile.Read(ref _pending) != 0)
+        {
+            RunInBackground();
+        }
+        return outcome;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="last"/> and <paramref name="now"/> fall on
+    /// different quota days. Gemini's daily quotas reset at midnight Pacific.
+    /// </summary>
+    public static bool IsNewQuotaDay(DateTimeOffset last, DateTimeOffset now)
+    {
+        var zone = QuotaTimeZone.Value;
+        return now > last
+            && TimeZoneInfo.ConvertTime(last, zone).Date != TimeZoneInfo.ConvertTime(now, zone).Date;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _network.StatusChanged -= OnNetworkStatusChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        _gate.Dispose();
+    }
+
+    // MARK: - Draining
+
+    private async Task RunPendingAsync(CancellationToken cancellationToken)
+    {
+        // Whoever wins the gate drains everything pending, then re-checks after
+        // releasing it, so a trigger added between the last take and the release
+        // is never stranded.
+        while (_gate.Wait(0, cancellationToken))
+        {
+            try
+            {
+                // Rows that already failed transiently in this cycle are not
+                // re-sent by a follow-up trigger: that would burn their budget
+                // twice for nothing. Walled rows are not recorded: the follow-up
+                // may be exactly the signal that lifts the wall.
+                var attempted = new HashSet<string>(StringComparer.Ordinal);
+                while (TakePending() is { } trigger)
+                {
+                    await RunDrainAsync(trigger, attempted, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _gate.Release();
+            }
+            if (Volatile.Read(ref _pending) == 0)
+            {
+                return;
+            }
+        }
+    }
+
+    private DrainTrigger? TakePending()
+    {
+        while (true)
+        {
+            var pending = Volatile.Read(ref _pending);
+            if (pending == 0)
+            {
+                return null;
+            }
+            var lowest = pending & -pending;
+            if (Interlocked.CompareExchange(ref _pending, pending & ~lowest, pending) == pending)
+            {
+                return (DrainTrigger)int.TrailingZeroCount(lowest);
+            }
+        }
+    }
+
+    private async Task RunDrainAsync(DrainTrigger trigger, HashSet<string> attempted, CancellationToken cancellationToken)
+    {
+        // "quota" rows are always fetched; ProcessQueued decides whether this
+        // trigger or a new quota day lets them go.
+        var codes = new SortedSet<string>(trigger.FailedCodes(), StringComparer.Ordinal) { "quota" };
+        var retryable = _store.RetryableRecords(codes).Where(r => !attempted.Contains(r.Id)).ToList();
+        if (retryable.Count == 0)
+        {
+            return;
+        }
+        var recovered = 0;
+        try
+        {
+            foreach (var record in retryable)
+            {
+                var result = await ProcessQueuedAsync(record, trigger, cancellationToken).ConfigureAwait(false);
+                switch (result.Kind)
+                {
+                    case QueuedKind.Recovered:
+                        recovered++;
+                        break;
+                    case QueuedKind.Transient:
+                        attempted.Add(record.Id);
+                        break;
+                    case QueuedKind.Offline:
+                        _logger.DrainPaused("offline");
+                        return;
+                    case QueuedKind.Throttled:
+                        _logger.DrainPaused("rate limited");
+                        return;
+                    case QueuedKind.Blocked when result.Wall is { } wall:
+                        // Walls apply to every remaining row: stop, keep their
+                        // status, tell the user once. Never silently convert
+                        // "will retry automatically" into permanent failures.
+                        _logger.DrainBlocked(wall.Kind);
+                        DrainBlocked?.Invoke(wall);
+                        return;
+                }
+            }
+        }
+        finally
+        {
+            if (recovered > 0)
+            {
+                Drained?.Invoke(recovered);
+            }
+        }
+    }
+
+    private enum QueuedKind
+    {
+        Recovered,
+        Failed,
+        Skipped,
+        Transient,
+        Offline,
+        Throttled,
+        Blocked,
+    }
+
+    /// <summary>How one row of an automatic drain went; <paramref name="Wall"/> is set for <see cref="QueuedKind.Blocked"/>.</summary>
+    private readonly record struct QueuedResult(QueuedKind Kind, TranscriptionException? Wall = null)
+    {
+        public static QueuedResult Recovered => new(QueuedKind.Recovered);
+
+        public static QueuedResult Failed => new(QueuedKind.Failed);
+
+        public static QueuedResult Skipped => new(QueuedKind.Skipped);
+
+        public static QueuedResult Transient => new(QueuedKind.Transient);
+
+        public static QueuedResult Offline => new(QueuedKind.Offline);
+
+        public static QueuedResult Throttled => new(QueuedKind.Throttled);
+
+        public static QueuedResult Blocked(TranscriptionException wall) => new(QueuedKind.Blocked, wall);
+    }
+
+    /// <summary>The automatic drain's handling of one row.</summary>
+    private async Task<QueuedResult> ProcessQueuedAsync(DictationRecord record, DrainTrigger trigger, CancellationToken cancellationToken)
+    {
+        var folder = record.Folder;
+        var meta = SessionMetaFile.TryRead(folder);
+        // Re-read from disk: a concurrent path may have finished the row already.
+        if (meta is null || meta.Status is SessionStatus.AwaitingChip or SessionStatus.Inserted or SessionStatus.Recovered)
+        {
+            return QueuedResult.Skipped;
+        }
+        // A spent daily quota stays spent until the quota day turns over:
+        // re-sending on every network flap just re-hits the wall.
+        if (meta is { Status: SessionStatus.Failed, ErrorCode: "quota" } && !trigger.MayLiftQuota()
+            && !IsNewQuotaDay(meta.LastRetryAt ?? meta.StartedAt, _time.GetUtcNow()))
+        {
+            return QueuedResult.Skipped;
+        }
+        // The transcript already exists (crash after transcription, audio since
+        // purged): recover the words instead of dead-ending on missing audio.
+        if (meta.RawTranscript is not null)
+        {
+            var recovered = meta with { Status = SessionStatus.Recovered, ErrorCode = null };
+            if (!_store.Persist(recovered, folder))
+            {
+                return QueuedResult.Skipped;
+            }
+            RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
+            return QueuedResult.Recovered;
+        }
+        if (!File.Exists(FileLayout.AudioPcm(folder)))
+        {
+            Fail(meta, folder, "audio_purged", null);
+            return QueuedResult.Failed;
+        }
+
+        try
+        {
+            var transcribed = await TranscribeAsync(meta, folder, cancellationToken).ConfigureAwait(false);
+            return Finish(transcribed, folder) ? QueuedResult.Recovered : QueuedResult.Skipped;
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            switch (RetryDisposition.Classify(error, IsOnline))
+            {
+                case RetryDisposition.Offline:
+                    return QueuedResult.Offline;
+                case RetryDisposition.Throttled:
+                    return QueuedResult.Throttled;
+                case RetryDisposition.AccountWall wall:
+                    // Not this row's fault: its status is untouched so the promise
+                    // survives. Stamp the attempt so a quota row waits for a new day.
+                    _store.Persist(meta with { LastRetryAt = _time.GetUtcNow() }, folder);
+                    return QueuedResult.Blocked(wall.Error);
+                case RetryDisposition.ConfigWall config:
+                    Fail(meta, folder, "model", config.Message);
+                    return QueuedResult.Blocked(error as TranscriptionException
+                        ?? new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, config.Message));
+                case RetryDisposition.Permanent permanent:
+                    Fail(meta, folder, permanent.Code, permanent.Message);
+                    _logger.PermanentFailure(meta.Id, permanent.Code);
+                    return QueuedResult.Failed;
+                case RetryDisposition.Transient transient:
+                    return RecordTransient(meta, folder, transient.Code);
+                default:
+                    throw new InvalidOperationException("Unknown retry disposition.");
+            }
+        }
+    }
+
+    private QueuedResult RecordTransient(SessionMeta meta, string folder, string code)
+    {
+        var at = _time.GetUtcNow();
+        var attempts = (meta.RetryAttempts ?? 0) + 1;
+        // The window starts at the first real attempt, not at startedAt, so a
+        // long offline stretch does not eat an old row's budget.
+        var first = meta.FirstRetryAt ?? at;
+        var counted = meta with { RetryAttempts = attempts, FirstRetryAt = first, LastRetryAt = at };
+        if (attempts >= MaxAttempts || at - first >= RetryWindow)
+        {
+            _logger.RetryExhausted(meta.Id, attempts, code);
+            Fail(counted, folder, "retry_exhausted",
+                $"Stopped retrying automatically after {attempts} attempts (last error: {code}). Retry to try again.");
+            return QueuedResult.Failed;
+        }
+        // Keep the promise: queued rows stay queued; failed rows keep a
+        // transient code so the next drain picks them up again.
+        _store.Persist(counted.Status == SessionStatus.Failed ? counted with { ErrorCode = code } : counted, folder);
+        return QueuedResult.Transient;
+    }
+
+    /// <summary>The user's manual Retry of one row: force a re-transcription from audio.</summary>
+    private async Task<RetryOutcome> ProcessManualAsync(DictationRecord record, CancellationToken cancellationToken)
+    {
+        var folder = record.Folder;
+        var meta = SessionMetaFile.TryRead(folder);
+        if (meta is null)
+        {
+            if (!Directory.Exists(folder))
+            {
+                return RetryOutcome.Deleted;
+            }
+            return record.DisplayText.Length > 0 ? RetryOutcome.AudioGoneKeptText : RetryOutcome.AudioGone;
+        }
+        var hadText = meta.RawTranscript is not null;
+        if (!File.Exists(FileLayout.AudioPcm(folder)))
+        {
+            if (hadText)
+            {
+                return RetryOutcome.AudioGoneKeptText;
+            }
+            Fail(meta, folder, "audio_purged", null);
+            return RetryOutcome.AudioGone;
+        }
+
+        try
+        {
+            var transcribed = await TranscribeAsync(meta, folder, cancellationToken).ConfigureAwait(false);
+            return Finish(transcribed, folder) ? RetryOutcome.Recovered : RetryOutcome.Deleted;
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            var disposition = RetryDisposition.Classify(error, IsOnline);
+            if (hadText)
+            {
+                // Never lose words: a failed second opinion must not cost the
+                // first one. The row, its text and its status stay as they were.
+                _logger.ManualRetryKeptText(disposition.GetType().Name);
+                switch (disposition)
+                {
+                    case RetryDisposition.Offline:
+                        return RetryOutcome.Offline;
+                    case RetryDisposition.AccountWall wall:
+                        DrainBlocked?.Invoke(wall.Error);
+                        return RetryOutcome.Blocked;
+                    default:
+                        return RetryOutcome.FailedKeptText;
+                }
+            }
+            switch (disposition)
+            {
+                case RetryDisposition.Offline:
+                    // Make the promise true: the row now drains on reconnect.
+                    return _store.Persist(meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = "offline" }, folder)
+                        ? RetryOutcome.QueuedForNetwork
+                        : RetryOutcome.Deleted;
+                case RetryDisposition.Throttled:
+                    Fail(meta, folder, "rate_limit", null);
+                    return RetryOutcome.Failed;
+                case RetryDisposition.AccountWall wall:
+                    // A row already queued keeps its promise; anything else
+                    // (including an older crash interruption, which no automatic
+                    // drain picks up) becomes a failed row the lifting signal
+                    // will re-send.
+                    if (!(meta.Status == SessionStatus.QueuedForRetry && meta.ErrorCode != "recovered"))
+                    {
+                        Fail(meta, folder, wall.Code, null);
+                    }
+                    DrainBlocked?.Invoke(wall.Error);
+                    return RetryOutcome.Blocked;
+                case RetryDisposition.ConfigWall config:
+                    Fail(meta, folder, "model", config.Message);
+                    return RetryOutcome.Failed;
+                case RetryDisposition.Permanent permanent:
+                    Fail(meta, folder, permanent.Code, permanent.Message);
+                    return RetryOutcome.Failed;
+                case RetryDisposition.Transient transient:
+                    Fail(meta, folder, transient.Code, null);
+                    return RetryOutcome.Failed;
+                default:
+                    throw new InvalidOperationException("Unknown retry disposition.");
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// <summary>
+    /// Statuses only a running session holds. RecoveryScanner settles every one
+    /// left over from an earlier process at launch, so in this process they
+    /// mean "the coordinator (or the scanner) is on it".
+    /// </summary>
+    private static bool IsInFlightStatus(SessionStatus status) =>
+        status is SessionStatus.Recording or SessionStatus.Recorded or SessionStatus.Transcribing;
+
+    private bool IsInFlight(DictationRecord record)
+    {
+        if (ActiveSessionFolder() is { } active && PathKey.Same(active, record.Folder))
+        {
+            return true;
+        }
+        return SessionMetaFile.TryRead(record.Folder) is { } meta && IsInFlightStatus(meta.Status);
+    }
+
+    private async Task<SessionMeta> TranscribeAsync(SessionMeta meta, string folder, CancellationToken cancellationToken)
+    {
+        var pcm = FileLayout.AudioPcm(folder);
+        var duration = meta.AudioDurationSeconds is double seconds
+            ? TimeSpan.FromSeconds(seconds)
+            : FileLayout.EstimatedDuration(pcm) ?? FallbackDuration;
+        var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName);
+        var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
+        TranscriptionSucceeded?.Invoke();
+        // Recovered, not awaiting a chip: the text was never put on the
+        // clipboard, so nothing may promise "ready to paste".
+        return meta with
+        {
+            RawTranscript = result.RawTranscript,
+            CleanedTranscript = result.CleanedTranscript,
+            ModelId = result.ModelId,
+            Status = SessionStatus.Recovered,
+            ErrorCode = null,
+            ErrorMessage = null,
+        };
+    }
+
+    /// <summary>Persists a successful transcription; false when the row was deleted mid-flight.</summary>
+    private bool Finish(SessionMeta meta, string folder)
+    {
+        if (!_store.Persist(meta, folder))
+        {
+            return false;
+        }
+        RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, _audioRetentionDays());
+        return true;
+    }
+
+    private void Fail(SessionMeta meta, string folder, string code, string? message) =>
+        _store.Persist(meta with { Status = SessionStatus.Failed, ErrorCode = code, ErrorMessage = message }, folder);
+
+    private void OnNetworkStatusChanged(NetworkStatus status)
+    {
+        var online = status == NetworkStatus.Online ? 1 : 0;
+        var wasOnline = Interlocked.Exchange(ref _lastOnline, online);
+        // Before Start(), the launch drain is still to come and covers
+        // everything a network-restored drain would send.
+        if (online == 1 && wasOnline == 0 && Volatile.Read(ref _started) == 1)
+        {
+            _logger.NetworkRestored();
+            Interlocked.Or(ref _pending, 1 << (int)DrainTrigger.NetworkRestored);
+            RunInBackground();
+        }
+    }
+
+    private void RunInBackground()
+    {
+        CancellationToken token;
+        try
+        {
+            token = _lifetime.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunPendingAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (ObjectDisposedException) when (token.IsCancellationRequested)
+            {
+            }
+#pragma warning disable CA1031 // A background drain has no caller to rethrow to; it logs and the next signal retries.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                _logger.BackgroundDrainFailed(e);
+            }
+        }, CancellationToken.None);
+    }
+
+    private static TimeZoneInfo FindPacificTime()
+    {
+        foreach (var id in new[] { "America/Los_Angeles", "Pacific Standard Time" })
+        {
+            if (TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone))
+            {
+                return zone;
+            }
+        }
+        // No tz database at all: Pacific Standard Time without DST is the
+        // closest fixed rule, off by an hour for half the year at most.
+        return TimeZoneInfo.CreateCustomTimeZone("Pacific", TimeSpan.FromHours(-8), "Pacific", "Pacific");
+    }
+}

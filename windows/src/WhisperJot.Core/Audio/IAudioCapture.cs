@@ -1,0 +1,134 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+namespace WhisperJot.Core.Audio;
+
+/// <summary>What a stopped capture produced.</summary>
+/// <param name="FramesWritten">Samples on disk (one frame is one 16-bit mono sample).</param>
+/// <param name="Duration">Audio length on disk.</param>
+/// <param name="GapMarkers">
+/// Seconds from the start where a device switch or engine rebuild left a seam:
+/// nothing was recorded between the notice and the new engine's first buffer.
+/// </param>
+/// <param name="PeakLevel">
+/// Peak metered level on the 0…1 scale of <see cref="IAudioCapture.LevelChanged"/>.
+/// Distinguishes "held the key in silence" from "spoke but the transcript came
+/// back empty" (F9a vs F9b).
+/// </param>
+/// <param name="PeakIsTrustworthy">
+/// False when nothing measured the loudness. Callers must then assume speech
+/// and upload: a wasted request costs a fraction of a cent, a discarded
+/// session costs the words.
+/// </param>
+public sealed record AudioCaptureResult(
+    long FramesWritten,
+    TimeSpan Duration,
+    IReadOnlyList<double> GapMarkers,
+    float PeakLevel = 1.0f,
+    bool PeakIsTrustworthy = true);
+
+/// <summary>
+/// A microphone capture that writes 16 kHz mono s16le PCM straight to disk.
+/// Events fire on arbitrary threads and must not block.
+/// </summary>
+public interface IAudioCapture
+{
+    /// <summary>
+    /// The metered level in 0…1, about ten times a second: the rate the
+    /// coordinator's noise thresholds and trailing-capture timing assume.
+    /// </summary>
+    event Action<float>? LevelChanged;
+
+    /// <summary>The input device changed mid-recording (informational).</summary>
+    event Action<string>? DeviceChanged;
+
+    /// <summary>
+    /// Disk writes failed persistently (F22). Audio captured so far is kept;
+    /// the coordinator should finalize early. Fires at most once.
+    /// </summary>
+    event Action? WriteFailed;
+
+    /// <summary>
+    /// The engine died mid-recording and could not be revived. Audio up to the
+    /// seam is kept; the coordinator finalizes with what exists, because a pill
+    /// that keeps "listening" while nothing records is the worst kind of word
+    /// loss. The argument describes the cause for the user. Fires at most once.
+    /// </summary>
+    event Action<string>? EngineDied;
+
+    /// <summary>
+    /// Starts capturing into <paramref name="pcmPath"/> immediately. Throws
+    /// <see cref="AudioCaptureException"/> when no engine could start.
+    /// </summary>
+    /// <param name="pcmPath">The session's master recording.</param>
+    /// <param name="pcmSink">
+    /// Receives every buffer after it has been written to disk, so "audio is on
+    /// disk before any network I/O" holds per chunk. It runs on the writer
+    /// thread: it must not block.
+    /// </param>
+    void Start(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null);
+
+    /// <summary>
+    /// Stops, closes the file and releases the device, first draining the
+    /// in-flight buffer so the tail of the last word is kept. Safe to call once,
+    /// including after a failed <see cref="Start"/>.
+    /// </summary>
+    Task<AudioCaptureResult> StopAsync();
+}
+
+/// <summary>The capture engine could not start.</summary>
+public sealed class AudioCaptureException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    public AudioCaptureException(AudioCaptureError error, string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Error = error;
+    }
+
+    /// <summary>Creates a generic engine failure.</summary>
+    public AudioCaptureException()
+        : this(AudioCaptureError.EngineFailed, "The audio engine failed.")
+    {
+    }
+
+    /// <summary>Creates a generic engine failure with a message.</summary>
+    public AudioCaptureException(string message)
+        : this(AudioCaptureError.EngineFailed, message)
+    {
+    }
+
+    /// <summary>Creates a generic engine failure with a message and cause.</summary>
+    public AudioCaptureException(string message, Exception innerException)
+        : this(AudioCaptureError.EngineFailed, message, innerException)
+    {
+    }
+
+    /// <summary>Why the engine could not start.</summary>
+    public AudioCaptureError Error { get; }
+}
+
+/// <summary>Why a capture could not start.</summary>
+public enum AudioCaptureError
+{
+    /// <summary>There is no input device at all.</summary>
+    NoMicrophone,
+    /// <summary>The user or policy denied microphone access.</summary>
+    AccessDenied,
+    /// <summary>The device exists but the engine failed.</summary>
+    EngineFailed,
+    /// <summary>The recording file could not be created.</summary>
+    Storage,
+}

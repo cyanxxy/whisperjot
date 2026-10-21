@@ -1,0 +1,214 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using WhisperJot.Core.Settings;
+using WhisperJot.Core.Tests.History;
+
+namespace WhisperJot.Core.Tests.Settings;
+
+public sealed class DictionaryStoreTests : IDisposable
+{
+    private static readonly DateTimeOffset Epoch = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
+
+    private readonly TempLayout _temp = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    private DictionaryStore Open() => new(_temp.Layout);
+
+    private sealed record DictionaryVector(
+        IReadOnlyList<VectorEntry> Entries,
+        IReadOnlyList<string> Vocabulary,
+        IReadOnlyList<Sanitized> Sanitized,
+        IReadOnlyList<Pair> Spellings,
+        IReadOnlyList<Pair> ReplacementRules,
+        string ExportCsv,
+        IReadOnlyList<Import> Imports);
+
+    private sealed record VectorEntry(string Term, string? Misspelling, bool Starred, double CreatedAt, string Source);
+
+    private sealed record Sanitized(IReadOnlyList<string> Extra, int MaxBytes, IReadOnlyList<string> Expect);
+
+    private sealed record Pair(string Wrong, string Right);
+
+    public sealed record Import(string Name, IReadOnlyList<string> Existing, string Csv, int ExpectImported, IReadOnlyList<ImportedPair> ExpectEntries)
+    {
+        public override string ToString() => Name;
+    }
+
+    public sealed record ImportedPair(string Wrong, string Right);
+
+    private static readonly DictionaryVector Vector = SharedVectors.Load<DictionaryVector>("dictionary.json");
+
+    public static TheoryData<Import> Imports() => [.. Vector.Imports];
+
+    private DictionaryStore OpenWith(IEnumerable<VectorEntry> entries)
+    {
+        var store = Open();
+        store.Save(entries.Select(e => new DictionaryEntry(
+            Guid.NewGuid(), e.Term, e.Misspelling, e.Starred, Epoch.AddSeconds(e.CreatedAt),
+            Enum.Parse<DictionarySource>(e.Source, ignoreCase: true))));
+        return store;
+    }
+
+    [Fact]
+    public void Pipeline_inputs_match_the_macOS_store()
+    {
+        using var store = OpenWith(Vector.Entries);
+
+        Assert.Equal(Vector.Vocabulary, store.Vocabulary());
+        foreach (var request in Vector.Sanitized)
+        {
+            Assert.Equal(request.Expect, store.SanitizedVocabulary(request.Extra, request.MaxBytes));
+        }
+        Assert.Equal(Vector.Spellings, store.Spellings().Select(r => new Pair(r.Wrong, r.Right)));
+        Assert.Equal(Vector.ReplacementRules, store.ReplacementRules().Select(r => new Pair(r.Wrong, r.Right)));
+        Assert.Equal(Vector.ExportCsv, store.ExportCsv());
+    }
+
+    [Theory]
+    [MemberData(nameof(Imports))]
+    public void Csv_import_matches_the_macOS_store(Import vector)
+    {
+        using var store = OpenWith(vector.Existing.Select((term, i) => new VectorEntry(term, null, false, i, "manual")));
+
+        Assert.Equal(vector.ExpectImported, store.ImportCsv(vector.Csv));
+        Assert.Equal(vector.ExpectEntries, store.Entries.Select(e => new ImportedPair(e.Misspelling ?? "", e.Term)));
+    }
+
+    [Fact]
+    public void Entries_persist_across_launches()
+    {
+        using (var store = Open())
+        {
+            Assert.True(store.Add("Kubernetes", "cooper netties"));
+        }
+        using var reopened = Open();
+        var entry = Assert.Single(reopened.Entries);
+        Assert.Equal("Kubernetes", entry.Term);
+        Assert.Equal(DictionarySource.Manual, entry.Source);
+    }
+
+    [Fact]
+    public void Entries_written_without_a_source_load_as_manual()
+    {
+        Directory.CreateDirectory(_temp.Layout.Root);
+        File.WriteAllText(Path.Combine(_temp.Layout.Root, "dictionary.json"),
+            """{"entries":[{"id":"6f1a1e0c-6d1b-4b6e-9e0a-1b2c3d4e5f60","term":"gRPC","starred":true,"createdAt":"2026-08-01T10:00:00Z"},{"id":"0b9e5c3a-1111-4c2d-8e7f-222233334444","term":"Zed","starred":false,"createdAt":"2026-08-01T10:00:00Z","source":"fromTheFuture"}]}""");
+
+        using var store = Open();
+
+        Assert.Equal([DictionarySource.Manual, DictionarySource.Manual], store.Entries.Select(e => e.Source));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("kubernetes")]
+    public void Add_rejects_empty_and_duplicate_terms(string term)
+    {
+        using var store = Open();
+        store.Add("Kubernetes");
+        Assert.False(store.Add(term));
+        Assert.Single(store.Entries);
+    }
+
+    [Fact]
+    public void Add_counts_characters_as_people_see_them()
+    {
+        using var store = Open();
+        Assert.True(store.Add(string.Concat(Enumerable.Repeat("👩‍👩‍👧", 60))), "60 family emoji are 60 characters");
+        Assert.False(store.Add(new string('x', 61)));
+    }
+
+    [Fact]
+    public void Learned_words_never_override_the_users_own()
+    {
+        using var store = Open();
+        store.Add("Kubernetes", "cooper netties");
+
+        Assert.Null(store.AddLearned("kubernetes"));
+        Assert.Null(store.AddLearned("Kubernets", wrongForm: "Cooper Netties"));
+        Assert.Null(store.AddLearned("two\nlines"));
+        var learned = store.AddLearned("Mansour", wrongForm: "Mansur");
+        Assert.NotNull(learned);
+        Assert.Equal(DictionarySource.Auto, learned.Source);
+        Assert.Equal("Mansur", learned.Misspelling);
+        Assert.Null(store.AddLearned("Ammaar", wrongForm: "AMMAAR")?.Misspelling);
+    }
+
+    [Fact]
+    public void Learned_entries_are_capped()
+    {
+        using var store = Open();
+        for (var i = 0; i < DictionaryStore.MaxLearnedEntries; i++)
+        {
+            Assert.NotNull(store.AddLearned($"term{i}"));
+        }
+        Assert.Null(store.AddLearned("one-too-many"));
+        Assert.True(store.Add("typed by hand"), "the cap only applies to learned words");
+    }
+
+    [Fact]
+    public void Undo_removes_only_learned_entries()
+    {
+        using var store = Open();
+        store.Add("manual");
+        var learned = store.AddLearned("learned");
+        var manual = store.Entries.Single(e => e.Term == "manual");
+
+        Assert.Null(store.RemoveLearned(manual.Id));
+        Assert.Equal("learned", store.RemoveLearned(learned!.Id)?.Term);
+        Assert.Equal(["manual"], store.Entries.Select(e => e.Term));
+    }
+
+    [Fact]
+    public void Starring_moves_a_term_to_the_front()
+    {
+        using var store = OpenWith([new("Older", null, false, 1, "manual"), new("Newer", null, false, 2, "manual")]);
+        Assert.Equal(["Newer", "Older"], store.Vocabulary());
+
+        store.ToggleStar(store.Entries.Single(e => e.Term == "Older").Id);
+
+        Assert.Equal(["Older", "Newer"], store.Vocabulary());
+    }
+
+    [Fact]
+    public void Changed_fires_on_writes_only()
+    {
+        using var store = Open();
+        var changes = 0;
+        store.Changed += () => changes++;
+        store.Add("one");
+        store.Add("one");
+        store.Remove(Guid.NewGuid());
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public void Export_then_import_round_trips()
+    {
+        using var source = Open();
+        source.Add("Say \"hi\"", "hi");
+        source.Add("Multi\nline");
+        var csv = source.ExportCsv();
+
+        using var temp = new TempLayout();
+        using var target = new DictionaryStore(temp.Layout);
+        Assert.Equal(2, target.ImportCsv(csv));
+        Assert.Equal(["Say \"hi\"", "Multi\nline"], target.Entries.Select(e => e.Term));
+        Assert.Equal(["hi", null], target.Entries.Select(e => e.Misspelling));
+    }
+}

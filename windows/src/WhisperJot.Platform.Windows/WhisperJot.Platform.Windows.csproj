@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Win32 and WinRT half of the app: keyboard hook, WASAPI capture,
+       insertion, Credential Manager, app folders. Everything that decides
+       behaviour stays in WhisperJot.Core; this project only talks to Windows.
+       It builds anywhere (EnableWindowsTargeting) and runs only on Windows. -->
+  <PropertyGroup>
+    <TargetFramework>$(WindowsTargetFramework)</TargetFramework>
+    <WindowsSdkPackageVersion>$(WindowsSdkProjectionVersion)</WindowsSdkPackageVersion>
+    <TargetPlatformMinVersion>$(WindowsMinVersion)</TargetPlatformMinVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>WhisperJot.Platform.Windows</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- CsWin32 emits LibraryImport and GeneratedComInterface code: the
+         source-generated marshalling Native AOT supports. -->
+    <CsWin32RunAsBuildTask>true</CsWin32RunAsBuildTask>
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WhisperJot.Core\WhisperJot.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The app's name, ids and links: one source for macOS and Windows. -->
+    <EmbeddedResource Include="..\..\..\shared\identity.json" LogicalName="identity.json" />
+  </ItemGroup>
+</Project>

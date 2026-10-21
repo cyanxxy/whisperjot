@@ -20,17 +20,23 @@ on:
   pull_request:
 
 jobs:
-  core-tests:
-    name: JotCore tests
+  macos-core-tests:
+    name: macOS · JotCore tests
     runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: macos
     steps:
       - uses: actions/checkout@v4
       - name: Run package tests
         run: swift test --package-path JotCore
 
-  app-build:
-    name: App build
+  macos-app-build:
+    name: macOS · App build
     runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: macos
     steps:
       - uses: actions/checkout@v4
       - name: Install xcodegen
@@ -46,3 +52,41 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= \
             | tail -20
+
+  # WhisperJot.Core must stay platform-neutral: building and testing it off
+  # Windows is the gate that keeps Win32 out of it.
+  windows-core-portable:
+    name: Windows · Core tests (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+      - name: Test Core
+        run: dotnet test --project tests/WhisperJot.Core.Tests
+
+  windows-build:
+    name: Windows · Build and test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+      - name: Build
+        run: dotnet build WhisperJot.slnx -c Release
+      - name: Test
+        run: dotnet test --solution WhisperJot.slnx -c Release --no-build
+      # Native AOT compiles only on Windows; this is where AOT regressions surface.
+      - name: Native AOT publish (headless)
+        run: dotnet publish src/WhisperJot.Headless -r win-x64 -c Release -o artifacts/headless

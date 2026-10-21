@@ -1,0 +1,499 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Media.Audio;
+using Windows.Win32.System.Com;
+using WhisperJot.Core.Audio;
+using WhisperJot.Core.Storage;
+
+namespace WhisperJot.Platform.Windows;
+
+/// <summary>
+/// Microphone capture through WASAPI, written straight to the session's PCM
+/// master. The engine converts whatever the device produces to 16 kHz mono
+/// 16-bit for us (<c>AUTOCONVERTPCM</c>), so there is no resampler here.
+/// </summary>
+/// <remarks>
+/// Two threads, so a slow disk can never make the device drop audio. A
+/// high-priority capture thread only copies packets out of the device buffer
+/// into a channel; a writer task appends them to the file, meters them and
+/// hands them to the optional sink, in that order, so audio is on disk before
+/// any of it goes anywhere else. One instance records one session.
+/// </remarks>
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "IAudioCapture.StopAsync is the single release point: it closes the file and the device.")]
+public sealed partial class WasapiCapture : IAudioCapture
+{
+    /// <summary>The level meter's rate (about 10 Hz), which the coordinator's noise thresholds were calibrated at.</summary>
+    private const int LevelWindowFrames = FileLayout.SampleRate / 10;
+
+    /// <summary>A device that keeps vanishing must not hold a session in a rebuild loop.</summary>
+    private const int MaxRebuilds = 3;
+
+    /// <summary>Disk writes failing this many times in a row is a disk problem, not a hiccup (F22).</summary>
+    private const int MaxConsecutiveWriteFailures = 3;
+
+    private const uint WaitTimeoutMilliseconds = 100;
+    private const int StartTimeoutMilliseconds = 5_000;
+
+    /// <summary>HRESULT_FROM_WIN32(ERROR_NOT_FOUND): no capture endpoint exists at all.</summary>
+    private const int ElementNotFound = unchecked((int)0x80070490);
+
+    private static readonly StrategyBasedComWrappers ComWrappers = new();
+
+    private readonly ILogger _log;
+    private readonly Channel<Packet> _packets = Channel.CreateUnbounded<Packet>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+
+    private readonly List<double> _gapMarkers = [];
+    private readonly TaskCompletionSource _captureEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Thread? _captureThread;
+    private Task? _writerTask;
+    private PcmFileWriter? _writer;
+    private Action<ReadOnlyMemory<byte>>? _sink;
+    private volatile bool _stopRequested;
+    private int _stopped;
+
+    // Writer task only.
+    private long _levelFrames;
+    private double _levelSumSquares;
+    private float _peakLevel;
+    private bool _metered;
+
+    /// <summary>Creates a capture for one session.</summary>
+    public WasapiCapture(ILogger logger)
+    {
+        _log = logger;
+    }
+
+    /// <inheritdoc/>
+    public event Action<float>? LevelChanged;
+
+    /// <inheritdoc/>
+    public event Action<string>? DeviceChanged;
+
+    /// <inheritdoc/>
+    public event Action? WriteFailed;
+
+    /// <inheritdoc/>
+    public event Action<string>? EngineDied;
+
+    /// <inheritdoc/>
+    public void Start(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
+    {
+        if (_captureThread is not null)
+        {
+            throw new InvalidOperationException("A capture records one session.");
+        }
+        try
+        {
+            _writer = new PcmFileWriter(pcmPath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new AudioCaptureException(AudioCaptureError.Storage, "The recording file could not be created.", e);
+        }
+        _sink = pcmSink;
+        _writerTask = Task.Run(WriteLoopAsync);
+
+        using var opened = new ManualResetEventSlim();
+        AudioCaptureException? startError = null;
+        _captureThread = new Thread(() => CaptureLoop(opened, error => startError = error))
+        {
+            IsBackground = true,
+            Name = "WhisperJot audio capture",
+            Priority = ThreadPriority.Highest,
+        };
+        _captureThread.Start();
+        if (!opened.Wait(StartTimeoutMilliseconds))
+        {
+            _stopRequested = true;
+            throw new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start in time.");
+        }
+        if (startError is not null)
+        {
+            throw startError;
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<AudioCaptureResult> StopAsync()
+    {
+        if (Interlocked.Exchange(ref _stopped, 1) == 1)
+        {
+            throw new InvalidOperationException("StopAsync may be called once.");
+        }
+        _stopRequested = true;
+        if (_captureThread is not null)
+        {
+            await _captureEnded.Task; // the capture thread drains the device's tail first
+        }
+        _packets.Writer.TryComplete();
+        if (_writerTask is not null)
+        {
+            await _writerTask;
+        }
+        var writer = _writer;
+        if (writer is null)
+        {
+            return new AudioCaptureResult(0, TimeSpan.Zero, []);
+        }
+        try
+        {
+            writer.Dispose();
+        }
+        catch (IOException e)
+        {
+            // The data is in the page cache; only the final flush to the device failed.
+            Log.CloseFailed(_log, e);
+        }
+        return new AudioCaptureResult(
+            writer.FramesWritten,
+            writer.Duration,
+            [.. _gapMarkers],
+            PeakLevel: _metered ? _peakLevel : 1.0f,
+            PeakIsTrustworthy: _metered);
+    }
+
+    private void CaptureLoop(ManualResetEventSlim opened, Action<AudioCaptureException> reportStartError)
+    {
+        var com = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
+        uint taskIndex = 0;
+        using var priority = PInvoke.AvSetMmThreadCharacteristics("Audio", ref taskIndex);
+        var rebuilds = 0;
+        Stream? stream = null;
+        try
+        {
+            try
+            {
+                stream = Stream.Open();
+            }
+            catch (AudioCaptureException e)
+            {
+                reportStartError(e);
+                return;
+            }
+            finally
+            {
+                opened.Set();
+            }
+
+            while (true)
+            {
+                try
+                {
+                    Pump(stream);
+                    return; // stop requested and the tail drained
+                }
+                catch (Exception e) when (e.HResult == AUDCLNT_E_DEVICE_INVALIDATED)
+                {
+                    // The mic was unplugged, or the default device changed under us.
+                    // Mark the seam and carry on with whatever is the default now.
+                    stream.Dispose();
+                    stream = null;
+                    lock (_gapMarkers)
+                    {
+                        _gapMarkers.Add(CapturedSeconds);
+                    }
+                    if (_stopRequested || ++rebuilds > MaxRebuilds || !TryReopen(out stream))
+                    {
+                        Log.EngineGaveUp(_log, rebuilds);
+                        EngineDied?.Invoke("The microphone was disconnected");
+                        return;
+                    }
+                    DeviceChanged?.Invoke("Microphone changed — still recording");
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Log.CaptureFailed(_log, e);
+            EngineDied?.Invoke("The microphone stopped working");
+        }
+        finally
+        {
+            stream?.Dispose();
+            if (com.Succeeded)
+            {
+                PInvoke.CoUninitialize();
+            }
+            _captureEnded.TrySetResult();
+        }
+    }
+
+    private bool TryReopen([NotNullWhen(true)] out Stream? stream)
+    {
+        try
+        {
+            stream = Stream.Open();
+            return true;
+        }
+        catch (AudioCaptureException e)
+        {
+            Log.ReopenFailed(_log, e);
+            stream = null;
+            return false;
+        }
+    }
+
+    /// <summary>Copies packets out of the device buffer until a stop is requested, then drains what is left.</summary>
+    private unsafe void Pump(Stream stream)
+    {
+        while (true)
+        {
+            var stopping = _stopRequested;
+            PInvoke.WaitForSingleObject(stream.Event, WaitTimeoutMilliseconds);
+            stream.Capture.GetNextPacketSize(out var frames);
+            while (frames > 0)
+            {
+                byte* data;
+                stream.Capture.GetBuffer(&data, out var available, out var flags, null, null);
+                var samples = ArrayPool<short>.Shared.Rent((int)available);
+                var span = samples.AsSpan(0, (int)available);
+                if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
+                {
+                    span.Clear();
+                }
+                else
+                {
+                    new ReadOnlySpan<short>(data, (int)available).CopyTo(span);
+                }
+                stream.Capture.ReleaseBuffer(available);
+                _packets.Writer.TryWrite(new Packet(samples, (int)available));
+                stream.Capture.GetNextPacketSize(out frames);
+            }
+            // The stop flag is read before the last wait, so the packet in flight
+            // when the key went up is drained rather than discarded.
+            if (stopping)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task WriteLoopAsync()
+    {
+        var consecutiveFailures = 0;
+        var writeFailedRaised = false;
+        await foreach (var packet in _packets.Reader.ReadAllAsync())
+        {
+            try
+            {
+                var samples = packet.Samples.AsSpan(0, packet.Count);
+                if (!writeFailedRaised)
+                {
+                    try
+                    {
+                        _writer!.Write(samples);
+                        consecutiveFailures = 0;
+                    }
+                    catch (IOException e)
+                    {
+                        Log.WriteFailed(_log, e);
+                        if (++consecutiveFailures >= MaxConsecutiveWriteFailures)
+                        {
+                            writeFailedRaised = true;
+                            WriteFailed?.Invoke();
+                        }
+                        continue; // never send audio onward that is not on disk
+                    }
+                }
+                Meter(samples);
+                if (_sink is { } sink)
+                {
+                    sink(MemoryMarshal.AsBytes(samples).ToArray());
+                }
+            }
+            finally
+            {
+                ArrayPool<short>.Shared.Return(packet.Samples);
+            }
+        }
+    }
+
+    private void Meter(ReadOnlySpan<short> samples)
+    {
+        foreach (var sample in samples)
+        {
+            double normalized = sample / 32768.0;
+            _levelSumSquares += normalized * normalized;
+            if (++_levelFrames < LevelWindowFrames)
+            {
+                continue;
+            }
+            var level = AudioLevelCurve.LevelFromRms((float)Math.Sqrt(_levelSumSquares / _levelFrames));
+            _peakLevel = Math.Max(_peakLevel, level);
+            _metered = true;
+            _levelFrames = 0;
+            _levelSumSquares = 0;
+            LevelChanged?.Invoke(level);
+        }
+    }
+
+    private double CapturedSeconds => (_writer?.Duration ?? TimeSpan.Zero).TotalSeconds;
+
+    private static int AUDCLNT_E_DEVICE_INVALIDATED => HRESULT.AUDCLNT_E_DEVICE_INVALIDATED.Value;
+
+    private readonly record struct Packet(short[] Samples, int Count);
+
+    /// <summary>One open WASAPI capture stream on the default input device.</summary>
+    private sealed unsafe class Stream : IDisposable
+    {
+        private readonly IAudioClient _client;
+
+        private Stream(IAudioClient client, IAudioCaptureClient capture, HANDLE @event)
+        {
+            _client = client;
+            Capture = capture;
+            Event = @event;
+        }
+
+        public IAudioCaptureClient Capture { get; }
+
+        public HANDLE Event { get; }
+
+        /// <summary>Opens and starts the default capture device in 16 kHz mono 16-bit, shared and event-driven.</summary>
+        public static Stream Open()
+        {
+            IMMDeviceEnumerator? enumerator = null;
+            IMMDevice? device = null;
+            IAudioClient? client = null;
+            var @event = HANDLE.Null;
+            try
+            {
+                enumerator = MMDeviceEnumerator.CreateInstance<IMMDeviceEnumerator>();
+                enumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture, ERole.eCommunications, out device);
+                var clientId = typeof(IAudioClient).GUID;
+                device.Activate(&clientId, CLSCTX.CLSCTX_ALL, null, out var activated);
+                client = (IAudioClient)activated;
+
+                var format = new WAVEFORMATEX
+                {
+                    wFormatTag = (ushort)PInvoke.WAVE_FORMAT_PCM,
+                    nChannels = 1,
+                    nSamplesPerSec = FileLayout.SampleRate,
+                    wBitsPerSample = 16,
+                    nBlockAlign = 2,
+                    nAvgBytesPerSec = FileLayout.PcmBytesPerSecond,
+                };
+                // Shared and event-driven: both durations must be 0 (IAudioClient::Initialize remarks).
+                client.Initialize(
+                    AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED,
+                    PInvoke.AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                        | PInvoke.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                        | PInvoke.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                    0, 0, &format, null);
+
+                @event = PInvoke.CreateEvent((global::Windows.Win32.Security.SECURITY_ATTRIBUTES*)null, false, false, default(PCWSTR));
+                if (@event.IsNull)
+                {
+                    throw new AudioCaptureException(AudioCaptureError.EngineFailed, "The capture event could not be created.");
+                }
+                client.SetEventHandle(@event);
+                var captureId = typeof(IAudioCaptureClient).GUID;
+                client.GetService(&captureId, out var raw);
+                IAudioCaptureClient capture;
+                try
+                {
+                    capture = (IAudioCaptureClient)ComWrappers.GetOrCreateObjectForComInstance((nint)raw, CreateObjectFlags.None);
+                }
+                finally
+                {
+                    Marshal.Release((nint)raw);
+                }
+                client.Start();
+                return new Stream(client, capture, @event);
+            }
+            catch (Exception e) when (e is not AudioCaptureException)
+            {
+                if (!@event.IsNull)
+                {
+                    PInvoke.CloseHandle(@event);
+                }
+                Release(client);
+                throw Classify(e);
+            }
+            finally
+            {
+                // Only the client is kept; release the rest now rather than at a
+                // GC that may run after this thread has left COM.
+                Release(device);
+                Release(enumerator);
+            }
+        }
+
+        /// <summary>
+        /// Maps a failure to why the mic could not start. COM source generators
+        /// raise the .NET exception for an HRESULT (E_ACCESSDENIED becomes
+        /// UnauthorizedAccessException), so the HRESULT decides, not the type.
+        /// </summary>
+        private static AudioCaptureException Classify(Exception e) => e.HResult switch
+        {
+            ElementNotFound => new AudioCaptureException(AudioCaptureError.NoMicrophone, "No microphone is connected.", e),
+            var hr when hr == HRESULT.E_ACCESSDENIED.Value => new AudioCaptureException(
+                AudioCaptureError.AccessDenied, "Microphone access is off in Windows privacy settings.", e),
+            _ => new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone could not be opened.", e),
+        };
+
+        public void Dispose()
+        {
+            try
+            {
+                _client.Stop();
+            }
+            catch (Exception e) when (e.HResult == AUDCLNT_E_DEVICE_INVALIDATED || e is COMException)
+            {
+                // Already gone with its device; nothing to stop.
+            }
+            Release(Capture);
+            Release(_client);
+            PInvoke.CloseHandle(Event);
+        }
+
+        /// <summary>Releases a COM object now, on the thread that owns this stream's COM apartment.</summary>
+        private static void Release(object? comObject)
+        {
+            if (comObject is ComObject wrapper)
+            {
+                wrapper.FinalRelease();
+            }
+        }
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(Level = LogLevel.Error, Message = "Audio capture failed")]
+        public static partial void CaptureFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Reopening the microphone failed")]
+        public static partial void ReopenFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Giving up on the microphone after {Rebuilds} rebuilds")]
+        public static partial void EngineGaveUp(ILogger logger, int rebuilds);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Writing audio to disk failed")]
+        public static partial void WriteFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Closing the recording failed after its data was written")]
+        public static partial void CloseFailed(ILogger logger, Exception exception);
+    }
+}

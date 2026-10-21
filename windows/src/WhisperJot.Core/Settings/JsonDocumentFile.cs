@@ -1,0 +1,206 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Microsoft.Extensions.Logging;
+
+namespace WhisperJot.Core.Settings;
+
+/// <summary>
+/// One immutable document kept in memory and mirrored to a JSON file. Updates
+/// swap the value atomically (compare-and-swap), so readers never see a torn
+/// state and never wait; the file write that follows always writes the latest
+/// value, so concurrent updates cannot leave an older one on disk.
+/// </summary>
+internal sealed class JsonDocumentFile<T> : IDisposable
+    where T : class
+{
+    private readonly string _path;
+    private readonly JsonTypeInfo<T> _typeInfo;
+    private readonly ILogger _logger;
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private T _current;
+
+    public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time)
+    {
+        _path = Path.GetFullPath(path);
+        _typeInfo = typeInfo;
+        _logger = logger;
+        _current = Load(defaults, time);
+    }
+
+    public T Current => Volatile.Read(ref _current);
+
+    /// <summary>Applies <paramref name="change"/> and persists; returns the value before and after.</summary>
+    public (T Before, T After) Update(Func<T, T> change)
+    {
+        T before, after;
+        do
+        {
+            before = Volatile.Read(ref _current);
+            after = change(before);
+            if (ReferenceEquals(before, after))
+            {
+                return (before, after);
+            }
+        }
+        while (!ReferenceEquals(Interlocked.CompareExchange(ref _current, after, before), before));
+        Persist();
+        return (before, after);
+    }
+
+    public void Dispose() => _writeGate.Dispose();
+
+    private void Persist()
+    {
+        _writeGate.Wait();
+        try
+        {
+            var latest = Volatile.Read(ref _current);
+            var directory = Path.GetDirectoryName(_path);
+            if (directory is not null)
+            {
+                Directory.CreateDirectory(directory);
+            }
+            var temp = _path + ".tmp";
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(latest, _typeInfo));
+            File.Move(temp, _path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The new value stays in effect for this run; the next change tries the disk again.
+            _logger.DocumentWriteFailed(Path.GetFileName(_path), e);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private T Load(Func<T> defaults, TimeProvider time)
+    {
+        byte[] bytes;
+        try
+        {
+            if (!File.Exists(_path))
+            {
+                return defaults();
+            }
+            bytes = File.ReadAllBytes(_path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.DocumentReadFailed(Path.GetFileName(_path), e);
+            return defaults();
+        }
+        try
+        {
+            return JsonSerializer.Deserialize(bytes, _typeInfo) ?? defaults();
+        }
+        catch (JsonException e)
+        {
+            // Keep the unreadable file for the user (or a newer build) rather
+            // than overwriting it with defaults on the next change.
+            var quarantine = Path.ChangeExtension(_path,
+                $"corrupt-{time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}{Path.GetExtension(_path)}");
+            try
+            {
+                File.Move(_path, quarantine, overwrite: true);
+            }
+            catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+            {
+                _logger.DocumentReadFailed(Path.GetFileName(_path), moveError);
+            }
+            _logger.DocumentQuarantined(Path.GetFileName(_path), Path.GetFileName(quarantine), e);
+            return defaults();
+        }
+    }
+}
+
+/// <summary>
+/// Reads an enum by a stable string id and falls back instead of failing: a
+/// value written by a newer build must not make the whole document unreadable.
+/// </summary>
+internal abstract class StableIdJsonConverter<TEnum> : JsonConverter<TEnum>
+    where TEnum : struct, Enum
+{
+    private readonly Func<TEnum, string> _toId;
+    private readonly TryParseId _tryParse;
+    private readonly TEnum _fallback;
+
+    protected StableIdJsonConverter(Func<TEnum, string> toId, TryParseId tryParse, TEnum fallback)
+    {
+        _toId = toId;
+        _tryParse = tryParse;
+        _fallback = fallback;
+    }
+
+    protected delegate bool TryParseId(string? id, out TEnum value);
+
+    public override TEnum Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String && _tryParse(reader.GetString(), out var value) ? value : _fallback;
+
+    public override void Write(Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(_toId(value));
+}
+
+internal sealed class TranscriptionProviderJsonConverter() : StableIdJsonConverter<TranscriptionProvider>(
+    TranscriptionProviderInfo.StableId, TranscriptionProviderInfo.TryParse, TranscriptionProvider.Gemini);
+
+internal sealed class HotkeyKeyJsonConverter() : StableIdJsonConverter<Hotkey.HotkeyKey>(
+    HotkeyKeyIds.StableId, HotkeyKeyIds.TryParse, Hotkey.HotkeyKeyPolicy.Default);
+
+internal sealed class DictionarySourceJsonConverter() : StableIdJsonConverter<DictionarySource>(
+    DictionarySourceIds.StableId, DictionarySourceIds.TryParse, DictionarySource.Manual);
+
+/// <summary>Stable names for the hotkey choice in settings.json.</summary>
+internal static class HotkeyKeyIds
+{
+    public static string StableId(Hotkey.HotkeyKey key) => key switch
+    {
+        Hotkey.HotkeyKey.RightControl => "rightControl",
+        Hotkey.HotkeyKey.RightAlt => "rightAlt",
+        _ => throw new ArgumentOutOfRangeException(nameof(key), key, null),
+    };
+
+    public static bool TryParse(string? id, out Hotkey.HotkeyKey key)
+    {
+        foreach (var candidate in Enum.GetValues<Hotkey.HotkeyKey>())
+        {
+            if (string.Equals(StableId(candidate), id, StringComparison.Ordinal))
+            {
+                key = candidate;
+                return true;
+            }
+        }
+        key = default;
+        return false;
+    }
+}
+
+/// <summary>The Settings category's log lines. File names and counts only.</summary>
+internal static partial class SettingsLog
+{
+    [LoggerMessage(Level = LogLevel.Error, Message = "Could not write {File}; the change applies to this run only")]
+    public static partial void DocumentWriteFailed(this ILogger logger, string file, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Could not read {File}; using defaults")]
+    public static partial void DocumentReadFailed(this ILogger logger, string file, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "{File} was unreadable; kept it as {Quarantine} and started from defaults")]
+    public static partial void DocumentQuarantined(this ILogger logger, string file, string quarantine, Exception error);
+}

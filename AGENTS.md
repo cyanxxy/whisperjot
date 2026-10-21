@@ -5,35 +5,70 @@ Cursor and others). Humans are welcome to read it too.
 
 ## The project
 
-WhisperJot is a macOS menu-bar dictation app: hold `fn`, speak, let go, and
+WhisperJot is a dictation app: hold the dictation key, speak, let go, and
 clean text is inserted at the cursor. It transcribes with the service the user
 picks (Gemini, Microsoft MAI-Transcribe-2, ElevenLabs, OpenAI, xAI Grok, Meta
 Muse, using the user's own key) or with NVIDIA Parakeet on-device. It began as a
-fork of Jot by Ammaar Reshi (Apache 2.0); keep that credit intact.
+fork of Jot by Ammaar Reshi (Apache 2.0); keep that credit intact. The macOS app
+ships; the Windows app is being built (see `windows/README.md` for its status).
 
-- **`JotCore/`**: a headless Swift package with all the logic. New logic goes
-  here, with tests.
-- **`App/`**: the AppKit/SwiftUI target. It only wires dependencies and
-  renders; no business logic.
-- **Identity:** the app's name, bundle id, data folder, Keychain service, URL
-  scheme, icon and links come from `project.yml` → Info.plist, read through
-  `AppIdentity`. Never hardcode "Jot" or "WhisperJot" in UI code.
+The repository is a monorepo:
+
+- **`macos/`**: the shipping macOS app.
+  - **`macos/JotCore/`**: a headless Swift package with all the logic. New
+    logic goes here, with tests.
+  - **`macos/App/`**: the AppKit/SwiftUI target. It only wires dependencies
+    and renders; no business logic.
+- **`windows/`**: the Windows app (.NET 10, C#, WinUI 3).
+  - **`windows/src/WhisperJot.Core/`**: all the logic, platform-neutral. It
+    builds and tests on macOS and Linux too, and CI keeps it that way: no
+    Win32, WinRT or P/Invoke here.
+  - **`windows/src/WhisperJot.Platform.Windows/`**: the Win32 side (keyboard
+    hook, WASAPI capture, insertion, Credential Manager) and the composition
+    root. It only talks to Windows; behaviour belongs in Core.
+  - **`windows/src/WhisperJot.Headless/`**: the full pipeline with no UI.
+- **`shared/`**: what both apps read. `shared/vectors/` holds language-neutral
+  test fixtures; `shared/identity.json` the app's name, ids and links.
+- **Identity:** the app's name, bundle id, data folder, secret-store service,
+  URL scheme, icon and links come from `macos/project.yml` → Info.plist on macOS
+  and `shared/identity.json` on Windows (a test keeps the two equal), read
+  through `AppIdentity`. Never hardcode "Jot" or "WhisperJot" in UI code.
 
 ## Build and test
 
-Needs macOS 27+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is generated from
-`project.yml`; never edit or commit it.
-
 ```bash
-./scripts/build.sh     # xcodegen + Debug build (ad-hoc signed)
-./scripts/test.sh      # swift test on JotCore; must pass before any commit
-./scripts/install.sh   # Release build, team-signed if a certificate exists, into /Applications
-swift test --package-path JotCore --filter TranscriptionEngineTests   # one class
+./scripts/test.sh            # every suite this machine can run; must pass before any commit
+./scripts/test.sh macos      # swift test on JotCore
+./scripts/test.sh windows    # WhisperJot.Core tests, plus a build of the Windows projects
+./scripts/build.sh macos     # xcodegen + Debug build (ad-hoc signed)
+./scripts/build.sh windows   # dotnet build of windows/WhisperJot.slnx
 ```
 
-Tests are XCTest in `JotCore/Tests/JotCoreTests`. Add or update tests with every
-change to `JotCore`. Run the full suite and a build before saying work is done,
-and report failures honestly.
+**macOS** needs macOS 27+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is
+generated from `macos/project.yml`; never edit or commit it. Tests are XCTest
+in `macos/JotCore/Tests/JotCoreTests`
+(`swift test --package-path macos/JotCore --filter TranscriptionEngineTests`).
+`./macos/scripts/install.sh` installs a Release build.
+
+**Windows** needs the .NET 10 SDK. Core and its tests build anywhere; the
+platform projects build anywhere and run only on Windows; the WinUI app and
+Native AOT publishing need Windows. Tests are xUnit v3 in
+`windows/tests/WhisperJot.Core.Tests`
+(`dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterTests"`
+from `windows/`).
+
+Add or update tests with every change to either core. Run the suites and a
+build before saying work is done, and report failures honestly.
+
+## Shared vectors: one behaviour, two implementations
+
+The Swift code is the oracle. A rule both apps implement (the session state
+machine, the hotkey grammar, the validation gate, error mapping, request
+shapes, the Dictionary) is pinned by a JSON file in `shared/vectors/` that the
+Swift suite generates and checks and the C# suite replays. To change such a
+rule: change the Swift, regenerate with
+`JOT_WRITE_VECTORS=1 swift test --package-path macos/JotCore --filter SharedVector`,
+port the change to C#, and commit all three together.
 
 ## Always check the docs online
 
@@ -66,7 +101,9 @@ changing code that talks to an external API, framework or dependency:
 - **No duplication.** Reuse the shared pieces before adding new ones:
   `TranscriptionEngine` / `EngineTranscriptionService` for a service,
   `LiveDialect` for streaming, `ProviderServices` for wiring, `KeychainStore`
-  for secrets, `SettingsStore` for settings.
+  for secrets, `SettingsStore` for settings. On Windows the same names exist in
+  C# (`ITranscriptionEngine`, `ISecretStore`, `SettingsStore`), with
+  `WhisperJotServices` as the composition root.
 - **Handle errors explicitly.** Map failures to `TranscriptionError` /
   `DictationFailure`. No force-unwraps or `try!` outside tests. No silent
   `catch {}`.
@@ -76,8 +113,25 @@ changing code that talks to an external API, framework or dependency:
   `@unchecked Sendable` to new types.
 - **Logging:** use the `Log.<category>` loggers, never `print`. Transcript
   text and keys are always logged `privacy: .private`, or not at all.
-- **UI:** every value comes from `App/Sources/DesignSystem/DesignTokens.swift`
+- **UI:** every value comes from `macos/App/Sources/DesignSystem/DesignTokens.swift`
   and `MotionTokens.swift`. Add a token before using a new number or color.
+
+### C# (windows/)
+
+- The build treats warnings as errors with the recommended analyzers on; keep
+  it warning-free rather than suppressing (a suppression needs a
+  `Justification`).
+- Everything must stay Native-AOT compatible: System.Text.Json source
+  generation, `[LoggerMessage]` logging, no reflection-based serializers or
+  mocking libraries, CsWin32 (`LibraryImport` / `GeneratedComInterface`) for
+  Win32 and COM, never `[ComImport]`. Check `IsAotCompatible` before adding a
+  package.
+- Time comes from an injected `TimeProvider` and tests use `FakeTimeProvider`;
+  nothing sleeps on the real clock in a test.
+- The session coordinator runs on one owner `SynchronizationContext` (the UI
+  thread in the app), the C# counterpart of `@MainActor`. Other threads post to
+  it; nothing locks.
+- Every async method takes a `CancellationToken`.
 
 ## Project invariants
 
@@ -89,8 +143,9 @@ changing code that talks to an external API, framework or dependency:
   matching, and `huggingface.co` for a user-started Parakeet download. A new
   host must be added to `docs/PRIVACY.md` and `ProviderServices`. No secrets in
   code, fixtures or CI.
-- **Keychain.** Keys live only in the Keychain via `KeychainStore`. Unsigned
-  builds must never raise the Keychain password dialog.
+- **Secrets.** Keys live only in the OS secret store: the Keychain via
+  `KeychainStore` on macOS, Credential Manager via `ISecretStore` on Windows.
+  Unsigned macOS builds must never raise the Keychain password dialog.
 - **Cleanroom.** GPL dictation apps may be studied for behaviour, never copied.
 - **Licences.** Keep the existing copyright headers and the Jot / NVIDIA /
   FluidAudio credits. Check the licence of any new dependency or model
@@ -101,8 +156,10 @@ changing code that talks to an external API, framework or dependency:
 1. Read the vendor's current API docs (see above).
 2. Add a case to `SettingsStore.TranscriptionProvider` and a
    `KeychainStore.Account`. Account raw values never change once shipped.
-3. Write an engine in `JotCore/Sources/TranscriptionClient/Engines/` that
+3. Write an engine in `macos/JotCore/Sources/TranscriptionClient/Engines/` that
    conforms to `TranscriptionEngine`, with tests that pin the request shape.
+   Port it to `windows/src/WhisperJot.Core/Transcription/` against
+   `ITranscriptionEngine`, pinned by a shared vector.
 4. Wire it in `ProviderServices`: the service, key validation, and the live
    session if it has one.
 5. Give it a symbol, tint and key page in Settings, and list its host in
@@ -111,7 +168,7 @@ changing code that talks to an external API, framework or dependency:
 ## Git
 
 - **Commits:** small and focused, with a message that says *why*. Don't commit
-  generated files, `.build/` or local agent files.
+  generated files, `.build/`, `bin/`, `obj/` or local agent files.
 - **Pushing:** never push, force-push or rewrite published history unless
   asked.
 - **The `main` branch** is the WhisperJot app. The Jot base it came from stays

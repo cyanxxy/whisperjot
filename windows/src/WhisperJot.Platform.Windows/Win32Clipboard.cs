@@ -1,0 +1,282 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.System.Memory;
+using Windows.Win32.System.Ole;
+using Windows.Win32.UI.WindowsAndMessaging;
+using WhisperJot.Core.Insertion;
+
+namespace WhisperJot.Platform.Windows;
+
+/// <summary>
+/// The Windows clipboard. Transcripts written here are kept out of clipboard
+/// history (Win+V) and the cloud clipboard. Callable from any one thread at a
+/// time (in practice the coordinator's owner thread).
+/// </summary>
+/// <remarks>
+/// <para>
+/// A snapshot keeps every format whose data is plain memory. Formats held as
+/// GDI objects (bitmaps, metafiles, palettes) or private handles cannot be
+/// copied generically and are lost on restore; images copied from most apps
+/// also carry a memory-based DIB, which is kept.
+/// </para>
+/// <para>
+/// SetClipboardData needs an owner window, and the owner receives synchronous
+/// messages from other apps (WM_DESTROYCLIPBOARD when they empty the clipboard).
+/// An owner on a thread that never pumps would stall their Ctrl+C, so the window
+/// lives on a small thread of its own that does nothing but pump.
+/// </para>
+/// </remarks>
+public sealed class Win32Clipboard : IClipboard, IDisposable
+{
+    private const int OpenAttempts = 10;
+    private static readonly TimeSpan OpenRetryGap = TimeSpan.FromMilliseconds(10);
+
+    // Registered formats documented for clipboard managers and clipboard history.
+    private static readonly uint s_markerFormat = PInvoke.RegisterClipboardFormat("WhisperJot.SessionMarker");
+    private static readonly uint s_excludeFromMonitors = PInvoke.RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+    private static readonly uint s_allowHistory = PInvoke.RegisterClipboardFormat("CanIncludeInClipboardHistory");
+    private static readonly uint s_allowCloud = PInvoke.RegisterClipboardFormat("CanUploadToCloudClipboard");
+
+    private readonly Thread _ownerThread;
+    private HWND _owner;
+    private uint _ownerThreadId;
+
+    /// <summary>Starts the owner window's thread and waits until the window exists.</summary>
+    public Win32Clipboard()
+    {
+        using var ready = new ManualResetEventSlim();
+        var error = 0;
+        _ownerThread = new Thread(() => PumpOwnerWindow(ready, code => error = code))
+        {
+            IsBackground = true,
+            Name = "WhisperJot clipboard owner",
+        };
+        _ownerThread.Start();
+        ready.Wait();
+        if (_owner.IsNull)
+        {
+            throw new Win32Exception(error, "The clipboard window could not be created.");
+        }
+    }
+
+    /// <inheritdoc/>
+    public uint SequenceNumber => PInvoke.GetClipboardSequenceNumber();
+
+    /// <inheritdoc/>
+    public unsafe ClipboardContents? Read()
+    {
+        if (!Open())
+        {
+            return null;
+        }
+        try
+        {
+            var formats = new List<ClipboardFormatData>();
+            string? marker = null;
+            for (var format = PInvoke.EnumClipboardFormats(0); format != 0; format = PInvoke.EnumClipboardFormats(format))
+            {
+                if (format == s_markerFormat)
+                {
+                    marker = ReadString(format);
+                }
+                else if (IsMemoryFormat(format) && ReadBytes(format) is { } data)
+                {
+                    formats.Add(new ClipboardFormatData(format, data));
+                }
+            }
+            return new ClipboardContents(formats, marker);
+        }
+        finally
+        {
+            PInvoke.CloseClipboard();
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool WriteText(string text, string? sessionMarker)
+    {
+        if (!Open())
+        {
+            return false;
+        }
+        try
+        {
+            if (!PInvoke.EmptyClipboard() || !SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
+            {
+                return false;
+            }
+            // Transcripts must not be archived by clipboard history, synced to
+            // other devices, or captured by clipboard managers.
+            SetBytes(s_excludeFromMonitors, [0]);
+            SetBytes(s_allowHistory, BitConverter.GetBytes(0));
+            SetBytes(s_allowCloud, BitConverter.GetBytes(0));
+            if (sessionMarker is not null)
+            {
+                SetString(s_markerFormat, sessionMarker);
+            }
+            return true;
+        }
+        finally
+        {
+            PInvoke.CloseClipboard();
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool Restore(ClipboardContents contents)
+    {
+        if (!Open())
+        {
+            return false;
+        }
+        try
+        {
+            if (!PInvoke.EmptyClipboard())
+            {
+                return false;
+            }
+            var all = true;
+            foreach (var format in contents.Formats)
+            {
+                all &= SetBytes(format.Format, format.Data.Span);
+            }
+            return all;
+        }
+        finally
+        {
+            PInvoke.CloseClipboard();
+        }
+    }
+
+    /// <summary>Destroys the owner window and ends its thread.</summary>
+    public void Dispose()
+    {
+        if (_ownerThreadId != 0)
+        {
+            PInvoke.PostThreadMessage(_ownerThreadId, PInvoke.WM_QUIT, default, default);
+            _ownerThread.Join(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    private unsafe void PumpOwnerWindow(ManualResetEventSlim ready, Action<int> reportError)
+    {
+        MSG message;
+        // Create the thread's message queue before anyone can post to it.
+        PInvoke.PeekMessage(&message, HWND.Null, PInvoke.WM_USER, PInvoke.WM_USER, PEEK_MESSAGE_REMOVE_TYPE.PM_NOREMOVE);
+        _owner = PInvoke.CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, HWND.HWND_MESSAGE, null, null, null);
+        if (_owner.IsNull)
+        {
+            reportError(Marshal.GetLastPInvokeError());
+            ready.Set();
+            return;
+        }
+        _ownerThreadId = PInvoke.GetCurrentThreadId();
+        ready.Set();
+        // Sent messages (WM_DESTROYCLIPBOARD and friends) are delivered inside GetMessage.
+        while (PInvoke.GetMessage(&message, HWND.Null, 0, 0) > 0)
+        {
+            PInvoke.DispatchMessage(&message);
+        }
+        PInvoke.DestroyWindow(_owner);
+    }
+
+    /// <summary>Another app can hold the clipboard open for a moment; retry briefly before giving up.</summary>
+    private bool Open()
+    {
+        for (var attempt = 0; attempt < OpenAttempts; attempt++)
+        {
+            if (PInvoke.OpenClipboard(_owner))
+            {
+                return true;
+            }
+            Thread.Sleep(OpenRetryGap);
+        }
+        return false;
+    }
+
+    /// <summary>Whether a format's data is a memory block (and so can be copied byte for byte).</summary>
+    private static bool IsMemoryFormat(uint format) => format switch
+    {
+        (uint)CLIPBOARD_FORMAT.CF_BITMAP or (uint)CLIPBOARD_FORMAT.CF_METAFILEPICT or (uint)CLIPBOARD_FORMAT.CF_PALETTE
+            or (uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE or (uint)CLIPBOARD_FORMAT.CF_OWNERDISPLAY
+            or (uint)CLIPBOARD_FORMAT.CF_DSPBITMAP or (uint)CLIPBOARD_FORMAT.CF_DSPMETAFILEPICT
+            or (uint)CLIPBOARD_FORMAT.CF_DSPENHMETAFILE => false,
+        // Synthesized by Windows from CF_UNICODETEXT on restore.
+        (uint)CLIPBOARD_FORMAT.CF_TEXT or (uint)CLIPBOARD_FORMAT.CF_OEMTEXT => false,
+        >= (uint)CLIPBOARD_FORMAT.CF_PRIVATEFIRST and <= (uint)CLIPBOARD_FORMAT.CF_GDIOBJLAST => false,
+        _ => true,
+    };
+
+    private static unsafe byte[]? ReadBytes(uint format)
+    {
+        var handle = (HGLOBAL)(nint)PInvoke.GetClipboardData(format).Value;
+        if (handle.IsNull)
+        {
+            return null;
+        }
+        var size = PInvoke.GlobalSize(handle);
+        var source = PInvoke.GlobalLock(handle);
+        if (source is null)
+        {
+            return null;
+        }
+        try
+        {
+            return new ReadOnlySpan<byte>(source, checked((int)size)).ToArray();
+        }
+        finally
+        {
+            PInvoke.GlobalUnlock(handle);
+        }
+    }
+
+    private static string? ReadString(uint format) =>
+        ReadBytes(format) is { } bytes ? MemoryMarshal.Cast<byte, char>(bytes).ToString().TrimEnd('\0') : null;
+
+    private static bool SetString(uint format, string text)
+    {
+        var bytes = new byte[(text.Length + 1) * sizeof(char)]; // NUL-terminated UTF-16
+        MemoryMarshal.AsBytes(text.AsSpan()).CopyTo(bytes);
+        return SetBytes(format, bytes);
+    }
+
+    private static unsafe bool SetBytes(uint format, ReadOnlySpan<byte> data)
+    {
+        var handle = PInvoke.GlobalAlloc(GLOBAL_ALLOC_FLAGS.GMEM_MOVEABLE, (nuint)Math.Max(data.Length, 1));
+        if (handle.IsNull)
+        {
+            return false;
+        }
+        var target = PInvoke.GlobalLock(handle);
+        if (target is null)
+        {
+            PInvoke.GlobalFree(handle);
+            return false;
+        }
+        data.CopyTo(new Span<byte>(target, data.Length));
+        PInvoke.GlobalUnlock(handle);
+        // On success the clipboard owns the memory; on failure it is still ours.
+        if (PInvoke.SetClipboardData(format, (HANDLE)(nint)handle.Value).IsNull)
+        {
+            PInvoke.GlobalFree(handle);
+            return false;
+        }
+        return true;
+    }
+}

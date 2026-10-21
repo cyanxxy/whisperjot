@@ -21,3 +21,12 @@ xcuserdata/
 # Local agent files (AGENTS.md is the shared one)
 .claude/
 CLAUDE.md
+
+# .NET (windows/)
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+TestResults/
+artifacts/
+AppPackages/

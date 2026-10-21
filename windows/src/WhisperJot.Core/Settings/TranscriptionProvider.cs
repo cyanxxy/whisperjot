@@ -1,0 +1,128 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using WhisperJot.Core.Secrets;
+
+namespace WhisperJot.Core.Settings;
+
+/// <summary>Which service turns the recording into text.</summary>
+public enum TranscriptionProvider
+{
+    /// <summary>Gemini 3.5 Transcribe: the product, and the default.</summary>
+    Gemini,
+    /// <summary>Meta's Muse Voice Transcribe on the Meta Model API.</summary>
+    Meta,
+    /// <summary>Microsoft MAI-Transcribe-2 on an Azure Speech resource; live is MAI-Transcribe-2-Streaming.</summary>
+    Microsoft,
+    /// <summary>ElevenLabs Scribe.</summary>
+    ElevenLabs,
+    /// <summary>OpenAI GPT-Transcribe.</summary>
+    OpenAI,
+    /// <summary>xAI Grok Voice Transcribe 2.0; streams too.</summary>
+    Xai,
+    /// <summary>NVIDIA Parakeet TDT 0.6B v3, on this PC. No key, no network once downloaded.</summary>
+    Parakeet,
+}
+
+/// <summary>Facts about each <see cref="TranscriptionProvider"/>.</summary>
+public static class TranscriptionProviderInfo
+{
+    private static readonly (TranscriptionProvider Provider, string Id)[] Ids =
+    [
+        (TranscriptionProvider.Gemini, "gemini"),
+        (TranscriptionProvider.Meta, "meta"),
+        (TranscriptionProvider.Microsoft, "microsoft"),
+        (TranscriptionProvider.ElevenLabs, "elevenLabs"),
+        (TranscriptionProvider.OpenAI, "openAI"),
+        (TranscriptionProvider.Xai, "xai"),
+        (TranscriptionProvider.Parakeet, "parakeet"),
+    ];
+
+    /// <summary>The stored name; the macOS app's raw values, which never change once shipped.</summary>
+    public static string StableId(this TranscriptionProvider provider)
+    {
+        foreach (var (candidate, id) in Ids)
+        {
+            if (candidate == provider)
+            {
+                return id;
+            }
+        }
+        throw new ArgumentOutOfRangeException(nameof(provider), provider, null);
+    }
+
+    /// <summary>Parses a stored name; false for one this build does not know.</summary>
+    public static bool TryParse(string? id, out TranscriptionProvider provider)
+    {
+        foreach (var (candidate, name) in Ids)
+        {
+            if (string.Equals(name, id, StringComparison.Ordinal))
+            {
+                provider = candidate;
+                return true;
+            }
+        }
+        provider = default;
+        return false;
+    }
+
+    /// <summary>The stored key this service needs; null for the local model.</summary>
+    public static SecretAccount? SecretAccount(this TranscriptionProvider provider) => provider switch
+    {
+        TranscriptionProvider.Gemini => Secrets.SecretAccount.Gemini,
+        TranscriptionProvider.Meta => Secrets.SecretAccount.Meta,
+        TranscriptionProvider.Microsoft => Secrets.SecretAccount.Microsoft,
+        TranscriptionProvider.ElevenLabs => Secrets.SecretAccount.ElevenLabs,
+        TranscriptionProvider.OpenAI => Secrets.SecretAccount.OpenAI,
+        TranscriptionProvider.Xai => Secrets.SecretAccount.Xai,
+        TranscriptionProvider.Parakeet => null,
+        _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
+    };
+
+    /// <summary>The company, for status lines ("Couldn't reach …").</summary>
+    public static string DisplayName(this TranscriptionProvider provider) => provider switch
+    {
+        TranscriptionProvider.Gemini => "Gemini",
+        TranscriptionProvider.Meta => "Meta Muse",
+        TranscriptionProvider.Microsoft => "Microsoft",
+        TranscriptionProvider.ElevenLabs => "ElevenLabs",
+        TranscriptionProvider.OpenAI => "OpenAI",
+        TranscriptionProvider.Xai => "Grok",
+        TranscriptionProvider.Parakeet => "Parakeet",
+        _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
+    };
+
+    /// <summary>The model, for the picker.</summary>
+    public static string ModelName(this TranscriptionProvider provider) => provider switch
+    {
+        TranscriptionProvider.Gemini => "Gemini 3.5 Transcribe",
+        TranscriptionProvider.Meta => "Meta Muse Voice Transcribe",
+        TranscriptionProvider.Microsoft => "Microsoft MAI-Transcribe-2",
+        TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v2",
+        TranscriptionProvider.OpenAI => "OpenAI GPT-Transcribe",
+        TranscriptionProvider.Xai => "xAI Grok Voice Transcribe 2.0",
+        TranscriptionProvider.Parakeet => "NVIDIA Parakeet (on this PC)",
+        _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
+    };
+
+    /// <summary>Whether live transcription has a streaming API to use.</summary>
+    public static bool SupportsLive(this TranscriptionProvider provider) =>
+        provider is TranscriptionProvider.Gemini or TranscriptionProvider.Microsoft or TranscriptionProvider.Xai;
+
+    /// <summary>Whether the Smart transcription switch does anything: the service has its own filler-removing mode.</summary>
+    public static bool SupportsSmart(this TranscriptionProvider provider) =>
+        provider is TranscriptionProvider.Gemini or TranscriptionProvider.Microsoft
+            or TranscriptionProvider.ElevenLabs or TranscriptionProvider.Xai;
+}

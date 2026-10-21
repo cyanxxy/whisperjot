@@ -1,0 +1,581 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Storage;
+
+namespace WhisperJot.Core.History;
+
+/// <summary>Totals for the History header.</summary>
+/// <param name="TotalWords">Words across every transcript.</param>
+/// <param name="TotalDictations">Sessions with a transcript.</param>
+/// <param name="AverageWordsPerMinute">Over sessions that have a duration; 0 until there are ten seconds of speech.</param>
+public sealed record HistoryStats(int TotalWords, int TotalDictations, int AverageWordsPerMinute);
+
+/// <summary>
+/// The SQLite index over the session folders. The folders (meta.json) are the
+/// source of truth and <see cref="Reindex"/> rebuilds the index from them, so
+/// a failed index write is logged and never fails a dictation.
+/// </summary>
+/// <remarks>
+/// Thread-safe: every call opens its own pooled connection, and SQLite in WAL
+/// mode serialises the writes. There is no in-process state to guard.
+/// </remarks>
+public sealed class HistoryStore
+{
+    /// <summary>Failure codes that clear on their own; every automatic drain retries them.</summary>
+    public static readonly IReadOnlyList<string> TransientErrorCodes = ["network", "timeout", "rate_limit"];
+
+    // History is a library of words plus things needing attention, never an
+    // event log. Visible: anything with a transcript; retryable failures and
+    // queued items; long cancelled recordings (recoverable). In-flight statuses
+    // are hidden: the live session would surface with Retry/Discard controls
+    // that double-upload or destroy it mid-flight. Crash recovery reads them
+    // through InterruptedRecords and settles every one at launch.
+    private const string VisibleFilter = """
+        (rawTranscript IS NOT NULL OR cleanedTranscript IS NOT NULL
+         OR status IN ('failed','queuedForRetry')
+         OR (status = 'cancelled' AND durationSeconds >= 10))
+        AND status != 'silent'
+        """;
+
+    private const string Columns =
+        "id, folder, startedAt, status, targetAppName, targetProcessName, durationSeconds, " +
+        "rawTranscript, cleanedTranscript, errorCode, errorMessage, pipelineSeconds";
+
+    /// <summary>Schema migrations by user_version. Append only; never edit a shipped step.</summary>
+    private static readonly string[] Migrations =
+    [
+        """
+        CREATE TABLE dictation (
+            id TEXT PRIMARY KEY NOT NULL,
+            folder TEXT NOT NULL,
+            startedAt TEXT NOT NULL,
+            status TEXT NOT NULL,
+            targetAppName TEXT,
+            targetProcessName TEXT,
+            durationSeconds REAL,
+            rawTranscript TEXT,
+            cleanedTranscript TEXT,
+            errorCode TEXT,
+            errorMessage TEXT,
+            pipelineSeconds REAL
+        );
+        CREATE INDEX dictation_startedAt ON dictation (startedAt);
+        CREATE INDEX dictation_status ON dictation (status);
+        """,
+    ];
+
+    private readonly string _connectionString;
+    private readonly ILogger _logger;
+
+    /// <summary>
+    /// Opens (creating if needed) the index at <see cref="FileLayout.HistoryDatabase"/>.
+    /// A corrupt file is quarantined and rebuilt rather than disabling History
+    /// and recovery for good.
+    /// </summary>
+    public HistoryStore(FileLayout layout, ILogger<HistoryStore>? logger = null, TimeProvider? time = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        Layout = layout;
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
+        Directory.CreateDirectory(layout.Root);
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = layout.HistoryDatabase,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = true,
+        }.ToString();
+        OpenOrRecreate(time ?? TimeProvider.System);
+        Migrate();
+    }
+
+    /// <summary>Raised after any write, so an open History view refreshes without polling.</summary>
+    public event Action? Changed;
+
+    /// <summary>Where the sessions live.</summary>
+    public FileLayout Layout { get; }
+
+    // MARK: - Writes
+
+    /// <summary>
+    /// Writes meta.json and indexes it, unless the session folder is gone.
+    /// Background paths (retry drain, crash recovery) finish long after they
+    /// started; if the user deleted the row meanwhile, indexing would re-insert
+    /// it as a ghost row with no audio and no meta behind it.
+    /// </summary>
+    /// <returns>False when the folder no longer exists.</returns>
+    public bool Persist(SessionMeta meta, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(meta);
+        if (!Directory.Exists(folder))
+        {
+            _logger.DeletedMidFlight(meta.Id);
+            return false;
+        }
+        try
+        {
+            SessionMetaFile.Write(meta, folder);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            _logger.DeletedMidFlight(meta.Id);
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The index still gets the update: it is the only copy of the words
+            // left if the disk refused the file.
+            _logger.MetaWriteFailed(meta.Id, e);
+        }
+        Upsert(meta, folder);
+        return true;
+    }
+
+    /// <summary>
+    /// The user's own correction of a transcript. meta.json is the source of
+    /// truth, so the fix goes there first; the raw transcript is kept as the
+    /// model produced it.
+    /// </summary>
+    public bool UpdateTranscript(DictationRecord record, string text)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var meta = SessionMetaFile.TryRead(record.Folder);
+        if (meta is null)
+        {
+            _logger.CorrectionWithoutMeta(record.Id);
+            return false;
+        }
+        return Persist(meta with { CleanedTranscript = text }, record.Folder);
+    }
+
+    /// <summary>Indexes <paramref name="meta"/> without touching meta.json.</summary>
+    public void Upsert(SessionMeta meta, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(meta);
+        if (Execute(nameof(Upsert), connection => UpsertRow(connection, null, DictationRecord.From(meta, folder))))
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Removes a row, and its folder when <paramref name="removeFolder"/>.</summary>
+    public void Delete(string id, bool removeFolder)
+    {
+        DictationRecord? removed = null;
+        var ok = Execute(nameof(Delete), connection =>
+        {
+            removed = FindRow(connection, id);
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM dictation WHERE id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        });
+        if (removeFolder && removed is not null)
+        {
+            TryDeleteDirectory(removed.Folder);
+        }
+        if (ok)
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Clears History. With <paramref name="removeFolders"/> the recordings
+    /// directory itself is swept, not the visible rows: the visibility filter
+    /// hides cancelled sessions whose audio would otherwise survive. The live
+    /// session's folder is spared.
+    /// </summary>
+    public void DeleteAll(bool removeFolders, string? sparingFolder = null)
+    {
+        if (Execute(nameof(DeleteAll), connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM dictation";
+            command.ExecuteNonQuery();
+        }))
+        {
+            Changed?.Invoke();
+        }
+        if (!removeFolders)
+        {
+            return;
+        }
+        foreach (var folder in SessionFolders())
+        {
+            if (sparingFolder is not null && PathKey.Same(folder, sparingFolder))
+            {
+                continue;
+            }
+            TryDeleteDirectory(folder);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the index from the folders on disk (launch reconciliation).
+    /// Rows whose folders vanished are pruned from the unfiltered table, never
+    /// shown as ghosts: hidden rows (silent, short cancels) would otherwise
+    /// linger forever after an external cleanup.
+    /// </summary>
+    public void Reindex()
+    {
+        var onDisk = new List<DictationRecord>();
+        foreach (var folder in SessionFolders())
+        {
+            if (SessionMetaFile.TryRead(folder) is { } meta)
+            {
+                onDisk.Add(DictationRecord.From(meta, folder));
+            }
+        }
+        var pruned = 0;
+        var ok = Execute(nameof(Reindex), connection =>
+        {
+            using var transaction = connection.BeginTransaction();
+            foreach (var record in onDisk)
+            {
+                UpsertRow(connection, transaction, record);
+            }
+            foreach (var record in ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation", []))
+            {
+                if (Directory.Exists(record.Folder))
+                {
+                    continue;
+                }
+                using var delete = connection.CreateCommand();
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM dictation WHERE id = $id";
+                delete.Parameters.AddWithValue("$id", record.Id);
+                delete.ExecuteNonQuery();
+                pruned++;
+            }
+            transaction.Commit();
+        });
+        if (pruned > 0)
+        {
+            _logger.ReindexPruned(pruned);
+        }
+        if (ok)
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    // MARK: - Reads
+
+    /// <summary>
+    /// The visible rows, newest first, optionally filtered by text in either
+    /// transcript or the app name.
+    /// </summary>
+    public IReadOnlyList<DictationRecord> Records(string? query = null, int limit = 500)
+    {
+        var parameters = new List<(string, object)> { ("$limit", limit) };
+        var sql = $"SELECT {Columns} FROM dictation WHERE {VisibleFilter}";
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            // Escape LIKE wildcards so "100%" finds "100%".
+            var escaped = query.Replace("\\", "\\\\", StringComparison.Ordinal)
+                .Replace("%", "\\%", StringComparison.Ordinal)
+                .Replace("_", "\\_", StringComparison.Ordinal);
+            sql += " AND (rawTranscript LIKE $pattern ESCAPE '\\' OR cleanedTranscript LIKE $pattern ESCAPE '\\'"
+                + " OR targetAppName LIKE $pattern ESCAPE '\\')";
+            parameters.Add(("$pattern", $"%{escaped}%"));
+        }
+        sql += " ORDER BY startedAt DESC LIMIT $limit";
+        return Query(nameof(Records), sql, parameters);
+    }
+
+    /// <summary>The row for <paramref name="id"/>, visible or not.</summary>
+    public DictationRecord? Find(string id)
+    {
+        DictationRecord? found = null;
+        Execute(nameof(Find), connection => found = FindRow(connection, id));
+        return found;
+    }
+
+    /// <summary>
+    /// Sessions the retry queue should drain: queued rows plus failed rows
+    /// whose error code is in <paramref name="failedCodes"/> (the drain's
+    /// trigger decides which walls may have lifted). Older crash interruptions
+    /// (queued, code "recovered") are left out on purpose: they wait for a
+    /// manual Retry, so a launch never silently uploads half-forgotten recordings.
+    /// Oldest first.
+    /// </summary>
+    public IReadOnlyList<DictationRecord> RetryableRecords(IEnumerable<string>? failedCodes = null)
+    {
+        var codes = (failedCodes ?? TransientErrorCodes).Distinct(StringComparer.Ordinal).ToList();
+        var parameters = new List<(string, object)>
+        {
+            ("$queued", SessionStatus.QueuedForRetry.StableId()),
+            ("$recovered", "recovered"),
+        };
+        var sql = $"SELECT {Columns} FROM dictation WHERE (status = $queued AND IFNULL(errorCode, '') != $recovered)";
+        if (codes.Count > 0)
+        {
+            var names = codes.Select((_, i) => $"$code{i}").ToList();
+            sql += $" OR (status = $failed AND errorCode IN ({string.Join(", ", names)}))";
+            parameters.Add(("$failed", SessionStatus.Failed.StableId()));
+            parameters.AddRange(codes.Select((code, i) => ($"$code{i}", (object)code)));
+        }
+        sql += " ORDER BY startedAt ASC";
+        return Query(nameof(RetryableRecords), sql, parameters);
+    }
+
+    /// <summary>Non-terminal sessions, newest first: found at launch, they mean the app died mid-flight.</summary>
+    public IReadOnlyList<DictationRecord> InterruptedRecords() => Query(
+        nameof(InterruptedRecords),
+        $"SELECT {Columns} FROM dictation WHERE status IN ($a, $b, $c) ORDER BY startedAt DESC",
+        [
+            ("$a", SessionStatus.Recording.StableId()),
+            ("$b", SessionStatus.Recorded.StableId()),
+            ("$c", SessionStatus.Transcribing.StableId()),
+        ]);
+
+    /// <summary>Word and dictation totals.</summary>
+    public HistoryStats Stats()
+    {
+        var rows = new List<(string Text, double? Duration)>();
+        Execute(nameof(Stats), connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT cleanedTranscript, durationSeconds FROM dictation WHERE cleanedTranscript IS NOT NULL";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetDouble(1)));
+            }
+        });
+        int words = 0, timedWords = 0;
+        double speech = 0;
+        foreach (var (text, duration) in rows)
+        {
+            // Whitespace-aware split: newlines count too.
+            var count = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+            words += count;
+            if (duration is > 0)
+            {
+                timedWords += count;
+                speech += duration.Value;
+            }
+        }
+        var wpm = speech > 10 ? (int)(timedWords / (speech / 60)) : 0;
+        return new HistoryStats(words, rows.Count, wpm);
+    }
+
+    /// <summary>Every row id, visibility filter bypassed. Test-only observability.</summary>
+    internal IReadOnlyList<string> AllIdsForTesting() =>
+        Query(nameof(AllIdsForTesting), $"SELECT {Columns} FROM dictation ORDER BY startedAt", []).Select(r => r.Id).ToList();
+
+    // MARK: - Plumbing
+
+    private string[] SessionFolders()
+    {
+        try
+        {
+            return Directory.Exists(Layout.RecordingsRoot) ? Directory.GetDirectories(Layout.RecordingsRoot) : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.IndexOperationFailed(nameof(SessionFolders), e);
+            return [];
+        }
+    }
+
+    private void TryDeleteDirectory(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.RemoveFailed(folder, e);
+        }
+    }
+
+    private SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        // The folders are the source of truth and Reindex rebuilds from them,
+        // so a rollback journal's per-write fsync buys nothing but stalls.
+        using var pragma = connection.CreateCommand();
+        pragma.CommandText = "PRAGMA synchronous = NORMAL";
+        pragma.ExecuteNonQuery();
+        return connection;
+    }
+
+    private void OpenOrRecreate(TimeProvider time)
+    {
+        try
+        {
+            Probe();
+        }
+        catch (SqliteException e)
+        {
+            SqliteConnection.ClearAllPools();
+            var database = Layout.HistoryDatabase;
+            var quarantine = Path.ChangeExtension(database,
+                $"corrupt-{time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}.sqlite");
+            File.Move(database, quarantine, overwrite: true);
+            foreach (var sidecar in new[] { database + "-wal", database + "-shm" })
+            {
+                File.Delete(sidecar);
+            }
+            _logger.IndexQuarantined(Path.GetFileName(quarantine), e);
+            Probe();
+        }
+    }
+
+    /// <summary>Opens the file and reads it, so corruption surfaces here rather than at the first query.</summary>
+    private void Probe()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode = WAL; PRAGMA schema_version;";
+        command.ExecuteScalar();
+    }
+
+    private void Migrate()
+    {
+        using var connection = Open();
+        using var read = connection.CreateCommand();
+        read.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(read.ExecuteScalar(), CultureInfo.InvariantCulture);
+        for (var step = version; step < Migrations.Length; step++)
+        {
+            using var transaction = connection.BeginTransaction();
+            using var migrate = connection.CreateCommand();
+            migrate.Transaction = transaction;
+            migrate.CommandText = Migrations[step] + $"\nPRAGMA user_version = {step + 1};";
+            migrate.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
+    private bool Execute(string operation, Action<SqliteConnection> body)
+    {
+        try
+        {
+            using var connection = Open();
+            body(connection);
+            return true;
+        }
+        catch (SqliteException e)
+        {
+            _logger.IndexOperationFailed(operation, e);
+            return false;
+        }
+    }
+
+    private List<DictationRecord> Query(string operation, string sql, IReadOnlyList<(string Name, object Value)> parameters)
+    {
+        var rows = new List<DictationRecord>();
+        Execute(operation, connection => rows.AddRange(ReadRows(connection, null, sql, parameters)));
+        return rows;
+    }
+
+    private static DictationRecord? FindRow(SqliteConnection connection, string id) =>
+        ReadRows(connection, null, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", id)]).FirstOrDefault();
+
+    private static List<DictationRecord> ReadRows(
+        SqliteConnection connection, SqliteTransaction? transaction, string sql,
+        IReadOnlyList<(string Name, object Value)> parameters)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+        using var reader = command.ExecuteReader();
+        var rows = new List<DictationRecord>();
+        while (reader.Read())
+        {
+            rows.Add(new DictationRecord(
+                Id: reader.GetString(0),
+                Folder: reader.GetString(1),
+                StartedAt: DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                // A status from a newer build reads as failed: visible, with a
+                // manual Retry, which is the safe direction for the words.
+                Status: SessionStatusIds.TryParse(reader.GetString(3), out var status) ? status : SessionStatus.Failed,
+                TargetAppName: NullableString(reader, 4),
+                TargetProcessName: NullableString(reader, 5),
+                DurationSeconds: NullableDouble(reader, 6),
+                RawTranscript: NullableString(reader, 7),
+                CleanedTranscript: NullableString(reader, 8),
+                ErrorCode: NullableString(reader, 9),
+                ErrorMessage: NullableString(reader, 10),
+                PipelineSeconds: NullableDouble(reader, 11)));
+        }
+        return rows;
+    }
+
+    private static void UpsertRow(SqliteConnection connection, SqliteTransaction? transaction, DictationRecord record)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"""
+            INSERT INTO dictation ({Columns})
+            VALUES ($id, $folder, $startedAt, $status, $targetAppName, $targetProcessName, $durationSeconds,
+                    $rawTranscript, $cleanedTranscript, $errorCode, $errorMessage, $pipelineSeconds)
+            ON CONFLICT(id) DO UPDATE SET
+                folder = excluded.folder, startedAt = excluded.startedAt, status = excluded.status,
+                targetAppName = excluded.targetAppName, targetProcessName = excluded.targetProcessName,
+                durationSeconds = excluded.durationSeconds, rawTranscript = excluded.rawTranscript,
+                cleanedTranscript = excluded.cleanedTranscript, errorCode = excluded.errorCode,
+                errorMessage = excluded.errorMessage, pipelineSeconds = excluded.pipelineSeconds
+            """;
+        command.Parameters.AddWithValue("$id", record.Id);
+        command.Parameters.AddWithValue("$folder", record.Folder);
+        // UTC round-trip format: fixed width, so text order is time order.
+        command.Parameters.AddWithValue("$startedAt", record.StartedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$status", record.Status.StableId());
+        command.Parameters.AddWithValue("$targetAppName", (object?)record.TargetAppName ?? DBNull.Value);
+        command.Parameters.AddWithValue("$targetProcessName", (object?)record.TargetProcessName ?? DBNull.Value);
+        command.Parameters.AddWithValue("$durationSeconds", (object?)record.DurationSeconds ?? DBNull.Value);
+        command.Parameters.AddWithValue("$rawTranscript", (object?)record.RawTranscript ?? DBNull.Value);
+        command.Parameters.AddWithValue("$cleanedTranscript", (object?)record.CleanedTranscript ?? DBNull.Value);
+        command.Parameters.AddWithValue("$errorCode", (object?)record.ErrorCode ?? DBNull.Value);
+        command.Parameters.AddWithValue("$errorMessage", (object?)record.ErrorMessage ?? DBNull.Value);
+        command.Parameters.AddWithValue("$pipelineSeconds", (object?)record.PipelineSeconds ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    private static string? NullableString(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static double? NullableDouble(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal);
+}
+
+/// <summary>Folder identity as the file system sees it.</summary>
+internal static class PathKey
+{
+    /// <summary>Whether two paths name the same folder (case-insensitively on Windows).</summary>
+    public static bool Same(string a, string b) => string.Equals(
+        Normalize(a), Normalize(b),
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static string Normalize(string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+}

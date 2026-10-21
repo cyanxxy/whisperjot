@@ -1,0 +1,102 @@
+# WhisperJot for Windows
+
+The Windows version of WhisperJot: hold the dictation key, speak, let go, and
+clean text lands at the cursor. It is a port of the macOS app, not a rewrite:
+the same session rules, hotkey grammar, failure handling and prompts, checked
+against the macOS implementation by shared test vectors.
+
+**Status: in development.** The logic, the Windows platform layer and a
+headless harness are done; the WinUI app (tray, pill, settings, History) is next.
+
+| Piece | State |
+|---|---|
+| Core: session state machine, coordinator, hotkey grammar and router | Done, tested, vector-checked against macOS |
+| Core: Gemini and OpenAI transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
+| Core: History index, retry queue, crash recovery, retention, settings | Done, tested, vector-checked |
+| Core: insertion ladder and clipboard restore | Done, tested |
+| Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
+| Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
+| WinUI 3 app: tray icon, pill, Settings, History, onboarding | Next |
+| MSIX packaging and signing | Next |
+| FLAC uploads (lifting the 7-minute cap to 10), live streaming, other services, Parakeet via ONNX | Later |
+
+## Stack
+
+- **C# 14 on .NET 10 (LTS)**, published with **Native AOT**: fast start, no
+  runtime to install.
+- **WinUI 3** from the Windows App SDK 2.x for the UI (next phase).
+- **CsWin32** for Win32 and COM interop (`LibraryImport`, `GeneratedComInterface`):
+  the AOT-safe way; nothing uses `[ComImport]`.
+- **Microsoft.Data.Sqlite** for the History index, **System.Text.Json** with
+  source generation for every file and request, **xUnit v3** for tests.
+
+## Layout
+
+```
+windows/
+  WhisperJot.slnx
+  Directory.Build.props        shared settings: warnings as errors, analyzers, Windows SDK version
+  Directory.Packages.props     every package version, once
+  global.json                  SDK pin, Microsoft.Testing.Platform runner
+  src/
+    WhisperJot.Core/           all behaviour; net10.0, no Windows dependency, builds and tests anywhere
+    WhisperJot.Platform.Windows/   Win32: hook, capture, insertion, secrets, folders; composition root
+    WhisperJot.Headless/       the whole pipeline with no UI
+  tests/
+    WhisperJot.Core.Tests/     xUnit v3; replays ../shared/vectors
+```
+
+`WhisperJot.Core` holds everything that decides behaviour, so it can be tested
+on any OS (CI runs it on Linux and macOS as well as Windows). The platform
+project only talks to Windows. The dependency direction is
+App → Platform.Windows → Core.
+
+## Build, test, run
+
+```bash
+dotnet build WhisperJot.slnx                          # any OS
+dotnet test --project tests/WhisperJot.Core.Tests     # any OS
+dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterTests"
+```
+
+On Windows, try the pipeline without any UI:
+
+```powershell
+dotnet run --project src/WhisperJot.Headless -- key gemini   # saves the key in Credential Manager
+dotnet run --project src/WhisperJot.Headless                 # hold Right Ctrl, speak, release
+dotnet publish src/WhisperJot.Headless -r win-x64 -c Release # Native AOT
+```
+
+## Decisions worth knowing
+
+- **The dictation key** is Right Ctrl by default (Right Alt is the other
+  choice). Windows reports no `fn` event. The key always passes through to the
+  app you are in, so Right-Ctrl shortcuts keep working; a chord in the first
+  second cancels the dictation silently, as on macOS. The Copilot key is not
+  offered: Windows sends it as Win+Shift+F23, and the Win release opens Start.
+- **The recording master is raw PCM** (`audio.pcm`, 16 kHz mono 16-bit, no
+  header), written unbuffered. A crash leaves a valid file whose duration is its
+  size; a WAV or CAF header would claim it was empty.
+- **Uploads are WAV until FLAC lands.** Gemini's inline-request limit holds about
+  7.5 minutes of 16 kHz WAV, so recordings are capped at 7 minutes on Windows
+  for now (10 on macOS).
+- **Insertion.** UI Automation cannot insert at the caret on Windows, so it is
+  used to check focus (the right process, not a password field). Short
+  single-line text is typed with `SendInput` and leaves the clipboard alone; text
+  with a line break is pasted with Ctrl+V, because a typed newline is Enter and
+  sends the message in chat apps. Elevated windows silently drop synthesized
+  input, so they get the "press Ctrl+V" fallback.
+- **The coordinator** runs on one owner `SynchronizationContext` (the UI
+  thread), as the macOS one runs on `@MainActor`. Audio and hook threads post to
+  it; nothing locks.
+- **The keyboard hook** runs on its own message-loop thread and answers in
+  microseconds. Windows removes a hook that answers too slowly, without telling
+  anyone, so it is also reinstalled every 30 seconds and resynced with the key's
+  real state.
+- **Elevated windows.** A keyboard hook in a normal (medium-integrity) process
+  does not see keys while an elevated window has focus, so dictation cannot
+  start into an app running as administrator. If focus moves to one mid-flight,
+  the text goes to the clipboard, because Windows would drop synthesized input.
+- **Password fields** are checked through UI Automation at key-down, in
+  parallel with the microphone start; a password field cancels the session and
+  deletes its audio, and insertion checks again before any text lands.

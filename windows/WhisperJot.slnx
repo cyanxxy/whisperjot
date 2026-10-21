@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WhisperJot.Core/WhisperJot.Core.csproj" />
+    <Project Path="src/WhisperJot.Headless/WhisperJot.Headless.csproj" />
+    <Project Path="src/WhisperJot.Platform.Windows/WhisperJot.Platform.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WhisperJot.Core.Tests/WhisperJot.Core.Tests.csproj" />
+  </Folder>
+</Solution>

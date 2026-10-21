@@ -1,0 +1,78 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using Microsoft.Extensions.Logging;
+
+namespace WhisperJot.Core.History;
+
+/// <summary>
+/// The History category's log lines. Session ids, statuses, error codes and
+/// counts only: transcript text never appears here.
+/// </summary>
+internal static partial class HistoryLog
+{
+    [LoggerMessage(Level = LogLevel.Error, Message = "History index failed to open; quarantined it as {Quarantine} and rebuilt")]
+    public static partial void IndexQuarantined(this ILogger logger, string quarantine, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "History index operation {Operation} failed")]
+    public static partial void IndexOperationFailed(this ILogger logger, string operation, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Session {SessionId} was deleted mid-flight; not re-indexing it")]
+    public static partial void DeletedMidFlight(this ILogger logger, Guid sessionId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "meta.json write failed for {SessionId}")]
+    public static partial void MetaWriteFailed(this ILogger logger, Guid sessionId, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "No readable meta.json for {RecordId}; the correction was not saved")]
+    public static partial void CorrectionWithoutMeta(this ILogger logger, string recordId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Reindex pruned {Count} orphaned row(s)")]
+    public static partial void ReindexPruned(this ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not remove {Path}")]
+    public static partial void RemoveFailed(this ILogger logger, string path, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Retention purged {Count} audio file(s) (policy {Days} days)")]
+    public static partial void RetentionPurged(this ILogger logger, int count, int days);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Recovery found {Count} interrupted session(s)")]
+    public static partial void InterruptedFound(this ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Recovered session {RecordId}")]
+    public static partial void Recovered(this ILogger logger, string recordId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Recovery transcription failed: {Status}/{ErrorCode}")]
+    public static partial void RecoveryFailed(this ILogger logger, SessionStatus status, string? errorCode, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Retry drain paused: {Reason}")]
+    public static partial void DrainPaused(this ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Retry drain blocked by {Kind}; keeping the queue intact")]
+    public static partial void DrainBlocked(this ILogger logger, Transcription.TranscriptionErrorKind kind);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Retry gave {SessionId} a permanent failure ({ErrorCode})")]
+    public static partial void PermanentFailure(this ILogger logger, Guid sessionId, string errorCode);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Retry giving up on {SessionId} after {Attempts} attempt(s) ({ErrorCode})")]
+    public static partial void RetryExhausted(this ILogger logger, Guid sessionId, int attempts, string errorCode);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Manual re-transcription failed ({Disposition}); the original text is kept")]
+    public static partial void ManualRetryKeptText(this ILogger logger, string disposition);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Network restored; draining the retry queue")]
+    public static partial void NetworkRestored(this ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "A background retry drain failed")]
+    public static partial void BackgroundDrainFailed(this ILogger logger, Exception error);
+}

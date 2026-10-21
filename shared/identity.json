@@ -1,0 +1,10 @@
+{
+  "displayName": "WhisperJot",
+  "appId": "io.github.cyanxxy.whisperjot",
+  "storageFolderName": "WhisperJot",
+  "secretStoreService": "io.github.cyanxxy.whisperjot",
+  "urlScheme": "whisperjot",
+  "repositoryUrl": "https://github.com/cyanxxy/whisperjot",
+  "creator": "Mansour Damanpak",
+  "creatorUrl": "https://github.com/cyanxxy"
+}

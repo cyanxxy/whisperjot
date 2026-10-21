@@ -1,0 +1,101 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Net.Http.Headers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>Maps a non-200 reply from one vendor to a failure class.</summary>
+/// <param name="status">The HTTP status.</param>
+/// <param name="body">The response body.</param>
+public delegate TranscriptionException EngineErrorMapper(int status, ReadOnlySpan<byte> body);
+
+/// <summary>
+/// The HTTP plumbing the non-Gemini engines share: auth headers, the deadline
+/// and the vendor's error mapping, on top of the same transport Gemini uses.
+/// </summary>
+public sealed class EngineHttp
+{
+    private static readonly TimeSpan GetTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly HttpClient _http;
+    private readonly Func<IReadOnlyDictionary<string, string>> _auth;
+    private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+
+    /// <summary>Creates the helper.</summary>
+    /// <param name="http">A shared client with an infinite timeout.</param>
+    /// <param name="auth">The auth headers, read at request time.</param>
+    /// <param name="time">The clock for deadlines.</param>
+    /// <param name="logger">Where log lines go.</param>
+    public EngineHttp(HttpClient http, Func<IReadOnlyDictionary<string, string>> auth, TimeProvider? time = null, ILogger? logger = null)
+    {
+        _http = http;
+        _auth = auth;
+        _time = time ?? TimeProvider.System;
+        _logger = logger ?? NullLogger.Instance;
+    }
+
+    /// <summary>POSTs a multipart form; returns the 200 body or throws the mapped failure.</summary>
+    public Task<byte[]> PostAsync(Uri url, Multipart form, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken) =>
+        PostAsync(url, form.Finished(), form.ContentType, deadline, label, mapError, cancellationToken);
+
+    /// <summary>POSTs a body; returns the 200 body or throws the mapped failure.</summary>
+    public async Task<byte[]> PostAsync(
+        Uri url, byte[] body, string contentType, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken)
+    {
+        var reply = await HttpTransport.SendAsync(
+                _http,
+                () =>
+                {
+                    var request = Request(HttpMethod.Post, url);
+                    request.Content = new ByteArrayContent(body);
+                    request.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                    return request;
+                },
+                deadline,
+                _time,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (reply.Status == 200)
+        {
+            return reply.Body;
+        }
+        var error = mapError(reply.Status, reply.Body);
+        TranscriptionLog.HttpFailed(_logger, label, reply.Status, error.Kind);
+        throw error;
+    }
+
+    /// <summary>For key checks: the body and status, or null when no answer came back.</summary>
+    public async Task<(byte[] Body, int Status)?> GetAsync(Uri url, CancellationToken cancellationToken)
+    {
+        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), GetTimeout, _time, cancellationToken)
+            .ConfigureAwait(false);
+        return reply is null ? null : (reply.Body, reply.Status);
+    }
+
+    private HttpRequestMessage Request(HttpMethod method, Uri url)
+    {
+        var request = new HttpRequestMessage(method, url);
+        foreach (var (header, value) in _auth())
+        {
+            request.Headers.TryAddWithoutValidation(header, value);
+        }
+        return request;
+    }
+}

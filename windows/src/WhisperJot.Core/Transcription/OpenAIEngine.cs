@@ -1,0 +1,177 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>
+/// The OpenAI speech-to-text API: request fields, error mapping and response
+/// parsing, as pure functions. Shapes follow the macOS engine (from the
+/// speech-to-text guide), pinned by shared/vectors/openai-*.json.
+/// </summary>
+public static class OpenAIApi
+{
+    /// <summary>The API host.</summary>
+    public static readonly Uri Host = new("https://api.openai.com");
+
+    /// <summary>The model used unless one is pinned in Settings → Advanced.</summary>
+    public const string DefaultModel = "gpt-transcribe";
+
+    /// <summary>The 429 codes that are billing walls: they do not clear by waiting.</summary>
+    private static readonly HashSet<string> BillingCodes = new(
+        ["insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
+         "project_spend_limit_exceeded", "organization_usage_limit_exceeded"],
+        StringComparer.Ordinal);
+
+    /// <summary>A keyword that is not single-line, or holds &lt; or &gt;, rejects the WHOLE request, so those never go out.</summary>
+    public static IReadOnlyList<string> Keywords(IReadOnlyList<string> keywords) =>
+        [.. keywords.Where(k => k.IndexOfAny(['<', '>', '\r', '\n']) < 0)];
+
+    /// <summary>
+    /// The form fields before the file. <c>json</c> is the one response format
+    /// documented for this model; <c>temperature</c> is undocumented for it and
+    /// left out. No language: automatic detection, as on every other path.
+    /// </summary>
+    public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords) =>
+        [("model", model), ("response_format", "json"), .. Keywords(keywords).Select(k => ("keywords[]", k))];
+
+    /// <summary>Non-200 reply → failure class.</summary>
+    public static TranscriptionException HttpError(int status, ReadOnlySpan<byte> body, string model)
+    {
+        var (message, type, code) = ErrorInfo(body);
+        return status switch
+        {
+            401 or 403 => new TranscriptionException(TranscriptionErrorKind.Auth),
+            400 or 413 or 415 or 422 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
+            404 => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
+            429 when BillingCodes.Contains(code ?? string.Empty) || type == "insufficient_quota" =>
+                new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
+            429 => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
+            >= 500 and <= 599 => new TranscriptionException(TranscriptionErrorKind.Network, $"http_{status}"),
+            _ => new TranscriptionException(TranscriptionErrorKind.Network, message ?? $"http_{status}"),
+        };
+    }
+
+    /// <summary>The <c>text</c> of a transcription response.</summary>
+    public static string ExtractText(ReadOnlySpan<byte> body)
+    {
+        using var document = Parse(body);
+        if (document?.RootElement is { ValueKind: JsonValueKind.Object } root
+            && root.TryGetProperty("text", out var text)
+            && text.ValueKind == JsonValueKind.String)
+        {
+            return text.GetString() ?? string.Empty;
+        }
+        throw new TranscriptionException(TranscriptionErrorKind.Network, "unparseable transcribe response");
+    }
+
+    /// <summary>The <c>error</c> object's message, type and code.</summary>
+    internal static (string? Message, string? Type, string? Code) ErrorInfo(ReadOnlySpan<byte> body)
+    {
+        using var document = Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || !root.TryGetProperty("error", out var error)
+            || error.ValueKind != JsonValueKind.Object)
+        {
+            return (null, null, null);
+        }
+        return (String(error, "message"), String(error, "type"), String(error, "code"));
+    }
+
+    private static string? String(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static JsonDocument? Parse(ReadOnlySpan<byte> body)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(body);
+            return JsonDocument.TryParseValue(ref reader, out var document) ? document : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>OpenAI GPT-Transcribe over <c>POST /v1/audio/transcriptions</c>.</summary>
+public sealed class OpenAIEngine : ITranscriptionEngine
+{
+    private readonly EngineHttp _http;
+    private readonly Func<string?> _modelOverride;
+
+    /// <summary>Creates the engine.</summary>
+    /// <param name="http">A shared client with an infinite timeout.</param>
+    /// <param name="apiKey">Reads the key at request time.</param>
+    /// <param name="modelOverride">The model pinned in Settings → Advanced, read per request; blank or malformed means the default.</param>
+    /// <param name="time">The clock for deadlines.</param>
+    /// <param name="logger">Where log lines go.</param>
+    public OpenAIEngine(HttpClient http, Func<string?> apiKey, Func<string?>? modelOverride = null, TimeProvider? time = null, ILogger<OpenAIEngine>? logger = null)
+    {
+        _modelOverride = modelOverride ?? (() => null);
+        _http = new EngineHttp(
+            http,
+            () => apiKey() is { Length: > 0 } key
+                ? new Dictionary<string, string>(StringComparer.Ordinal) { ["Authorization"] = $"Bearer {key}" }
+                : new Dictionary<string, string>(StringComparer.Ordinal),
+            time,
+            logger);
+    }
+
+    /// <inheritdoc />
+    public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), OpenAIApi.DefaultModel);
+
+    /// <summary>
+    /// Sends WAV: the guide's format list (unlike the SDK's) leaves FLAC out,
+    /// and ten minutes of 16 kHz mono is 19 MB, inside the 25 MB cap.
+    /// </summary>
+    public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        var model = ModelId;
+        var form = new Multipart();
+        foreach (var (name, value) in OpenAIApi.FormFields(model, keywords))
+        {
+            form.Field(name, value);
+        }
+        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+        var body = await _http.PostAsync(
+                new Uri(OpenAIApi.Host, "v1/audio/transcriptions"),
+                form,
+                deadline,
+                model,
+                (status, data) => OpenAIApi.HttpError(status, data, model),
+                cancellationToken)
+            .ConfigureAwait(false);
+        return OpenAIApi.ExtractText(body);
+    }
+
+    /// <summary>Checks the model resource: 200 means the key works AND can use the model.</summary>
+    public async Task<KeyCheck> ValidateKeyAsync(CancellationToken cancellationToken)
+    {
+        var model = ModelId;
+        var reply = await _http.GetAsync(new Uri(OpenAIApi.Host, $"v1/models/{model}"), cancellationToken).ConfigureAwait(false);
+        return reply switch
+        {
+            null => new KeyCheck.Unreachable(),
+            { Status: 200 } => new KeyCheck.Valid(),
+            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: 404 } => new KeyCheck.Rejected($"This key can't use {model}"),
+            var (body, _) => new KeyCheck.Rejected(OpenAIApi.ErrorInfo(body).Message),
+        };
+    }
+}

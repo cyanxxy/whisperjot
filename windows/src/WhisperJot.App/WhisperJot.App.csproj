@@ -37,6 +37,8 @@
 
   <ItemGroup>
     <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The earcons are original works shared with the macOS app (see its Sounds/ATTRIBUTION.md). -->
+    <Content Include="..\..\..\macos\App\Resources\Sounds\*.wav" Link="Sounds\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 </Project>

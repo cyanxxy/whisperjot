@@ -3,8 +3,9 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap uap5 rescap">
 
   <Identity
     Name="io.github.cyanxxy.whisperjot"
@@ -38,6 +39,10 @@
         Square44x44Logo="Assets\Square44x44Logo.png">
       </uap:VisualElements>
       <Extensions>
+        <!-- Off until the user turns it on in Settings (LaunchAtSignIn.TaskId). -->
+        <uap5:Extension Category="windows.startupTask">
+          <uap5:StartupTask TaskId="WhisperJotStartup" Enabled="false" DisplayName="WhisperJot" />
+        </uap5:Extension>
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="whisperjot">
             <uap:DisplayName>WhisperJot</uap:DisplayName>

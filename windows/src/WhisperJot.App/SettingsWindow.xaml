@@ -31,6 +31,10 @@
       <ComboBox x:Name="HotkeyPicker" Header="Hold this key to dictate" SelectionChanged="OnHotkeyChanged" MinWidth="240" />
       <TextBlock Text="Tap Space while holding it for hands-free; press it again to stop. Esc cancels."
                  TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+      <ToggleSwitch x:Name="SoundsToggle" Header="Sounds" OnContent="Play a sound when dictation starts and ends" OffContent="Silent" Toggled="OnSoundsToggled" />
+
+      <TextBlock Text="General" Style="{StaticResource SubtitleTextBlockStyle}" />
+      <ToggleSwitch x:Name="StartupToggle" Header="Start when you sign in to Windows" Toggled="OnStartupToggled" />
 
       <TextBlock Text="Privacy and storage" Style="{StaticResource SubtitleTextBlockStyle}" />
       <ComboBox x:Name="RetentionPicker" Header="Keep recordings" SelectionChanged="OnRetentionChanged" MinWidth="240" />

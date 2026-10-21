@@ -26,6 +26,8 @@ using WhisperJot.Platform.Windows;
 namespace WhisperJot.App;
 
 /// <summary>The essentials: service and key, transcription style, dictation key, retention.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "A Window is released by closing it; Closed cancels and disposes the key check.")]
 public sealed partial class SettingsWindow : Window
 {
     /// <summary>The services available on Windows today, in the order shown.</summary>
@@ -44,6 +46,7 @@ public sealed partial class SettingsWindow : Window
     ];
 
     private readonly WhisperJotServices _services;
+    private readonly LaunchAtSignIn _launchAtSignIn;
     private readonly string _logFile;
     private CancellationTokenSource? _keyCheck;
     private bool _loading;
@@ -52,6 +55,7 @@ public sealed partial class SettingsWindow : Window
     {
         InitializeComponent();
         _services = services;
+        _launchAtSignIn = new LaunchAtSignIn(services.Identity);
         _logFile = logFile;
         var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
         AppWindow.Resize(new SizeInt32(
@@ -59,7 +63,11 @@ public sealed partial class SettingsWindow : Window
             (int)((double)Application.Current.Resources["JotSettingsHeight"] * scale)));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         Title = $"{services.Identity.DisplayName} Settings";
-        Closed += (_, _) => _keyCheck?.Cancel();
+        Closed += (_, _) =>
+        {
+            _keyCheck?.Cancel();
+            _keyCheck?.Dispose();
+        };
         Load();
     }
 
@@ -87,8 +95,61 @@ public sealed partial class SettingsWindow : Window
         RetentionPicker.SelectedIndex = Math.Max(0, Array.FindIndex(Retentions, r => r.Days == settings.AudioRetentionDays));
         SmartToggle.IsOn = settings.SmartTranscription;
         TonePassToggle.IsOn = settings.SmartCleanupPass;
+        SoundsToggle.IsOn = settings.SoundsEnabled;
         _loading = false;
         RefreshKeyState();
+        LoadStartupState();
+    }
+
+    private async void LoadStartupState()
+    {
+        try
+        {
+            var enabled = await _launchAtSignIn.IsEnabledAsync();
+            _loading = true;
+            StartupToggle.IsOn = enabled;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            StartupToggle.IsEnabled = false;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async void OnStartupToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading)
+        {
+            return;
+        }
+        try
+        {
+            var actual = await _launchAtSignIn.SetAsync(StartupToggle.IsOn);
+            if (actual != StartupToggle.IsOn)
+            {
+                // Turned off in Windows (Task Manager or Settings › Apps › Startup): only there can it be turned back on.
+                _loading = true;
+                StartupToggle.IsOn = actual;
+                _loading = false;
+                KeyStatus.Text = "Windows has this app's startup turned off; turn it on in Settings › Apps › Startup.";
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            KeyStatus.Text = $"Couldn't change startup: {ex.Message}";
+        }
+    }
+
+    private void OnSoundsToggled(object sender, RoutedEventArgs e)
+    {
+        if (!_loading)
+        {
+            var on = SoundsToggle.IsOn;
+            _services.Settings.Update(s => s with { SoundsEnabled = on });
+        }
     }
 
     private void RefreshKeyState()
@@ -125,6 +186,7 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         _keyCheck?.Cancel();
+        _keyCheck?.Dispose();
         _keyCheck = new CancellationTokenSource();
         SaveKeyButton.IsEnabled = false;
         KeyStatus.Text = $"Checking with {service.DisplayName()}…";

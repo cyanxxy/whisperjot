@@ -21,7 +21,8 @@ a Windows PC yet.
 | WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete) | Written; built by CI on Windows |
 | MSIX packaging | Unsigned package built by CI; signing next |
 | Guided first-run setup, Dictionary editor, earcons, start at sign-in | Next |
-| FLAC uploads (lifting the 7-minute cap to 10), live streaming, other services, Parakeet via ONNX | Later |
+| FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
+| Live streaming, the other services (ElevenLabs, Microsoft, xAI, Meta), Parakeet via ONNX | Later |
 
 ## Stack
 
@@ -83,9 +84,9 @@ dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # t
 - **The recording master is raw PCM** (`audio.pcm`, 16 kHz mono 16-bit, no
   header), written unbuffered. A crash leaves a valid file whose duration is its
   size; a WAV or CAF header would claim it was empty.
-- **Uploads are WAV until FLAC lands.** Gemini's inline-request limit holds about
-  7.5 minutes of 16 kHz WAV, so recordings are capped at 7 minutes on Windows
-  for now (10 on macOS).
+- **Uploads.** Gemini gets FLAC from a small built-in encoder (lossless,
+  about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
+  as on macOS; OpenAI gets the WAV its guide lists.
 - **Insertion.** UI Automation cannot insert at the caret on Windows, so it is
   used to check focus (the right process, not a password field). Short
   single-line text is typed with `SendInput` and leaves the clipboard alone; text

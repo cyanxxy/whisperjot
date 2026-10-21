@@ -17,6 +17,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
 
@@ -27,6 +29,8 @@ namespace WhisperJot.App;
 /// (which becomes the coordinator's owner, the counterpart of @MainActor),
 /// shows the tray icon and the pill, and opens Settings or History on demand.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "The Application lives as long as the process; Quit releases the tray icon and the log.")]
 public partial class App : Application
 {
     private FileLoggerFactory? _loggers;
@@ -36,6 +40,9 @@ public partial class App : Application
     private PillWindow? _pill;
     private SettingsWindow? _settings;
     private HistoryWindow? _history;
+    private EarconPlayer? _earcons;
+    private DictationState _lastState = new DictationState.Idle();
+    private long _sessionStarted;
     private bool _quitting;
 
     public App()
@@ -69,15 +76,18 @@ public partial class App : Application
                 ?? throw new InvalidOperationException("The UI thread has no synchronization context.");
             _services = WhisperJotServices.Create(owner, _loggers);
             _pill = new PillWindow(_services);
+            _earcons = new EarconPlayer(Path.Combine(AppContext.BaseDirectory, "Sounds"));
+            _services.Coordinator.Changed += OnCoordinatorChanged;
             _tray = new TrayIcon(
                 Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"),
                 identity.DisplayName,
-                [
-                    new TrayMenuItem("Settings…", ShowSettings),
-                    new TrayMenuItem("History…", ShowHistory),
+                new TrayMenuItem[]
+                {
+                    new("Settings…", ShowSettings),
+                    new("History…", ShowHistory),
                     TrayMenuItem.Separator,
-                    new TrayMenuItem($"Quit {identity.DisplayName}", Quit),
-                ],
+                    new($"Quit {identity.DisplayName}", Quit),
+                },
                 ShowSettings,
                 _loggers.CreateLogger<TrayIcon>());
             await _services.StartAsync();
@@ -93,6 +103,25 @@ public partial class App : Application
             NativeDialog.ShowError(identity.DisplayName, $"{identity.DisplayName} could not start: {e.Message}");
             Exit();
         }
+    }
+
+    private void OnCoordinatorChanged(object? sender, EventArgs e)
+    {
+        var state = _services!.Coordinator.State;
+        if (state == _lastState)
+        {
+            return; // a meter update
+        }
+        if (state is DictationState.Warming)
+        {
+            _sessionStarted = TimeProvider.System.GetTimestamp();
+        }
+        var age = TimeProvider.System.GetElapsedTime(_sessionStarted);
+        if (_services.Settings.Current.SoundsEnabled && EarconCues.For(_lastState, state, age) is { } earcon)
+        {
+            _earcons?.Play(earcon);
+        }
+        _lastState = state;
     }
 
     private static bool HasTranscriptionKey(WhisperJotServices services) =>

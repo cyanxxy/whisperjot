@@ -19,6 +19,9 @@
          Windows App SDK 1.8 release notes require for component packages. -->
     <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
     <PackageVersion Include="Microsoft.WindowsAppSDK.Runtime" Version="2.5.1" />
+    <!-- WinUI 2.3.9 asks for >= 2.1.8, which nuget.org doesn't have; 2.1.9 is what
+         the 2.5.1 metapackage pins. -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
     <PackageVersion Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.260930100" />
     <!-- Tests -->
     <PackageVersion Include="xunit.v3" Version="4.0.2" />

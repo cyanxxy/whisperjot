@@ -414,13 +414,23 @@ public sealed class HistoryStore
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connectionString);
-        connection.Open();
-        // The folders are the source of truth and Reindex rebuilds from them,
-        // so a rollback journal's per-write fsync buys nothing but stalls.
-        using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA synchronous = NORMAL";
-        pragma.ExecuteNonQuery();
-        return connection;
+        try
+        {
+            connection.Open();
+            // The folders are the source of truth and Reindex rebuilds from them,
+            // so a rollback journal's per-write fsync buys nothing but stalls.
+            using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA synchronous = NORMAL";
+            pragma.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            // A corrupt file can fail here, after the file is open. Windows will
+            // not move a file that is still open, so the quarantine needs it closed.
+            connection.Dispose();
+            throw;
+        }
     }
 
     private void OpenOrRecreate(TimeProvider time)

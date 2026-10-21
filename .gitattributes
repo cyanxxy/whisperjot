@@ -1,0 +1,11 @@
+# One line ending everywhere. Prompts, vectors and request bodies are compared
+# byte for byte across macOS and Windows; a Windows checkout must not turn
+# their newlines into CRLF.
+* text=auto eol=lf
+*.png binary
+*.icns binary
+*.ico binary
+*.ttf binary
+*.wav binary
+*.aiff binary
+*.caf binary

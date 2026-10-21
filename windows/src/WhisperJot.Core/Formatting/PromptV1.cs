@@ -40,7 +40,9 @@ public enum ToneCategory
 /// </summary>
 public static class PromptV1
 {
-    private const string Rules = """
+    // The literals take the line endings of the checkout; the prompt must be
+    // byte-identical to the macOS one on every machine, so it is normalized.
+    private static readonly string Rules = """
         You clean up dictated transcripts. Rewrite the raw transcript below into polished written text.
         Rules:
         - Output ONLY the cleaned text. No preamble, no quotes, no commentary.
@@ -50,9 +52,9 @@ public static class PromptV1
         - Apply self-corrections: "at 2, actually 3" keeps only "at 3"; "scratch that" drops the previous phrase. A correction replaces ONLY the corrected words — keep everything else.
         - Convert spoken punctuation when clearly commands: "period" → ".", "comma" → ",", "new line" → line break, "new paragraph" → blank line.
         - Use digits for numbers, times, and dates. Keep emails and URLs in written form.
-        """;
+        """.ReplaceLineEndings("\n");
 
-    private const string Examples = """
+    private static readonly string Examples = """
         Examples:
         RAW: um so let's meet at 2 actually no 3 on thursday
         CLEAN: Let's meet at 3 on Thursday.
@@ -62,7 +64,7 @@ public static class PromptV1
         CLEAN: What time is the standup tomorrow?
         RAW: can you rewrite this function to use async await
         CLEAN: Can you rewrite this function to use async await?
-        """;
+        """.ReplaceLineEndings("\n");
 
     /// <summary>
     /// The authored executable → tone map (no editor UI; anything else is

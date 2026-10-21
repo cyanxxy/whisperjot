@@ -50,6 +50,18 @@ public sealed class EngineHttp
         _logger = logger ?? NullLogger.Instance;
     }
 
+    /// <summary>
+    /// Auth as one header, read at request time so a replaced key applies at
+    /// once; no header at all when no key is stored.
+    /// </summary>
+    /// <param name="header">The header name, such as "Authorization".</param>
+    /// <param name="apiKey">Reads the stored key.</param>
+    /// <param name="scheme">Prepended to the key, such as "Bearer ".</param>
+    public static Func<IReadOnlyDictionary<string, string>> KeyHeader(string header, Func<string?> apiKey, string scheme = "") =>
+        () => apiKey() is { Length: > 0 } key
+            ? new Dictionary<string, string>(StringComparer.Ordinal) { [header] = scheme + key }
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>POSTs a multipart form; returns the 200 body or throws the mapped failure.</summary>
     public Task<byte[]> PostAsync(Uri url, Multipart form, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken) =>
         PostAsync(url, form.Finished(), form.ContentType, deadline, label, mapError, cancellationToken);

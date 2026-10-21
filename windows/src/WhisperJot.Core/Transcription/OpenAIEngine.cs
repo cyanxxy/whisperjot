@@ -67,45 +67,19 @@ public static class OpenAIApi
     }
 
     /// <summary>The <c>text</c> of a transcription response.</summary>
-    public static string ExtractText(ReadOnlySpan<byte> body)
-    {
-        using var document = Parse(body);
-        if (document?.RootElement is { ValueKind: JsonValueKind.Object } root
-            && root.TryGetProperty("text", out var text)
-            && text.ValueKind == JsonValueKind.String)
-        {
-            return text.GetString() ?? string.Empty;
-        }
-        throw new TranscriptionException(TranscriptionErrorKind.Network, "unparseable transcribe response");
-    }
+    public static string ExtractText(ReadOnlySpan<byte> body) => EngineJson.RequiredString(body, "text");
 
     /// <summary>The <c>error</c> object's message, type and code.</summary>
     internal static (string? Message, string? Type, string? Code) ErrorInfo(ReadOnlySpan<byte> body)
     {
-        using var document = Parse(body);
+        using var document = EngineJson.Parse(body);
         if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
             || !root.TryGetProperty("error", out var error)
             || error.ValueKind != JsonValueKind.Object)
         {
             return (null, null, null);
         }
-        return (String(error, "message"), String(error, "type"), String(error, "code"));
-    }
-
-    private static string? String(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static JsonDocument? Parse(ReadOnlySpan<byte> body)
-    {
-        try
-        {
-            var reader = new Utf8JsonReader(body);
-            return JsonDocument.TryParseValue(ref reader, out var document) ? document : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return (EngineJson.String(error, "message"), EngineJson.String(error, "type"), EngineJson.String(error, "code"));
     }
 }
 
@@ -124,13 +98,7 @@ public sealed class OpenAIEngine : ITranscriptionEngine
     public OpenAIEngine(HttpClient http, Func<string?> apiKey, Func<string?>? modelOverride = null, TimeProvider? time = null, ILogger<OpenAIEngine>? logger = null)
     {
         _modelOverride = modelOverride ?? (() => null);
-        _http = new EngineHttp(
-            http,
-            () => apiKey() is { Length: > 0 } key
-                ? new Dictionary<string, string>(StringComparer.Ordinal) { ["Authorization"] = $"Bearer {key}" }
-                : new Dictionary<string, string>(StringComparer.Ordinal),
-            time,
-            logger);
+        _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger);
     }
 
     /// <inheritdoc />

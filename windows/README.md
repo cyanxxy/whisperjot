@@ -13,7 +13,7 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Piece | State |
 |---|---|
 | Core: session state machine, coordinator, hotkey grammar and router | Done, tested, vector-checked against macOS |
-| Core: Gemini and OpenAI transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
+| Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI and Meta transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
 | Core: History index, retry queue, crash recovery, retention, settings | Done, tested, vector-checked |
 | Core: insertion ladder and clipboard restore | Done, tested |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
@@ -23,7 +23,7 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Earcons, start at sign-in | Done |
 | Guided first-run setup, Dictionary editor | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
-| Live streaming, the other services (ElevenLabs, Microsoft, xAI, Meta), Parakeet via ONNX | Later |
+| Live streaming (Gemini, Microsoft, xAI), Parakeet via ONNX | Later |
 
 ## Stack
 
@@ -114,7 +114,8 @@ dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # t
   size; a WAV or CAF header would claim it was empty.
 - **Uploads.** Gemini gets FLAC from a small built-in encoder (lossless,
   about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
-  as on macOS; OpenAI gets the WAV its guide lists.
+  as on macOS. Microsoft, ElevenLabs and xAI get the same FLAC; OpenAI gets
+  the WAV its guide lists, and Meta the WAV its file endpoint requires.
 - **Insertion.** UI Automation cannot insert at the caret on Windows, so it is
   used to check focus (the right process, not a password field). Short
   single-line text is typed with `SendInput` and leaves the clipboard alone; text

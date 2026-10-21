@@ -205,13 +205,18 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public Task<KeyCheck> CheckKeyAsync(TranscriptionProvider provider, string key, CancellationToken cancellationToken)
     {
         var trimmed = key.Trim();
+        string? Pinned() => Settings.Current.ModelOverride(provider);
         return provider switch
         {
             TranscriptionProvider.Gemini => new GeminiClient(_http, () => trimmed)
                 .ValidateKeyAsync(Settings.Current.TranscriptionPolicy.Gemini.Endpoint, cancellationToken),
-            TranscriptionProvider.OpenAI => new OpenAIEngine(
-                    _http, () => trimmed, () => Settings.Current.ModelOverride(TranscriptionProvider.OpenAI))
+            TranscriptionProvider.OpenAI => new OpenAIEngine(_http, () => trimmed, Pinned).ValidateKeyAsync(cancellationToken),
+            TranscriptionProvider.Microsoft => new MicrosoftEngine(
+                    _http, () => trimmed, () => Settings.Current.MicrosoftResource, () => true, Pinned)
                 .ValidateKeyAsync(cancellationToken),
+            TranscriptionProvider.ElevenLabs => new ElevenLabsEngine(_http, () => trimmed, () => true, Pinned).ValidateKeyAsync(cancellationToken),
+            TranscriptionProvider.Xai => new GrokEngine(_http, () => trimmed, () => true, Pinned).ValidateKeyAsync(cancellationToken),
+            TranscriptionProvider.Meta => new MetaEngine(_http, () => trimmed, Pinned).ValidateKeyAsync(cancellationToken),
             _ => throw new NotSupportedException($"{provider.DisplayName()} is not available on Windows yet."),
         };
     }
@@ -244,19 +249,45 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // FLAC for Gemini, as on macOS: half the bytes, and ten minutes fit inline.
         var geminiService = new GeminiTranscriptionService(
             gemini, cleanup, Settings, Dictionary, new FlacEncoder(), time, loggers.CreateLogger<GeminiTranscriptionService>());
-        var openAI = new EngineTranscriptionService(
-            new OpenAIEngine(
-                _http,
-                () => Secrets.Read(SecretAccount.OpenAI),
-                () => Settings.Current.ModelOverride(TranscriptionProvider.OpenAI),
-                time,
-                loggers.CreateLogger<OpenAIEngine>()),
-            // WAV: the format OpenAI's guide lists for this model.
-            new WavEncoder(), cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
+        // Keys, the model pinned in Advanced, the Azure resource and the Smart
+        // switch are all read per request, so a change applies at once.
+        Func<string?> Key(SecretAccount account) => () => Secrets.Read(account);
+        Func<string?> Pinned(TranscriptionProvider provider) => () => Settings.Current.ModelOverride(provider);
+        bool Clean() => Settings.Current.SmartTranscription;
+        EngineTranscriptionService Service(ITranscriptionEngine engine, IAudioEncoder encoder) => new(
+            engine, encoder, cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
             loggers.CreateLogger<EngineTranscriptionService>());
+
+        var flac = new FlacEncoder();
+        var wav = new WavEncoder();
         return new RoutingTranscriptionService(
             geminiService,
-            new Dictionary<TranscriptionProvider, ITranscriptionService> { [TranscriptionProvider.OpenAI] = openAI },
+            new Dictionary<TranscriptionProvider, ITranscriptionService>
+            {
+                // WAV: the format OpenAI's guide lists for this model.
+                [TranscriptionProvider.OpenAI] = Service(
+                    new OpenAIEngine(_http, Key(SecretAccount.OpenAI), Pinned(TranscriptionProvider.OpenAI), time,
+                        loggers.CreateLogger<OpenAIEngine>()),
+                    wav),
+                // FLAC for the three that document it, as on macOS: half the bytes.
+                [TranscriptionProvider.Microsoft] = Service(
+                    new MicrosoftEngine(_http, Key(SecretAccount.Microsoft), () => Settings.Current.MicrosoftResource, Clean,
+                        Pinned(TranscriptionProvider.Microsoft), time, loggers.CreateLogger<MicrosoftEngine>()),
+                    flac),
+                [TranscriptionProvider.ElevenLabs] = Service(
+                    new ElevenLabsEngine(_http, Key(SecretAccount.ElevenLabs), Clean, Pinned(TranscriptionProvider.ElevenLabs), time,
+                        loggers.CreateLogger<ElevenLabsEngine>()),
+                    flac),
+                [TranscriptionProvider.Xai] = Service(
+                    new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
+                        loggers.CreateLogger<GrokEngine>()),
+                    flac),
+                // WAV: the only container Meta's file endpoint takes.
+                [TranscriptionProvider.Meta] = Service(
+                    new MetaEngine(_http, Key(SecretAccount.Meta), Pinned(TranscriptionProvider.Meta), time,
+                        loggers.CreateLogger<MetaEngine>()),
+                    wav),
+            },
             () => Settings.Current.TranscriptionProvider);
     }
 

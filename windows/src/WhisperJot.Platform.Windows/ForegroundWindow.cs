@@ -17,6 +17,7 @@ using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.Security;
 using Windows.Win32.System.Threading;
+using Windows.Win32.UI.WindowsAndMessaging;
 using WhisperJot.Core.Insertion;
 using WhisperJot.Core.Session;
 
@@ -55,6 +56,51 @@ public sealed class ForegroundWindow : IForegroundWindow
             TargetAppName: path is null ? null : DisplayName(path),
             TargetProcessId: pid);
 #pragma warning restore CA1308
+    }
+
+    /// <summary>
+    /// Where typed keys would go, asked of the window manager rather than UI
+    /// Automation: Windows delivers keystrokes to the focus window of the
+    /// foreground thread (GetGUIThreadInfo, learn.microsoft.com, as of
+    /// 2026-10-21). Focus inside the target's foreground window counts as the
+    /// target even when another process draws it (WebView2, a Store app's
+    /// content); an open menu would take the keys, so it does not.
+    /// </summary>
+    public static unsafe FocusVerdict KeyboardFocus(int? targetProcessId)
+    {
+        if (targetProcessId is not int target)
+        {
+            return FocusVerdict.Unknown;
+        }
+        var foreground = PInvoke.GetForegroundWindow();
+        if (foreground.IsNull)
+        {
+            return FocusVerdict.Unknown;
+        }
+        uint pid;
+        var thread = PInvoke.GetWindowThreadProcessId(foreground, &pid);
+        if (thread == 0 || pid == 0)
+        {
+            return FocusVerdict.Unknown;
+        }
+        if ((int)pid != target)
+        {
+            return FocusVerdict.Elsewhere;
+        }
+        var info = new GUITHREADINFO { cbSize = (uint)sizeof(GUITHREADINFO) };
+        if (!PInvoke.GetGUIThreadInfo(thread, ref info))
+        {
+            return FocusVerdict.InTarget; // the thread is mid-activation; its window is still the target's
+        }
+        const GUITHREADINFO_FLAGS menus =
+            GUITHREADINFO_FLAGS.GUI_INMENUMODE | GUITHREADINFO_FLAGS.GUI_POPUPMENUMODE | GUITHREADINFO_FLAGS.GUI_SYSTEMMENUMODE;
+        if ((info.flags & menus) != 0)
+        {
+            return FocusVerdict.Elsewhere;
+        }
+        // hwndFocus can be empty while a window is losing activation.
+        var focus = info.hwndFocus.IsNull ? foreground : info.hwndFocus;
+        return PInvoke.GetAncestor(focus, GET_ANCESTOR_FLAGS.GA_ROOT) == foreground ? FocusVerdict.InTarget : FocusVerdict.Elsewhere;
     }
 
     private static unsafe int? ForegroundProcessId()

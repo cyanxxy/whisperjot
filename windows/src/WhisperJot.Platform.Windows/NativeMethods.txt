@@ -139,3 +139,7 @@ MonitorFromWindow
 GetMonitorInfo
 GetDpiForMonitor
 MONITORINFO
+GetGUIThreadInfo
+GUITHREADINFO
+GUITHREADINFO_FLAGS
+GetAncestor

@@ -94,10 +94,12 @@ public sealed partial class InsertionCoordinator : ITextInserter
                 return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
             case FocusVerdict.Elsewhere:
                 // Proven focus theft: same treatment as a changed foreground.
+                Log.FocusElsewhere(_log);
                 await _paster.CopyOnlyAsync(text, CancellationToken.None);
                 return InsertionOutcome.FrontmostChanged;
             case FocusVerdict.Unknown when !AppQuirks.IsTerminal(context.TargetProcessName):
                 // We can't say where keys would go; the chip lets the user finish it.
+                Log.FocusUnknown(_log);
                 await _paster.CopyOnlyAsync(text, CancellationToken.None);
                 return InsertionOutcome.FellBackToClipboard;
         }
@@ -118,14 +120,21 @@ public sealed partial class InsertionCoordinator : ITextInserter
             return InsertionOutcome.FellBackToClipboard;
         }
 
-        if (ShouldType(text, context) && await _keyboard.TypeTextAsync(text, cancellationToken))
+        if (ShouldType(text, context))
         {
-            return InsertionOutcome.Inserted;
+            if (await _keyboard.TypeTextAsync(text, cancellationToken))
+            {
+                Log.Typed(_log);
+                return InsertionOutcome.Inserted;
+            }
+            Log.TypingRefused(_log);
         }
         if (await _paster.PasteAsync(text, cancellationToken))
         {
+            Log.Pasted(_log);
             return InsertionOutcome.Inserted;
         }
+        Log.PasteFailed(_log);
         await _paster.CopyOnlyAsync(text, CancellationToken.None);
         return InsertionOutcome.FellBackToClipboard;
     }
@@ -152,5 +161,23 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The foreground window does not accept synthetic input: clipboard only")]
         public static partial void InputBlocked(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Keyboard focus is outside the dictation's window (another app, or an open menu): clipboard")]
+        public static partial void FocusElsewhere(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Nothing could say where keys would go: clipboard")]
+        public static partial void FocusUnknown(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by typing")]
+        public static partial void Typed(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Typing was refused; pasting instead")]
+        public static partial void TypingRefused(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by pasting")]
+        public static partial void Pasted(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "The paste could not run (clipboard busy, or keys refused): clipboard")]
+        public static partial void PasteFailed(ILogger logger);
     }
 }

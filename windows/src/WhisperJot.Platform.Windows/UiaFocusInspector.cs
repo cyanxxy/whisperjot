@@ -23,14 +23,21 @@ using WhisperJot.Core.Session;
 namespace WhisperJot.Platform.Windows;
 
 /// <summary>
-/// Asks UI Automation which element has keyboard focus: whose process it
-/// belongs to, and whether it is a password field.
+/// Where keyboard focus is: whose window takes the keys (asked of the window
+/// manager), and whether the focused element is a password field (asked of
+/// UI Automation).
 /// </summary>
 /// <remarks>
-/// UI Automation calls are cross-process and a hung target can block one for
-/// a long time, so they run on a worker thread under a deadline: a target that
-/// cannot answer in time is "unknown", and the ladder falls back to the clipboard
-/// instead of freezing the app.
+/// UI Automation is not asked who owns focus. Chromium and Electron apps
+/// (Claude, VS Code, browsers) build their accessibility tree on the first
+/// query, often past any sensible deadline, and WebView2 content answers from a
+/// helper process; either read as "not the target" and every dictation fell
+/// back to Ctrl+V. The window manager answers that instantly and is what
+/// actually routes the keys. UI Automation calls are cross-process and a hung
+/// target can block one, so the password check runs on a worker thread under a
+/// deadline; when it cannot answer, the keys still provably go to the target,
+/// and the text goes in, as on macOS when the focused element can't be read
+/// but the focused app is the target.
 /// </remarks>
 public sealed partial class UiaFocusInspector : IFocusInspector
 {
@@ -47,15 +54,20 @@ public sealed partial class UiaFocusInspector : IFocusInspector
     /// <inheritdoc/>
     public async Task<FocusVerdict> InspectAsync(DictationContext context, CancellationToken cancellationToken)
     {
-        var inspection = Task.Run(() => Inspect(context), CancellationToken.None);
+        var keys = ForegroundWindow.KeyboardFocus(context.TargetProcessId);
+        if (keys != FocusVerdict.InTarget)
+        {
+            return keys;
+        }
+        var check = Task.Run(IsPasswordField, CancellationToken.None);
         try
         {
-            return await inspection.WaitAsync(Deadline, cancellationToken);
+            return await check.WaitAsync(Deadline, cancellationToken) == true ? FocusVerdict.SecureField : FocusVerdict.InTarget;
         }
         catch (TimeoutException)
         {
             Log.TimedOut(_log);
-            return FocusVerdict.Unknown;
+            return FocusVerdict.InTarget;
         }
     }
 
@@ -63,9 +75,10 @@ public sealed partial class UiaFocusInspector : IFocusInspector
     public async Task<bool> IsPasswordFieldFocusedAsync(DictationContext context, CancellationToken cancellationToken) =>
         await InspectAsync(context, cancellationToken) == FocusVerdict.SecureField;
 
+    /// <summary>Whether the focused element is a password field, or null when UI Automation could not say.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
-        Justification = "UI Automation crosses into other processes; any failure means the focus is unknown, and insertion falls back safely.")]
-    private FocusVerdict Inspect(DictationContext context)
+        Justification = "UI Automation crosses into other processes; any failure means the password state is unknown.")]
+    private bool? IsPasswordField()
     {
         var com = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
         IUIAutomation? automation = null;
@@ -74,33 +87,14 @@ public sealed partial class UiaFocusInspector : IFocusInspector
         {
             automation = CUIAutomation8.CreateInstance<IUIAutomation>();
             focused = automation.GetFocusedElement();
-            if (focused is null)
-            {
-                return FocusVerdict.Unknown; // nothing has focus (the desktop)
-            }
-            if (focused.get_CurrentIsPassword())
-            {
-                return FocusVerdict.SecureField;
-            }
-            if (context.TargetProcessId is not int target)
-            {
-                return FocusVerdict.Unknown;
-            }
-            var owner = focused.get_CurrentProcessId();
-            if (owner == target)
-            {
-                return FocusVerdict.InTarget;
-            }
-            // A Store app's window belongs to ApplicationFrameHost, while its
-            // content (and so the focused element) belongs to the app's own process.
-            return context.TargetProcessName == "applicationframehost" ? FocusVerdict.InTarget : FocusVerdict.Elsewhere;
+            return focused?.get_CurrentIsPassword();
         }
         catch (Exception e)
         {
             // The element vanished mid-query, or an elevated window refused us
             // (COM source generators raise E_ACCESSDENIED as UnauthorizedAccessException).
             Log.QueryFailed(_log, e.HResult);
-            return FocusVerdict.Unknown;
+            return null;
         }
         finally
         {
@@ -116,7 +110,7 @@ public sealed partial class UiaFocusInspector : IFocusInspector
 
     private static partial class Log
     {
-        [LoggerMessage(Level = LogLevel.Information, Message = "The focused app did not answer UI Automation in time")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "The focused app did not answer UI Automation in time; inserting without the password check")]
         public static partial void TimedOut(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "UI Automation focus query failed (HRESULT {HResult:X8})")]

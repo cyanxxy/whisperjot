@@ -22,7 +22,9 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     override func setUp() {
         super.setUp()
         // A model pinned on the developer's machine must not leak into the vectors.
-        UserDefaults.standard.removeObject(forKey: SettingsStore.modelOverrideKey(.openAI))
+        for provider in SettingsStore.TranscriptionProvider.allCases {
+            UserDefaults.standard.removeObject(forKey: SettingsStore.modelOverrideKey(provider))
+        }
     }
 
     /// A `TranscriptionError` as data: `kind` is the case name.
@@ -340,5 +342,201 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             }
         )
         try SharedVectors.check("openai.json", generated: vector)
+    }
+
+    // MARK: - The other engines
+
+    struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }
+    struct Field: Codable, Equatable { var name: String; var value: String }
+
+    /// Form fields for a keyword list, with Smart transcription on or off.
+    struct FieldsCase: Codable, Equatable { var keywords: [String]; var clean: Bool; var fields: [Field] }
+
+    static func httpCases(_ inputs: [(Int, String)], _ map: (Int, Data) -> TranscriptionError) -> [HTTPCase] {
+        inputs.map { .init(status: $0.0, body: $0.1, error: ErrorVector(map($0.0, Data($0.1.utf8)))) }
+    }
+
+    /// Dictionary terms each API filters differently: graphemes vs code
+    /// units, word counts, characters some APIs reject.
+    static let engineKeywords: [[String]] = [
+        [],
+        ["Jot", "AC-42", "Kubernetes"],
+        ["a b c d e f", "x<y>", "{json}", "back\\slash", "[tag]", "two  spaces here", "café", "👩‍👩‍👧‍👦 family"],
+        [String(repeating: "x", count: 49), String(repeating: "x", count: 50), String(repeating: "x", count: 51),
+         String(repeating: "é", count: 50), String(repeating: "👍", count: 50) + "!"],
+    ]
+
+    // MARK: Microsoft
+
+    struct MicrosoftVector: Codable, Equatable {
+        struct ResourceCase: Codable, Equatable { var name: String; var problem: String? }
+        /// `definition` is the multipart part as sent: JSON with sorted keys.
+        struct DefinitionCase: Codable, Equatable { var keywords: [String]; var clean: Bool; var definition: String }
+        var defaultModel: String
+        var apiVersion: String
+        var batchRegions: [String]
+        var resourceNames: [ResourceCase]
+        var transcribeURL: String
+        var localesURL: String
+        var definitions: [DefinitionCase]
+        var httpErrors: [HTTPCase]
+        var extractText: [ParseVector]
+    }
+
+    func testMicrosoftVectorMatchesSwift() throws {
+        let vector = MicrosoftVector(
+            defaultModel: Microsoft.defaultModel,
+            apiVersion: Microsoft.apiVersion,
+            batchRegions: Microsoft.batchRegions,
+            resourceNames: ["my-speech-1", "", "   ", "https://my.cognitiveservices.azure.com", "evil.com/x", "-x", "x-",
+                            "Résumé", "a_b", "MySpeech"].map { .init(name: $0, problem: Microsoft.resourceNameProblem($0)) },
+            transcribeURL: Microsoft.transcribeURL(resource: "my-speech").absoluteString,
+            localesURL: Microsoft.localesURL(resource: "my-speech").absoluteString,
+            definitions: try Self.engineKeywords.prefix(3).flatMap { keywords in
+                try [true, false].map { clean in
+                    let data = try JSONSerialization.data(
+                        withJSONObject: Microsoft.definition(keywords: keywords, clean: clean), options: [.sortedKeys]
+                    )
+                    return .init(keywords: keywords, clean: clean, definition: String(decoding: data, as: UTF8.self))
+                }
+            },
+            httpErrors: Self.httpCases([
+                (401, ""), (403, #"{"error":{"code":"Forbidden","message":"Access denied"}}"#),
+                (400, #"{"error":{"code":"InvalidRequest","message":"too long","innerError":{"code":"AudioLengthLimitExceeded"}}}"#),
+                (400, #"{"code":"InvalidRequest","innerError":{"code":"EmptyAudioFile"}}"#),
+                (400, #"{"code":"InvalidRequest","innererror":{"code":"InvalidAudioFormat"}}"#),
+                (400, ""), (413, ""), (415, #"{"error":{"message":"unsupported media"}}"#), (422, ""),
+                (404, ""), (404, #"{"error":{"code":"NotFound","message":"Resource not found"}}"#),
+                (429, #"{"error":{"code":"TooManyRequests"}}"#),
+                (500, ""), (503, #"{"error":{"message":"busy"}}"#), (418, #"{"message":"teapot"}"#), (418, "x"),
+            ], Microsoft.httpError),
+            extractText: [
+                #"{"durationMilliseconds":2000,"combinedPhrases":[{"text":"Weather."}],"phrases":[]}"#,
+                #"{"durationMilliseconds":900,"combinedPhrases":[],"phrases":[]}"#,
+                #"{"combinedPhrases":[{"channel":0,"text":"Left."},{"channel":1,"text":"Right."}]}"#,
+                #"{"combinedPhrases":[{"channel":0},{"text":"Kept."}]}"#,
+                #"{"phrases":[]}"#, "garbage",
+            ].map { ParseVector(body: $0, Microsoft.extractText(from:)) }
+        )
+        try SharedVectors.check("microsoft.json", generated: vector)
+    }
+
+    // MARK: ElevenLabs
+
+    struct ElevenLabsVector: Codable, Equatable {
+        var defaultModel: String
+        var maxKeyterms: Int
+        var formFields: [FieldsCase]
+        var httpErrors: [HTTPCase]
+        var extractText: [ParseVector]
+    }
+
+    func testElevenLabsVectorMatchesSwift() throws {
+        let vector = ElevenLabsVector(
+            defaultModel: ElevenLabs.defaultModel,
+            maxKeyterms: ElevenLabs.maxKeyterms,
+            formFields: Self.engineKeywords.flatMap { keywords in
+                [true, false].map { clean in
+                    .init(keywords: keywords, clean: clean,
+                          fields: ElevenLabs.formFields(keywords: keywords, clean: clean).map { .init(name: $0.name, value: $0.value) })
+                }
+            },
+            httpErrors: Self.httpCases([
+                (401, #"{"detail":{"type":"authentication_error","code":"invalid_api_key","message":"Invalid API key","status":"invalid_api_key"}}"#),
+                (402, #"{"detail":{"type":"payment_required","code":"insufficient_credits","message":"Not enough credits"}}"#),
+                (403, #"{"detail":{"type":"authorization_error","code":"missing_permissions","message":"Missing speech_to_text permission"}}"#),
+                (400, #"{"detail":{"type":"validation_error","code":"invalid_parameters","message":"bad keyterm","param":"keyterms"}}"#),
+                (422, #"{"detail":[{"loc":["body","file"],"msg":"field required","type":"missing"}]}"#),
+                (400, ""), (413, ""), (415, #"{"detail":"unsupported"}"#),
+                (404, #"{"detail":{"message":"model not found"}}"#), (404, ""),
+                (429, #"{"detail":{"type":"rate_limit_error","code":"concurrent_limit_exceeded","message":"busy"}}"#),
+                (500, ""), (503, #"{"detail":{"message":"system busy"}}"#), (418, #"{"message":"teapot"}"#), (418, "x"),
+            ], ElevenLabs.httpError),
+            extractText: [
+                #"{"language_code":"en","language_probability":0.98,"text":"Hello world!","words":[]}"#,
+                #"{"language_code":"en","text":"","words":[]}"#,
+                #"{"transcripts":[{"text":"multichannel"}]}"#, "garbage",
+            ].map { ParseVector(body: $0, ElevenLabs.extractText(from:)) }
+        )
+        try SharedVectors.check("elevenlabs.json", generated: vector)
+    }
+
+    // MARK: xAI Grok
+
+    struct GrokVector: Codable, Equatable {
+        var defaultModel: String
+        var maxKeyterms: Int
+        var formFields: [FieldsCase]
+        var httpErrors: [HTTPCase]
+        var extractText: [ParseVector]
+    }
+
+    func testGrokVectorMatchesSwift() throws {
+        let vector = GrokVector(
+            defaultModel: Grok.defaultModel,
+            maxKeyterms: Grok.maxKeyterms,
+            formFields: (Self.engineKeywords + [Array(repeating: "a", count: 150)]).flatMap { keywords in
+                [true, false].map { clean in
+                    .init(keywords: keywords, clean: clean,
+                          fields: Grok.formFields(keywords: keywords, clean: clean).map { .init(name: $0.name, value: $0.value) })
+                }
+            },
+            httpErrors: Self.httpCases([
+                (400, #"{"code":"Client specified an invalid argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}"#),
+                (400, #"{"error":"Could not validate credentials"}"#),
+                (400, #"{"error":"unsupported format"}"#), (400, ""),
+                (401, ""), (403, #"{"error":"team blocked"}"#),
+                (413, ""), (415, ""), (422, #"{"error":{"message":"bad field"}}"#),
+                (404, #"{"error":"model not found"}"#), (429, ""),
+                (500, ""), (502, ""), (503, #"{"error":"unavailable"}"#), (418, #"{"message":"teapot"}"#), (418, "x"),
+            ], Grok.httpError),
+            extractText: [
+                #"{"text":"The balance is $167,983.15.","language":"en","duration":3.45,"words":[]}"#,
+                #"{"text":""}"#, #"{"words":[]}"#, "garbage",
+            ].map { ParseVector(body: $0, Grok.extractText(from:)) }
+        )
+        try SharedVectors.check("xai.json", generated: vector)
+    }
+
+    // MARK: Meta Muse
+
+    struct MetaVector: Codable, Equatable {
+        /// `request` is the multipart part as sent: JSON with sorted keys.
+        struct RequestCase: Codable, Equatable { var model: String; var keywords: [String]; var request: String }
+        var defaultModel: String
+        var requests: [RequestCase]
+        var httpErrors: [HTTPCase]
+        var extractTranscript: [ParseVector]
+    }
+
+    func testMetaVectorMatchesSwift() throws {
+        let model = MetaConfig.defaultModel
+        let vector = MetaVector(
+            defaultModel: model,
+            requests: try Self.engineKeywords.prefix(3).map { keywords in
+                let data = try JSONSerialization.data(
+                    withJSONObject: MetaClient.requestSettings(model: model, keywords: keywords), options: [.sortedKeys]
+                )
+                return .init(model: model, keywords: keywords, request: String(decoding: data, as: UTF8.self))
+            },
+            httpErrors: Self.httpCases([
+                (401, #"{"error":{"message":"Unauthorized","type":"authentication_error","code":"invalid_api_key"}}"#),
+                (403, ""), (402, #"{"error":{"message":"Insufficient balance","type":"billing_error"}}"#),
+                (400, #"{"error":{"message":"Invalid API key","type":"auth"}}"#),
+                (400, #"{"message":"Missing access token"}"#),
+                (400, #"{"error":"Authorization header is malformed"}"#),
+                (400, #"{"error":{"message":"audio exceeds 10 minutes","type":"invalid_request_error"}}"#),
+                (400, ""), (406, ""), (413, ""),
+                (404, #"{"message":"unknown model"}"#), (404, ""),
+                (429, #"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#),
+                (500, ""), (503, ""), (504, ""), (418, #"{"error":{"message":"teapot"}}"#), (418, "x"),
+            ]) { MetaClient.httpError(status: $0, data: $1, model: model) },
+            extractTranscript: [
+                #"{"sessionId":"s","transcript":"hello there","audioDurationMs":1200,"turns":[]}"#,
+                #"{"sessionId":"s","transcript":"","audioDurationMs":900,"turns":[]}"#,
+                #"{"sessionId":"s","turns":[]}"#, "<html>",
+            ].map { ParseVector(body: $0, MetaClient.extractTranscript(from:)) }
+        )
+        try SharedVectors.check("meta-muse.json", generated: vector)
     }
 }

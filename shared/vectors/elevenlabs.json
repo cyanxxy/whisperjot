@@ -1,0 +1,423 @@
+{
+  "defaultModel" : "scribe_v2",
+  "extractText" : [
+    {
+      "body" : "{\"language_code\":\"en\",\"language_probability\":0.98,\"text\":\"Hello world!\",\"words\":[]}",
+      "text" : "Hello world!"
+    },
+    {
+      "body" : "{\"language_code\":\"en\",\"text\":\"\",\"words\":[]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"transcripts\":[{\"text\":\"multichannel\"}]}",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "formFields" : [
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "true"
+        }
+      ],
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "false"
+        }
+      ],
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "Jot"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "AC-42"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "Kubernetes"
+        }
+      ],
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "Jot"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "AC-42"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "Kubernetes"
+        }
+      ],
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "two  spaces here"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "café"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "👩‍👩‍👧‍👦 family"
+        }
+      ],
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "two  spaces here"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "café"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "👩‍👩‍👧‍👦 family"
+        }
+      ],
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "keywords" : [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "éééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍!"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model_id",
+          "value" : "scribe_v2"
+        },
+        {
+          "name" : "tag_audio_events",
+          "value" : "false"
+        },
+        {
+          "name" : "timestamps_granularity",
+          "value" : "none"
+        },
+        {
+          "name" : "no_verbatim",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterms",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "keywords" : [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "éééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍!"
+      ]
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "{\"detail\":{\"type\":\"authentication_error\",\"code\":\"invalid_api_key\",\"message\":\"Invalid API key\",\"status\":\"invalid_api_key\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 401
+    },
+    {
+      "body" : "{\"detail\":{\"type\":\"payment_required\",\"code\":\"insufficient_credits\",\"message\":\"Not enough credits\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : 402
+    },
+    {
+      "body" : "{\"detail\":{\"type\":\"authorization_error\",\"code\":\"missing_permissions\",\"message\":\"Missing speech_to_text permission\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 403
+    },
+    {
+      "body" : "{\"detail\":{\"type\":\"validation_error\",\"code\":\"invalid_parameters\",\"message\":\"bad keyterm\",\"param\":\"keyterms\"}}",
+      "error" : {
+        "detail" : "bad keyterm",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"detail\":[{\"loc\":[\"body\",\"file\"],\"msg\":\"field required\",\"type\":\"missing\"}]}",
+      "error" : {
+        "detail" : "field required",
+        "kind" : "badRequest"
+      },
+      "status" : 422
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_413",
+        "kind" : "badRequest"
+      },
+      "status" : 413
+    },
+    {
+      "body" : "{\"detail\":\"unsupported\"}",
+      "error" : {
+        "detail" : "unsupported",
+        "kind" : "badRequest"
+      },
+      "status" : 415
+    },
+    {
+      "body" : "{\"detail\":{\"message\":\"model not found\"}}",
+      "error" : {
+        "detail" : "model not found",
+        "kind" : "modelUnavailable",
+        "model" : "scribe_v2"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "scribe_v2"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "{\"detail\":{\"type\":\"rate_limit_error\",\"code\":\"concurrent_limit_exceeded\",\"message\":\"busy\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "status" : 500
+    },
+    {
+      "body" : "{\"detail\":{\"message\":\"system busy\"}}",
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "status" : 503
+    },
+    {
+      "body" : "{\"message\":\"teapot\"}",
+      "error" : {
+        "detail" : "teapot",
+        "kind" : "network"
+      },
+      "status" : 418
+    },
+    {
+      "body" : "x",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "status" : 418
+    }
+  ],
+  "maxKeyterms" : 100
+}

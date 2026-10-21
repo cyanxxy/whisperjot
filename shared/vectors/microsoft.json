@@ -1,0 +1,277 @@
+{
+  "apiVersion" : "2025-10-15",
+  "batchRegions" : [
+    "centralindia",
+    "eastus",
+    "northeurope",
+    "southeastasia",
+    "westus",
+    "westus2"
+  ],
+  "defaultModel" : "MAI-Transcribe-2",
+  "definitions" : [
+    {
+      "clean" : true,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"clean\"}},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : false,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"verbatim\"}},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : true,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"clean\"}},\"phraseList\":{\"phrases\":[\"Jot\",\"AC-42\",\"Kubernetes\"]},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : false,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"verbatim\"}},\"phraseList\":{\"phrases\":[\"Jot\",\"AC-42\",\"Kubernetes\"]},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : true,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"clean\"}},\"phraseList\":{\"phrases\":[\"a b c d e f\",\"x<y>\",\"{json}\",\"back\\\\slash\",\"[tag]\",\"two  spaces here\",\"café\",\"👩‍👩‍👧‍👦 family\"]},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    },
+    {
+      "clean" : false,
+      "definition" : "{\"enhancedMode\":{\"enabled\":true,\"model\":\"MAI-Transcribe-2\",\"modelOptions\":{\"transcribeStyle\":\"verbatim\"}},\"phraseList\":{\"phrases\":[\"a b c d e f\",\"x<y>\",\"{json}\",\"back\\\\slash\",\"[tag]\",\"two  spaces here\",\"café\",\"👩‍👩‍👧‍👦 family\"]},\"profanityFilterMode\":\"None\"}",
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    }
+  ],
+  "extractText" : [
+    {
+      "body" : "{\"durationMilliseconds\":2000,\"combinedPhrases\":[{\"text\":\"Weather.\"}],\"phrases\":[]}",
+      "text" : "Weather."
+    },
+    {
+      "body" : "{\"durationMilliseconds\":900,\"combinedPhrases\":[],\"phrases\":[]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"combinedPhrases\":[{\"channel\":0,\"text\":\"Left.\"},{\"channel\":1,\"text\":\"Right.\"}]}",
+      "text" : "Left. Right."
+    },
+    {
+      "body" : "{\"combinedPhrases\":[{\"channel\":0},{\"text\":\"Kept.\"}]}",
+      "text" : "Kept."
+    },
+    {
+      "body" : "{\"phrases\":[]}",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 401
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"Forbidden\",\"message\":\"Access denied\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"InvalidRequest\",\"message\":\"too long\",\"innerError\":{\"code\":\"AudioLengthLimitExceeded\"}}}",
+      "error" : {
+        "detail" : "too long",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"code\":\"InvalidRequest\",\"innerError\":{\"code\":\"EmptyAudioFile\"}}",
+      "error" : {
+        "detail" : "EmptyAudioFile",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"code\":\"InvalidRequest\",\"innererror\":{\"code\":\"InvalidAudioFormat\"}}",
+      "error" : {
+        "detail" : "InvalidAudioFormat",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_413",
+        "kind" : "badRequest"
+      },
+      "status" : 413
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"unsupported media\"}}",
+      "error" : {
+        "detail" : "unsupported media",
+        "kind" : "badRequest"
+      },
+      "status" : 415
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_422",
+        "kind" : "badRequest"
+      },
+      "status" : 422
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "(MAI-Transcribe-2 runs in centralindia, eastus, northeurope, southeastasia, westus, westus2)",
+        "kind" : "modelUnavailable",
+        "model" : "MAI-Transcribe-2"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"NotFound\",\"message\":\"Resource not found\"}}",
+      "error" : {
+        "detail" : "Resource not found (MAI-Transcribe-2 runs in centralindia, eastus, northeurope, southeastasia, westus, westus2)",
+        "kind" : "modelUnavailable",
+        "model" : "MAI-Transcribe-2"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"TooManyRequests\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "status" : 500
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"busy\"}}",
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "status" : 503
+    },
+    {
+      "body" : "{\"message\":\"teapot\"}",
+      "error" : {
+        "detail" : "teapot",
+        "kind" : "network"
+      },
+      "status" : 418
+    },
+    {
+      "body" : "x",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "status" : 418
+    }
+  ],
+  "localesURL" : "https://my-speech.cognitiveservices.azure.com/speechtotext/transcriptions/locales?api-version=2025-10-15",
+  "resourceNames" : [
+    {
+      "name" : "my-speech-1"
+    },
+    {
+      "name" : "",
+      "problem" : "Enter your Azure resource name"
+    },
+    {
+      "name" : "   ",
+      "problem" : "Enter your Azure resource name"
+    },
+    {
+      "name" : "https://my.cognitiveservices.azure.com",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "evil.com/x",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "-x",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "x-",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "Résumé",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "a_b",
+      "problem" : "Just the resource's name — letters, digits and hyphens, not a URL"
+    },
+    {
+      "name" : "MySpeech"
+    }
+  ],
+  "transcribeURL" : "https://my-speech.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
+}

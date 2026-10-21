@@ -1,0 +1,199 @@
+{
+  "defaultModel" : "muse-voice-transcribe-1.0",
+  "extractTranscript" : [
+    {
+      "body" : "{\"sessionId\":\"s\",\"transcript\":\"hello there\",\"audioDurationMs\":1200,\"turns\":[]}",
+      "text" : "hello there"
+    },
+    {
+      "body" : "{\"sessionId\":\"s\",\"transcript\":\"\",\"audioDurationMs\":900,\"turns\":[]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"sessionId\":\"s\",\"turns\":[]}",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "<html>",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "{\"error\":{\"message\":\"Unauthorized\",\"type\":\"authentication_error\",\"code\":\"invalid_api_key\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 401
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Insufficient balance\",\"type\":\"billing_error\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : 402
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"auth\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"message\":\"Missing access token\"}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":\"Authorization header is malformed\"}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"audio exceeds 10 minutes\",\"type\":\"invalid_request_error\"}}",
+      "error" : {
+        "detail" : "audio exceeds 10 minutes",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_406",
+        "kind" : "badRequest"
+      },
+      "status" : 406
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_413",
+        "kind" : "badRequest"
+      },
+      "status" : 413
+    },
+    {
+      "body" : "{\"message\":\"unknown model\"}",
+      "error" : {
+        "detail" : "unknown model",
+        "kind" : "modelUnavailable",
+        "model" : "muse-voice-transcribe-1.0"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "muse-voice-transcribe-1.0"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"rate limited\",\"type\":\"rate_limit_error\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "status" : 500
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "status" : 503
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_504",
+        "kind" : "network"
+      },
+      "status" : 504
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"teapot\"}}",
+      "error" : {
+        "detail" : "teapot",
+        "kind" : "network"
+      },
+      "status" : 418
+    },
+    {
+      "body" : "x",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "status" : 418
+    }
+  ],
+  "requests" : [
+    {
+      "keywords" : [
+
+      ],
+      "model" : "muse-voice-transcribe-1.0",
+      "request" : "{\"audioEncoding\":\"WAV\",\"mode\":\"PUSH_TO_TALK\",\"model\":\"muse-voice-transcribe-1.0\"}"
+    },
+    {
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ],
+      "model" : "muse-voice-transcribe-1.0",
+      "request" : "{\"audioEncoding\":\"WAV\",\"keywords\":[\"Jot\",\"AC-42\",\"Kubernetes\"],\"mode\":\"PUSH_TO_TALK\",\"model\":\"muse-voice-transcribe-1.0\"}"
+    },
+    {
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ],
+      "model" : "muse-voice-transcribe-1.0",
+      "request" : "{\"audioEncoding\":\"WAV\",\"keywords\":[\"a b c d e f\",\"x<y>\",\"{json}\",\"back\\\\slash\",\"[tag]\",\"two  spaces here\",\"café\",\"👩‍👩‍👧‍👦 family\"],\"mode\":\"PUSH_TO_TALK\",\"model\":\"muse-voice-transcribe-1.0\"}"
+    }
+  ]
+}

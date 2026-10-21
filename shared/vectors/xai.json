@@ -1,0 +1,1552 @@
+{
+  "defaultModel" : "grok-voice-transcribe-2.0",
+  "extractText" : [
+    {
+      "body" : "{\"text\":\"The balance is $167,983.15.\",\"language\":\"en\",\"duration\":3.45,\"words\":[]}",
+      "text" : "The balance is $167,983.15."
+    },
+    {
+      "body" : "{\"text\":\"\"}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"words\":[]}",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "formFields" : [
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "false"
+        }
+      ],
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "true"
+        }
+      ],
+      "keywords" : [
+
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "Jot"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "AC-42"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "Kubernetes"
+        }
+      ],
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "Jot"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "AC-42"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "Kubernetes"
+        }
+      ],
+      "keywords" : [
+        "Jot",
+        "AC-42",
+        "Kubernetes"
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a b c d e f"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "x<y>"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "{json}"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "back\\slash"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "[tag]"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "two  spaces here"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "café"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "👩‍👩‍👧‍👦 family"
+        }
+      ],
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a b c d e f"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "x<y>"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "{json}"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "back\\slash"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "[tag]"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "two  spaces here"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "café"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "👩‍👩‍👧‍👦 family"
+        }
+      ],
+      "keywords" : [
+        "a b c d e f",
+        "x<y>",
+        "{json}",
+        "back\\slash",
+        "[tag]",
+        "two  spaces here",
+        "café",
+        "👩‍👩‍👧‍👦 family"
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "éééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      ],
+      "keywords" : [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "éééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍!"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "éééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      ],
+      "keywords" : [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "éééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍!"
+      ]
+    },
+    {
+      "clean" : true,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "false"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        }
+      ],
+      "keywords" : [
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a"
+      ]
+    },
+    {
+      "clean" : false,
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "grok-voice-transcribe-2.0"
+        },
+        {
+          "name" : "filler_words",
+          "value" : "true"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        },
+        {
+          "name" : "keyterm",
+          "value" : "a"
+        }
+      ],
+      "keywords" : [
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a"
+      ]
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "{\"code\":\"Client specified an invalid argument\",\"error\":\"Incorrect API key provided. You can obtain an API key from https://console.x.ai.\"}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":\"Could not validate credentials\"}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":\"unsupported format\"}",
+      "error" : {
+        "detail" : "unsupported format",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 401
+    },
+    {
+      "body" : "{\"error\":\"team blocked\"}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 403
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_413",
+        "kind" : "badRequest"
+      },
+      "status" : 413
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_415",
+        "kind" : "badRequest"
+      },
+      "status" : 415
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"bad field\"}}",
+      "error" : {
+        "detail" : "bad field",
+        "kind" : "badRequest"
+      },
+      "status" : 422
+    },
+    {
+      "body" : "{\"error\":\"model not found\"}",
+      "error" : {
+        "detail" : "model not found",
+        "kind" : "modelUnavailable",
+        "model" : "grok-voice-transcribe-2.0"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "status" : 500
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_502",
+        "kind" : "network"
+      },
+      "status" : 502
+    },
+    {
+      "body" : "{\"error\":\"unavailable\"}",
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "status" : 503
+    },
+    {
+      "body" : "{\"message\":\"teapot\"}",
+      "error" : {
+        "detail" : "teapot",
+        "kind" : "network"
+      },
+      "status" : 418
+    },
+    {
+      "body" : "x",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "status" : 418
+    }
+  ],
+  "maxKeyterms" : 100
+}

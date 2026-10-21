@@ -34,6 +34,10 @@ namespace WhisperJot.Core.Identity;
 /// Who About credits when the build is someone's own take on Jot; null credits Jot's author.
 /// </param>
 /// <param name="CreatorUrl">Where the creator credit links.</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1054:URI-like parameters should not be strings",
+    Justification = "UrlScheme is a scheme name (\"whisperjot\"), not a URI.")]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1056:URI-like properties should not be strings",
+    Justification = "UrlScheme is a scheme name (\"whisperjot\"), not a URI.")]
 public sealed record AppIdentity(
     string DisplayName,
     string AppId,

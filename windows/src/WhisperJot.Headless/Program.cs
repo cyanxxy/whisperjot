@@ -44,7 +44,7 @@ owner.Run(async () =>
     await using var services = WhisperJotServices.Create(owner, loggers);
     if (!services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
     {
-        Console.Error.WriteLine("No API key yet. Save one first: whisperjot-headless key gemini");
+        await Console.Error.WriteLineAsync("No API key yet. Save one first: whisperjot-headless key gemini");
         exitCode = 1;
         return;
     }
@@ -88,12 +88,10 @@ static void Report(DictationCoordinator coordinator)
 
 static int SaveKey(string name)
 {
-    SecretAccount? account = name.ToLowerInvariant() switch
-    {
-        "gemini" => SecretAccount.Gemini,
-        "openai" => SecretAccount.OpenAI,
-        _ => null,
-    };
+    SecretAccount? account =
+        name.Equals("gemini", StringComparison.OrdinalIgnoreCase) ? SecretAccount.Gemini
+        : name.Equals("openai", StringComparison.OrdinalIgnoreCase) ? SecretAccount.OpenAI
+        : null;
     if (account is not { } chosen)
     {
         Console.Error.WriteLine("Unknown key name. Use gemini or openai.");

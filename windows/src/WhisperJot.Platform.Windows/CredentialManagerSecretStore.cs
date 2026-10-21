@@ -46,7 +46,7 @@ public sealed class CredentialManagerSecretStore : ISecretStore
     }
 
     /// <inheritdoc/>
-    public event Action<SecretAccount>? Changed;
+    public event EventHandler<SecretChangedEventArgs>? Changed;
 
     /// <inheritdoc/>
     public unsafe string? Read(SecretAccount account)
@@ -105,7 +105,7 @@ public sealed class CredentialManagerSecretStore : ISecretStore
                 Array.Clear(bytes);
             }
         }
-        Changed?.Invoke(account);
+        Changed?.Invoke(this, new SecretChangedEventArgs(account));
     }
 
     /// <inheritdoc/>
@@ -118,7 +118,7 @@ public sealed class CredentialManagerSecretStore : ISecretStore
                 ? false
                 : throw new Win32Exception(error, $"Removing the {account.Label()} failed.");
         }
-        Changed?.Invoke(account);
+        Changed?.Invoke(this, new SecretChangedEventArgs(account));
         return true;
     }
 

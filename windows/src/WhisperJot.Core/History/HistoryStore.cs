@@ -106,7 +106,7 @@ public sealed class HistoryStore
     }
 
     /// <summary>Raised after any write, so an open History view refreshes without polling.</summary>
-    public event Action? Changed;
+    public event EventHandler? Changed;
 
     /// <summary>Where the sessions live.</summary>
     public FileLayout Layout { get; }
@@ -170,7 +170,7 @@ public sealed class HistoryStore
         ArgumentNullException.ThrowIfNull(meta);
         if (Execute(nameof(Upsert), connection => UpsertRow(connection, null, DictationRecord.From(meta, folder))))
         {
-            Changed?.Invoke();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -192,7 +192,7 @@ public sealed class HistoryStore
         }
         if (ok)
         {
-            Changed?.Invoke();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -211,7 +211,7 @@ public sealed class HistoryStore
             command.ExecuteNonQuery();
         }))
         {
-            Changed?.Invoke();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
         if (!removeFolders)
         {
@@ -272,7 +272,7 @@ public sealed class HistoryStore
         }
         if (ok)
         {
-            Changed?.Invoke();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -464,6 +464,8 @@ public sealed class HistoryStore
         command.ExecuteScalar();
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
+        Justification = "Migrations are constants; the version is an int this method computes.")]
     private void Migrate()
     {
         using var connection = Open();
@@ -506,6 +508,11 @@ public sealed class HistoryStore
     private static DictationRecord? FindRow(SqliteConnection connection, string id) =>
         ReadRows(connection, null, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", id)]).FirstOrDefault();
 
+    /// <summary>SQLite parameters take DBNull, not null, for a missing value.</summary>
+    private static object OrDbNull(object? value) => value ?? DBNull.Value;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
+        Justification = "Every caller passes constant SQL; values travel only as parameters.")]
     private static List<DictationRecord> ReadRows(
         SqliteConnection connection, SqliteTransaction? transaction, string sql,
         IReadOnlyList<(string Name, object Value)> parameters)
@@ -560,14 +567,14 @@ public sealed class HistoryStore
         // UTC round-trip format: fixed width, so text order is time order.
         command.Parameters.AddWithValue("$startedAt", record.StartedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$status", record.Status.StableId());
-        command.Parameters.AddWithValue("$targetAppName", (object?)record.TargetAppName ?? DBNull.Value);
-        command.Parameters.AddWithValue("$targetProcessName", (object?)record.TargetProcessName ?? DBNull.Value);
-        command.Parameters.AddWithValue("$durationSeconds", (object?)record.DurationSeconds ?? DBNull.Value);
-        command.Parameters.AddWithValue("$rawTranscript", (object?)record.RawTranscript ?? DBNull.Value);
-        command.Parameters.AddWithValue("$cleanedTranscript", (object?)record.CleanedTranscript ?? DBNull.Value);
-        command.Parameters.AddWithValue("$errorCode", (object?)record.ErrorCode ?? DBNull.Value);
-        command.Parameters.AddWithValue("$errorMessage", (object?)record.ErrorMessage ?? DBNull.Value);
-        command.Parameters.AddWithValue("$pipelineSeconds", (object?)record.PipelineSeconds ?? DBNull.Value);
+        command.Parameters.AddWithValue("$targetAppName", OrDbNull(record.TargetAppName));
+        command.Parameters.AddWithValue("$targetProcessName", OrDbNull(record.TargetProcessName));
+        command.Parameters.AddWithValue("$durationSeconds", OrDbNull(record.DurationSeconds));
+        command.Parameters.AddWithValue("$rawTranscript", OrDbNull(record.RawTranscript));
+        command.Parameters.AddWithValue("$cleanedTranscript", OrDbNull(record.CleanedTranscript));
+        command.Parameters.AddWithValue("$errorCode", OrDbNull(record.ErrorCode));
+        command.Parameters.AddWithValue("$errorMessage", OrDbNull(record.ErrorMessage));
+        command.Parameters.AddWithValue("$pipelineSeconds", OrDbNull(record.PipelineSeconds));
         command.ExecuteNonQuery();
     }
 

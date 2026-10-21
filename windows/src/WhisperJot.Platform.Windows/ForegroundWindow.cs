@@ -48,10 +48,13 @@ public sealed class ForegroundWindow : IForegroundWindow
             return DictationContext.Empty;
         }
         var path = ImagePath(pid);
+        // The lowercased name is a lookup key (quirks, history), never a security decision.
+#pragma warning disable CA1308
         return new DictationContext(
             TargetProcessName: path is null ? null : Path.GetFileNameWithoutExtension(path).ToLowerInvariant(),
             TargetAppName: path is null ? null : DisplayName(path),
             TargetProcessId: pid);
+#pragma warning restore CA1308
     }
 
     private static unsafe int? ForegroundProcessId()

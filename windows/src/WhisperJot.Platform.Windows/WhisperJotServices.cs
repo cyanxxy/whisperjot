@@ -39,6 +39,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly Win32Clipboard _clipboard;
     private readonly ClipboardPaster _paster;
     private readonly NetworkReachability _network;
+    private int _disposed;
     private DictationState _lastState = new DictationState.Idle();
 
     private WhisperJotServices(SynchronizationContext owner, ILoggerFactory loggers, TimeProvider time)
@@ -53,16 +54,15 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Secrets = new CredentialManagerSecretStore(Identity.SecretStoreService);
         _network = new NetworkReachability();
 
-        // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
-        _http = new HttpClient(new SocketsHttpHandler
+        // One long-lived client; PooledConnectionLifetime picks up DNS changes.
+        var handler = new SocketsHttpHandler
         {
             ConnectTimeout = TimeoutPolicy.Connect,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             AutomaticDecompression = DecompressionMethods.All,
-        })
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
         };
+        // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
+        _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         Transcription = BuildTranscription(loggers, time);
 
         _clipboard = new Win32Clipboard();
@@ -82,7 +82,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             Logger = loggers.CreateLogger<DictationCoordinator>(),
         });
         Coordinator.SessionUpdated += OnSessionUpdated;
-        Coordinator.SessionDiscarded += id => History.Delete(DictationRecord.RecordId(id), removeFolder: false);
+        Coordinator.SessionDiscarded += (_, e) => History.Delete(DictationRecord.RecordId(e.SessionId), removeFolder: false);
         Coordinator.Changed += OnCoordinatorChanged;
 
         RetryQueue = new RetryQueue(
@@ -144,7 +144,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         await Hook.StartAsync();
-        History.Reindex();
+        // Recovery reindexes History from disk first, off this thread.
         await Recovery.ScanAndRecoverAsync(cancellationToken);
         await RetryQueue.StartAsync(cancellationToken);
     }
@@ -171,6 +171,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <summary>Lets an in-flight recording reach the disk, then releases everything.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
         Settings.Changed -= OnSettingsChanged;
         Hook.Dispose();
         await Coordinator.PrepareForTerminationAsync();
@@ -235,16 +239,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _lastState = state;
     }
 
-    private void OnSessionUpdated(SessionMeta meta, string folder)
+    private void OnSessionUpdated(object? sender, SessionUpdatedEventArgs e)
     {
-        History.Upsert(meta, folder);
-        RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, Settings.Current.AudioRetentionDays);
+        History.Upsert(e.Meta, e.Folder);
+        RetentionPolicy.PurgeAudioIfNeverKeep(e.Meta, e.Folder, Settings.Current.AudioRetentionDays);
     }
 
-    private void OnSettingsChanged(SettingsSnapshot settings)
+    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)
     {
-        Hook.SetKey(settings.HotkeyKey);
-        Hook.SetDoubleTapLock(settings.DoubleTapLock);
+        Hook.SetKey(e.Settings.HotkeyKey);
+        Hook.SetDoubleTapLock(e.Settings.DoubleTapLock);
     }
 
     /// <summary>The app's identity, embedded from shared/identity.json.</summary>

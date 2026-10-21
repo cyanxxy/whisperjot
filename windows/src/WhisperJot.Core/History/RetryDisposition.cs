@@ -21,6 +21,8 @@ namespace WhisperJot.Core.History;
 /// What a failed re-send means for the retry queue. The single classifier both
 /// the queue and crash recovery use, pinned by shared/vectors/retry-disposition.json.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): RetryDisposition.X reads as a case, and the cases' plain names would collide at namespace level.")]
 public abstract record RetryDisposition
 {
     private RetryDisposition()

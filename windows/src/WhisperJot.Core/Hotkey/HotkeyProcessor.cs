@@ -46,6 +46,8 @@ public readonly record struct HotkeyEffects(HotkeyIntent? Intent = null, TimeSpa
 }
 
 /// <summary>Where the grammar is between key events.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): HotkeyPhase.X reads as a case, and the cases' plain names would collide at namespace level.")]
 public abstract record HotkeyPhase
 {
     private HotkeyPhase()

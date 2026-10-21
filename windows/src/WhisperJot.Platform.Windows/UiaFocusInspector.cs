@@ -63,6 +63,8 @@ public sealed partial class UiaFocusInspector : IFocusInspector
     public async Task<bool> IsPasswordFieldFocusedAsync(DictationContext context, CancellationToken cancellationToken) =>
         await InspectAsync(context, cancellationToken) == FocusVerdict.SecureField;
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "UI Automation crosses into other processes; any failure means the focus is unknown, and insertion falls back safely.")]
     private FocusVerdict Inspect(DictationContext context)
     {
         var com = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);

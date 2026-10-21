@@ -86,16 +86,19 @@ public interface IClipboard
     /// <summary>Changes whenever anything writes the clipboard.</summary>
     uint SequenceNumber { get; }
 
-    /// <summary>The current contents, or null when the clipboard could not be opened.</summary>
-    ClipboardContents? Read();
+    /// <summary>
+    /// The current contents, or null when the clipboard could not be opened.
+    /// Another app can hold it for a moment, so opening retries without blocking.
+    /// </summary>
+    Task<ClipboardContents?> ReadAsync();
 
     /// <summary>
     /// Replaces the contents with <paramref name="text"/>, kept out of Windows
     /// clipboard history and the cloud clipboard. <paramref name="sessionMarker"/>
     /// tags a transcript that is only there for a paste and will be restored.
     /// </summary>
-    bool WriteText(string text, string? sessionMarker);
+    Task<bool> WriteTextAsync(string text, string? sessionMarker);
 
     /// <summary>Puts <paramref name="contents"/> back.</summary>
-    bool Restore(ClipboardContents contents);
+    Task<bool> RestoreAsync(ClipboardContents contents);
 }

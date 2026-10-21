@@ -43,12 +43,15 @@ Shipped in the app:
 | [Microsoft.Data.Sqlite](https://github.com/dotnet/efcore) (.NET Foundation) | MIT |
 | [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw) (Eric Sink), bundling SQLite | Apache 2.0 (SQLite itself is public domain) |
 | Microsoft.Windows.SDK.NET.Ref (the Windows Runtime projection) | MIT |
+| [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) components: WinUI, Foundation, InteractiveExperiences, Base, Runtime | Microsoft Software License Terms (Windows App SDK), which permit redistribution with an app |
+| [Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) (a WinUI dependency; the app shows no web content) | BSD 3-Clause |
 
 Build and test only, not shipped:
 
 | Package | License |
 |---|---|
 | [Microsoft.Windows.CsWin32](https://github.com/microsoft/CsWin32) (source generator) | MIT |
+| Microsoft.Windows.SDK.BuildTools.MSIX (MSIX packaging) | Microsoft Software License Terms (Windows SDK) |
 | [xUnit.net v3](https://github.com/xunit/xunit) | Apache 2.0 |
 | [Microsoft.Extensions.TimeProvider.Testing](https://github.com/dotnet/extensions) | MIT |
 

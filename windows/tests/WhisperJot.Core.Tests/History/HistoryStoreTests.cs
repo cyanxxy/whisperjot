@@ -186,7 +186,7 @@ public sealed class HistoryStoreTests : RetryFixture
     public void Changed_fires_on_writes()
     {
         var changes = 0;
-        Store.Changed += () => changes++;
+        Store.Changed += (_, _) => changes++;
         var meta = MakeSession(SessionStatus.Inserted, "x", onDisk: true);
         Store.Delete(Id(meta), removeFolder: true);
         Assert.Equal(2, changes);

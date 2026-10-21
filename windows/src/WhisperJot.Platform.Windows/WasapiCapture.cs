@@ -86,19 +86,19 @@ public sealed partial class WasapiCapture : IAudioCapture
     }
 
     /// <inheritdoc/>
-    public event Action<float>? LevelChanged;
+    public event EventHandler<AudioLevelEventArgs>? LevelChanged;
 
     /// <inheritdoc/>
-    public event Action<string>? DeviceChanged;
+    public event EventHandler<AudioCaptureMessageEventArgs>? DeviceChanged;
 
     /// <inheritdoc/>
-    public event Action? WriteFailed;
+    public event EventHandler? WriteFailed;
 
     /// <inheritdoc/>
-    public event Action<string>? EngineDied;
+    public event EventHandler<AudioCaptureMessageEventArgs>? EngineDied;
 
     /// <inheritdoc/>
-    public void Start(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
+    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
     {
         if (_captureThread is not null)
         {
@@ -115,23 +115,22 @@ public sealed partial class WasapiCapture : IAudioCapture
         _sink = pcmSink;
         _writerTask = Task.Run(WriteLoopAsync);
 
-        using var opened = new ManualResetEventSlim();
-        AudioCaptureException? startError = null;
-        _captureThread = new Thread(() => CaptureLoop(opened, error => startError = error))
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _captureThread = new Thread(() => CaptureLoop(opened))
         {
             IsBackground = true,
             Name = "WhisperJot audio capture",
             Priority = ThreadPriority.Highest,
         };
         _captureThread.Start();
-        if (!opened.Wait(StartTimeoutMilliseconds))
+        try
+        {
+            await opened.Task.WaitAsync(TimeSpan.FromMilliseconds(StartTimeoutMilliseconds));
+        }
+        catch (TimeoutException)
         {
             _stopRequested = true;
             throw new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start in time.");
-        }
-        if (startError is not null)
-        {
-            throw startError;
         }
     }
 
@@ -174,7 +173,9 @@ public sealed partial class WasapiCapture : IAudioCapture
             PeakIsTrustworthy: _metered);
     }
 
-    private void CaptureLoop(ManualResetEventSlim opened, Action<AudioCaptureException> reportStartError)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "The capture thread's top level: any failure ends the recording and is reported as EngineDied with the audio kept.")]
+    private void CaptureLoop(TaskCompletionSource opened)
     {
         var com = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
         uint taskIndex = 0;
@@ -189,12 +190,12 @@ public sealed partial class WasapiCapture : IAudioCapture
             }
             catch (AudioCaptureException e)
             {
-                reportStartError(e);
+                opened.TrySetException(e);
                 return;
             }
             finally
             {
-                opened.Set();
+                opened.TrySetResult(); // a no-op after a start error
             }
 
             while (true)
@@ -204,7 +205,7 @@ public sealed partial class WasapiCapture : IAudioCapture
                     Pump(stream);
                     return; // stop requested and the tail drained
                 }
-                catch (Exception e) when (e.HResult == AUDCLNT_E_DEVICE_INVALIDATED)
+                catch (Exception e) when (e.HResult == DeviceInvalidated)
                 {
                     // The mic was unplugged, or the default device changed under us.
                     // Mark the seam and carry on with whatever is the default now.
@@ -217,17 +218,17 @@ public sealed partial class WasapiCapture : IAudioCapture
                     if (_stopRequested || ++rebuilds > MaxRebuilds || !TryReopen(out stream))
                     {
                         Log.EngineGaveUp(_log, rebuilds);
-                        EngineDied?.Invoke("The microphone was disconnected");
+                        EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs("The microphone was disconnected"));
                         return;
                     }
-                    DeviceChanged?.Invoke("Microphone changed — still recording");
+                    DeviceChanged?.Invoke(this, new AudioCaptureMessageEventArgs("Microphone changed — still recording"));
                 }
             }
         }
         catch (Exception e)
         {
             Log.CaptureFailed(_log, e);
-            EngineDied?.Invoke("The microphone stopped working");
+            EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs("The microphone stopped working"));
         }
         finally
         {
@@ -312,7 +313,7 @@ public sealed partial class WasapiCapture : IAudioCapture
                         if (++consecutiveFailures >= MaxConsecutiveWriteFailures)
                         {
                             writeFailedRaised = true;
-                            WriteFailed?.Invoke();
+                            WriteFailed?.Invoke(this, EventArgs.Empty);
                         }
                         continue; // never send audio onward that is not on disk
                     }
@@ -345,13 +346,13 @@ public sealed partial class WasapiCapture : IAudioCapture
             _metered = true;
             _levelFrames = 0;
             _levelSumSquares = 0;
-            LevelChanged?.Invoke(level);
+            LevelChanged?.Invoke(this, new AudioLevelEventArgs(level));
         }
     }
 
     private double CapturedSeconds => (_writer?.Duration ?? TimeSpan.Zero).TotalSeconds;
 
-    private static int AUDCLNT_E_DEVICE_INVALIDATED => HRESULT.AUDCLNT_E_DEVICE_INVALIDATED.Value;
+    private static int DeviceInvalidated => HRESULT.AUDCLNT_E_DEVICE_INVALIDATED.Value;
 
     private readonly record struct Packet(short[] Samples, int Count);
 
@@ -460,7 +461,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             {
                 _client.Stop();
             }
-            catch (Exception e) when (e.HResult == AUDCLNT_E_DEVICE_INVALIDATED || e is COMException)
+            catch (Exception e) when (e.HResult == DeviceInvalidated || e is COMException)
             {
                 // Already gone with its device; nothing to stop.
             }

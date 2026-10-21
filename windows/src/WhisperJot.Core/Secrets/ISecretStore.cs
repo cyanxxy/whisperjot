@@ -73,7 +73,7 @@ public static class SecretAccountIds
 public interface ISecretStore
 {
     /// <summary>A key was saved or deleted. The app re-drains the retry queue on it.</summary>
-    event Action<SecretAccount>? Changed;
+    event EventHandler<SecretChangedEventArgs>? Changed;
 
     /// <summary>The stored key, or null.</summary>
     string? Read(SecretAccount account);
@@ -94,7 +94,7 @@ public sealed class InMemorySecretStore : ISecretStore
     private readonly ConcurrentDictionary<SecretAccount, string> _secrets = new();
 
     /// <inheritdoc />
-    public event Action<SecretAccount>? Changed;
+    public event EventHandler<SecretChangedEventArgs>? Changed;
 
     /// <inheritdoc />
     public string? Read(SecretAccount account) => _secrets.TryGetValue(account, out var secret) ? secret : null;
@@ -104,7 +104,7 @@ public sealed class InMemorySecretStore : ISecretStore
     {
         ArgumentException.ThrowIfNullOrEmpty(secret);
         _secrets[account] = secret;
-        Changed?.Invoke(account);
+        Changed?.Invoke(this, new SecretChangedEventArgs(account));
     }
 
     /// <inheritdoc />
@@ -114,10 +114,17 @@ public sealed class InMemorySecretStore : ISecretStore
         {
             return false;
         }
-        Changed?.Invoke(account);
+        Changed?.Invoke(this, new SecretChangedEventArgs(account));
         return true;
     }
 
     /// <inheritdoc />
     public bool Has(SecretAccount account) => !string.IsNullOrEmpty(Read(account));
+}
+
+/// <summary>A stored key was saved or deleted.</summary>
+public sealed class SecretChangedEventArgs(SecretAccount account) : EventArgs
+{
+    /// <summary>Whose key changed.</summary>
+    public SecretAccount Account { get; } = account;
 }

@@ -234,6 +234,8 @@ public sealed partial class KeyboardHook : IDisposable
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "A low-level hook callback must never let an exception unwind into the OS; the key passes through.")]
     private static unsafe LRESULT HookProc(int code, WPARAM wParam, LPARAM lParam)
     {
         try

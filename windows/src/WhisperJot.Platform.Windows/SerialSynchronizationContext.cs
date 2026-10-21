@@ -32,19 +32,11 @@ public sealed class SerialSynchronizationContext : SynchronizationContext, IDisp
     /// Work posted after <see cref="Run"/> has finished (a late timer or network
     /// callback during exit) is dropped: there is no owner left to run it.
     /// </remarks>
-    public override void Post(SendOrPostCallback d, object? state)
-    {
-        try
-        {
-            _queue.TryAdd((d, state));
-        }
-        catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException)
-        {
-            // Completed or disposed: the host is shutting down.
-        }
-    }
+    public override void Post(SendOrPostCallback d, object? state) => TryEnqueue(d, state);
 
     /// <inheritdoc/>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "The exception is captured and rethrown on the calling thread.")]
     public override void Send(SendOrPostCallback d, object? state)
     {
         if (Environment.CurrentManagedThreadId == _ownerThreadId)
@@ -54,7 +46,7 @@ public sealed class SerialSynchronizationContext : SynchronizationContext, IDisp
         }
         using var done = new ManualResetEventSlim();
         Exception? failure = null;
-        Post(_ =>
+        var queued = TryEnqueue(_ =>
         {
             try
             {
@@ -69,6 +61,11 @@ public sealed class SerialSynchronizationContext : SynchronizationContext, IDisp
                 done.Set();
             }
         }, null);
+        if (!queued)
+        {
+            // Waiting would never end: nothing is left to run the callback.
+            throw new InvalidOperationException("The owner thread has stopped.");
+        }
         done.Wait();
         if (failure is not null)
         {
@@ -100,4 +97,16 @@ public sealed class SerialSynchronizationContext : SynchronizationContext, IDisp
 
     /// <inheritdoc/>
     public void Dispose() => _queue.Dispose();
+
+    private bool TryEnqueue(SendOrPostCallback d, object? state)
+    {
+        try
+        {
+            return _queue.TryAdd((d, state));
+        }
+        catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException)
+        {
+            return false; // completed or disposed: the host is shutting down
+        }
+    }
 }

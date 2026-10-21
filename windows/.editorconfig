@@ -61,12 +61,26 @@ dotnet_naming_rule.private_fields.priority = 3
 # Core is not a reusable library with untrusted callers; nullable reference
 # types already cover argument nulls.
 dotnet_diagnostic.CA1062.severity = none
-# ConfigureAwait: Core has no SynchronizationContext of its own; the App
-# marshals to the UI thread explicitly.
+# ConfigureAwait is chosen per layer, not everywhere: Transcription and History
+# are context-free and use ConfigureAwait(false). The coordinator and the
+# insertion ladder must resume on the owner's SynchronizationContext (the UI
+# thread): the owner is what serializes their state (ClipboardPaster's pending
+# restore included), so they must not.
 dotnet_diagnostic.CA2007.severity = none
+# A type that takes a disposable in its constructor owns it (HttpClient and
+# its handler, the engines and their clients).
+dotnet_code_quality.CA2000.dispose_ownership_transfer_at_constructor = true
 
 [tests/**.cs]
 # Test method names are sentences.
 dotnet_diagnostic.CA1707.severity = none
 # Tests read clearer with literal values inline.
 dotnet_diagnostic.CA1861.severity = none
+# xUnit discovers only public test classes, and theory data types must be as
+# visible as the test methods that take them.
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.CA1034.severity = none
+# Shared-vector DTOs are created by System.Text.Json, which the rule can't see.
+dotnet_diagnostic.CA1812.severity = none
+# Seeded Random makes reproducible test signals; nothing here is security.
+dotnet_diagnostic.CA5394.severity = none

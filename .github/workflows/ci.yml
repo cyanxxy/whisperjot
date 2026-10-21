@@ -96,5 +96,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: whisperjot-windows-x64-msix
-          path: windows/artifacts/msix/
+          # The app package and the x64 Windows App Runtime it depends on, not the
+          # other architectures' runtimes or the sideloading scripts.
+          path: |
+            windows/artifacts/msix/**/*_x64.msix
+            windows/artifacts/msix/**/Dependencies/x64/*.msix
           if-no-files-found: error

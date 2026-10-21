@@ -109,7 +109,7 @@ public sealed partial class SettingsWindow : Window
             _loading = true;
             StartupToggle.IsOn = enabled;
         }
-        catch (Exception e) when (e is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (IsStartupFailure(e))
         {
             StartupToggle.IsEnabled = false;
         }
@@ -137,11 +137,16 @@ public sealed partial class SettingsWindow : Window
                 KeyStatus.Text = "Windows has this app's startup turned off; turn it on in Settings › Apps › Startup.";
             }
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (IsStartupFailure(ex))
         {
             KeyStatus.Text = $"Couldn't change startup: {ex.Message}";
         }
     }
+
+    /// <summary>What StartupTask (packaged) or the Run key (unpackaged) can throw.</summary>
+    private static bool IsStartupFailure(Exception e) =>
+        e is UnauthorizedAccessException or System.Security.SecurityException or IOException
+            or ArgumentException or System.Runtime.InteropServices.COMException;
 
     private void OnSoundsToggled(object sender, RoutedEventArgs e)
     {
@@ -211,7 +216,7 @@ public sealed partial class SettingsWindow : Window
             RemoveKeyButton.IsEnabled = true;
             TonePassToggle.IsEnabled = _services.Secrets.Has(SecretAccount.Gemini);
             // A key change unblocks rows waiting on an auth wall.
-            _ = _services.RetryQueue.DrainAsync(DrainTrigger.ApiKeyChanged);
+            _services.RetryQueue.RequestDrain(DrainTrigger.ApiKeyChanged);
         }
         catch (OperationCanceledException)
         {

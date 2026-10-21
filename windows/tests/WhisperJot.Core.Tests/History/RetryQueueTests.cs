@@ -36,7 +36,7 @@ public sealed class RetryQueueTests : RetryFixture
         Stub.Answer(stuck, Throws(Error(TranscriptionErrorKind.Network, "http_503")));
         using var queue = MakeQueue();
         var drained = 0;
-        queue.Drained += count => drained = count;
+        queue.Drained += (_, e) => drained = e.Recovered;
 
         await queue.DrainAsync(cancellationToken: TestContext.Current.CancellationToken);
 
@@ -166,7 +166,7 @@ public sealed class RetryQueueTests : RetryFixture
         Stub.AnswerAll(Throws(Error(TranscriptionErrorKind.Auth)));
         using var queue = MakeQueue();
         var blocked = new List<TranscriptionErrorKind>();
-        queue.DrainBlocked += e => blocked.Add(e.Kind);
+        queue.DrainBlocked += (_, e) => blocked.Add(e.Error.Kind);
 
         await queue.DrainAsync(cancellationToken: TestContext.Current.CancellationToken);
 
@@ -382,7 +382,7 @@ public sealed class RetryQueueTests : RetryFixture
         using var queue = MakeQueue();
         var token = TestContext.Current.CancellationToken;
         var successes = 0;
-        queue.TranscriptionSucceeded += () => successes++;
+        queue.TranscriptionSucceeded += (_, _) => successes++;
 
         await queue.DrainAsync(cancellationToken: token);
         Assert.Equal(1, successes);
@@ -455,12 +455,35 @@ public sealed class RetryQueueTests : RetryFixture
         await queue.StartAsync(TestContext.Current.CancellationToken);
         Stub.AnswerAll(() => new TranscriptionResult("back", "Back.", "stub"));
         var drained = new TaskCompletionSource<int>();
-        queue.Drained += count => drained.TrySetResult(count);
+        queue.Drained += (_, e) => drained.TrySetResult(e.Recovered);
 
         Network.Set(NetworkStatus.Online);
 
         Assert.Equal(1, await drained.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
+    }
+
+    [Fact]
+    public async Task A_requested_drain_runs_in_the_background()
+    {
+        var row = MakeRow(SessionStatus.Failed, "auth");
+        using var queue = MakeQueue();
+        var drained = new TaskCompletionSource<int>();
+        queue.Drained += (_, e) => drained.TrySetResult(e.Recovered);
+
+        queue.RequestDrain(DrainTrigger.ApiKeyChanged);
+
+        Assert.Equal(1, await drained.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
+    }
+
+    [Fact]
+    public void A_drain_requested_after_dispose_is_ignored()
+    {
+        var queue = MakeQueue();
+        queue.Dispose();
+        queue.RequestDrain(DrainTrigger.ApiKeyChanged);
+        Assert.Equal(0, Stub.CallCount);
     }
 
     [Fact]
@@ -586,7 +609,7 @@ public sealed class RecoveryScannerTests : RetryFixture
         MakeRow(SessionStatus.Recording, ageSeconds: 60);
         var recovered = 0;
         var scanner = Scanner();
-        scanner.RecoveredLastDictation += () => recovered++;
+        scanner.RecoveredLastDictation += (_, _) => recovered++;
 
         await scanner.ScanAndRecoverAsync(TestContext.Current.CancellationToken);
 

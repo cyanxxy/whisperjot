@@ -80,6 +80,8 @@ public enum SilenceReason
 /// at once (one recording plus some in flight); each steps through this
 /// machine independently, keyed by its id.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): DictationState.X reads as a case, and the cases' plain names would collide at namespace level.")]
 public abstract record DictationState
 {
     private DictationState()
@@ -121,6 +123,8 @@ public abstract record DictationState
 }
 
 /// <summary>Everything that can happen to a session, from the hotkey, audio, transcription and insertion layers.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): DictationEvent.X reads as a case, and the cases' plain names would collide at namespace level.")]
 public abstract record DictationEvent
 {
     private DictationEvent()

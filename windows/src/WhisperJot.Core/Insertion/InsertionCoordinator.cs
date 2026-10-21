@@ -68,7 +68,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.LadderFailed(_log, e);
-            _paster.CopyOnly(text);
+            await _paster.CopyOnlyAsync(text);
             return InsertionOutcome.FellBackToClipboard;
         }
     }
@@ -79,7 +79,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         if (ForegroundMoved(context))
         {
             Log.ForegroundChanged(_log);
-            _paster.CopyOnly(text);
+            await _paster.CopyOnlyAsync(text);
             return InsertionOutcome.FrontmostChanged;
         }
 
@@ -90,11 +90,11 @@ public sealed partial class InsertionCoordinator : ITextInserter
                 return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
             case FocusVerdict.Elsewhere:
                 // Proven focus theft: same treatment as a changed foreground.
-                _paster.CopyOnly(text);
+                await _paster.CopyOnlyAsync(text);
                 return InsertionOutcome.FrontmostChanged;
             case FocusVerdict.Unknown when !AppQuirks.IsTerminal(context.TargetProcessName):
                 // We can't say where keys would go; the chip lets the user finish it.
-                _paster.CopyOnly(text);
+                await _paster.CopyOnlyAsync(text);
                 return InsertionOutcome.FellBackToClipboard;
         }
 
@@ -103,14 +103,14 @@ public sealed partial class InsertionCoordinator : ITextInserter
         if (ForegroundMoved(context))
         {
             Log.ForegroundChanged(_log);
-            _paster.CopyOnly(text);
+            await _paster.CopyOnlyAsync(text);
             return InsertionOutcome.FrontmostChanged;
         }
         if (!_foreground.AcceptsSyntheticInput)
         {
             // An elevated window drops our input without an error.
             Log.InputBlocked(_log);
-            _paster.CopyOnly(text);
+            await _paster.CopyOnlyAsync(text);
             return InsertionOutcome.FellBackToClipboard;
         }
 
@@ -122,7 +122,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         {
             return InsertionOutcome.Inserted;
         }
-        _paster.CopyOnly(text);
+        await _paster.CopyOnlyAsync(text);
         return InsertionOutcome.FellBackToClipboard;
     }
 

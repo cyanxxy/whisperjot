@@ -11,7 +11,15 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.13" />
     <PackageVersion Include="Microsoft.Windows.CsWin32" Version="0.3.366" />
-    <PackageVersion Include="Microsoft.WindowsAppSDK" Version="2.5.1" />
+    <!-- The Windows App SDK components the app uses, not the metapackage: that
+         also ships Windows ML (onnxruntime, DirectML: ~40 MB) and the AI,
+         Search and Widgets APIs. WinUI brings Foundation (AppInstance) and
+         InteractiveExperiences (AppWindow); Runtime keeps the app
+         framework-dependent. BuildTools.MSIX is referenced directly, as the
+         Windows App SDK 1.8 release notes require for component packages. -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
+    <PackageVersion Include="Microsoft.WindowsAppSDK.Runtime" Version="2.5.1" />
+    <PackageVersion Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.260930100" />
     <!-- Tests -->
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.0" />

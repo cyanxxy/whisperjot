@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -111,7 +112,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     public const int DefaultVocabularyBytes = 2_048;
 
     private const int MaxImportRows = 1_000;
-    private static readonly string[] HeaderWords = ["term", "word", "phrase"];
+    private static readonly FrozenSet<string> HeaderWords = FrozenSet.Create(StringComparer.OrdinalIgnoreCase, "term", "word", "phrase");
 
     private readonly JsonDocumentFile<DictionaryDocument> _file;
     private readonly TimeProvider _time;
@@ -133,7 +134,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// Raised after every write. Words arrive from outside the Dictionary view
     /// (learned from an edit, undone from the pill), so an open view must hear about them.
     /// </summary>
-    public event Action? Changed;
+    public event EventHandler? Changed;
 
     /// <summary>Every entry, in stored order.</summary>
     public IReadOnlyList<DictionaryEntry> Entries => _file.Current.Entries;
@@ -245,10 +246,10 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     public IReadOnlyList<string> SanitizedVocabulary(IEnumerable<string>? extra = null, int maxBytes = DefaultVocabularyBytes)
     {
         var own = Vocabulary();
-        var known = new HashSet<string>(own.Select(t => t.ToLowerInvariant()), StringComparer.Ordinal);
+        var known = new HashSet<string>(own, StringComparer.OrdinalIgnoreCase);
         var used = 0;
         var output = new List<string>();
-        foreach (var term in own.Concat((extra ?? []).Where(t => !known.Contains(t.ToLowerInvariant()))))
+        foreach (var term in own.Concat((extra ?? []).Where(t => !known.Contains(t))))
         {
             var clean = TextElements.Prefix(term.Replace('\n', ' ').Replace('\r', ' '), MaxTermLength).Trim();
             if (clean.Length == 0)
@@ -310,7 +311,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         // Only drop the first line when its first cell is exactly a header
         // word: a prefix test would eat a real first entry like "terminal".
         if (records.Count > 0 && ParseCsvLine(records[0]) is [var firstCell, ..]
-            && HeaderWords.Contains(firstCell.ToLowerInvariant()))
+            && HeaderWords.Contains(firstCell))
         {
             records.RemoveAt(0);
         }
@@ -319,7 +320,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             imported = 0;
             var current = entries.ToList();
-            var seen = new HashSet<string>(current.Select(e => e.Term.ToLowerInvariant()), StringComparer.Ordinal);
+            var seen = new HashSet<string>(current.Select(e => e.Term), StringComparer.OrdinalIgnoreCase);
             foreach (var record in records)
             {
                 if (imported >= MaxImportRows)
@@ -328,7 +329,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                 }
                 var columns = ParseCsvLine(record);
                 var term = columns[0].Trim();
-                if (!IsValidLength(term) || !seen.Add(term.ToLowerInvariant()))
+                if (!IsValidLength(term) || !seen.Add(term))
                 {
                     continue;
                 }
@@ -362,13 +363,13 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         });
         if (!ReferenceEquals(before, after))
         {
-            Changed?.Invoke();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
     private static bool IsValidLength(string term) => TextElements.Length(term) is >= 1 and <= MaxTermLength;
 
-    private static bool SameTerm(string a, string b) => string.Equals(a.ToLowerInvariant(), b.ToLowerInvariant(), StringComparison.Ordinal);
+    private static bool SameTerm(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private static bool ContainsLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\u0085\u2028\u2029") >= 0;
 

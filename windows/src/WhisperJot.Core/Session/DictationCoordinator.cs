@@ -210,13 +210,13 @@ public sealed partial class DictationCoordinator : IDisposable
     public event EventHandler? Changed;
 
     /// <summary>Raised after every meta.json write, so the app can mirror the session into History.</summary>
-    public event Action<SessionMeta, string>? SessionUpdated;
+    public event EventHandler<SessionUpdatedEventArgs>? SessionUpdated;
 
     /// <summary>
     /// Raised when a session's files were deleted entirely (blips, no speech,
     /// short cancels): what History doesn't show, we don't store.
     /// </summary>
-    public event Action<Guid>? SessionDiscarded;
+    public event EventHandler<SessionDiscardedEventArgs>? SessionDiscarded;
 
     /// <summary>The current session's state.</summary>
     public DictationState State => _state;
@@ -428,49 +428,48 @@ public sealed partial class DictationCoordinator : IDisposable
         WireCaptureEvents(capture, id);
 
         // Capture starts before the grammar classifies the press, so t=0 audio is
-        // never lost. Deferred one turn of the owner's loop: starting a device can
-        // block for hundreds of milliseconds (a Bluetooth headset renegotiating),
-        // and the key press must be acknowledged on screen instantly.
-        _owner.Post(_ => StartCaptureIfStillWarming(capture, id, folder), null);
+        // never lost. Deferred one turn of the owner's loop so the key press is
+        // acknowledged on screen before any device work begins.
+        _owner.Post(_ => _ = StartCaptureIfStillWarmingAsync(capture, id, folder), null);
         RaiseChanged();
         return true;
     }
 
     private void WireCaptureEvents(IAudioCapture capture, Guid sessionId)
     {
-        capture.LevelChanged += level => _owner.Post(_ =>
+        capture.LevelChanged += (_, e) => _owner.Post(_ =>
         {
             // A late level from a previous session's draining engine must not
             // feed this session's room estimate.
             if (_session?.Id == sessionId)
             {
-                IngestLevel(level, updatingMeter: ReferenceEquals(_capture, capture));
+                IngestLevel(e.Level, updatingMeter: ReferenceEquals(_capture, capture));
             }
         }, null);
-        capture.DeviceChanged += message => _owner.Post(_ =>
+        capture.DeviceChanged += (_, e) => _owner.Post(_ =>
         {
-            Log.DeviceChanged(_log, message);
+            Log.DeviceChanged(_log, e.Message);
             // A mid-recording mic switch must be visible: a headset auto-connecting
             // changes what is being recorded.
             if (_session?.Id == sessionId && _state is Recording)
             {
-                SetCoachingHint(message);
+                SetCoachingHint(e.Message);
             }
         }, null);
         // Identity-guarded: an engine still stopping for the previous session
         // must not be able to finalize this one.
-        capture.WriteFailed += () => _owner.Post(_ =>
+        capture.WriteFailed += (_, _) => _owner.Post(_ =>
         {
             if (ReferenceEquals(_capture, capture))
             {
                 HandleWriteFailure();
             }
         }, null);
-        capture.EngineDied += message => _owner.Post(_ =>
+        capture.EngineDied += (_, e) => _owner.Post(_ =>
         {
             if (ReferenceEquals(_capture, capture))
             {
-                HandleEngineDeath(message);
+                HandleEngineDeath(e.Message);
             }
         }, null);
     }
@@ -537,20 +536,30 @@ public sealed partial class DictationCoordinator : IDisposable
     /// gone (Esc while warming, a blip release): starting the mic then would
     /// record with no session to own the audio.
     /// </summary>
-    private void StartCaptureIfStillWarming(IAudioCapture capture, Guid sessionId, string folder)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Unawaited: whatever the engine throws while starting must end the session, not vanish.")]
+    private async Task StartCaptureIfStillWarmingAsync(IAudioCapture capture, Guid sessionId, string folder)
     {
-        if (_session?.Id != sessionId || !ReferenceEquals(_capture, capture) || _state is not Warming)
+        if (!IsStillWarming(capture, sessionId))
         {
             Log.EngineStartSkipped(_log);
             return;
         }
         try
         {
-            capture.Start(FileLayout.AudioPcm(folder));
+            await capture.StartAsync(FileLayout.AudioPcm(folder));
         }
-        catch (AudioCaptureException e)
+        catch (Exception error) when (!IsStillWarming(capture, sessionId))
         {
-            Log.EngineStartFailed(_log, e);
+            // The session already ended (a blip, Esc) and stopped this engine.
+            Log.EngineStartFailed(_log, error);
+            return;
+        }
+        catch (Exception error)
+        {
+            Log.EngineStartFailed(_log, error);
+            var e = error as AudioCaptureException
+                ?? new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start.", error);
             // Honest taxonomy: "mic didn't start" is wrong advice on a PC with no
             // input device at all. Nothing was captured, so there is nothing to
             // store: a Failed row with a dead-end Retry would be a lie.
@@ -573,6 +582,10 @@ public sealed partial class DictationCoordinator : IDisposable
             RaiseChanged();
             return;
         }
+        if (!IsStillWarming(capture, sessionId))
+        {
+            return; // ended while the device opened; whoever ended it stops the engine
+        }
         Apply(new EngineStarted());
         if (_pendingLockIn)
         {
@@ -582,6 +595,11 @@ public sealed partial class DictationCoordinator : IDisposable
         StartCapTimers();
     }
 
+    private bool IsStillWarming(IAudioCapture capture, Guid sessionId) =>
+        _session?.Id == sessionId && ReferenceEquals(_capture, capture) && _state is Warming;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Releasing an engine that already failed: any error is logged and must not mask the original failure.")]
     private async Task ReleaseFailedEngineAsync(IAudioCapture capture)
     {
         try
@@ -602,6 +620,8 @@ public sealed partial class DictationCoordinator : IDisposable
         _ = RunCapTimersAsync(_capTimers.Token);
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Unawaited: an exception would otherwise be lost as an unobserved task exception.")]
     private async Task RunCapTimersAsync(CancellationToken token)
     {
         try
@@ -621,6 +641,11 @@ public sealed partial class DictationCoordinator : IDisposable
         catch (OperationCanceledException)
         {
             // The session ended first.
+        }
+        catch (Exception e)
+        {
+            // Nothing awaits the timers; a failure here must not vanish unobserved.
+            Log.CapTimerFailed(_log, e);
         }
     }
 
@@ -724,6 +749,8 @@ public sealed partial class DictationCoordinator : IDisposable
         TrackTeardown(async () => CompleteFinalize(sessionId, await stop));
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Never lose words: whatever the engine throws, the session is judged by the audio already on disk.")]
     private async Task<AudioCaptureResult> StopEngineAsync(IAudioCapture? engine, Guid sessionId, bool wasSpeaking)
     {
         if (engine is null)
@@ -883,17 +910,23 @@ public sealed partial class DictationCoordinator : IDisposable
         RaiseChanged();
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Never lose words: any transcription failure must become a terminal, retryable status.")]
     private async Task TranscribeAsync(ActiveSession session, TimeSpan duration, long startedAt, CancellationToken token)
     {
-        TranscriptionResult result;
+        // Nothing awaits this task, so every failure, including one while
+        // completing (a History write, an observer), must end in a terminal state here.
         try
         {
-            result = await _deps.Transcription.TranscribeAsync(
+            var result = await _deps.Transcription.TranscribeAsync(
                 FileLayout.AudioPcm(session.Folder), duration, CurrentContext(session), token);
+            if (!token.IsCancellationRequested)
+            {
+                await CompleteTranscriptionAsync(session.Id, result, startedAt);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return;
         }
         catch (Exception e)
         {
@@ -901,11 +934,6 @@ public sealed partial class DictationCoordinator : IDisposable
             {
                 FailTranscription(session.Id, e);
             }
-            return;
-        }
-        if (!token.IsCancellationRequested)
-        {
-            await CompleteTranscriptionAsync(session.Id, result, startedAt);
         }
     }
 
@@ -913,6 +941,8 @@ public sealed partial class DictationCoordinator : IDisposable
     private DictationContext CurrentContext(ActiveSession session) =>
         _session?.Id == session.Id ? _session.Context : session.Context;
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Never lose words: an inserter bug degrades to the copied outcome; History keeps the text.")]
     private async Task CompleteTranscriptionAsync(Guid sessionId, TranscriptionResult result, long startedAt)
     {
         if (_session is not { } session || session.Id != sessionId)
@@ -1067,6 +1097,8 @@ public sealed partial class DictationCoordinator : IDisposable
         CompleteCancel(cancelled, result: null, heldFor);
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "A cancel must finish whatever the engine throws while stopping.")]
     private async Task<AudioCaptureResult?> StopForCancelAsync(IAudioCapture engine)
     {
         try
@@ -1118,6 +1150,8 @@ public sealed partial class DictationCoordinator : IDisposable
     }
 
     /// <summary>Runs a continuation that outlives the state change, tracked so quitting can wait for it.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Teardown runs unobserved; an error is logged rather than lost as an unobserved task exception.")]
     private void TrackTeardown(Func<Task> work)
     {
         var token = Guid.NewGuid();
@@ -1156,7 +1190,7 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Log.DiscardFailed(_log, e);
         }
-        SessionDiscarded?.Invoke(session.Id);
+        SessionDiscarded?.Invoke(this, new SessionDiscardedEventArgs(session.Id));
     }
 
     private bool Apply(DictationEvent @event)
@@ -1185,7 +1219,7 @@ public sealed partial class DictationCoordinator : IDisposable
     private void PersistMeta(ActiveSession session)
     {
         WriteMeta(session);
-        SessionUpdated?.Invoke(session.Meta, session.Folder);
+        SessionUpdated?.Invoke(this, new SessionUpdatedEventArgs(session.Meta, session.Folder));
     }
 
     private void WriteMeta(ActiveSession session)
@@ -1312,6 +1346,9 @@ public sealed partial class DictationCoordinator : IDisposable
         [LoggerMessage(Level = LogLevel.Error, Message = "A session teardown failed")]
         public static partial void TeardownFailed(ILogger logger, Exception exception);
 
+        [LoggerMessage(Level = LogLevel.Error, Message = "The recording-limit timer failed")]
+        public static partial void CapTimerFailed(ILogger logger, Exception exception);
+
         [LoggerMessage(Level = LogLevel.Warning, Message = "Session folder could not be deleted")]
         public static partial void DiscardFailed(ILogger logger, Exception exception);
 
@@ -1324,4 +1361,21 @@ public sealed partial class DictationCoordinator : IDisposable
         [LoggerMessage(Level = LogLevel.Error, Message = "meta.json write failed for {SessionId}")]
         public static partial void MetaWriteFailed(ILogger logger, Guid sessionId, Exception exception);
     }
+}
+
+/// <summary>A session's meta.json was written; <see cref="Folder"/> is its session folder.</summary>
+public sealed class SessionUpdatedEventArgs(SessionMeta meta, string folder) : EventArgs
+{
+    /// <summary>The session's metadata as written.</summary>
+    public SessionMeta Meta { get; } = meta;
+
+    /// <summary>The session's folder.</summary>
+    public string Folder { get; } = folder;
+}
+
+/// <summary>A session's files were deleted entirely.</summary>
+public sealed class SessionDiscardedEventArgs(Guid sessionId) : EventArgs
+{
+    /// <summary>The discarded session.</summary>
+    public Guid SessionId { get; } = sessionId;
 }

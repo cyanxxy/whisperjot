@@ -48,6 +48,26 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void A_failure_while_completing_still_ends_in_a_terminal_state()
+    {
+        using var h = new CoordinatorHarness();
+        h.Coordinator.SessionUpdated += (_, e) =>
+        {
+            if (e.Meta.Status == SessionStatus.Transcribing && e.Meta.RawTranscript is not null)
+            {
+                throw new InvalidOperationException("History is unavailable");
+            }
+        };
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+
+        Assert.IsType<Failed>(h.State);
+        Assert.Equal(SessionStatus.Failed, h.Updates[^1].Status);
+    }
+
+    [Fact]
     public void Still_speaking_at_key_up_carries_the_capture()
     {
         using var h = new CoordinatorHarness();
@@ -101,6 +121,33 @@ public sealed class DictationCoordinatorTests
         h.Settle();
         Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
         Assert.Empty(h.Transcription.SeenContext!.Terms);
+    }
+
+    [Fact]
+    public void A_slow_microphone_never_blocks_the_owner()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartDelay = TimeSpan.FromMilliseconds(400);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        Assert.Equal(new Warming(), h.State);
+
+        h.WaitUntil(() => h.State is Recording);
+        Assert.True(h.Capture.Started);
+    }
+
+    [Fact]
+    public void Esc_while_the_microphone_opens_cancels_and_stops_it()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartDelay = TimeSpan.FromMilliseconds(400);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Cancel);
+        h.Elapse(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(new Cancelled(), h.State);
+        Assert.Equal(1, h.Capture.StopCount);
     }
 
     [Fact]

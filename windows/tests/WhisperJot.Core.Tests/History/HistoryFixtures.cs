@@ -77,12 +77,12 @@ internal sealed class FakeNetwork(NetworkStatus status = NetworkStatus.Online) :
 {
     public NetworkStatus Status { get; private set; } = status;
 
-    public event Action<NetworkStatus>? StatusChanged;
+    public event EventHandler<NetworkStatusChangedEventArgs>? StatusChanged;
 
     public void Set(NetworkStatus status)
     {
         Status = status;
-        StatusChanged?.Invoke(status);
+        StatusChanged?.Invoke(this, new NetworkStatusChangedEventArgs(status));
     }
 }
 
@@ -111,8 +111,16 @@ public abstract class RetryFixture : IDisposable
 
     public void Dispose()
     {
-        _temp.Dispose();
+        Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _temp.Dispose();
+        }
     }
 
     internal RetryQueue MakeQueue() => new(Store, Stub, Network, () => RetentionDays, Clock);

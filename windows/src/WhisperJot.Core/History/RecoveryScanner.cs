@@ -62,7 +62,7 @@ public sealed class RecoveryScanner
     }
 
     /// <summary>The most recent interrupted dictation's words are back in History (the UI says so).</summary>
-    public event Action? RecoveredLastDictation;
+    public event EventHandler? RecoveredLastDictation;
 
     /// <summary>
     /// Reindexes from disk, then settles every interrupted session: words that
@@ -106,7 +106,7 @@ public sealed class RecoveryScanner
                 RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
                 if (index == 0)
                 {
-                    RecoveredLastDictation?.Invoke();
+                    RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
                 }
                 continue;
             }
@@ -167,7 +167,7 @@ public sealed class RecoveryScanner
                 return;
             }
             RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
-            RecoveredLastDictation?.Invoke();
+            RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
             _logger.Recovered(record.Id);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)

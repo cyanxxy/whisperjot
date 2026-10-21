@@ -160,20 +160,20 @@ public sealed class RetryQueue : IDisposable
     }
 
     /// <summary>A drain recovered this many rows.</summary>
-    public event Action<int>? Drained;
+    public event EventHandler<RetryDrainedEventArgs>? Drained;
 
     /// <summary>
     /// A drain hit an account wall (key, daily quota) or a configuration wall
     /// (model, endpoint). Rows keep their promise and retry on the next signal
     /// that can lift it. Raised once per blocked drain.
     /// </summary>
-    public event Action<TranscriptionException>? DrainBlocked;
+    public event EventHandler<RetryBlockedEventArgs>? DrainBlocked;
 
     /// <summary>
     /// A request really went out and came back with words: proof the key,
     /// model and endpoint work, so the app clears a held auth or model notice.
     /// </summary>
-    public event Action? TranscriptionSucceeded;
+    public event EventHandler? TranscriptionSucceeded;
 
     /// <summary>
     /// The live session's folder. That row belongs to the coordinator until it
@@ -198,6 +198,17 @@ public sealed class RetryQueue : IDisposable
     {
         Interlocked.Or(ref _pending, 1 << (int)trigger);
         return RunPendingAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Drains for <paramref name="trigger"/> in the background, for callers with
+    /// nothing to await it for (a key saved in Settings). Failures are logged and
+    /// the next signal retries; it is a no-op once the queue is disposed.
+    /// </summary>
+    public void RequestDrain(DrainTrigger trigger)
+    {
+        Interlocked.Or(ref _pending, 1 << (int)trigger);
+        RunInBackground();
     }
 
     /// <summary>
@@ -337,7 +348,7 @@ public sealed class RetryQueue : IDisposable
                         // status, tell the user once. Never silently convert
                         // "will retry automatically" into permanent failures.
                         _logger.DrainBlocked(wall.Kind);
-                        DrainBlocked?.Invoke(wall);
+                        DrainBlocked?.Invoke(this, new RetryBlockedEventArgs(wall));
                         return;
                 }
             }
@@ -346,7 +357,7 @@ public sealed class RetryQueue : IDisposable
         {
             if (recovered > 0)
             {
-                Drained?.Invoke(recovered);
+                Drained?.Invoke(this, new RetryDrainedEventArgs(recovered));
             }
         }
     }
@@ -512,7 +523,7 @@ public sealed class RetryQueue : IDisposable
                     case RetryDisposition.Offline:
                         return RetryOutcome.Offline;
                     case RetryDisposition.AccountWall wall:
-                        DrainBlocked?.Invoke(wall.Error);
+                        DrainBlocked?.Invoke(this, new RetryBlockedEventArgs(wall.Error));
                         return RetryOutcome.Blocked;
                     default:
                         return RetryOutcome.FailedKeptText;
@@ -537,7 +548,7 @@ public sealed class RetryQueue : IDisposable
                     {
                         Fail(meta, folder, wall.Code, null);
                     }
-                    DrainBlocked?.Invoke(wall.Error);
+                    DrainBlocked?.Invoke(this, new RetryBlockedEventArgs(wall.Error));
                     return RetryOutcome.Blocked;
                 case RetryDisposition.ConfigWall config:
                     Fail(meta, folder, "model", config.Message);
@@ -581,7 +592,7 @@ public sealed class RetryQueue : IDisposable
             : FileLayout.EstimatedDuration(pcm) ?? FallbackDuration;
         var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName);
         var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
-        TranscriptionSucceeded?.Invoke();
+        TranscriptionSucceeded?.Invoke(this, EventArgs.Empty);
         // Recovered, not awaiting a chip: the text was never put on the
         // clipboard, so nothing may promise "ready to paste".
         return meta with
@@ -609,9 +620,9 @@ public sealed class RetryQueue : IDisposable
     private void Fail(SessionMeta meta, string folder, string code, string? message) =>
         _store.Persist(meta with { Status = SessionStatus.Failed, ErrorCode = code, ErrorMessage = message }, folder);
 
-    private void OnNetworkStatusChanged(NetworkStatus status)
+    private void OnNetworkStatusChanged(object? sender, NetworkStatusChangedEventArgs e)
     {
-        var online = status == NetworkStatus.Online ? 1 : 0;
+        var online = e.Status == NetworkStatus.Online ? 1 : 0;
         var wasOnline = Interlocked.Exchange(ref _lastOnline, online);
         // Before Start(), the launch drain is still to come and covers
         // everything a network-restored drain would send.
@@ -668,4 +679,18 @@ public sealed class RetryQueue : IDisposable
         // closest fixed rule, off by an hour for half the year at most.
         return TimeZoneInfo.CreateCustomTimeZone("Pacific", TimeSpan.FromHours(-8), "Pacific", "Pacific");
     }
+}
+
+/// <summary>A drain finished.</summary>
+public sealed class RetryDrainedEventArgs(int recovered) : EventArgs
+{
+    /// <summary>How many dictations it recovered.</summary>
+    public int Recovered { get; } = recovered;
+}
+
+/// <summary>A drain stopped at a wall (key, account or configuration) the user must fix.</summary>
+public sealed class RetryBlockedEventArgs(TranscriptionException error) : EventArgs
+{
+    /// <summary>The failure that stopped it.</summary>
+    public TranscriptionException Error { get; } = error;
 }

@@ -69,10 +69,10 @@ internal sealed class TestDispatcher : SynchronizationContext
 
 internal sealed class FakeCapture(TimeProvider time) : IAudioCapture
 {
-    public event Action<float>? LevelChanged;
-    public event Action<string>? DeviceChanged;
-    public event Action? WriteFailed;
-    public event Action<string>? EngineDied;
+    public event EventHandler<AudioLevelEventArgs>? LevelChanged;
+    public event EventHandler<AudioCaptureMessageEventArgs>? DeviceChanged;
+    public event EventHandler? WriteFailed;
+    public event EventHandler<AudioCaptureMessageEventArgs>? EngineDied;
 
     public AudioCaptureException? StartError { get; set; }
 
@@ -85,8 +85,15 @@ internal sealed class FakeCapture(TimeProvider time) : IAudioCapture
 
     public int StopCount { get; private set; }
 
-    public void Start(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
+    /// <summary>Simulates a slow device open (a Bluetooth headset).</summary>
+    public TimeSpan StartDelay { get; set; }
+
+    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
     {
+        if (StartDelay > TimeSpan.Zero)
+        {
+            await Task.Delay(StartDelay, time);
+        }
         if (StartError is not null)
         {
             throw StartError;
@@ -104,13 +111,13 @@ internal sealed class FakeCapture(TimeProvider time) : IAudioCapture
         return Result;
     }
 
-    public void RaiseLevel(float level) => LevelChanged?.Invoke(level);
+    public void RaiseLevel(float level) => LevelChanged?.Invoke(this, new AudioLevelEventArgs(level));
 
-    public void RaiseDeviceChanged(string message) => DeviceChanged?.Invoke(message);
+    public void RaiseDeviceChanged(string message) => DeviceChanged?.Invoke(this, new AudioCaptureMessageEventArgs(message));
 
-    public void RaiseWriteFailed() => WriteFailed?.Invoke();
+    public void RaiseWriteFailed() => WriteFailed?.Invoke(this, EventArgs.Empty);
 
-    public void RaiseEngineDied(string message) => EngineDied?.Invoke(message);
+    public void RaiseEngineDied(string message) => EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs(message));
 }
 
 internal sealed class FakeTranscription(TimeProvider time) : ITranscriptionService
@@ -185,8 +192,8 @@ internal sealed class CoordinatorHarness : IDisposable
             ScreenTerms = screenTerms,
             SecureFieldProbe = secureFieldProbe,
         });
-        Coordinator.SessionUpdated += (meta, _) => Updates.Add(meta);
-        Coordinator.SessionDiscarded += Discarded.Add;
+        Coordinator.SessionUpdated += (_, e) => Updates.Add(e.Meta);
+        Coordinator.SessionDiscarded += (_, e) => Discarded.Add(e.SessionId);
     }
 
     public TestDispatcher Dispatcher { get; } = new();

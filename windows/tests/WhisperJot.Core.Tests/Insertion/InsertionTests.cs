@@ -34,25 +34,25 @@ internal sealed class FakeClipboard : IClipboard
 
     public string? CurrentText => _contents.Formats.Count == 0 ? null : Encoding.UTF8.GetString(_contents.Formats[0].Data.Span);
 
-    public ClipboardContents? Read() => Locked ? null : _contents;
+    public Task<ClipboardContents?> ReadAsync() => Task.FromResult(Locked ? null : _contents);
 
-    public bool WriteText(string text, string? sessionMarker)
+    public Task<bool> WriteTextAsync(string text, string? sessionMarker)
     {
         if (Locked)
         {
-            return false;
+            return Task.FromResult(false);
         }
         _contents = Text(text) with { SessionMarker = sessionMarker };
         SequenceNumber++;
-        return true;
+        return Task.FromResult(true);
     }
 
-    public bool Restore(ClipboardContents contents)
+    public Task<bool> RestoreAsync(ClipboardContents contents)
     {
         _contents = contents;
         SequenceNumber++;
         Restores++;
-        return true;
+        return Task.FromResult(true);
     }
 
     /// <summary>The user copying something themselves.</summary>
@@ -327,7 +327,7 @@ public sealed class ClipboardPasterTests : IDisposable
     public async Task Copy_only_stays_and_cancels_a_pending_restore()
     {
         await _paster.PasteAsync("transcript", CancellationToken.None);
-        _paster.CopyOnly("keep me");
+        await _paster.CopyOnlyAsync("keep me");
 
         _time.Advance(ClipboardPaster.RestoreDelay);
         await _paster.RestoreTask;

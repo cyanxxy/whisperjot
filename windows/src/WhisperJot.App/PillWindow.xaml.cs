@@ -150,10 +150,11 @@ public sealed partial class PillWindow : Window
     private void Show()
     {
         Root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var scale = OverlayWindow.ScaleFor(_handle);
+        // Sized with the target monitor's scale: the pill may still sit on another one.
+        var area = OverlayWindow.ActiveDisplay();
+        var scale = area.Scale;
         var width = (int)Math.Ceiling(Root.DesiredSize.Width * scale);
         var height = (int)Math.Ceiling(Root.DesiredSize.Height * scale);
-        var area = DisplayArea.Primary.WorkArea;
         var margin = (int)((double)Application.Current.Resources["JotPillBottomMargin"] * scale);
         AppWindow.MoveAndResize(new RectInt32(
             area.X + ((area.Width - width) / 2),

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-using System.Collections.ObjectModel;
 using System.Globalization;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
@@ -68,7 +68,9 @@ public sealed partial class HistoryRow
 public sealed partial class HistoryWindow : Window
 {
     private readonly WhisperJotServices _services;
-    private readonly ObservableCollection<HistoryRow> _rows = [];
+    private readonly DispatcherQueueTimer _searchDebounce;
+    private List<HistoryRow> _rows = [];
+    private int _refreshGeneration;
 
     public HistoryWindow(WhisperJotServices services)
     {
@@ -80,24 +82,42 @@ public sealed partial class HistoryWindow : Window
             (int)((double)Application.Current.Resources["JotHistoryHeight"] * scale)));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         Title = $"{services.Identity.DisplayName} History";
-        Rows.ItemsSource = _rows;
+        _searchDebounce = DispatcherQueue.CreateTimer();
+        _searchDebounce.Interval = TimeSpan.FromMilliseconds((double)Application.Current.Resources["JotSearchDebounceMilliseconds"]);
+        _searchDebounce.IsRepeating = false;
+        _searchDebounce.Tick += (_, _) => Refresh();
         _services.History.Changed += OnHistoryChanged;
-        Closed += (_, _) => _services.History.Changed -= OnHistoryChanged;
+        Closed += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            _services.History.Changed -= OnHistoryChanged;
+        };
         Refresh();
     }
 
-    private void OnHistoryChanged() => DispatcherQueue.TryEnqueue(Refresh);
+    private void OnHistoryChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
 
-    private void OnSearchChanged(object sender, TextChangedEventArgs e) => Refresh();
-
-    private void Refresh()
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
     {
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    /// <summary>
+    /// Queries History off the UI thread and swaps the whole list in. A newer
+    /// refresh (a keystroke, a new dictation) supersedes one still running.
+    /// </summary>
+    private async void Refresh()
+    {
+        var generation = ++_refreshGeneration;
         var query = SearchBox.Text.Trim();
-        _rows.Clear();
-        foreach (var record in _services.History.Records(query.Length == 0 ? null : query))
+        var records = await Task.Run(() => _services.History.Records(query.Length == 0 ? null : query));
+        if (generation != _refreshGeneration)
         {
-            _rows.Add(new HistoryRow(record));
+            return;
         }
+        _rows = records.Select(record => new HistoryRow(record)).ToList();
+        Rows.ItemsSource = _rows;
         StatusLine.Text = _rows.Count == 0 ? "Nothing here yet. Hold your dictation key and speak." : "";
     }
 
@@ -124,7 +144,19 @@ public sealed partial class HistoryWindow : Window
         }
         button.IsEnabled = false;
         StatusLine.Text = "Retrying…";
-        var outcome = await _services.RetryQueue.RetrySingleAsync(row.Record);
+        RetryOutcome outcome;
+        try
+        {
+            outcome = await _services.RetryQueue.RetrySingleAsync(row.Record);
+        }
+        catch (ObjectDisposedException)
+        {
+            return; // the app is quitting
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
         StatusLine.Text = outcome switch
         {
             RetryOutcome.Recovered => "Transcribed.",

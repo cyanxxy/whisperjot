@@ -56,7 +56,7 @@ public sealed class SettingsStoreTests : IDisposable
         using (var store = Open())
         {
             SettingsSnapshot? announced = null;
-            store.Changed += s => announced = s;
+            store.Changed += (_, e) => announced = e.Settings;
 
             store.Update(s => s with { SoundsEnabled = false, HotkeyKey = HotkeyKey.RightAlt, TranscriptionProvider = TranscriptionProvider.OpenAI });
 
@@ -76,7 +76,7 @@ public sealed class SettingsStoreTests : IDisposable
     {
         using var store = Open();
         var changes = 0;
-        store.Changed += _ => changes++;
+        store.Changed += (_, _) => changes++;
         store.Update(s => s);
         Assert.Equal(0, changes);
         Assert.False(File.Exists(SettingsPath));
@@ -113,7 +113,7 @@ public sealed class SettingsStoreTests : IDisposable
         using var store = Open();
         store.SetSmartCleanupPass(true);
         var changes = 0;
-        store.Changed += _ => changes++;
+        store.Changed += (_, _) => changes++;
 
         Assert.Equal(1, store.RecordGateTrip());
         _clock.Advance(TimeSpan.FromHours(23));

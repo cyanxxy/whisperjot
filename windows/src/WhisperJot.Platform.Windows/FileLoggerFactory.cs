@@ -39,6 +39,11 @@ public sealed class FileLoggerFactory : ILoggerFactory
     private readonly LogLevel _minimum;
     private readonly Task _writer;
 
+    // Writer task only.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2213:Disposable fields should be disposed",
+        Justification = "The writer task owns it and closes it when the channel completes, which Dispose triggers and waits for.")]
+    private StreamWriter? _file;
+
     /// <summary>Writes to <c>{folder}\logs\whisperjot.log</c>.</summary>
     public FileLoggerFactory(string folder, LogLevel minimum = LogLevel.Information)
     {
@@ -68,26 +73,60 @@ public sealed class FileLoggerFactory : ILoggerFactory
 
     private async Task WriteLoopAsync()
     {
-        await foreach (var line in _lines.Reader.ReadAllAsync())
+        try
         {
-            try
+            await foreach (var line in _lines.Reader.ReadAllAsync())
             {
-                RollIfFull();
-                await File.AppendAllTextAsync(_path, line, Encoding.UTF8);
+                try
+                {
+                    if (_file is null || _file.BaseStream.Length >= MaxFileBytes)
+                    {
+                        await CloseFileAsync();
+                        _file = OpenFile();
+                    }
+                    await _file.WriteAsync(line);
+                    // Flushed per line: the log matters most when the app is about to die.
+                    await _file.FlushAsync();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // A full or locked disk loses diagnostics, never the app; the next line reopens.
+                    await CloseFileAsync();
+                }
             }
-            catch (IOException)
-            {
-                // A full or locked disk loses diagnostics, never the app.
-            }
+        }
+        finally
+        {
+            await CloseFileAsync();
         }
     }
 
-    private void RollIfFull()
+    /// <summary>Opens the log for appending, first rolling it to .1 when it is full.</summary>
+    private StreamWriter OpenFile()
     {
-        var file = new FileInfo(_path);
-        if (file.Exists && file.Length >= MaxFileBytes)
+        var existing = new FileInfo(_path);
+        if (existing.Exists && existing.Length >= MaxFileBytes)
         {
             File.Move(_path, _path + ".1", overwrite: true);
+        }
+        var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
+        return new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+    }
+
+    private async Task CloseFileAsync()
+    {
+        if (_file is not { } file)
+        {
+            return;
+        }
+        _file = null;
+        try
+        {
+            await file.DisposeAsync();
+        }
+        catch (IOException)
+        {
+            // The final flush failed; those lines are lost, nothing else.
         }
     }
 

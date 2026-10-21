@@ -35,7 +35,7 @@ public interface INetworkReachability
     NetworkStatus Status { get; }
 
     /// <summary>The status changed. Fires on an arbitrary thread.</summary>
-    event Action<NetworkStatus>? StatusChanged;
+    event EventHandler<NetworkStatusChangedEventArgs>? StatusChanged;
 }
 
 /// <summary>Helpers over <see cref="NetworkStatus"/>.</summary>
@@ -43,4 +43,11 @@ public static class NetworkStatusExtensions
 {
     /// <summary>Whether a request is worth sending: anything but a reported outage.</summary>
     public static bool IsUsable(this NetworkStatus status) => status != NetworkStatus.Offline;
+}
+
+/// <summary>The network's reachability changed.</summary>
+public sealed class NetworkStatusChangedEventArgs(NetworkStatus status) : EventArgs
+{
+    /// <summary>The new status.</summary>
+    public NetworkStatus Status { get; } = status;
 }

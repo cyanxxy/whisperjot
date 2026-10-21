@@ -131,3 +131,11 @@ MESSAGEBOX_STYLE
 GetDpiForWindow
 PlaySound
 SND_FLAGS
+CoWaitForMultipleObjects
+CWMO_FLAGS
+AllowSetForegroundWindow
+INFINITE
+MonitorFromWindow
+GetMonitorInfo
+GetDpiForMonitor
+MONITORINFO

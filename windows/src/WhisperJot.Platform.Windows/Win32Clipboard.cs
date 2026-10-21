@@ -79,89 +79,64 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
     public uint SequenceNumber => PInvoke.GetClipboardSequenceNumber();
 
     /// <inheritdoc/>
-    public unsafe ClipboardContents? Read()
-    {
-        if (!Open())
-        {
-            return null;
-        }
-        try
-        {
-            var formats = new List<ClipboardFormatData>();
-            string? marker = null;
-            for (var format = PInvoke.EnumClipboardFormats(0); format != 0; format = PInvoke.EnumClipboardFormats(format))
-            {
-                if (format == s_markerFormat)
-                {
-                    marker = ReadString(format);
-                }
-                else if (IsMemoryFormat(format) && ReadBytes(format) is { } data)
-                {
-                    formats.Add(new ClipboardFormatData(format, data));
-                }
-            }
-            return new ClipboardContents(formats, marker);
-        }
-        finally
-        {
-            PInvoke.CloseClipboard();
-        }
-    }
+    public Task<ClipboardContents?> ReadAsync() => WithClipboardAsync<ClipboardContents?>(ReadOpen, whenLocked: null);
 
     /// <inheritdoc/>
-    public bool WriteText(string text, string? sessionMarker)
+    public Task<bool> WriteTextAsync(string text, string? sessionMarker) =>
+        WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false);
+
+    /// <inheritdoc/>
+    public Task<bool> RestoreAsync(ClipboardContents contents) =>
+        WithClipboardAsync(() => RestoreOpen(contents), whenLocked: false);
+
+    private unsafe ClipboardContents ReadOpen()
     {
-        if (!Open())
+        var formats = new List<ClipboardFormatData>();
+        string? marker = null;
+        for (var format = PInvoke.EnumClipboardFormats(0); format != 0; format = PInvoke.EnumClipboardFormats(format))
+        {
+            if (format == s_markerFormat)
+            {
+                marker = ReadString(format);
+            }
+            else if (IsMemoryFormat(format) && ReadBytes(format) is { } data)
+            {
+                formats.Add(new ClipboardFormatData(format, data));
+            }
+        }
+        return new ClipboardContents(formats, marker);
+    }
+
+    private static bool WriteTextOpen(string text, string? sessionMarker)
+    {
+        if (!PInvoke.EmptyClipboard() || !SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
         {
             return false;
         }
-        try
+        // Transcripts must not be archived by clipboard history, synced to
+        // other devices, or captured by clipboard managers.
+        SetBytes(s_excludeFromMonitors, [0]);
+        SetBytes(s_allowHistory, BitConverter.GetBytes(0));
+        SetBytes(s_allowCloud, BitConverter.GetBytes(0));
+        if (sessionMarker is not null)
         {
-            if (!PInvoke.EmptyClipboard() || !SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
-            {
-                return false;
-            }
-            // Transcripts must not be archived by clipboard history, synced to
-            // other devices, or captured by clipboard managers.
-            SetBytes(s_excludeFromMonitors, [0]);
-            SetBytes(s_allowHistory, BitConverter.GetBytes(0));
-            SetBytes(s_allowCloud, BitConverter.GetBytes(0));
-            if (sessionMarker is not null)
-            {
-                SetString(s_markerFormat, sessionMarker);
-            }
-            return true;
+            SetString(s_markerFormat, sessionMarker);
         }
-        finally
-        {
-            PInvoke.CloseClipboard();
-        }
+        return true;
     }
 
-    /// <inheritdoc/>
-    public bool Restore(ClipboardContents contents)
+    private static bool RestoreOpen(ClipboardContents contents)
     {
-        if (!Open())
+        if (!PInvoke.EmptyClipboard())
         {
             return false;
         }
-        try
+        var all = true;
+        foreach (var format in contents.Formats)
         {
-            if (!PInvoke.EmptyClipboard())
-            {
-                return false;
-            }
-            var all = true;
-            foreach (var format in contents.Formats)
-            {
-                all &= SetBytes(format.Format, format.Data.Span);
-            }
-            return all;
+            all &= SetBytes(format.Format, format.Data.Span);
         }
-        finally
-        {
-            PInvoke.CloseClipboard();
-        }
+        return all;
     }
 
     /// <summary>Destroys the owner window and ends its thread.</summary>
@@ -196,18 +171,31 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
         PInvoke.DestroyWindow(_owner);
     }
 
-    /// <summary>Another app can hold the clipboard open for a moment; retry briefly before giving up.</summary>
-    private bool Open()
+    /// <summary>
+    /// Runs <paramref name="body"/> with the clipboard open. Another app can hold
+    /// it for a moment, so opening retries briefly, awaiting between attempts
+    /// rather than blocking the caller's (UI) thread. Each open, body and close
+    /// runs without an await in between: the clipboard belongs to the thread
+    /// that opened it until it closes it.
+    /// </summary>
+    private async Task<T> WithClipboardAsync<T>(Func<T> body, T whenLocked)
     {
         for (var attempt = 0; attempt < OpenAttempts; attempt++)
         {
             if (PInvoke.OpenClipboard(_owner))
             {
-                return true;
+                try
+                {
+                    return body();
+                }
+                finally
+                {
+                    PInvoke.CloseClipboard();
+                }
             }
-            Thread.Sleep(OpenRetryGap);
+            await Task.Delay(OpenRetryGap);
         }
-        return false;
+        return whenLocked;
     }
 
     /// <summary>Whether a format's data is a memory block (and so can be copied byte for byte).</summary>

@@ -99,7 +99,7 @@ public sealed class AppIdentityTests
     {
         var store = new InMemorySecretStore();
         var changed = new List<SecretAccount>();
-        store.Changed += changed.Add;
+        store.Changed += (_, e) => changed.Add(e.Account);
 
         store.Save(SecretAccount.OpenAI, "sk-test");
         Assert.True(store.Has(SecretAccount.OpenAI));

@@ -48,7 +48,7 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
     /// surfaces (pill, hotkey hook, tray) re-render from it so a toggle takes
     /// effect the moment it flips. Gate-trip bookkeeping is exempt: nothing renders it.
     /// </summary>
-    public event Action<SettingsSnapshot>? Changed;
+    public event EventHandler<SettingsChangedEventArgs>? Changed;
 
     /// <summary>The settings now.</summary>
     public SettingsSnapshot Current => _file.Current;
@@ -61,7 +61,7 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
         var (before, after) = _file.Update(change);
         if (!ReferenceEquals(before, after))
         {
-            Changed?.Invoke(after);
+            Changed?.Invoke(this, new SettingsChangedEventArgs(after));
         }
         return after;
     }
@@ -133,3 +133,10 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
 [JsonSerializable(typeof(SettingsSnapshot))]
 [JsonSerializable(typeof(DictionaryDocument))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext;
+
+/// <summary>The settings changed.</summary>
+public sealed class SettingsChangedEventArgs(SettingsSnapshot settings) : EventArgs
+{
+    /// <summary>The settings after the change.</summary>
+    public SettingsSnapshot Settings { get; } = settings;
+}

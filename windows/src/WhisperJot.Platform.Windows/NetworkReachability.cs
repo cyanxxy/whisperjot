@@ -33,7 +33,7 @@ public sealed class NetworkReachability : INetworkReachability, IDisposable
     public NetworkStatus Status => (NetworkStatus)Volatile.Read(ref _status);
 
     /// <inheritdoc/>
-    public event Action<NetworkStatus>? StatusChanged;
+    public event EventHandler<NetworkStatusChangedEventArgs>? StatusChanged;
 
     /// <summary>Stops listening.</summary>
     public void Dispose() => NetworkInformation.NetworkStatusChanged -= OnChanged;
@@ -43,7 +43,7 @@ public sealed class NetworkReachability : INetworkReachability, IDisposable
         var status = Read();
         if (Interlocked.Exchange(ref _status, (int)status) != (int)status)
         {
-            StatusChanged?.Invoke(status);
+            StatusChanged?.Invoke(this, new NetworkStatusChangedEventArgs(status));
         }
     }
 

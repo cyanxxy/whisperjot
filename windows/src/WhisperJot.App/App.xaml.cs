@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Windows.ApplicationModel.Activation;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
@@ -33,6 +34,7 @@ namespace WhisperJot.App;
     Justification = "The Application lives as long as the process; Quit releases the tray icon and the log.")]
 public partial class App : Application
 {
+    private readonly AppInstance _instance;
     private FileLoggerFactory? _loggers;
     private ILogger _log = NullLogger.Instance;
     private WhisperJotServices? _services;
@@ -45,27 +47,24 @@ public partial class App : Application
     private long _sessionStarted;
     private bool _quitting;
 
-    public App()
+    /// <param name="instance">This process's registration as the single instance.</param>
+    public App(AppInstance instance)
     {
+        _instance = instance;
         InitializeComponent();
         // A tray app outlives its windows: closing Settings must not end it.
         DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
         UnhandledException += OnUnhandledException;
     }
 
-    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Startup's top level: any failure is logged and shown, then the app exits.")]
+    protected override async void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        // One instance: a second launch (Start menu, a whisperjot:// link) opens
-        // Settings in the running one instead of starting a second hook.
-        var instance = AppInstance.FindOrRegisterForKey("main");
-        if (!instance.IsCurrent)
-        {
-            await instance.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs());
-            Exit();
-            return;
-        }
+        // A second launch was redirected here by Program.Main; Activated runs on a
+        // background thread, so the window opens on the UI thread.
         var queue = DispatcherQueue.GetForCurrentThread();
-        instance.Activated += (_, _) => queue.TryEnqueue(ShowSettings);
+        _instance.Activated += (_, activation) => queue.TryEnqueue(() => Open(activation));
 
         var identity = WhisperJotServices.LoadIdentity();
         try
@@ -95,6 +94,10 @@ public partial class App : Application
             if (!HasTranscriptionKey(_services))
             {
                 ShowSettings(); // first run: nothing works without a key
+            }
+            else if (_instance.GetActivatedEventArgs() is { Kind: ExtendedActivationKind.Protocol } link)
+            {
+                Open(link);
             }
         }
         catch (Exception e)
@@ -127,6 +130,20 @@ public partial class App : Application
     private static bool HasTranscriptionKey(WhisperJotServices services) =>
         services.Settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account);
 
+    /// <summary>Opens what a launch or link asked for: whisperjot://history, or Settings.</summary>
+    private void Open(AppActivationArguments activation)
+    {
+        if (activation.Data is IProtocolActivatedEventArgs { Uri.Host: var host }
+            && host.Equals("history", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowHistory();
+        }
+        else
+        {
+            ShowSettings();
+        }
+    }
+
     private void ShowSettings()
     {
         if (_services is null || _quitting)
@@ -155,6 +172,8 @@ public partial class App : Application
         _history.Activate();
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Quitting must reach Exit whatever disposal throws.")]
     private async void Quit()
     {
         if (_quitting)

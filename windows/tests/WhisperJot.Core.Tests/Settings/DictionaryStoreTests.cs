@@ -190,7 +190,7 @@ public sealed class DictionaryStoreTests : IDisposable
     {
         using var store = Open();
         var changes = 0;
-        store.Changed += () => changes++;
+        store.Changed += (_, _) => changes++;
         store.Add("one");
         store.Add("one");
         store.Remove(Guid.NewGuid());

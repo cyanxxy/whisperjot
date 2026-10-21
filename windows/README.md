@@ -20,7 +20,8 @@ a Windows PC yet.
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
 | WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete) | Written; built by CI on Windows |
 | MSIX packaging | Unsigned package built by CI; signing next |
-| Guided first-run setup, Dictionary editor, earcons, start at sign-in | Next |
+| Earcons, start at sign-in | Done |
+| Guided first-run setup, Dictionary editor | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
 | Live streaming, the other services (ElevenLabs, Microsoft, xAI, Meta), Parakeet via ONNX | Later |
 
@@ -28,7 +29,8 @@ a Windows PC yet.
 
 - **C# 14 on .NET 10 (LTS)**, published with **Native AOT**: fast start, no
   runtime to install.
-- **WinUI 3** from the Windows App SDK 2.x for the UI (next phase).
+- **WinUI 3** from the Windows App SDK 2.x for the UI, referencing only the
+  components the app uses (WinUI, Foundation, InteractiveExperiences), framework-dependent.
 - **CsWin32** for Win32 and COM interop (`LibraryImport`, `GeneratedComInterface`):
   the AOT-safe way; nothing uses `[ComImport]`.
 - **Microsoft.Data.Sqlite** for the History index, **System.Text.Json** with

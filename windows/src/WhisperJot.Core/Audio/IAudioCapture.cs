@@ -49,16 +49,16 @@ public interface IAudioCapture
     /// The metered level in 0…1, about ten times a second: the rate the
     /// coordinator's noise thresholds and trailing-capture timing assume.
     /// </summary>
-    event Action<float>? LevelChanged;
+    event EventHandler<AudioLevelEventArgs>? LevelChanged;
 
     /// <summary>The input device changed mid-recording (informational).</summary>
-    event Action<string>? DeviceChanged;
+    event EventHandler<AudioCaptureMessageEventArgs>? DeviceChanged;
 
     /// <summary>
     /// Disk writes failed persistently (F22). Audio captured so far is kept;
     /// the coordinator should finalize early. Fires at most once.
     /// </summary>
-    event Action? WriteFailed;
+    event EventHandler? WriteFailed;
 
     /// <summary>
     /// The engine died mid-recording and could not be revived. Audio up to the
@@ -66,11 +66,13 @@ public interface IAudioCapture
     /// that keeps "listening" while nothing records is the worst kind of word
     /// loss. The argument describes the cause for the user. Fires at most once.
     /// </summary>
-    event Action<string>? EngineDied;
+    event EventHandler<AudioCaptureMessageEventArgs>? EngineDied;
 
     /// <summary>
-    /// Starts capturing into <paramref name="pcmPath"/> immediately. Throws
-    /// <see cref="AudioCaptureException"/> when no engine could start.
+    /// Starts capturing into <paramref name="pcmPath"/>, completing once the
+    /// device is open. Opening can take hundreds of milliseconds (a Bluetooth
+    /// headset renegotiating), so it never blocks the caller's thread. Faults
+    /// with <see cref="AudioCaptureException"/> when no engine could start.
     /// </summary>
     /// <param name="pcmPath">The session's master recording.</param>
     /// <param name="pcmSink">
@@ -78,12 +80,12 @@ public interface IAudioCapture
     /// disk before any network I/O" holds per chunk. It runs on the writer
     /// thread: it must not block.
     /// </param>
-    void Start(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null);
+    Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null);
 
     /// <summary>
     /// Stops, closes the file and releases the device, first draining the
     /// in-flight buffer so the tail of the last word is kept. Safe to call once,
-    /// including after a failed <see cref="Start"/>.
+    /// including after a failed <see cref="StartAsync"/>.
     /// </summary>
     Task<AudioCaptureResult> StopAsync();
 }
@@ -131,4 +133,18 @@ public enum AudioCaptureError
     EngineFailed,
     /// <summary>The recording file could not be created.</summary>
     Storage,
+}
+
+/// <summary>A new microphone meter reading.</summary>
+public sealed class AudioLevelEventArgs(float level) : EventArgs
+{
+    /// <summary>The level, 0 to 1.</summary>
+    public float Level { get; } = level;
+}
+
+/// <summary>Something about the capture the user should know.</summary>
+public sealed class AudioCaptureMessageEventArgs(string message) : EventArgs
+{
+    /// <summary>A short, user-facing sentence.</summary>
+    public string Message { get; } = message;
 }

@@ -177,6 +177,8 @@ public sealed unsafe partial class TrayIcon : IDisposable
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "A window procedure must never let an exception unwind into Windows.")]
     private static LRESULT WindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
     {
         if (s_current is not { } tray || tray._window != window)

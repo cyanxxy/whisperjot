@@ -21,6 +21,8 @@ namespace WhisperJot.Core.Transcription;
 /// portal, a VPN coming up) while hard-blocking a key the server actively
 /// rejected; collapsing both into one value is what once let a bad key through.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): KeyCheck.X reads as a case, and the cases' plain names would collide at namespace level.")]
 public abstract record KeyCheck
 {
     private KeyCheck()

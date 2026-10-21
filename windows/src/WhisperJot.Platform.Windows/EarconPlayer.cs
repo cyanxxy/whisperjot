@@ -36,7 +36,7 @@ public sealed class EarconPlayer
     /// <summary>Plays <paramref name="earcon"/> without waiting for it.</summary>
     public void Play(Earcon earcon)
     {
-        var path = Path.Combine(_folder, $"{earcon.ToString().ToLowerInvariant()}.wav");
+        var path = Path.Combine(_folder, FileName(earcon));
         if (!File.Exists(path))
         {
             return; // a missing sound is never worth a failure
@@ -44,4 +44,16 @@ public sealed class EarconPlayer
         // SND_NODEFAULT: never fall back to the system "ding".
         PInvoke.PlaySound(path, null, SND_FLAGS.SND_FILENAME | SND_FLAGS.SND_ASYNC | SND_FLAGS.SND_NODEFAULT);
     }
+
+    /// <summary>The file names the macOS app's Sounds folder uses.</summary>
+    private static string FileName(Earcon earcon) => earcon switch
+    {
+        Earcon.Start => "start.wav",
+        Earcon.Stop => "stop.wav",
+        Earcon.Lock => "lock.wav",
+        Earcon.Success => "success.wav",
+        Earcon.Cancel => "cancel.wav",
+        Earcon.Error => "error.wav",
+        _ => throw new ArgumentOutOfRangeException(nameof(earcon), earcon, null),
+    };
 }

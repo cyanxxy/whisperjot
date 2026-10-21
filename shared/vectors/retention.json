@@ -1,0 +1,409 @@
+{
+  "cases" : [
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, just now, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, just now, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, just now, silent",
+      "status" : "silent",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, just now, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, just now, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, a day old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, a day old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, a day old, silent",
+      "status" : "silent",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, a day old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, a day old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, eight days old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "0 days, eight days old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, eight days old, silent",
+      "status" : "silent",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, eight days old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 0,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "0 days, eight days old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, just now, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, just now, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, just now, silent",
+      "status" : "silent",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, just now, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, just now, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, a day old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, a day old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, a day old, silent",
+      "status" : "silent",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, a day old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, a day old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, eight days old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : true,
+      "name" : "7 days, eight days old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, eight days old, silent",
+      "status" : "silent",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, eight days old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : 7,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "7 days, eight days old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, just now, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, just now, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : false,
+      "name" : "-1 days, just now, silent",
+      "status" : "silent",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, just now, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 10,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, just now, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, a day old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, a day old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : false,
+      "name" : "-1 days, a day old, silent",
+      "status" : "silent",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, a day old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 86460,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, a day old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, eight days old, inserted with text",
+      "status" : "inserted",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : true,
+      "name" : "-1 days, eight days old, recovered with text",
+      "status" : "recovered",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : -1,
+      "finishPurges" : true,
+      "hasTranscript" : false,
+      "name" : "-1 days, eight days old, silent",
+      "status" : "silent",
+      "sweepPurges" : true
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, eight days old, cancelled",
+      "status" : "cancelled",
+      "sweepPurges" : false
+    },
+    {
+      "ageSeconds" : 691200,
+      "audioRetentionDays" : -1,
+      "finishPurges" : false,
+      "hasTranscript" : false,
+      "name" : "-1 days, eight days old, failed",
+      "status" : "failed",
+      "sweepPurges" : false
+    }
+  ]
+}

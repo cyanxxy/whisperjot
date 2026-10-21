@@ -1,0 +1,211 @@
+{
+  "cases" : [
+    {
+      "input" : "deploy the cooper netties cluster",
+      "name" : "basic replacement",
+      "output" : "deploy the Kubernetes cluster",
+      "rules" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        }
+      ]
+    },
+    {
+      "input" : "the category has a cat",
+      "name" : "word boundary respected",
+      "output" : "the category has a dog",
+      "rules" : [
+        {
+          "right" : "dog",
+          "wrong" : "cat"
+        }
+      ]
+    },
+    {
+      "input" : "open gemini api now",
+      "name" : "longest match wins",
+      "output" : "open Gemini API now",
+      "rules" : [
+        {
+          "right" : "Gemini",
+          "wrong" : "gemini"
+        },
+        {
+          "right" : "Gemini API",
+          "wrong" : "gemini api"
+        }
+      ]
+    },
+    {
+      "input" : "The G R P C endpoint",
+      "name" : "explicit casing carries",
+      "output" : "The gRPC endpoint",
+      "rules" : [
+        {
+          "right" : "gRPC",
+          "wrong" : "g r p c"
+        }
+      ]
+    },
+    {
+      "input" : "Genny is fast. genny wins.",
+      "name" : "case-insensitive matching",
+      "output" : "Gemini is fast. Gemini wins.",
+      "rules" : [
+        {
+          "right" : "Gemini",
+          "wrong" : "genny"
+        }
+      ]
+    },
+    {
+      "input" : "Standup at nine. The standup ran long.",
+      "name" : "lowercase rule propagates sentence case",
+      "output" : "Stand-up at nine. The stand-up ran long.",
+      "rules" : [
+        {
+          "right" : "stand-up",
+          "wrong" : "standup"
+        }
+      ]
+    },
+    {
+      "input" : "unchanged",
+      "name" : "no rules is identity",
+      "output" : "unchanged",
+      "rules" : [
+
+      ]
+    },
+    {
+      "input" : "amar told amar's team",
+      "name" : "multiple occurrences",
+      "output" : "Ammaar told Ammaar's team",
+      "rules" : [
+        {
+          "right" : "Ammaar",
+          "wrong" : "amar"
+        }
+      ]
+    },
+    {
+      "input" : "use c++ e.g. for speed",
+      "name" : "punctuation at the edges",
+      "output" : "use C++ for example for speed",
+      "rules" : [
+        {
+          "right" : "for example",
+          "wrong" : "e.g."
+        },
+        {
+          "right" : "C++",
+          "wrong" : "c++"
+        }
+      ]
+    },
+    {
+      "input" : "KUBERNETES and kubernetes",
+      "name" : "all caps propagate for a lowercase rule",
+      "output" : "K8S and k8s",
+      "rules" : [
+        {
+          "right" : "k8s",
+          "wrong" : "kubernetes"
+        }
+      ]
+    },
+    {
+      "input" : "Use NPM. NPM wins.",
+      "name" : "an uppercase wrong side is a deliberate lowercase rule",
+      "output" : "Use npm. npm wins.",
+      "rules" : [
+        {
+          "right" : "npm",
+          "wrong" : "NPM"
+        }
+      ]
+    },
+    {
+      "input" : "Cafe time at the cafe",
+      "name" : "accented replacement",
+      "output" : "Café time at the café",
+      "rules" : [
+        {
+          "right" : "café",
+          "wrong" : "cafe"
+        }
+      ]
+    },
+    {
+      "input" : "nothing changes",
+      "name" : "empty wrong side is skipped",
+      "output" : "nothing changes",
+      "rules" : [
+        {
+          "right" : "x",
+          "wrong" : ""
+        }
+      ]
+    },
+    {
+      "input" : "a.b axb (x) x",
+      "name" : "regex metacharacters are literal",
+      "output" : "ab axb y x",
+      "rules" : [
+        {
+          "right" : "ab",
+          "wrong" : "a.b"
+        },
+        {
+          "right" : "y",
+          "wrong" : "(x)"
+        }
+      ]
+    }
+  ],
+  "propagateCase" : [
+    {
+      "original" : "Standup",
+      "output" : "Stand-up",
+      "replacement" : "stand-up",
+      "wrong" : ""
+    },
+    {
+      "original" : "STANDUP",
+      "output" : "STAND-UP",
+      "replacement" : "stand-up",
+      "wrong" : "standup"
+    },
+    {
+      "original" : "standup",
+      "output" : "Stand-Up",
+      "replacement" : "Stand-Up",
+      "wrong" : ""
+    },
+    {
+      "original" : "A",
+      "output" : "B",
+      "replacement" : "b",
+      "wrong" : "a"
+    },
+    {
+      "original" : "ÉCOLE",
+      "output" : "ÉCOLE",
+      "replacement" : "école",
+      "wrong" : "ecole"
+    },
+    {
+      "original" : "Ecole",
+      "output" : "École",
+      "replacement" : "école",
+      "wrong" : "ecole"
+    },
+    {
+      "original" : "x",
+      "output" : "y",
+      "replacement" : "y",
+      "wrong" : "x"
+    }
+  ]
+}

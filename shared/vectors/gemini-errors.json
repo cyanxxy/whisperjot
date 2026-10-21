@@ -1,0 +1,448 @@
+{
+  "errorMessage" : [
+    {
+      "body" : "[{\"error\":{\"code\":400,\"message\":\"API key not valid.\"}}]",
+      "message" : "API key not valid."
+    },
+    {
+      "body" : "{\"error\":{\"code\":400,\"message\":\"API key not valid.\"}}",
+      "message" : "API key not valid."
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"not_found\",\"message\":\"Model 'x' not found.\"}}",
+      "message" : "Model 'x' not found."
+    },
+    {
+      "body" : "{\"code\":404,\"status\":\"NOT_FOUND\"}"
+    },
+    {
+      "body" : ""
+    },
+    {
+      "body" : "[]"
+    }
+  ],
+  "extractInteractionText" : [
+    {
+      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-3.5-transcribe\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
+      "text" : "Let's meet at 2pm."
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"one \"},{\"type\":\"text\",\"text\":\"two \"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"three\"}]}]}",
+      "text" : "one two three"
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"tool_use\",\"content\":[{\"type\":\"text\",\"text\":\"SHOULD NOT APPEAR\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}]}",
+      "text" : "kept"
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[]}]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"status\":\"queued\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_status_queued",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"completed\"}",
+      "error" : {
+        "detail" : "no_steps",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"failed\",\"error\":{\"message\":\"Response blocked by safety filters\"}}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      }
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_status_missing",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable_response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "extractText" : [
+    {
+      "body" : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello \"},{\"text\":\"there.\"}]},\"finishReason\":\"STOP\"}]}",
+      "text" : "Hello there."
+    },
+    {
+      "body" : "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      }
+    },
+    {
+      "body" : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"SAFETY\"}]}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      }
+    },
+    {
+      "body" : "{\"candidates\":[]}",
+      "error" : {
+        "detail" : "no_candidates",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "no_candidates",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable_response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "[1,2]",
+      "error" : {
+        "detail" : "unparseable_response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"STOP\"}]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"candidates\":[{\"finishReason\":\"STOP\"}]}",
+      "text" : ""
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "[{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]}}]",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"code\":400,\"message\":\"API key expired. Please renew the API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"reason\":\"API_KEY_INVALID\"}]}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "[{\"error\":{\"code\":\"invalid_argument\",\"message\":\"API key not valid.\"}}]",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"code\":403,\"message\":\"Requests to this API are blocked.\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"reason\":\"API_KEY_SERVICE_BLOCKED\"}]}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":403,\"message\":\"Requests to this API are blocked.\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"reason\":\"API_KEY_SERVICE_BLOCKED\"}]}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":403,\"message\":\"Permission denied: Consumer 'api_key:x' has been suspended.\",\"details\":[{\"reason\":\"CONSUMER_SUSPENDED\"}]}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":403,\"message\":\"Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.\",\"status\":\"PERMISSION_DENIED\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":400,\"message\":\"Invalid value at 'contents[0]'\",\"status\":\"INVALID_ARGUMENT\"}}",
+      "error" : {
+        "detail" : "Invalid value at 'contents[0]'",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "not json",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"code\":404,\"message\":\"models/x is not found\",\"status\":\"NOT_FOUND\"}}",
+      "error" : {
+        "detail" : "models/x is not found",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-3.5-transcribe"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 404
+    },
+    {
+      "body" : "{\"error\":{\"code\":403,\"message\":\"The caller does not have permission\",\"status\":\"PERMISSION_DENIED\"}}",
+      "error" : {
+        "detail" : "The caller does not have permission",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-3.5-transcribe"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"not_found\",\"message\":\"Not found.\"}}",
+      "error" : {
+        "detail" : "Not found. (HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-3.5-transcribe"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 404
+    },
+    {
+      "body" : "{\"code\":404,\"status\":\"NOT_FOUND\"}",
+      "error" : {
+        "detail" : "(HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-3.5-transcribe"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 401
+    },
+    {
+      "body" : "{\"error\":{\"code\":503,\"message\":\"overloaded\"}}",
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 503
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 500
+    },
+    {
+      "body" : "{\"error\":{\"code\":429,\"details\":[{\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}]}]}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":429,\"details\":[{\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\"}]}]}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"I'm a teapot\"}}",
+      "error" : {
+        "detail" : "I'm a teapot",
+        "kind" : "network"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 418
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "modelIsInPath" : true,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 418
+    }
+  ],
+  "interactionStatuses" : [
+    {
+      "body" : "{\"error\":{\"message\":\"Response blocked by safety filters\"}}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_failed",
+        "kind" : "network"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"invalid_argument\",\"message\":\"Audio could not be decoded.\"}}",
+      "error" : {
+        "detail" : "Audio could not be decoded.",
+        "kind" : "badRequest"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"API key not valid.\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Internal error, please try again.\"}}",
+      "error" : {
+        "detail" : "interaction_failed",
+        "kind" : "network"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"error\":{\"code\":400}}",
+      "error" : {
+        "detail" : "interaction_failed_400",
+        "kind" : "badRequest"
+      },
+      "status" : "error"
+    },
+    {
+      "body" : "{\"error\":{\"code\":503,\"message\":\"Backend unavailable\"}}",
+      "error" : {
+        "detail" : "interaction_failed",
+        "kind" : "network"
+      },
+      "status" : "error"
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Audio is too long for this model.\"}}",
+      "error" : {
+        "detail" : "Audio is too long for this model.",
+        "kind" : "badRequest"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_status_queued",
+        "kind" : "network"
+      },
+      "status" : "queued"
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"invalid\"}}",
+      "error" : {
+        "detail" : "interaction_status_cancelled",
+        "kind" : "network"
+      },
+      "status" : "cancelled"
+    }
+  ],
+  "retryDelay" : [
+    {
+      "body" : "{\"error\":{\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"2s\"}]}}",
+      "seconds" : 2
+    },
+    {
+      "body" : "{\"error\":{\"details\":[{\"retryDelay\": \"1.5s\"}]}}",
+      "seconds" : 1.5
+    },
+    {
+      "body" : "",
+      "retryAfter" : "3",
+      "seconds" : 3
+    },
+    {
+      "body" : "{\"error\":{\"details\":[{\"retryDelay\":\"9s\"}]}}",
+      "retryAfter" : "4",
+      "seconds" : 4
+    },
+    {
+      "body" : "{}"
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "cases" : [
+    {
+      "error" : {
+        "kind" : "offline"
+      },
+      "errorCode" : "offline",
+      "state" : "done:queuedForRetry"
+    },
+    {
+      "error" : {
+        "detail" : "connection reset",
+        "kind" : "network"
+      },
+      "errorCode" : "network",
+      "state" : "failed:network"
+    },
+    {
+      "error" : {
+        "detail" : "malformed request",
+        "kind" : "badRequest"
+      },
+      "errorCode" : "bad_request",
+      "errorMessage" : "malformed request",
+      "state" : "failed:badRequest"
+    },
+    {
+      "error" : {
+        "kind" : "auth"
+      },
+      "errorCode" : "auth",
+      "state" : "failed:auth"
+    },
+    {
+      "error" : {
+        "detail" : "models/gemini-x is not found",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "errorCode" : "model",
+      "errorMessage" : "models/gemini-x is not found",
+      "state" : "failed:modelAccess"
+    },
+    {
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "errorCode" : "model",
+      "errorMessage" : "model gemini-x not accessible",
+      "state" : "failed:modelAccess"
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "errorCode" : "quota",
+      "state" : "failed:quotaExhausted"
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "errorCode" : "rate_limit",
+      "state" : "failed:rateLimited"
+    },
+    {
+      "error" : {
+        "kind" : "timeout"
+      },
+      "errorCode" : "timeout",
+      "state" : "failed:timeout"
+    },
+    {
+      "error" : {
+        "kind" : "emptyTranscript"
+      },
+      "errorCode" : "empty",
+      "state" : "failed:validation"
+    },
+    {
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "errorCode" : "safety",
+      "state" : "failed:safetyBlocked"
+    }
+  ]
+}

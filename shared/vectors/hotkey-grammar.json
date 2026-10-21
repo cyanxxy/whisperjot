@@ -1,0 +1,1155 @@
+{
+  "scenarios" : [
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "hold, speak, release finalizes",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 2.5,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "release exactly at the hold threshold is a hold",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.3,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "space while holding locks; press again stops",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.8,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 1.2,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 5,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "space lock works after a long hold",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 4,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "space in idle and when locked does nothing",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 1.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "esc cancels after a space lock",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "escDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "cancel",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "quick space with a modifier hotkey is a system chord",
+      "spaceLockMinimumHold" : 0.3,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "abortAccidental",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 0.2,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "deliberate space with a modifier hotkey locks",
+      "spaceLockMinimumHold" : 0.3,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.3,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "timing-free key locks on an immediate space",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.01,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "short tap arms the double-tap timer, then hints",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.7,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "shortTapHint",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "short tap hints immediately by default",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "shortTapHint",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "double tap locks, press again stops",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.3,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : true,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.4,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 5,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 5.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "locked ignores typing and stale timers",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.3,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : true,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.4,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 3,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "esc while holding",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "escDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "cancel",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 1.2,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "esc during the double-tap window",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.2,
+          "event" : "escDown",
+          "expect" : {
+            "disarmTimer" : true,
+            "intent" : "cancel",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "esc while locked",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.3,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : true,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.4,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "escDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "cancel",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "typing early in a hold aborts",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.5,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "abortAccidental",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 0.6,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "typing after the interruption window keeps recording",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 1.5,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 3,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "typing during the double-tap window aborts",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.2,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : true,
+            "intent" : "abortAccidental",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "typing late in the double-tap window cancels",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.9,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 1.2,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "new session after a hint",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.6,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "shortTapHint",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "slow second tap starts a new session",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.61,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "shortTapHint",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 0.8,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "stray events in idle are inert",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "escDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "otherKeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 3,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "lock released when the session ends elsewhere",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.8,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          },
+          "sessionEndedKeyHeld" : false
+        },
+        {
+          "at" : 5,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "lock released while the key is held leaves its release inert",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          },
+          "sessionEndedKeyHeld" : true
+        },
+        {
+          "at" : 0.8,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : true,
+      "name" : "pending second tap is dropped and its timer disarmed",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "armTimer" : 0.5,
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : true,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          },
+          "sessionEndedKeyHeld" : false
+        },
+        {
+          "at" : 0.6,
+          "event" : "doubleTapTimeout",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "a held press survives the session ending",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          },
+          "sessionEndedKeyHeld" : true
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "a press whose key is no longer down is dropped",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          },
+          "sessionEndedKeyHeld" : false
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "a repeated down while pressed is ignored",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : true,
+            "isSessionActive" : true
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false
+          }
+        }
+      ]
+    }
+  ]
+}

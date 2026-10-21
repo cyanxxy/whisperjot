@@ -1,0 +1,69 @@
+{
+  "cases" : [
+    {
+      "mode" : "verbatim",
+      "vocabulary" : [
+
+      ]
+    },
+    {
+      "config" : {
+        "custom_vocabulary" : [
+          "Spanner"
+        ]
+      },
+      "mode" : "verbatim",
+      "vocabulary" : [
+        "Spanner"
+      ]
+    },
+    {
+      "config" : {
+        "custom_vocabulary" : [
+          "Ammaar",
+          "Kubernetes"
+        ]
+      },
+      "mode" : "verbatim",
+      "vocabulary" : [
+        "Ammaar",
+        "Kubernetes"
+      ]
+    },
+    {
+      "config" : {
+        "mode" : "smart"
+      },
+      "mode" : "smart",
+      "vocabulary" : [
+
+      ]
+    },
+    {
+      "config" : {
+        "custom_vocabulary" : [
+          "Spanner"
+        ],
+        "mode" : "smart"
+      },
+      "mode" : "smart",
+      "vocabulary" : [
+        "Spanner"
+      ]
+    },
+    {
+      "config" : {
+        "custom_vocabulary" : [
+          "Ammaar",
+          "Kubernetes"
+        ],
+        "mode" : "smart"
+      },
+      "mode" : "smart",
+      "vocabulary" : [
+        "Ammaar",
+        "Kubernetes"
+      ]
+    }
+  ]
+}

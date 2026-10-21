@@ -1,0 +1,224 @@
+{
+  "defaultModel" : "gpt-transcribe",
+  "extractText" : [
+    {
+      "body" : "{\"text\":\"Hi there.\"}",
+      "text" : "Hi there."
+    },
+    {
+      "body" : "{\"text\":\"\"}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"nottext\":1}",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
+    }
+  ],
+  "formFields" : [
+    {
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "gpt-transcribe"
+        },
+        {
+          "name" : "response_format",
+          "value" : "json"
+        }
+      ],
+      "keywords" : [
+
+      ]
+    },
+    {
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "gpt-transcribe"
+        },
+        {
+          "name" : "response_format",
+          "value" : "json"
+        },
+        {
+          "name" : "keywords[]",
+          "value" : "AC-42"
+        }
+      ],
+      "keywords" : [
+        "AC-42",
+        "a<b",
+        "two\nlines"
+      ]
+    },
+    {
+      "fields" : [
+        {
+          "name" : "model",
+          "value" : "gpt-transcribe"
+        },
+        {
+          "name" : "response_format",
+          "value" : "json"
+        },
+        {
+          "name" : "keywords[]",
+          "value" : "Kubernetes"
+        },
+        {
+          "name" : "keywords[]",
+          "value" : "gRPC"
+        }
+      ],
+      "keywords" : [
+        "x>y",
+        "carriage\rreturn",
+        "Kubernetes",
+        "gRPC"
+      ]
+    }
+  ],
+  "httpErrors" : [
+    {
+      "body" : "{\"error\":{\"type\":\"insufficient_quota\",\"code\":\"credit_balance_exhausted\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"type\":\"insufficient_quota\",\"code\":null}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"type\":\"rate_limit_error\",\"code\":\"project_spend_limit_exceeded\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"type\":\"rate_limit_error\",\"code\":\"slow_down\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "status" : 429
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 401
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"bad keyword\"}}",
+      "error" : {
+        "detail" : "bad keyword",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_400",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_413",
+        "kind" : "badRequest"
+      },
+      "status" : 413
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"unsupported\"}}",
+      "error" : {
+        "detail" : "unsupported",
+        "kind" : "badRequest"
+      },
+      "status" : 415
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_422",
+        "kind" : "badRequest"
+      },
+      "status" : 422
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"The model does not exist\"}}",
+      "error" : {
+        "detail" : "The model does not exist",
+        "kind" : "modelUnavailable",
+        "model" : "gpt-transcribe"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "gpt-transcribe"
+      },
+      "status" : 404
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_500",
+        "kind" : "network"
+      },
+      "status" : 500
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"bad gateway\"}}",
+      "error" : {
+        "detail" : "http_502",
+        "kind" : "network"
+      },
+      "status" : 502
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"teapot\"}}",
+      "error" : {
+        "detail" : "teapot",
+        "kind" : "network"
+      },
+      "status" : 418
+    },
+    {
+      "body" : "x",
+      "error" : {
+        "detail" : "http_418",
+        "kind" : "network"
+      },
+      "status" : 418
+    }
+  ]
+}

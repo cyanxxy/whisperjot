@@ -1,0 +1,37 @@
+{
+  "connect" : 5,
+  "interChunkStall" : 10,
+  "liveFinal" : 6,
+  "overallDeadline" : [
+    {
+      "audioSeconds" : 0,
+      "deadlineSeconds" : 30
+    },
+    {
+      "audioSeconds" : 0.5,
+      "deadlineSeconds" : 30.125
+    },
+    {
+      "audioSeconds" : 5,
+      "deadlineSeconds" : 31.25
+    },
+    {
+      "audioSeconds" : 30,
+      "deadlineSeconds" : 37.5
+    },
+    {
+      "audioSeconds" : 60,
+      "deadlineSeconds" : 45
+    },
+    {
+      "audioSeconds" : 420,
+      "deadlineSeconds" : 135
+    },
+    {
+      "audioSeconds" : 600,
+      "deadlineSeconds" : 180
+    }
+  ],
+  "slowStateUI" : 3,
+  "timeToFirstByte" : 10
+}

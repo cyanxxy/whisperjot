@@ -1,0 +1,274 @@
+{
+  "cases" : [
+    {
+      "error" : {
+        "kind" : "offline"
+      },
+      "expect" : {
+        "disposition" : "offline"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "offline"
+      },
+      "expect" : {
+        "disposition" : "offline"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "expect" : {
+        "code" : "network",
+        "disposition" : "transient"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "expect" : {
+        "disposition" : "offline"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "detail" : "Invalid value",
+        "kind" : "badRequest"
+      },
+      "expect" : {
+        "code" : "bad_request",
+        "disposition" : "permanent",
+        "message" : "Invalid value"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "Invalid value",
+        "kind" : "badRequest"
+      },
+      "expect" : {
+        "code" : "bad_request",
+        "disposition" : "permanent",
+        "message" : "Invalid value"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "auth"
+      },
+      "expect" : {
+        "code" : "auth",
+        "disposition" : "accountWall"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "auth"
+      },
+      "expect" : {
+        "code" : "auth",
+        "disposition" : "accountWall"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "detail" : "not found",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "expect" : {
+        "disposition" : "configWall",
+        "message" : "not found"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "not found",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "expect" : {
+        "disposition" : "configWall",
+        "message" : "not found"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "expect" : {
+        "disposition" : "configWall",
+        "message" : "model gemini-x not accessible"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "modelUnavailable",
+        "model" : "gemini-x"
+      },
+      "expect" : {
+        "disposition" : "configWall",
+        "message" : "model gemini-x not accessible"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "expect" : {
+        "code" : "quota",
+        "disposition" : "accountWall"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "expect" : {
+        "code" : "quota",
+        "disposition" : "accountWall"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "expect" : {
+        "disposition" : "throttled"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "expect" : {
+        "disposition" : "throttled"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "timeout"
+      },
+      "expect" : {
+        "code" : "timeout",
+        "disposition" : "transient"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "timeout"
+      },
+      "expect" : {
+        "disposition" : "offline"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "emptyTranscript"
+      },
+      "expect" : {
+        "code" : "empty",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "emptyTranscript"
+      },
+      "expect" : {
+        "code" : "empty",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "expect" : {
+        "code" : "safety",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "expect" : {
+        "code" : "safety",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "detail" : "empty",
+        "kind" : "audioUnreadable"
+      },
+      "expect" : {
+        "code" : "audio_unreadable",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "empty",
+        "kind" : "audioUnreadable"
+      },
+      "expect" : {
+        "code" : "audio_unreadable",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "detail" : "boom",
+        "kind" : "unexpected"
+      },
+      "expect" : {
+        "code" : "retry_unexpected",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "boom",
+        "kind" : "unexpected"
+      },
+      "expect" : {
+        "code" : "retry_unexpected",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    }
+  ]
+}

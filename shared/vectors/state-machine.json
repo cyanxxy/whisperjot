@@ -1,0 +1,456 @@
+{
+  "events" : [
+    "hotkeyBegin",
+    "lockIn",
+    "finalize",
+    "cancel",
+    "abortAccidental",
+    "engineStarted",
+    "audioFinalized",
+    "noAudioCaptured",
+    "silenceOnly",
+    "transcriptReady",
+    "queuedForRetry",
+    "inserted",
+    "insertionFellBackToClipboard",
+    "frontmostChangedAwaitingChip",
+    "insertionBlockedSecure",
+    "engineFailed:audio",
+    "engineFailed:noMicrophone",
+    "engineFailed:noAudio",
+    "engineFailed:network",
+    "engineFailed:auth",
+    "engineFailed:modelAccess",
+    "engineFailed:badRequest",
+    "engineFailed:rateLimited",
+    "engineFailed:quotaExhausted",
+    "engineFailed:timeout",
+    "engineFailed:validation",
+    "engineFailed:safetyBlocked",
+    "engineFailed:storage",
+    "transcriptFailed:audio",
+    "transcriptFailed:noMicrophone",
+    "transcriptFailed:noAudio",
+    "transcriptFailed:network",
+    "transcriptFailed:auth",
+    "transcriptFailed:modelAccess",
+    "transcriptFailed:badRequest",
+    "transcriptFailed:rateLimited",
+    "transcriptFailed:quotaExhausted",
+    "transcriptFailed:timeout",
+    "transcriptFailed:validation",
+    "transcriptFailed:safetyBlocked",
+    "transcriptFailed:storage"
+  ],
+  "states" : [
+    "idle",
+    "warming",
+    "recording",
+    "recording:locked",
+    "finalizing",
+    "transcribing",
+    "inserting",
+    "cancelled",
+    "done:inserted",
+    "done:awaitingChip",
+    "done:copiedToClipboard",
+    "done:heldForSecureField",
+    "done:queuedForRetry",
+    "done:silent",
+    "failed:audio",
+    "failed:noMicrophone",
+    "failed:noAudio",
+    "failed:network",
+    "failed:auth",
+    "failed:modelAccess",
+    "failed:badRequest",
+    "failed:rateLimited",
+    "failed:quotaExhausted",
+    "failed:timeout",
+    "failed:validation",
+    "failed:safetyBlocked",
+    "failed:storage"
+  ],
+  "transitions" : [
+    {
+      "from" : "idle",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "warming",
+      "on" : "finalize",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "warming",
+      "on" : "cancel",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "warming",
+      "on" : "abortAccidental",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineStarted",
+      "to" : "recording"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:audio",
+      "to" : "failed:audio"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:noMicrophone",
+      "to" : "failed:noMicrophone"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:noAudio",
+      "to" : "failed:noAudio"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:network",
+      "to" : "failed:network"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:auth",
+      "to" : "failed:auth"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:modelAccess",
+      "to" : "failed:modelAccess"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:badRequest",
+      "to" : "failed:badRequest"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:rateLimited",
+      "to" : "failed:rateLimited"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:quotaExhausted",
+      "to" : "failed:quotaExhausted"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:timeout",
+      "to" : "failed:timeout"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:validation",
+      "to" : "failed:validation"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:safetyBlocked",
+      "to" : "failed:safetyBlocked"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:storage",
+      "to" : "failed:storage"
+    },
+    {
+      "from" : "recording",
+      "on" : "lockIn",
+      "to" : "recording:locked"
+    },
+    {
+      "from" : "recording",
+      "on" : "finalize",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "cancel",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "recording",
+      "on" : "abortAccidental",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:audio",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:noMicrophone",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:noAudio",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:network",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:auth",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:modelAccess",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:badRequest",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:rateLimited",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:quotaExhausted",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:timeout",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:validation",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:safetyBlocked",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
+      "on" : "engineFailed:storage",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "finalize",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "cancel",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "abortAccidental",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:audio",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:noMicrophone",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:noAudio",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:network",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:auth",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:modelAccess",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:badRequest",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:rateLimited",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:quotaExhausted",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:timeout",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:validation",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:safetyBlocked",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:storage",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "cancel",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "audioFinalized",
+      "to" : "transcribing"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "noAudioCaptured",
+      "to" : "failed:noAudio"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "silenceOnly",
+      "to" : "done:silent"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "cancel",
+      "to" : "cancelled"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "silenceOnly",
+      "to" : "done:silent"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptReady",
+      "to" : "inserting"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "queuedForRetry",
+      "to" : "done:queuedForRetry"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:audio",
+      "to" : "failed:audio"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:noMicrophone",
+      "to" : "failed:noMicrophone"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:noAudio",
+      "to" : "failed:noAudio"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:network",
+      "to" : "failed:network"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:auth",
+      "to" : "failed:auth"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:modelAccess",
+      "to" : "failed:modelAccess"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:badRequest",
+      "to" : "failed:badRequest"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:rateLimited",
+      "to" : "failed:rateLimited"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:quotaExhausted",
+      "to" : "failed:quotaExhausted"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:timeout",
+      "to" : "failed:timeout"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:validation",
+      "to" : "failed:validation"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:safetyBlocked",
+      "to" : "failed:safetyBlocked"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:storage",
+      "to" : "failed:storage"
+    },
+    {
+      "from" : "inserting",
+      "on" : "inserted",
+      "to" : "done:inserted"
+    },
+    {
+      "from" : "inserting",
+      "on" : "insertionFellBackToClipboard",
+      "to" : "done:copiedToClipboard"
+    },
+    {
+      "from" : "inserting",
+      "on" : "frontmostChangedAwaitingChip",
+      "to" : "done:awaitingChip"
+    },
+    {
+      "from" : "inserting",
+      "on" : "insertionBlockedSecure",
+      "to" : "done:heldForSecureField"
+    }
+  ]
+}

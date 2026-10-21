@@ -1,0 +1,11 @@
+{
+  "audioDurationSeconds" : 2,
+  "errorCode" : "model",
+  "errorMessage" : "model gemini-x not accessible",
+  "gapMarkers" : [
+
+  ],
+  "id" : "A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF",
+  "startedAt" : "2026-09-21T14:13:20Z",
+  "status" : "failed"
+}

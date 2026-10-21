@@ -41,7 +41,7 @@ public static class Program
             InstanceRedirect.WaitPumpingCom(Task.Run(() => main.RedirectActivationToAsync(activation).AsTask()));
             return 0;
         }
-        Application.Start(_ =>
+        Application.Start(callbackParams =>
         {
             SynchronizationContext.SetSynchronizationContext(
                 new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

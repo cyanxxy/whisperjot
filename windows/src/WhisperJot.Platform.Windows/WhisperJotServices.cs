@@ -33,12 +33,19 @@ namespace WhisperJot.Platform.Windows;
 /// </summary>
 public sealed partial class WhisperJotServices : IAsyncDisposable
 {
+    /// <summary>How often expired recordings are swept.</summary>
+    private static readonly TimeSpan RetentionInterval = TimeSpan.FromHours(6);
+
     private readonly SynchronizationContext _owner;
     private readonly ILogger _log;
     private readonly HttpClient _http;
     private readonly Win32Clipboard _clipboard;
     private readonly ClipboardPaster _paster;
     private readonly NetworkReachability _network;
+    private readonly RetentionPolicy _retention;
+    private readonly TimeProvider _time;
+    private ITimer? _retentionTimer;
+    private int _retentionDays;
     private int _disposed;
     private DictationState _lastState = new DictationState.Idle();
 
@@ -93,7 +100,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Recovery = new RecoveryScanner(
             History, Transcription, time.GetUtcNow(), () => Settings.Current.AudioRetentionDays, loggers.CreateLogger<RecoveryScanner>());
 
+        _time = time;
+        _retention = new RetentionPolicy(Layout, time, loggers.CreateLogger<RetentionPolicy>());
         var settings = Settings.Current;
+        _retentionDays = settings.AudioRetentionDays;
         Hook = new KeyboardHook(settings.HotkeyKey, OnHotkeyIntent, time, loggers.CreateLogger<KeyboardHook>());
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
         Settings.Changed += OnSettingsChanged;
@@ -118,7 +128,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public ISecretStore Secrets { get; }
 
     /// <summary>The transcription service the user picked.</summary>
-    public ITranscriptionService Transcription { get; }
+    public RoutingTranscriptionService Transcription { get; }
 
     /// <summary>The session driver.</summary>
     public DictationCoordinator Coordinator { get; }
@@ -147,6 +157,44 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // Recovery reindexes History from disk first, off this thread.
         await Recovery.ScanAndRecoverAsync(cancellationToken);
         await RetryQueue.StartAsync(cancellationToken);
+        // As on macOS: at launch, then every six hours, and whenever the setting changes.
+        _retentionTimer = _time.CreateTimer(_ => PurgeExpiredAudio(), null, TimeSpan.Zero, RetentionInterval);
+    }
+
+    /// <summary>
+    /// Deletes every History row and recording. The session in flight keeps its
+    /// folder, so its words are not lost under it. Owner thread.
+    /// </summary>
+    public void DeleteAllHistory() => History.DeleteAll(removeFolders: true, sparingFolder: Coordinator.ActiveSessionFolder);
+
+    /// <summary>Removes every saved API key from Credential Manager.</summary>
+    public void RemoveAllKeys()
+    {
+        foreach (var account in Enum.GetValues<SecretAccount>())
+        {
+            Secrets.Delete(account);
+        }
+    }
+
+    /// <summary>Sweeps recordings past the retention window, off the calling thread.</summary>
+    private void PurgeExpiredAudio()
+    {
+        var days = Volatile.Read(ref _retentionDays);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var purged = _retention.PurgeExpiredAudio(days);
+                if (purged > 0)
+                {
+                    Log.AudioPurged(_log, purged);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.PurgeFailed(_log, e); // the next sweep retries
+            }
+        }, CancellationToken.None);
     }
 
     /// <summary>
@@ -176,6 +224,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             return;
         }
         Settings.Changed -= OnSettingsChanged;
+        _retentionTimer?.Dispose();
         Hook.Dispose();
         await Coordinator.PrepareForTerminationAsync();
         Coordinator.Dispose();
@@ -211,6 +260,21 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             () => Settings.Current.TranscriptionProvider);
     }
 
+    /// <summary>
+    /// Starts a hands-free recording from the UI (the resting indicator). The
+    /// dictation key or a click on the pill stops it; Esc cancels. Owner thread.
+    /// </summary>
+    public void StartHandsFree()
+    {
+        if (Coordinator.Handle(HotkeyIntent.Begin))
+        {
+            Coordinator.Handle(HotkeyIntent.LockIn);
+        }
+    }
+
+    /// <summary>Stops a hands-free recording from the UI (a click on the pill). Owner thread.</summary>
+    public void StopDictation() => Coordinator.Handle(HotkeyIntent.Finalize);
+
     /// <summary>The hook thread's intents, delivered on the owner thread.</summary>
     private void OnHotkeyIntent(HotkeyIntent intent) => _owner.Post(_ =>
     {
@@ -234,8 +298,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             Hook.SessionEnded();
         }
-        // Esc must still cancel work the grammar no longer sees.
-        Hook.SetExternalSessionActive(state is DictationState.Finalizing or DictationState.Transcribing or DictationState.Inserting);
+        // Esc must still cancel work the grammar never saw (a recording started
+        // from the pill) or no longer sees (transcribing).
+        Hook.SetExternalSessionActive(state is not (DictationState.Idle or DictationState.Done or DictationState.Failed or DictationState.Cancelled));
         _lastState = state;
     }
 
@@ -249,6 +314,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     {
         Hook.SetKey(e.Settings.HotkeyKey);
         Hook.SetDoubleTapLock(e.Settings.DoubleTapLock);
+        if (Interlocked.Exchange(ref _retentionDays, e.Settings.AudioRetentionDays) != e.Settings.AudioRetentionDays)
+        {
+            PurgeExpiredAudio();
+        }
     }
 
     /// <summary>The app's identity, embedded from shared/identity.json.</summary>
@@ -259,5 +328,14 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
         return AppIdentity.Parse(buffer.ToArray());
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(Level = LogLevel.Information, Message = "Removed {Count} expired recordings")]
+        public static partial void AudioPurged(ILogger logger, int count);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Sweeping expired recordings failed; the next sweep retries")]
+        public static partial void PurgeFailed(ILogger logger, Exception exception);
     }
 }

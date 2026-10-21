@@ -39,6 +39,10 @@ public sealed class RoutingTranscriptionService : ITranscriptionService
         _provider = provider;
     }
 
+    /// <summary>The services this build can transcribe with: Gemini first, then the rest in their declared order.</summary>
+    public IReadOnlyList<TranscriptionProvider> Providers =>
+        [TranscriptionProvider.Gemini, .. Enum.GetValues<TranscriptionProvider>().Where(_others.ContainsKey)];
+
     /// <inheritdoc />
     public Task<TranscriptionResult> TranscribeAsync(
         string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken) =>

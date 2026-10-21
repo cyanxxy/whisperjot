@@ -56,6 +56,16 @@ public sealed class HotkeyKeyboardTests
     }
 
     [Fact]
+    public void The_help_names_the_keys_the_binding_uses()
+    {
+        Assert.Contains("Hold Ctrl, then press Space", HotkeyKey.ControlSpace.HowToUse(), StringComparison.Ordinal);
+        Assert.Contains("Hold Alt, then press Space", HotkeyKey.AltSpace.HowToUse(), StringComparison.Ordinal);
+        Assert.Contains("then press Win", HotkeyKey.ControlWin.HowToUse(), StringComparison.Ordinal);
+        Assert.Contains("briefly starts the microphone", HotkeyKey.LeftControl.HowToUse(), StringComparison.Ordinal);
+        Assert.StartsWith("Hold Right Ctrl and speak", HotkeyKey.RightControl.HowToUse(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Left_ctrl_dictates_and_still_reaches_apps()
     {
         var keyboard = Keyboard(HotkeyKey.LeftControl);

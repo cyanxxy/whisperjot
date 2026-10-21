@@ -83,6 +83,26 @@ public static class HotkeyKeyPolicy
     /// </summary>
     public static bool MasksMenuOnRelease(this HotkeyKey key) => key is HotkeyKey.RightAlt or HotkeyKey.LeftAlt or HotkeyKey.AltSpace;
 
+    /// <summary>How to dictate with <paramref name="key"/>, for Settings.</summary>
+    public static string HowToUse(this HotkeyKey key)
+    {
+        var name = key.DisplayName();
+        return key switch
+        {
+            HotkeyKey.ControlWin or HotkeyKey.ControlSpace or HotkeyKey.AltSpace =>
+                $"Hold {Modifier(key)}, then press {Second(key)}, and speak; let go of {Modifier(key)} to insert. "
+                + $"For hands-free, press Space while still holding {Modifier(key)}; press {name} again to stop. Esc cancels.",
+            HotkeyKey.LeftControl or HotkeyKey.LeftAlt =>
+                $"Hold {name} and speak; let go to insert. Tap Space while holding it for hands-free; press it again to stop. "
+                + $"Esc cancels. Shortcuts with {name} still work; each one briefly starts the microphone, then cancels without a sound.",
+            _ => $"Hold {name} and speak; let go to insert. Tap Space while holding it for hands-free; press it again to stop. Esc cancels.",
+        };
+    }
+
+    private static string Modifier(HotkeyKey key) => key is HotkeyKey.AltSpace ? "Alt" : "Ctrl";
+
+    private static string Second(HotkeyKey key) => key is HotkeyKey.ControlWin ? "Win" : "Space";
+
     /// <summary>The key's name in Settings and coaching copy.</summary>
     public static string DisplayName(this HotkeyKey key) => key switch
     {

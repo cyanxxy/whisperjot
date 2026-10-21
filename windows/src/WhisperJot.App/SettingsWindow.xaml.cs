@@ -25,29 +25,28 @@ using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
 
-/// <summary>The essentials: service and key, transcription style, dictation key, retention.</summary>
+/// <summary>Settings, in the macOS app's sections. Every control writes through <see cref="SettingsStore"/>.</summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
     Justification = "A Window is released by closing it; Closed cancels and disposes the key check.")]
 public sealed partial class SettingsWindow : Window
 {
-    /// <summary>The services available on Windows today, in the order shown.</summary>
-    private static readonly TranscriptionProvider[] Services = [TranscriptionProvider.Gemini, TranscriptionProvider.OpenAI];
-
     private static readonly HotkeyKey[] Hotkeys = [.. HotkeyKeyPolicy.All];
 
-    /// <summary>Retention choices: days, with 0 keeping forever and -1 never keeping audio.</summary>
+    /// <summary>Retention choices, as on macOS: days, with 0 keeping forever and -1 never keeping audio.</summary>
     private static readonly (string Label, int Days)[] Retentions =
     [
-        ("For 1 day", 1),
-        ("For 7 days", 7),
-        ("For 30 days", 30),
-        ("Forever", 0),
-        ("Never (turns off Retry)", -1),
+        ("Never (turns off Retry)", RetentionPolicy.NeverKeep),
+        ("24 hours", 1),
+        ("7 days", 7),
+        ("30 days", 30),
+        ("Forever", RetentionPolicy.KeepForever),
     ];
 
     private readonly WhisperJotServices _services;
+    private readonly TranscriptionProvider[] _providers;
     private readonly LaunchAtSignIn _launchAtSignIn;
     private readonly string _logFile;
+    private readonly Dictionary<string, StackPanel> _pages;
     private CancellationTokenSource? _keyCheck;
     private bool _loading;
 
@@ -55,8 +54,18 @@ public sealed partial class SettingsWindow : Window
     {
         InitializeComponent();
         _services = services;
+        _providers = [.. services.Transcription.Providers];
         _launchAtSignIn = new LaunchAtSignIn(services.Identity);
         _logFile = logFile;
+        _pages = new Dictionary<string, StackPanel>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["general"] = GeneralPage,
+            ["dictation"] = DictationPage,
+            ["transcription"] = TranscriptionPage,
+            ["privacy"] = PrivacyPage,
+            ["advanced"] = AdvancedPage,
+            ["about"] = AboutPage,
+        };
         var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
         AppWindow.Resize(new SizeInt32(
             (int)((double)Application.Current.Resources["JotSettingsWidth"] * scale),
@@ -69,37 +78,107 @@ public sealed partial class SettingsWindow : Window
             _keyCheck?.Dispose();
         };
         Load();
+        ShowPage("general");
+    }
+
+    /// <summary>Shows a section by its tag (general, dictation, transcription, privacy, advanced, about), as whisperjot://settings/NAME does.</summary>
+    public void ShowPage(string? tag)
+    {
+        var page = tag is not null && _pages.ContainsKey(tag) ? tag : "general";
+        Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>()
+            .First(item => string.Equals((string)item.Tag, page, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void OnNavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        var tag = (args.SelectedItem as NavigationViewItem)?.Tag as string;
+        foreach (var (name, panel) in _pages)
+        {
+            panel.Visibility = string.Equals(name, tag, StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private TranscriptionProvider SelectedService =>
-        ServicePicker.SelectedIndex >= 0 ? Services[ServicePicker.SelectedIndex] : TranscriptionProvider.Gemini;
+        ServicePicker.SelectedIndex >= 0 ? _providers[ServicePicker.SelectedIndex] : TranscriptionProvider.Gemini;
 
     private void Load()
     {
         _loading = true;
         var settings = _services.Settings.Current;
-        foreach (var service in Services)
-        {
-            ServicePicker.Items.Add(service.DisplayName());
-        }
-        ServicePicker.SelectedIndex = Math.Max(0, Array.IndexOf(Services, settings.TranscriptionProvider));
+
+        SoundsToggle.IsOn = settings.SoundsEnabled;
+        RestingToggle.IsOn = settings.ShowIdleIndicator;
+
         foreach (var key in Hotkeys)
         {
             HotkeyPicker.Items.Add(key.DisplayName());
         }
         HotkeyPicker.SelectedIndex = Math.Max(0, Array.IndexOf(Hotkeys, settings.HotkeyKey));
+        HotkeyHelp.Text = settings.HotkeyKey.HowToUse();
+        DoubleTapToggle.IsOn = settings.DoubleTapLock;
+        NoiseToggle.IsOn = settings.ExperimentalNoiseHandling;
+
+        foreach (var service in _providers)
+        {
+            ServicePicker.Items.Add(service.DisplayName());
+        }
+        ServicePicker.SelectedIndex = Math.Max(0, Array.IndexOf(_providers, settings.TranscriptionProvider));
+        AzureResourceBox.Text = settings.MicrosoftResource;
+        SmartToggle.IsOn = settings.SmartTranscription;
+        TonePassToggle.IsOn = settings.SmartCleanupPass;
+
         foreach (var (label, _) in Retentions)
         {
             RetentionPicker.Items.Add(label);
         }
         RetentionPicker.SelectedIndex = Math.Max(0, Array.FindIndex(Retentions, r => r.Days == settings.AudioRetentionDays));
-        SmartToggle.IsOn = settings.SmartTranscription;
-        TonePassToggle.IsOn = settings.SmartCleanupPass;
-        SoundsToggle.IsOn = settings.SoundsEnabled;
+
+        LegacyToggle.IsOn = settings.UseLegacyTranscribeEndpoint;
+        EndpointBox.Text = settings.EndpointOverride ?? "";
+        TranscribeModelBox.Text = settings.TranscribeModelOverride ?? "";
+        TranscribeModelBox.PlaceholderText = $"{GeminiConfig.DefaultTranscribeModel} (default)";
+        CleanupModelBox.Text = settings.CleanupModelOverride ?? "";
+        CleanupModelBox.PlaceholderText = $"{GeminiConfig.DefaultCleanupModel} (default)";
+
+        LoadAbout();
         _loading = false;
-        RefreshKeyState();
+        RefreshService();
         LoadStartupState();
     }
+
+    private void LoadAbout()
+    {
+        var identity = _services.Identity;
+        AboutName.Text = identity.DisplayName;
+        AboutVersion.Text = $"Version {AppVersion()}";
+        CreatorLink.Content = identity.Creator ?? "Ammaar Reshi";
+        CreatorLink.NavigateUri = identity.Creator is null ? new Uri("https://x.com/ammaar") : identity.CreatorUrl;
+        // Apache 2.0 derivative: the original stays credited.
+        BasedOnPanel.Visibility = identity.Creator is null ? Visibility.Collapsed : Visibility.Visible;
+        if (identity.RepositoryUrl is { } repository)
+        {
+            // Appended, not resolved: new Uri(base, "issues") would drop the repository's own name.
+            var root = repository.AbsoluteUri.TrimEnd('/');
+            SourceLink.NavigateUri = repository;
+            PrivacyLink.NavigateUri = new Uri($"{root}/blob/main/docs/PRIVACY.md");
+            IssuesLink.NavigateUri = new Uri($"{root}/issues");
+        }
+        AboutLicense.Text = identity.Creator is null
+            ? "Open source under the Apache License 2.0. This is not an officially supported Google product."
+            : "Open source under the Apache License 2.0.";
+    }
+
+    private static string AppVersion()
+    {
+        if (AppFolders.IsPackaged)
+        {
+            var version = global::Windows.ApplicationModel.Package.Current.Id.Version;
+            return $"{version.Major}.{version.Minor}.{version.Build}";
+        }
+        return typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "?";
+    }
+
+    // General
 
     private async void LoadStartupState()
     {
@@ -134,12 +213,12 @@ public sealed partial class SettingsWindow : Window
                 _loading = true;
                 StartupToggle.IsOn = actual;
                 _loading = false;
-                KeyStatus.Text = "Windows has this app's startup turned off; turn it on in Settings › Apps › Startup.";
+                GeneralStatus.Text = "Windows has this app's startup turned off; turn it on in Settings › Apps › Startup.";
             }
         }
         catch (Exception ex) when (IsStartupFailure(ex))
         {
-            KeyStatus.Text = $"Couldn't change startup: {ex.Message}";
+            GeneralStatus.Text = $"Couldn't change startup: {ex.Message}";
         }
     }
 
@@ -148,27 +227,28 @@ public sealed partial class SettingsWindow : Window
         e is UnauthorizedAccessException or System.Security.SecurityException or IOException
             or ArgumentException or System.Runtime.InteropServices.COMException;
 
-    private void OnSoundsToggled(object sender, RoutedEventArgs e)
+    private void OnSoundsToggled(object sender, RoutedEventArgs e) => Update(s => s with { SoundsEnabled = SoundsToggle.IsOn });
+
+    private void OnRestingToggled(object sender, RoutedEventArgs e) => Update(s => s with { ShowIdleIndicator = RestingToggle.IsOn });
+
+    // Dictation
+
+    private void OnHotkeyChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_loading)
+        if (HotkeyPicker.SelectedIndex < 0)
         {
-            var on = SoundsToggle.IsOn;
-            _services.Settings.Update(s => s with { SoundsEnabled = on });
+            return;
         }
+        var key = Hotkeys[HotkeyPicker.SelectedIndex];
+        HotkeyHelp.Text = key.HowToUse();
+        Update(s => s with { HotkeyKey = key });
     }
 
-    private void RefreshKeyState()
-    {
-        var service = SelectedService;
-        var hasKey = service.SecretAccount() is { } account && _services.Secrets.Has(account);
-        KeyBox.Password = "";
-        KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {service.DisplayName()} API key";
-        RemoveKeyButton.IsEnabled = hasKey;
-        KeyStatus.Text = hasKey ? $"Your {service.DisplayName()} key is saved in Windows Credential Manager." : "";
-        // Smart transcription is a Gemini feature; the tone pass needs a Gemini key.
-        SmartToggle.IsEnabled = service == TranscriptionProvider.Gemini;
-        TonePassToggle.IsEnabled = _services.Secrets.Has(SecretAccount.Gemini);
-    }
+    private void OnDoubleTapToggled(object sender, RoutedEventArgs e) => Update(s => s with { DoubleTapLock = DoubleTapToggle.IsOn });
+
+    private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(s => s with { ExperimentalNoiseHandling = NoiseToggle.IsOn });
+
+    // Transcription
 
     private void OnServiceChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -177,8 +257,45 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         var service = SelectedService;
-        _services.Settings.Update(s => s with { TranscriptionProvider = service });
-        RefreshKeyState();
+        Update(s => s with { TranscriptionProvider = service });
+        RefreshService();
+    }
+
+    /// <summary>Everything that depends on the chosen service: key state, its fields, its model, what leaves the PC.</summary>
+    private void RefreshService()
+    {
+        var service = SelectedService;
+        var name = service.DisplayName();
+        var hasKey = service.SecretAccount() is { } account && _services.Secrets.Has(account);
+        ServiceModel.Text = $"Model: {service.ModelName()}";
+        AzurePanel.Visibility = service == TranscriptionProvider.Microsoft ? Visibility.Visible : Visibility.Collapsed;
+        KeyBox.Password = "";
+        KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {name} API key";
+        RemoveKeyButton.IsEnabled = hasKey;
+        KeyStatus.Text = hasKey ? $"Your {name} key is saved in Windows Credential Manager." : "";
+        SmartToggle.IsEnabled = service.SupportsSmart();
+        // The tone pass needs a Gemini key, whichever service transcribes.
+        TonePassToggle.IsEnabled = _services.Secrets.Has(SecretAccount.Gemini);
+
+        var app = _services.Identity.DisplayName;
+        LeavesHeading.Text = "What leaves your PC";
+        LeavesAudio.Text = $"Sent to {name}, with your own key, to be transcribed.";
+        LeavesOther.Text = "Never leaves this PC.";
+        LeavesFooter.Text = $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} talks only to the service you picked, with your own key.";
+
+        ServiceModelBox.Visibility = service == TranscriptionProvider.Gemini ? Visibility.Collapsed : Visibility.Visible;
+        ServiceModelBox.Header = $"{name} model";
+        ServiceModelBox.PlaceholderText = $"{service.ModelName()} (default)";
+        ServiceModelBox.Text = _services.Settings.Current.ModelOverride(service) ?? "";
+    }
+
+    private void OnAzureResourceChanged(object sender, RoutedEventArgs e)
+    {
+        var resource = AzureResourceBox.Text.Trim();
+        if (resource != _services.Settings.Current.MicrosoftResource)
+        {
+            Update(s => s with { MicrosoftResource = resource });
+        }
     }
 
     private async void OnSaveKey(object sender, RoutedEventArgs e)
@@ -222,7 +339,7 @@ public sealed partial class SettingsWindow : Window
         {
             // The window closed mid-check.
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or ArgumentException)
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or ArgumentException or NotSupportedException)
         {
             KeyStatus.Text = $"The key could not be saved: {ex.Message}";
         }
@@ -238,17 +355,10 @@ public sealed partial class SettingsWindow : Window
         {
             _services.Secrets.Delete(account);
         }
-        RefreshKeyState();
+        RefreshService();
     }
 
-    private void OnSmartToggled(object sender, RoutedEventArgs e)
-    {
-        if (!_loading)
-        {
-            var on = SmartToggle.IsOn;
-            _services.Settings.Update(s => s with { SmartTranscription = on });
-        }
-    }
+    private void OnSmartToggled(object sender, RoutedEventArgs e) => Update(s => s with { SmartTranscription = SmartToggle.IsOn });
 
     private void OnTonePassToggled(object sender, RoutedEventArgs e)
     {
@@ -258,27 +368,105 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    private void OnHotkeyChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_loading && HotkeyPicker.SelectedIndex >= 0)
-        {
-            var key = Hotkeys[HotkeyPicker.SelectedIndex];
-            _services.Settings.Update(s => s with { HotkeyKey = key });
-        }
-    }
+    // Privacy
 
     private void OnRetentionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_loading && RetentionPicker.SelectedIndex >= 0)
+        if (RetentionPicker.SelectedIndex >= 0)
         {
             var days = Retentions[RetentionPicker.SelectedIndex].Days;
-            _services.Settings.Update(s => s with { AudioRetentionDays = days });
+            Update(s => s with { AudioRetentionDays = days });
         }
+    }
+
+    private async void OnRemoveAllKeys(object sender, RoutedEventArgs e)
+    {
+        if (await ConfirmAsync(
+                "Remove every saved API key?",
+                "They are removed from Windows Credential Manager. Cloud services stop working until you add a key again.",
+                "Remove all keys"))
+        {
+            _services.RemoveAllKeys();
+            PrivacyStatus.Text = "All API keys removed.";
+            RefreshService();
+        }
+    }
+
+    private async void OnDeleteAllHistory(object sender, RoutedEventArgs e)
+    {
+        if (await ConfirmAsync(
+                "Delete all dictation history?",
+                "Audio and transcripts are removed from this PC. This can't be undone.",
+                "Delete everything"))
+        {
+            _services.DeleteAllHistory();
+            PrivacyStatus.Text = "History deleted.";
+        }
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message, string action)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            PrimaryButtonText = action,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
     private void OnOpenDataFolder(object sender, RoutedEventArgs e) => Open(_services.Layout.Root);
 
+    // Advanced
+
+    private void OnLegacyToggled(object sender, RoutedEventArgs e) => Update(s => s with { UseLegacyTranscribeEndpoint = LegacyToggle.IsOn });
+
+    /// <summary>
+    /// The endpoint and model fields are applied together, and only when every
+    /// one is valid: the endpoint receives the API key, and a model name is
+    /// spliced into the request path.
+    /// </summary>
+    private void OnApplyAdvanced(object sender, RoutedEventArgs e)
+    {
+        var endpoint = EndpointBox.Text.Trim();
+        var transcribe = TranscribeModelBox.Text.Trim();
+        var cleanup = CleanupModelBox.Text.Trim();
+        var serviceModel = ServiceModelBox.Text.Trim();
+        var problem =
+            (endpoint.Length > 0 ? GeminiConfig.EndpointOverrideProblem(endpoint) : null)
+            ?? (transcribe.Length > 0 ? GeminiConfig.ModelOverrideProblem(transcribe) : null)
+            ?? (cleanup.Length > 0 ? GeminiConfig.ModelOverrideProblem(cleanup) : null)
+            ?? (serviceModel.Length > 0 ? GeminiConfig.ModelOverrideProblem(serviceModel) : null);
+        if (problem is not null)
+        {
+            AdvancedStatus.Text = problem;
+            return;
+        }
+        Update(s => s with
+        {
+            EndpointOverride = endpoint.Length > 0 ? endpoint : null,
+            TranscribeModelOverride = transcribe.Length > 0 ? transcribe : null,
+            CleanupModelOverride = cleanup.Length > 0 ? cleanup : null,
+        });
+        if (SelectedService != TranscriptionProvider.Gemini)
+        {
+            _services.Settings.SetModelOverride(SelectedService, serviceModel);
+        }
+        AdvancedStatus.Text = "Applied. The next dictation uses these.";
+    }
+
     private void OnOpenLog(object sender, RoutedEventArgs e) => Open(File.Exists(_logFile) ? _logFile : Path.GetDirectoryName(_logFile)!);
+
+    private void Update(Func<SettingsSnapshot, SettingsSnapshot> change)
+    {
+        if (!_loading)
+        {
+            _services.Settings.Update(change);
+        }
+    }
 
     private static void Open(string path) =>
         Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();

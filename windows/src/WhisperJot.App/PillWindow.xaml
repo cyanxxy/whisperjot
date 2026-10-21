@@ -9,7 +9,8 @@
     <DesktopAcrylicBackdrop />
   </Window.SystemBackdrop>
 
-  <Grid x:Name="Root" Height="{StaticResource JotPillHeight}" Padding="{StaticResource JotPillPadding}">
+  <Grid x:Name="Root" Height="{StaticResource JotPillHeight}" Padding="{StaticResource JotPillPadding}"
+        Background="Transparent" PointerEntered="OnPointerEntered" PointerExited="OnPointerExited" Tapped="OnTapped">
     <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}" VerticalAlignment="Center">
       <Ellipse x:Name="RecordingDot"
                Width="{StaticResource JotPillDotSize}" Height="{StaticResource JotPillDotSize}"

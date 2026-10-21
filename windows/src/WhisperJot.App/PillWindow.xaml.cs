@@ -15,6 +15,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
@@ -37,10 +38,12 @@ public sealed partial class PillWindow : Window
     private const string CheckGlyph = "";
     private const string InfoGlyph = "";
     private const string ErrorGlyph = "";
+    private const string MicrophoneGlyph = "\uE720";
 
     /// <summary>Relative bar heights, so the meter reads as a voice, not a block.</summary>
     private static readonly double[] BarShape = [0.55, 0.85, 1.0, 0.75, 0.5];
 
+    private readonly WhisperJotServices _services;
     private readonly DictationCoordinator _coordinator;
     private readonly PillPresenter _presenter;
     private readonly DispatcherQueueTimer _dismissTimer;
@@ -49,10 +52,13 @@ public sealed partial class PillWindow : Window
     private DictationState? _shownState;
     private string? _shownHint;
     private bool _visible;
+    private bool _resting;
+    private PillKind _shownKind = PillKind.Hidden;
 
     public PillWindow(WhisperJotServices services)
     {
         InitializeComponent();
+        _services = services;
         _coordinator = services.Coordinator;
         var settings = services.Settings;
         _presenter = new PillPresenter(
@@ -75,10 +81,90 @@ public sealed partial class PillWindow : Window
 
         _dismissTimer = DispatcherQueue.CreateTimer();
         _dismissTimer.IsRepeating = false;
-        _dismissTimer.Tick += (_, _) => Hide();
+        _dismissTimer.Tick += (_, _) => Rest();
 
         _coordinator.Changed += OnCoordinatorChanged;
-        Closed += (_, _) => _coordinator.Changed -= OnCoordinatorChanged;
+        settings.Changed += OnSettingsChanged;
+        Closed += (_, _) =>
+        {
+            _coordinator.Changed -= OnCoordinatorChanged;
+            settings.Changed -= OnSettingsChanged;
+        };
+        DispatcherQueue.TryEnqueue(Rest);
+    }
+
+    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_resting || !_visible)
+        {
+            Rest(); // the resting indicator was just turned on or off
+        }
+    });
+
+    /// <summary>
+    /// Between dictations: the resting indicator when the user wants it (as on
+    /// macOS), otherwise nothing.
+    /// </summary>
+    private void Rest()
+    {
+        _dismissTimer.Stop();
+        _shownKind = PillKind.Hidden;
+        if (!_services.Settings.Current.ShowIdleIndicator)
+        {
+            _resting = false;
+            Hide();
+            return;
+        }
+        _resting = true;
+        ShowResting(expanded: false);
+    }
+
+    private void ShowResting(bool expanded)
+    {
+        var resources = Application.Current.Resources;
+        RecordingDot.Visibility = Visibility.Collapsed;
+        Meter.Visibility = Visibility.Collapsed;
+        Working.IsActive = false;
+        Working.Visibility = Visibility.Collapsed;
+        Glyph.Glyph = MicrophoneGlyph;
+        Glyph.FontSize = (double)resources["JotIdleGlyphSize"];
+        Glyph.Foreground = (Brush)resources["JotBrandBlueBrush"];
+        Glyph.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        Message.Text = "Dictate";
+        Message.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        Root.Padding = expanded ? (Thickness)resources["JotPillPadding"] : default;
+        Root.Width = (double)resources[expanded ? "JotIdleExpandedWidth" : "JotIdleDotWidth"];
+        Root.Height = (double)resources[expanded ? "JotIdleExpandedHeight" : "JotIdleDotHeight"];
+        Show();
+    }
+
+    private void OnPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (_resting)
+        {
+            ShowResting(expanded: true);
+        }
+    }
+
+    private void OnPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_resting)
+        {
+            ShowResting(expanded: false);
+        }
+    }
+
+    /// <summary>The resting indicator starts hands-free; the locked pill stops it (macOS's stop button).</summary>
+    private void OnTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_resting)
+        {
+            _services.StartHandsFree();
+        }
+        else if (_shownKind == PillKind.ListeningLocked)
+        {
+            _services.StopDictation();
+        }
     }
 
     private void OnCoordinatorChanged(object? sender, EventArgs e)
@@ -104,9 +190,16 @@ public sealed partial class PillWindow : Window
         _dismissTimer.Stop();
         if (content.Kind == PillKind.Hidden)
         {
-            Hide();
+            Rest();
             return;
         }
+        _resting = false;
+        _shownKind = content.Kind;
+        var resources = Application.Current.Resources;
+        Root.Width = double.NaN;
+        Root.Height = (double)resources["JotPillHeight"];
+        Root.Padding = (Thickness)resources["JotPillPadding"];
+        Glyph.FontSize = (double)resources["JotPillGlyphSize"];
 
         var listening = content.Kind is PillKind.Listening or PillKind.ListeningLocked;
         RecordingDot.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;

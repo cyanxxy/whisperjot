@@ -130,21 +130,28 @@ public partial class App : Application
     private static bool HasTranscriptionKey(WhisperJotServices services) =>
         services.Settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account);
 
-    /// <summary>Opens what a launch or link asked for: whisperjot://history, or Settings.</summary>
+    /// <summary>
+    /// Opens what a launch or link asked for: whisperjot://history, a Settings
+    /// section (whisperjot://settings/privacy), or Settings.
+    /// </summary>
     private void Open(AppActivationArguments activation)
     {
-        if (activation.Data is IProtocolActivatedEventArgs { Uri.Host: var host }
-            && host.Equals("history", StringComparison.OrdinalIgnoreCase))
-        {
-            ShowHistory();
-        }
-        else
+        if (activation.Data is not IProtocolActivatedEventArgs { Uri: var link })
         {
             ShowSettings();
+            return;
         }
+        if (link.Host.Equals("history", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowHistory();
+            return;
+        }
+        ShowSettings(link.AbsolutePath.Trim('/') is { Length: > 0 } page ? page : null);
     }
 
-    private void ShowSettings()
+    private void ShowSettings() => ShowSettings(page: null);
+
+    private void ShowSettings(string? page)
     {
         if (_services is null || _quitting)
         {
@@ -154,6 +161,10 @@ public partial class App : Application
         {
             _settings = new SettingsWindow(_services, _loggers!.LogFile);
             _settings.Closed += (_, _) => _settings = null;
+        }
+        if (page is not null)
+        {
+            _settings.ShowPage(page);
         }
         _settings.Activate();
     }

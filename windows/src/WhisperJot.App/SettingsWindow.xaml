@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Settings, in the macOS app's sections: General, Dictation, Transcription, Privacy, Advanced, About. -->
 <Window
     x:Class="WhisperJot.App.SettingsWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -8,40 +9,142 @@
     <MicaBackdrop />
   </Window.SystemBackdrop>
 
-  <ScrollViewer>
-    <StackPanel Padding="{StaticResource JotPagePadding}" Spacing="{StaticResource JotSpacingM}"
-                MaxWidth="{StaticResource JotContentMaxWidth}" HorizontalAlignment="Left">
-      <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
+  <NavigationView x:Name="Navigation" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+                  IsPaneToggleButtonVisible="False" OpenPaneLength="{StaticResource JotSettingsPaneWidth}"
+                  SelectionChanged="OnNavigationChanged">
+    <NavigationView.MenuItems>
+      <NavigationViewItem Content="General" Tag="general" Icon="Home" />
+      <NavigationViewItem Content="Dictation" Tag="dictation" Icon="Microphone" />
+      <NavigationViewItem Content="Transcription" Tag="transcription" Icon="Character" />
+      <NavigationViewItem Content="Privacy" Tag="privacy" Icon="ProtectedDocument" />
+      <NavigationViewItem Content="Advanced" Tag="advanced" Icon="Repair" />
+      <NavigationViewItem Content="About" Tag="about" Icon="Help" />
+    </NavigationView.MenuItems>
 
-      <TextBlock Text="Transcription" Style="{StaticResource SubtitleTextBlockStyle}" />
-      <RadioButtons x:Name="ServicePicker" Header="Service" SelectionChanged="OnServiceChanged" />
-      <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
-      <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
-        <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
-        <Button x:Name="RemoveKeyButton" Content="Remove key" Click="OnRemoveKey" />
-      </StackPanel>
-      <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+    <ScrollViewer>
+      <Grid Padding="{StaticResource JotPagePadding}" MaxWidth="{StaticResource JotContentMaxWidth}" HorizontalAlignment="Left">
 
-      <ToggleSwitch x:Name="SmartToggle" Header="Smart transcription" OnContent="Removes fillers and applies your corrections"
-                    OffContent="Word for word" Toggled="OnSmartToggled" />
-      <ToggleSwitch x:Name="TonePassToggle" Header="Match the tone of the app you're writing in"
-                    OnContent="On (uses your Gemini key)" OffContent="Off" Toggled="OnTonePassToggled" />
+        <!-- General -->
+        <StackPanel x:Name="GeneralPage" Spacing="{StaticResource JotSpacingM}">
+          <TextBlock Text="General" Style="{StaticResource TitleTextBlockStyle}" />
+          <ToggleSwitch x:Name="StartupToggle" Header="Start when you sign in to Windows" Toggled="OnStartupToggled" />
+          <ToggleSwitch x:Name="SoundsToggle" Header="Sounds" OnContent="A sound when dictation starts and ends" OffContent="Silent" Toggled="OnSoundsToggled" />
+          <ToggleSwitch x:Name="RestingToggle" Header="Show resting indicator"
+                        OnContent="A small bar at the bottom of the screen; click it to dictate hands-free"
+                        OffContent="Only while dictating" Toggled="OnRestingToggled" />
+          <TextBlock x:Name="GeneralStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+        </StackPanel>
 
-      <TextBlock Text="Dictation" Style="{StaticResource SubtitleTextBlockStyle}" />
-      <ComboBox x:Name="HotkeyPicker" Header="Hold this to dictate" SelectionChanged="OnHotkeyChanged" MinWidth="240" />
-      <TextBlock Text="For a combo, hold the first key, then press the second; let go of the first to stop. Tap Space while holding for hands-free; press it again to stop. Esc cancels."
-                 TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
-      <ToggleSwitch x:Name="SoundsToggle" Header="Sounds" OnContent="Play a sound when dictation starts and ends" OffContent="Silent" Toggled="OnSoundsToggled" />
+        <!-- Dictation -->
+        <StackPanel x:Name="DictationPage" Spacing="{StaticResource JotSpacingM}" Visibility="Collapsed">
+          <TextBlock Text="Dictation" Style="{StaticResource TitleTextBlockStyle}" />
+          <ComboBox x:Name="HotkeyPicker" Header="Dictation key" SelectionChanged="OnHotkeyChanged" MinWidth="{StaticResource JotPickerMinWidth}" />
+          <TextBlock x:Name="HotkeyHelp" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <ToggleSwitch x:Name="DoubleTapToggle" Header="Double-tap to lock hands-free"
+                        OnContent="Tap the key twice to keep recording without holding it" OffContent="Off" Toggled="OnDoubleTapToggled" />
+          <ToggleSwitch x:Name="NoiseToggle" Header="Better hearing in loud rooms"
+                        OnContent="Learns the room's noise and ignores it" OffContent="Off" Toggled="OnNoiseToggled" />
+        </StackPanel>
 
-      <TextBlock Text="General" Style="{StaticResource SubtitleTextBlockStyle}" />
-      <ToggleSwitch x:Name="StartupToggle" Header="Start when you sign in to Windows" Toggled="OnStartupToggled" />
+        <!-- Transcription -->
+        <StackPanel x:Name="TranscriptionPage" Spacing="{StaticResource JotSpacingM}" Visibility="Collapsed">
+          <TextBlock Text="Transcription" Style="{StaticResource TitleTextBlockStyle}" />
+          <RadioButtons x:Name="ServicePicker" Header="Service" SelectionChanged="OnServiceChanged" />
+          <TextBlock x:Name="ServiceModel" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <StackPanel x:Name="AzurePanel" Spacing="{StaticResource JotSpacingXs}" Visibility="Collapsed">
+            <TextBox x:Name="AzureResourceBox" Header="Azure resource" PlaceholderText="The name of your Azure Speech resource"
+                     LostFocus="OnAzureResourceChanged" />
+            <TextBlock Text="The resource's name, as in https://NAME.cognitiveservices.azure.com."
+                       TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          </StackPanel>
+          <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+            <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
+            <Button x:Name="RemoveKeyButton" Content="Remove key" Click="OnRemoveKey" />
+          </StackPanel>
+          <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <ToggleSwitch x:Name="SmartToggle" Header="Smart transcription" OnContent="Removes fillers and applies your corrections"
+                        OffContent="Word for word" Toggled="OnSmartToggled" />
+          <ToggleSwitch x:Name="TonePassToggle" Header="Match tone to the app you're in"
+                        OnContent="On (uses your Gemini key)" OffContent="Off" Toggled="OnTonePassToggled" />
+        </StackPanel>
 
-      <TextBlock Text="Privacy and storage" Style="{StaticResource SubtitleTextBlockStyle}" />
-      <ComboBox x:Name="RetentionPicker" Header="Keep recordings" SelectionChanged="OnRetentionChanged" MinWidth="240" />
-      <TextBlock Text="Recordings make Retry possible. Transcripts stay in History either way; nothing leaves this PC except to the service you chose."
-                 TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
-      <HyperlinkButton Content="Open the data folder" Click="OnOpenDataFolder" />
-      <HyperlinkButton Content="Open the log" Click="OnOpenLog" />
-    </StackPanel>
-  </ScrollViewer>
+        <!-- Privacy -->
+        <StackPanel x:Name="PrivacyPage" Spacing="{StaticResource JotSpacingM}" Visibility="Collapsed">
+          <TextBlock Text="Privacy" Style="{StaticResource TitleTextBlockStyle}" />
+          <ComboBox x:Name="RetentionPicker" Header="Keep audio recordings" SelectionChanged="OnRetentionChanged" MinWidth="{StaticResource JotPickerMinWidth}" />
+          <TextBlock Text="Recordings make Retry possible. Transcripts stay in History until you delete them."
+                     TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+
+          <TextBlock x:Name="LeavesHeading" Style="{StaticResource SubtitleTextBlockStyle}" />
+          <Grid ColumnSpacing="{StaticResource JotSpacingM}" RowSpacing="{StaticResource JotSpacingXs}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Text="Audio" />
+            <TextBlock x:Name="LeavesAudio" Grid.Column="1" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <TextBlock Text="Transcript text" Grid.Row="1" />
+            <TextBlock Text="Only if tone matching is on: then to Google, once. Otherwise it never leaves." Grid.Row="1" Grid.Column="1"
+                       TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <TextBlock Text="Dictionary terms" Grid.Row="2" />
+            <TextBlock Text="Sent with the audio, so names are spelled right as you speak." Grid.Row="2" Grid.Column="1"
+                       TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <TextBlock Text="Everything else" Grid.Row="3" />
+            <TextBlock x:Name="LeavesOther" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          </Grid>
+          <TextBlock x:Name="LeavesFooter" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+            <Button Content="Remove all API keys…" Click="OnRemoveAllKeys" />
+            <Button Content="Delete all History…" Click="OnDeleteAllHistory" />
+          </StackPanel>
+          <TextBlock x:Name="PrivacyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <HyperlinkButton Content="Open the data folder" Click="OnOpenDataFolder" />
+        </StackPanel>
+
+        <!-- Advanced -->
+        <StackPanel x:Name="AdvancedPage" Spacing="{StaticResource JotSpacingM}" Visibility="Collapsed">
+          <TextBlock Text="Advanced" Style="{StaticResource TitleTextBlockStyle}" />
+          <ToggleSwitch x:Name="LegacyToggle" Header="Use the previous transcription endpoint"
+                        OnContent="Gemini's transcribe endpoint, if the current one misbehaves" OffContent="Off" Toggled="OnLegacyToggled" />
+          <TextBox x:Name="EndpointBox" Header="Endpoint" PlaceholderText="https://generativelanguage.googleapis.com (default)" />
+          <TextBox x:Name="TranscribeModelBox" Header="Transcription model" />
+          <TextBox x:Name="CleanupModelBox" Header="Formatting model" />
+          <TextBox x:Name="ServiceModelBox" />
+          <Button Content="Apply" Click="OnApplyAdvanced" Style="{StaticResource AccentButtonStyle}" />
+          <TextBlock x:Name="AdvancedStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <HyperlinkButton Content="Open the log" Click="OnOpenLog" />
+        </StackPanel>
+
+        <!-- About -->
+        <StackPanel x:Name="AboutPage" Spacing="{StaticResource JotSpacingS}" Visibility="Collapsed">
+          <Image Source="ms-appx:///Assets/Square150x150Logo.png" Width="{StaticResource JotAboutIconSize}"
+                 Height="{StaticResource JotAboutIconSize}" HorizontalAlignment="Left" />
+          <TextBlock x:Name="AboutName" Style="{StaticResource TitleTextBlockStyle}" />
+          <TextBlock x:Name="AboutVersion" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}">
+            <TextBlock Text="Created by" VerticalAlignment="Center" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <HyperlinkButton x:Name="CreatorLink" Padding="0" />
+          </StackPanel>
+          <StackPanel x:Name="BasedOnPanel" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}">
+            <TextBlock Text="Based on Jot by" VerticalAlignment="Center" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <HyperlinkButton Content="Ammaar Reshi" NavigateUri="https://x.com/ammaar" Padding="0" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingM}">
+            <HyperlinkButton x:Name="SourceLink" Content="Source" Padding="0" />
+            <HyperlinkButton x:Name="PrivacyLink" Content="Privacy" Padding="0" />
+            <HyperlinkButton x:Name="IssuesLink" Content="Report a bug" Padding="0" />
+          </StackPanel>
+          <TextBlock x:Name="AboutLicense" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+        </StackPanel>
+      </Grid>
+    </ScrollViewer>
+  </NavigationView>
 </Window>

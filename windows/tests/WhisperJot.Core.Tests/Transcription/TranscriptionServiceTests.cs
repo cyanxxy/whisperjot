@@ -328,4 +328,20 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
 
         Assert.Equal(("from gemini", "from openai"), (fallback.RawTranscript, routed.RawTranscript));
     }
+
+    [Fact]
+    public void The_router_lists_what_is_wired_gemini_first()
+    {
+        var gemini = Service(new FakeEngine().Answer("g"));
+        var router = new RoutingTranscriptionService(
+            gemini,
+            new Dictionary<TranscriptionProvider, ITranscriptionService>
+            {
+                [TranscriptionProvider.OpenAI] = Service(new FakeEngine().Answer("o")),
+                [TranscriptionProvider.Microsoft] = Service(new FakeEngine().Answer("m")),
+            },
+            () => TranscriptionProvider.Gemini);
+
+        Assert.Equal([TranscriptionProvider.Gemini, TranscriptionProvider.Microsoft, TranscriptionProvider.OpenAI], router.Providers);
+    }
 }

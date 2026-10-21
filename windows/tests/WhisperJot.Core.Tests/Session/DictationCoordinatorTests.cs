@@ -263,7 +263,7 @@ public sealed class DictationCoordinatorTests
         h.Pump();
         h.Time.Advance(DictationCoordinator.RecordingWarn);
         h.Pump();
-        Assert.Equal("One minute left — 7-minute limit", h.Coordinator.CoachingHint);
+        Assert.Equal("One minute left — 10-minute limit", h.Coordinator.CoachingHint);
         Assert.Equal(new Recording(false), h.State);
         h.Time.Advance(DictationCoordinator.RecordingCap - DictationCoordinator.RecordingWarn);
         h.Settle();

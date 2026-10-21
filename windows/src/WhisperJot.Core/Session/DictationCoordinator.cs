@@ -146,11 +146,11 @@ public sealed partial class DictationCoordinator : IDisposable
     internal static readonly TimeSpan EmptyTranscriptBlip = TimeSpan.FromSeconds(0.6);
 
     /// <summary>
-    /// F20: hard stop and transcribe. Uploads are WAV until FLAC lands, and
-    /// Gemini's inline-request limit holds about 7.5 minutes of 16 kHz WAV, so
-    /// the Windows cap is lower than the macOS 10 minutes.
+    /// F20: hard stop and transcribe, as on macOS. Gemini uploads are FLAC, which
+    /// keeps ten minutes inside its inline-request limit; OpenAI takes WAV, and
+    /// ten minutes of it (19.2 MB) is inside its 25 MB cap.
     /// </summary>
-    internal static readonly TimeSpan RecordingCap = TimeSpan.FromMinutes(7);
+    internal static readonly TimeSpan RecordingCap = TimeSpan.FromMinutes(10);
 
     /// <summary>F20: soft warning, one minute before the cap.</summary>
     internal static readonly TimeSpan RecordingWarn = RecordingCap - TimeSpan.FromMinutes(1);

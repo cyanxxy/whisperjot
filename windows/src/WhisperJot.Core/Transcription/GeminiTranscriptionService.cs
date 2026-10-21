@@ -26,9 +26,8 @@ namespace WhisperJot.Core.Transcription;
 /// optional tone pass, then the Dictionary.
 /// </summary>
 /// <remarks>
-/// The macOS app uploads FLAC. This port starts with WAV through the same
-/// <see cref="IAudioEncoder"/> seam (Gemini accepts audio/wav), which is about
-/// twice the bytes; swap in a FLAC encoder without touching this class.
+/// The upload format comes through <see cref="IAudioEncoder"/>; the app passes
+/// <see cref="FlacEncoder"/>, as the macOS app uploads FLAC.
 /// </remarks>
 public sealed class GeminiTranscriptionService : ITranscriptionService
 {

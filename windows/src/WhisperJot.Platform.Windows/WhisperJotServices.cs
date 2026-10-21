@@ -186,11 +186,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time)
     {
-        var encoder = new WavEncoder();
         var gemini = new GeminiClient(_http, () => Secrets.Read(SecretAccount.Gemini), time, loggers.CreateLogger<GeminiClient>());
         var cleanup = new GeminiCleanupPass(gemini, Dictionary, Settings, time, loggers.CreateLogger<GeminiCleanupPass>());
+        // FLAC for Gemini, as on macOS: half the bytes, and ten minutes fit inline.
         var geminiService = new GeminiTranscriptionService(
-            gemini, cleanup, Settings, Dictionary, encoder, time, loggers.CreateLogger<GeminiTranscriptionService>());
+            gemini, cleanup, Settings, Dictionary, new FlacEncoder(), time, loggers.CreateLogger<GeminiTranscriptionService>());
         var openAI = new EngineTranscriptionService(
             new OpenAIEngine(
                 _http,
@@ -198,7 +198,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                 () => Settings.Current.ModelOverride(TranscriptionProvider.OpenAI),
                 time,
                 loggers.CreateLogger<OpenAIEngine>()),
-            encoder, cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
+            // WAV: the format OpenAI's guide lists for this model.
+            new WavEncoder(), cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
             loggers.CreateLogger<EngineTranscriptionService>());
         return new RoutingTranscriptionService(
             geminiService,

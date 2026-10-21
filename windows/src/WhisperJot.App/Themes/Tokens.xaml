@@ -85,6 +85,9 @@
   <x:Double x:Key="JotSettingsHeight">720</x:Double>
   <x:Double x:Key="JotHistoryWidth">720</x:Double>
   <x:Double x:Key="JotHistoryHeight">640</x:Double>
+  <x:Double x:Key="JotDictionaryWidth">640</x:Double>
+  <x:Double x:Key="JotDictionaryHeight">640</x:Double>
+  <Thickness x:Key="JotRowPadding">0,8,0,8</Thickness>
   <x:Double x:Key="JotContentMaxWidth">560</x:Double>
 
   <!-- Timing -->

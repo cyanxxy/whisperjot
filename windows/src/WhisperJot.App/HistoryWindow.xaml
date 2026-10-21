@@ -23,7 +23,7 @@
     <ListView x:Name="Rows" Grid.Row="2" SelectionMode="None">
       <ListView.ItemTemplate>
         <DataTemplate x:DataType="local:HistoryRow">
-          <Grid Padding="0,8,0,8" ColumnSpacing="{StaticResource JotSpacingS}">
+          <Grid Padding="{StaticResource JotRowPadding}" ColumnSpacing="{StaticResource JotSpacingS}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />

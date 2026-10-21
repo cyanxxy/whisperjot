@@ -47,12 +47,14 @@ public sealed partial class SettingsWindow : Window
     private readonly LaunchAtSignIn _launchAtSignIn;
     private readonly string _logFile;
     private readonly Dictionary<string, StackPanel> _pages;
+    private readonly Action _showDictionary;
     private CancellationTokenSource? _keyCheck;
     private bool _loading;
 
-    public SettingsWindow(WhisperJotServices services, string logFile)
+    public SettingsWindow(WhisperJotServices services, string logFile, Action showDictionary)
     {
         InitializeComponent();
+        _showDictionary = showDictionary;
         _services = services;
         _providers = [.. services.Transcription.Providers];
         _launchAtSignIn = new LaunchAtSignIn(services.Identity);
@@ -243,6 +245,8 @@ public sealed partial class SettingsWindow : Window
         HotkeyHelp.Text = key.HowToUse();
         Update(s => s with { HotkeyKey = key });
     }
+
+    private void OnOpenDictionary(object sender, RoutedEventArgs e) => _showDictionary();
 
     private void OnDoubleTapToggled(object sender, RoutedEventArgs e) => Update(s => s with { DoubleTapLock = DoubleTapToggle.IsOn });
 

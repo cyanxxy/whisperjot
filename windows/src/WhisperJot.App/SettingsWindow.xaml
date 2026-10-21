@@ -44,6 +44,12 @@
                         OnContent="Tap the key twice to keep recording without holding it" OffContent="Off" Toggled="OnDoubleTapToggled" />
           <ToggleSwitch x:Name="NoiseToggle" Header="Better hearing in loud rooms"
                         OnContent="Learns the room's noise and ignores it" OffContent="Off" Toggled="OnNoiseToggled" />
+          <StackPanel Spacing="{StaticResource JotSpacingXs}">
+            <TextBlock Text="Dictionary" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="Names, jargon and product terms, spelled right in every dictation."
+                       TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <Button Content="Open the Dictionary…" Click="OnOpenDictionary" />
+          </StackPanel>
         </StackPanel>
 
         <!-- Transcription -->

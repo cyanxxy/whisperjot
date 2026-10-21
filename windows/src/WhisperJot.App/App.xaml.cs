@@ -42,6 +42,7 @@ public partial class App : Application
     private PillWindow? _pill;
     private SettingsWindow? _settings;
     private HistoryWindow? _history;
+    private DictionaryWindow? _dictionary;
     private EarconPlayer? _earcons;
     private DictationState _lastState = new DictationState.Idle();
     private long _sessionStarted;
@@ -84,6 +85,7 @@ public partial class App : Application
                 {
                     new("Settings…", ShowSettings),
                     new("History…", ShowHistory),
+                    new("Dictionary…", ShowDictionary),
                     TrayMenuItem.Separator,
                     new($"Quit {identity.DisplayName}", Quit),
                 },
@@ -146,6 +148,11 @@ public partial class App : Application
             ShowHistory();
             return;
         }
+        if (link.Host.Equals("dictionary", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowDictionary();
+            return;
+        }
         ShowSettings(link.AbsolutePath.Trim('/') is { Length: > 0 } page ? page : null);
     }
 
@@ -159,7 +166,7 @@ public partial class App : Application
         }
         if (_settings is null)
         {
-            _settings = new SettingsWindow(_services, _loggers!.LogFile);
+            _settings = new SettingsWindow(_services, _loggers!.LogFile, ShowDictionary);
             _settings.Closed += (_, _) => _settings = null;
         }
         if (page is not null)
@@ -167,6 +174,20 @@ public partial class App : Application
             _settings.ShowPage(page);
         }
         _settings.Activate();
+    }
+
+    private void ShowDictionary()
+    {
+        if (_services is null || _quitting)
+        {
+            return;
+        }
+        if (_dictionary is null)
+        {
+            _dictionary = new DictionaryWindow(_services);
+            _dictionary.Closed += (_, _) => _dictionary = null;
+        }
+        _dictionary.Activate();
     }
 
     private void ShowHistory()
@@ -196,6 +217,7 @@ public partial class App : Application
         {
             _settings?.Close();
             _history?.Close();
+            _dictionary?.Close();
             _tray?.Dispose();
             if (_services is not null)
             {

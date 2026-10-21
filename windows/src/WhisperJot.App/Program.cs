@@ -24,7 +24,7 @@ namespace WhisperJot.App;
 /// a whisperjot:// link) is handed to the running instance before any XAML
 /// starts, so it costs nothing and never installs a second keyboard hook.
 /// </summary>
-public static class Program
+internal static class Program
 {
     /// <summary>The single-instance key every launch registers under.</summary>
     internal const string InstanceKey = "main";

@@ -15,6 +15,9 @@
          source-generated marshalling Native AOT supports. -->
     <CsWin32RunAsBuildTask>true</CsWin32RunAsBuildTask>
     <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <!-- Some structs (NOTIFYICONDATAW) are laid out differently on 32-bit x86.
+         The app ships for x64 and ARM64 only, which share the 64-bit layout. -->
+    <CsWin32PlatformTarget>x64</CsWin32PlatformTarget>
   </PropertyGroup>
 
   <ItemGroup>

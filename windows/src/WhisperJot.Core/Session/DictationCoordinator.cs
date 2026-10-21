@@ -98,6 +98,10 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>Shown after a short tap, and when a tap cancels a young session.</summary>
     public const string CoachTip = "Hold to talk · tap Space while holding for hands-free";
 
+    /// <summary>Shown when Windows privacy settings block the microphone.</summary>
+    public const string MicrophoneAccessHint =
+        "Microphone access is off — turn it on in Windows Settings › Privacy & security › Microphone";
+
     /// <summary>Below this metered peak the user simply didn't speak (F9b).</summary>
     internal const float SilencePeakThreshold = 0.06f;
 
@@ -556,6 +560,11 @@ public sealed partial class DictationCoordinator : IDisposable
                 AudioCaptureError.Storage => DictationFailure.Storage,
                 _ => DictationFailure.Audio,
             };
+            if (e.Error == AudioCaptureError.AccessDenied)
+            {
+                // The failure alone would say "mic didn't start"; say where the switch is.
+                _coachingHint = MicrophoneAccessHint;
+            }
             Apply(new EngineFailed(failure));
             _capture = null;
             _ = ReleaseFailedEngineAsync(capture);

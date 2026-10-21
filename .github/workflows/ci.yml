@@ -90,3 +90,11 @@ jobs:
       # Native AOT compiles only on Windows; this is where AOT regressions surface.
       - name: Native AOT publish (headless)
         run: dotnet publish src/WhisperJot.Headless -r win-x64 -c Release -o artifacts/headless
+      - name: MSIX package (app, unsigned)
+        run: dotnet publish src/WhisperJot.App -c Release -p:Platform=x64 -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=${{ github.workspace }}/windows/artifacts/msix/
+      - name: Upload the MSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisperjot-windows-x64-msix
+          path: windows/artifacts/msix/
+          if-no-files-found: error

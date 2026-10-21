@@ -1,0 +1,179 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
+using Windows.Graphics;
+using WhisperJot.Core.Hotkey;
+using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
+using WhisperJot.Platform.Windows;
+
+namespace WhisperJot.App;
+
+/// <summary>
+/// Draws <see cref="PillPresenter"/>'s output. It follows the coordinator,
+/// which raises Changed on this (the UI) thread.
+/// </summary>
+public sealed partial class PillWindow : Window
+{
+    // Segoe Fluent Icons code points.
+    private const string CheckGlyph = "";
+    private const string InfoGlyph = "";
+    private const string ErrorGlyph = "";
+
+    /// <summary>Relative bar heights, so the meter reads as a voice, not a block.</summary>
+    private static readonly double[] BarShape = [0.55, 0.85, 1.0, 0.75, 0.5];
+
+    private readonly DictationCoordinator _coordinator;
+    private readonly PillPresenter _presenter;
+    private readonly DispatcherQueueTimer _dismissTimer;
+    private readonly nint _handle;
+    private readonly double _meterMaxHeight;
+    private DictationState? _shownState;
+    private string? _shownHint;
+    private bool _visible;
+
+    public PillWindow(WhisperJotServices services)
+    {
+        InitializeComponent();
+        _coordinator = services.Coordinator;
+        var settings = services.Settings;
+        _presenter = new PillPresenter(
+            () => settings.Current.TranscriptionProvider.DisplayName(),
+            () => settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account),
+            () => settings.Current.HotkeyKey.DisplayName());
+        _meterMaxHeight = (double)Application.Current.Resources["JotPillMeterMaxHeight"];
+
+        _handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.SetBorderAndTitleBar(hasBorder: false, hasTitleBar: false);
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+            presenter.IsAlwaysOnTop = true;
+        }
+        AppWindow.IsShownInSwitchers = false;
+        OverlayWindow.Apply(_handle);
+
+        _dismissTimer = DispatcherQueue.CreateTimer();
+        _dismissTimer.IsRepeating = false;
+        _dismissTimer.Tick += (_, _) => Hide();
+
+        _coordinator.Changed += OnCoordinatorChanged;
+        Closed += (_, _) => _coordinator.Changed -= OnCoordinatorChanged;
+    }
+
+    private void OnCoordinatorChanged(object? sender, EventArgs e)
+    {
+        var state = _coordinator.State;
+        var hint = _coordinator.CoachingHint;
+        // Changed also fires for every meter level; the presenter counts
+        // sessions, so it only sees real state changes.
+        if (!Equals(state, _shownState) || hint != _shownHint)
+        {
+            _shownState = state;
+            _shownHint = hint;
+            Render(_presenter.Present(state, hint, _coordinator.LastSilenceReason));
+        }
+        if (Meter.Visibility == Visibility.Visible)
+        {
+            SetLevel(_coordinator.MicLevel);
+        }
+    }
+
+    private void Render(PillContent content)
+    {
+        _dismissTimer.Stop();
+        if (content.Kind == PillKind.Hidden)
+        {
+            Hide();
+            return;
+        }
+
+        var listening = content.Kind is PillKind.Listening or PillKind.ListeningLocked;
+        RecordingDot.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
+        Meter.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
+        Working.IsActive = content.Kind == PillKind.Processing;
+        Working.Visibility = content.Kind == PillKind.Processing ? Visibility.Visible : Visibility.Collapsed;
+
+        (string? glyph, string brush) = content.Kind switch
+        {
+            PillKind.Success => (CheckGlyph, "JotSuccessBrush"),
+            PillKind.Notice => (InfoGlyph, "JotPrimaryBrush"),
+            PillKind.Error => (ErrorGlyph, "JotErrorBrush"),
+            _ => ((string?)null, "JotOnSurfaceBrush"),
+        };
+        Glyph.Visibility = glyph is null ? Visibility.Collapsed : Visibility.Visible;
+        Glyph.Glyph = glyph ?? "";
+        Glyph.Foreground = (Brush)Application.Current.Resources[brush];
+
+        var text = content.Kind == PillKind.Processing ? "Transcribing…" : content.Text;
+        Message.Text = text ?? "";
+        Message.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+
+        Show();
+        if (content.DismissAfter is TimeSpan after)
+        {
+            _dismissTimer.Interval = after;
+            _dismissTimer.Start();
+        }
+    }
+
+    private void SetLevel(float level)
+    {
+        var bars = Meter.Children;
+        for (var i = 0; i < bars.Count && i < BarShape.Length; i++)
+        {
+            // A floor keeps the bars visible in silence, so the pill reads as "listening".
+            ((Rectangle)bars[i]).Height = Math.Max(4, _meterMaxHeight * BarShape[i] * Math.Clamp(level, 0f, 1f));
+        }
+    }
+
+    private void Show()
+    {
+        Root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var scale = OverlayWindow.ScaleFor(_handle);
+        var width = (int)Math.Ceiling(Root.DesiredSize.Width * scale);
+        var height = (int)Math.Ceiling(Root.DesiredSize.Height * scale);
+        var area = DisplayArea.Primary.WorkArea;
+        var margin = (int)((double)Application.Current.Resources["JotPillBottomMargin"] * scale);
+        AppWindow.MoveAndResize(new RectInt32(
+            area.X + ((area.Width - width) / 2),
+            area.Y + area.Height - height - margin,
+            width,
+            height));
+        if (!_visible)
+        {
+            OverlayWindow.ShowWithoutActivating(_handle);
+            _visible = true;
+        }
+    }
+
+    private void Hide()
+    {
+        _dismissTimer.Stop();
+        if (_visible)
+        {
+            OverlayWindow.Hide(_handle);
+            _visible = false;
+        }
+    }
+}

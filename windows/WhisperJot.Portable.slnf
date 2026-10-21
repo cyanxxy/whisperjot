@@ -1,0 +1,11 @@
+{
+  "solution": {
+    "path": "WhisperJot.slnx",
+    "projects": [
+      "src/WhisperJot.Core/WhisperJot.Core.csproj",
+      "src/WhisperJot.Platform.Windows/WhisperJot.Platform.Windows.csproj",
+      "src/WhisperJot.Headless/WhisperJot.Headless.csproj",
+      "tests/WhisperJot.Core.Tests/WhisperJot.Core.Tests.csproj"
+    ]
+  }
+}

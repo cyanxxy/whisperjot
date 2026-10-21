@@ -149,6 +149,25 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         await RetryQueue.StartAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Checks <paramref name="key"/> against <paramref name="provider"/> before it is
+    /// saved: a key the service rejects is never stored, one we could not check
+    /// (offline, a captive portal) may be.
+    /// </summary>
+    public Task<KeyCheck> CheckKeyAsync(TranscriptionProvider provider, string key, CancellationToken cancellationToken)
+    {
+        var trimmed = key.Trim();
+        return provider switch
+        {
+            TranscriptionProvider.Gemini => new GeminiClient(_http, () => trimmed)
+                .ValidateKeyAsync(Settings.Current.TranscriptionPolicy.Gemini.Endpoint, cancellationToken),
+            TranscriptionProvider.OpenAI => new OpenAIEngine(
+                    _http, () => trimmed, () => Settings.Current.ModelOverride(TranscriptionProvider.OpenAI))
+                .ValidateKeyAsync(cancellationToken),
+            _ => throw new NotSupportedException($"{provider.DisplayName()} is not available on Windows yet."),
+        };
+    }
+
     /// <summary>Lets an in-flight recording reach the disk, then releases everything.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -227,7 +246,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
     }
 
-    private static AppIdentity LoadIdentity()
+    /// <summary>The app's identity, embedded from shared/identity.json.</summary>
+    public static AppIdentity LoadIdentity()
     {
         using var stream = typeof(WhisperJotServices).Assembly.GetManifestResourceStream("identity.json")
             ?? throw new InvalidOperationException("identity.json is not embedded in the platform assembly.");

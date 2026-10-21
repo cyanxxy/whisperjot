@@ -25,7 +25,9 @@ case "$target" in
     dotnet="$(command -v dotnet || true)"
     [ -z "$dotnet" ] && [ -x "$HOME/.dotnet/dotnet" ] && dotnet="$HOME/.dotnet/dotnet"
     [ -z "$dotnet" ] && { echo "dotnet not found: install the .NET 10 SDK (https://dot.net)" >&2; exit 1; }
-    cd windows && exec "$dotnet" build WhisperJot.slnx -c Debug "$@"
+    solution=WhisperJot.Portable.slnf # the WinUI app builds only on Windows
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) solution=WhisperJot.slnx ;; esac
+    cd windows && exec "$dotnet" build "$solution" -c Debug "$@"
     ;;
   *) echo "usage: $0 macos|windows" >&2; exit 2 ;;
 esac

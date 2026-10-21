@@ -5,8 +5,10 @@ clean text lands at the cursor. It is a port of the macOS app, not a rewrite:
 the same session rules, hotkey grammar, failure handling and prompts, checked
 against the macOS implementation by shared test vectors.
 
-**Status: in development.** The logic, the Windows platform layer and a
-headless harness are done; the WinUI app (tray, pill, settings, History) is next.
+**Status: in development.** The logic, the Windows platform layer, a headless
+harness and a first WinUI app (tray icon, pill, Settings, History) exist; CI
+builds them and an unsigned MSIX on Windows. Nothing has been tried by hand on
+a Windows PC yet.
 
 | Piece | State |
 |---|---|
@@ -16,8 +18,9 @@ headless harness are done; the WinUI app (tray, pill, settings, History) is next
 | Core: insertion ladder and clipboard restore | Done, tested |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
-| WinUI 3 app: tray icon, pill, Settings, History, onboarding | Next |
-| MSIX packaging and signing | Next |
+| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete) | Written; built by CI on Windows |
+| MSIX packaging | Unsigned package built by CI; signing next |
+| Guided first-run setup, Dictionary editor, earcons, start at sign-in | Next |
 | FLAC uploads (lifting the 7-minute cap to 10), live streaming, other services, Parakeet via ONNX | Later |
 
 ## Stack
@@ -42,6 +45,7 @@ windows/
     WhisperJot.Core/           all behaviour; net10.0, no Windows dependency, builds and tests anywhere
     WhisperJot.Platform.Windows/   Win32: hook, capture, insertion, secrets, folders; composition root
     WhisperJot.Headless/       the whole pipeline with no UI
+    WhisperJot.App/            the WinUI 3 app: tray, pill, Settings, History (Windows-only build)
   tests/
     WhisperJot.Core.Tests/     xUnit v3; replays ../shared/vectors
 ```
@@ -54,7 +58,8 @@ App → Platform.Windows → Core.
 ## Build, test, run
 
 ```bash
-dotnet build WhisperJot.slnx                          # any OS
+dotnet build WhisperJot.Portable.slnf                 # any OS: everything but the WinUI app
+dotnet build WhisperJot.slnx                          # Windows: everything
 dotnet test --project tests/WhisperJot.Core.Tests     # any OS
 dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterTests"
 ```
@@ -65,6 +70,7 @@ On Windows, try the pipeline without any UI:
 dotnet run --project src/WhisperJot.Headless -- key gemini   # saves the key in Credential Manager
 dotnet run --project src/WhisperJot.Headless                 # hold Right Ctrl, speak, release
 dotnet publish src/WhisperJot.Headless -r win-x64 -c Release # Native AOT
+dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # the app, unpackaged, for debugging
 ```
 
 ## Decisions worth knowing

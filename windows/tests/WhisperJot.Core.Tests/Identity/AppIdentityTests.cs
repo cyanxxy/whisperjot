@@ -61,6 +61,21 @@ public sealed class AppIdentityTests
         Assert.Contains($"CFBundleURLSchemes: [{identity.UrlScheme}]", yml, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void The_shared_identity_matches_the_Windows_package()
+    {
+        var identity = AppIdentity.Parse(SharedIdentity());
+        var manifest = System.Xml.Linq.XDocument.Load(
+            FindUp(Path.Combine("windows", "src", "WhisperJot.App", "Package.appxmanifest")));
+        System.Xml.Linq.XNamespace foundation = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
+        System.Xml.Linq.XNamespace uap = "http://schemas.microsoft.com/appx/manifest/uap/windows10";
+
+        Assert.Equal(identity.AppId, (string?)manifest.Descendants(foundation + "Identity").Single().Attribute("Name"));
+        Assert.Equal(identity.DisplayName, manifest.Descendants(foundation + "DisplayName").Single().Value);
+        Assert.Equal(identity.DisplayName, (string?)manifest.Descendants(uap + "VisualElements").Single().Attribute("DisplayName"));
+        Assert.Equal(identity.UrlScheme, (string?)manifest.Descendants(uap + "Protocol").Single().Attribute("Name"));
+    }
+
     [Theory]
     [InlineData("""{"appId":"a","storageFolderName":"b","secretStoreService":"c","urlScheme":"d"}""")]
     [InlineData("""{"displayName":" ","appId":"a","storageFolderName":"b","secretStoreService":"c","urlScheme":"d"}""")]

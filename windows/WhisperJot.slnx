@@ -1,5 +1,9 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/WhisperJot.App/WhisperJot.App.csproj">
+      <!-- WinUI apps build for a real architecture, never Any CPU. -->
+      <Platform Solution="*|Any CPU" Project="x64" />
+    </Project>
     <Project Path="src/WhisperJot.Core/WhisperJot.Core.csproj" />
     <Project Path="src/WhisperJot.Headless/WhisperJot.Headless.csproj" />
     <Project Path="src/WhisperJot.Platform.Windows/WhisperJot.Platform.Windows.csproj" />

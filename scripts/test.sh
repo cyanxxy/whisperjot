@@ -16,7 +16,8 @@
 # Runs the test suites: ./scripts/test.sh [macos|windows|all] (default: all).
 #
 # "windows" runs the WhisperJot.Core tests, which build and pass on any OS, and
-# compiles the Windows platform projects (they build anywhere, run on Windows).
+# compiles the Windows projects: all of them on Windows, everything but the
+# WinUI app elsewhere (the platform projects build anywhere, run on Windows).
 # On macOS, "all" also replays the shared vectors against the Swift oracle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,7 +30,11 @@ run_windows() {
     echo "dotnet not found: install the .NET 10 SDK (https://dot.net)" >&2
     exit 1
   fi
-  (cd windows && "$dotnet" build WhisperJot.slnx && "$dotnet" test --solution WhisperJot.slnx --no-build)
+  # The WinUI app's XAML compiler runs only on Windows; elsewhere the portable
+  # filter builds everything else.
+  local solution=WhisperJot.Portable.slnf
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) solution=WhisperJot.slnx ;; esac
+  (cd windows && "$dotnet" build "$solution" && "$dotnet" test --solution "$solution" --no-build)
 }
 
 case "${1:-all}" in

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pill: a small acrylic overlay at the bottom of the screen that never takes focus. -->
+<Window
+    x:Class="WhisperJot.App.PillWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="WhisperJot">
+  <Window.SystemBackdrop>
+    <DesktopAcrylicBackdrop />
+  </Window.SystemBackdrop>
+
+  <Grid x:Name="Root" Height="{StaticResource JotPillHeight}" Padding="{StaticResource JotPillPadding}">
+    <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}" VerticalAlignment="Center">
+      <Ellipse x:Name="RecordingDot"
+               Width="{StaticResource JotPillDotSize}" Height="{StaticResource JotPillDotSize}"
+               Fill="{ThemeResource JotErrorBrush}" VerticalAlignment="Center" />
+      <StackPanel x:Name="Meter" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}" VerticalAlignment="Center">
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandRedBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandYellowBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandGreenBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+      <ProgressRing x:Name="Working" Width="{StaticResource JotPillGlyphSize}" Height="{StaticResource JotPillGlyphSize}" IsActive="False" />
+      <FontIcon x:Name="Glyph" FontSize="{StaticResource JotPillGlyphSize}" VerticalAlignment="Center" />
+      <TextBlock x:Name="Message" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
+                 TextTrimming="CharacterEllipsis" MaxWidth="{StaticResource JotPillMaxWidth}"
+                 Foreground="{ThemeResource JotOnSurfaceBrush}" />
+    </StackPanel>
+  </Grid>
+</Window>

@@ -188,6 +188,17 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void Microphone_access_off_says_where_to_turn_it_on()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartError = new AudioCaptureException(AudioCaptureError.AccessDenied, "denied");
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        Assert.Equal(new Failed(DictationFailure.Audio), h.State);
+        Assert.Equal(DictationCoordinator.MicrophoneAccessHint, h.Coordinator.CoachingHint);
+    }
+
+    [Fact]
     public void A_session_folder_failure_is_storage_not_the_mic()
     {
         using var h = new CoordinatorHarness(rootIsAFile: true);

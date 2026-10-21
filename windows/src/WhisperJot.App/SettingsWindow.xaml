@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="WhisperJot.App.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="WhisperJot Settings">
+  <Window.SystemBackdrop>
+    <MicaBackdrop />
+  </Window.SystemBackdrop>
+
+  <ScrollViewer>
+    <StackPanel Padding="{StaticResource JotPagePadding}" Spacing="{StaticResource JotSpacingM}"
+                MaxWidth="{StaticResource JotContentMaxWidth}" HorizontalAlignment="Left">
+      <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
+
+      <TextBlock Text="Transcription" Style="{StaticResource SubtitleTextBlockStyle}" />
+      <RadioButtons x:Name="ServicePicker" Header="Service" SelectionChanged="OnServiceChanged" />
+      <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
+      <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+        <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
+        <Button x:Name="RemoveKeyButton" Content="Remove key" Click="OnRemoveKey" />
+      </StackPanel>
+      <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+
+      <ToggleSwitch x:Name="SmartToggle" Header="Smart transcription" OnContent="Removes fillers and applies your corrections"
+                    OffContent="Word for word" Toggled="OnSmartToggled" />
+      <ToggleSwitch x:Name="TonePassToggle" Header="Match the tone of the app you're writing in"
+                    OnContent="On (uses your Gemini key)" OffContent="Off" Toggled="OnTonePassToggled" />
+
+      <TextBlock Text="Dictation" Style="{StaticResource SubtitleTextBlockStyle}" />
+      <ComboBox x:Name="HotkeyPicker" Header="Hold this key to dictate" SelectionChanged="OnHotkeyChanged" MinWidth="240" />
+      <TextBlock Text="Tap Space while holding it for hands-free; press it again to stop. Esc cancels."
+                 TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+
+      <TextBlock Text="Privacy and storage" Style="{StaticResource SubtitleTextBlockStyle}" />
+      <ComboBox x:Name="RetentionPicker" Header="Keep recordings" SelectionChanged="OnRetentionChanged" MinWidth="240" />
+      <TextBlock Text="Recordings make Retry possible. Transcripts stay in History either way; nothing leaves this PC except to the service you chose."
+                 TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+      <HyperlinkButton Content="Open the data folder" Click="OnOpenDataFolder" />
+      <HyperlinkButton Content="Open the log" Click="OnOpenLog" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>

@@ -88,11 +88,11 @@ internal sealed class FakeCapture(TimeProvider time) : IAudioCapture
     /// <summary>Simulates a slow device open (a Bluetooth headset).</summary>
     public TimeSpan StartDelay { get; set; }
 
-    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
+    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null, CancellationToken cancellationToken = default)
     {
         if (StartDelay > TimeSpan.Zero)
         {
-            await Task.Delay(StartDelay, time);
+            await Task.Delay(StartDelay, time, cancellationToken);
         }
         if (StartError is not null)
         {

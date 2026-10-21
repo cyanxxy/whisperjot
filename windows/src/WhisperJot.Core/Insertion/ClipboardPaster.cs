@@ -70,7 +70,7 @@ public sealed class ClipboardPaster : IDisposable
         }
         else
         {
-            var current = await _clipboard.ReadAsync();
+            var current = await _clipboard.ReadAsync(cancellationToken);
             if (current is null)
             {
                 // The clipboard is locked by another app. Pasting would destroy
@@ -82,7 +82,7 @@ public sealed class ClipboardPaster : IDisposable
         _pending = null;
 
         var marker = Guid.NewGuid().ToString("N");
-        if (!await _clipboard.WriteTextAsync(text, marker))
+        if (!await _clipboard.WriteTextAsync(text, marker, cancellationToken))
         {
             return false;
         }
@@ -103,11 +103,11 @@ public sealed class ClipboardPaster : IDisposable
     /// Puts <paramref name="text"/> on the clipboard to stay: the clipboard
     /// fallback and the focus-changed path ("Copied — press Ctrl+V").
     /// </summary>
-    public Task<bool> CopyOnlyAsync(string text)
+    public Task<bool> CopyOnlyAsync(string text, CancellationToken cancellationToken = default)
     {
         CancelRestore();
         _pending = null;
-        return _clipboard.WriteTextAsync(text, sessionMarker: null);
+        return _clipboard.WriteTextAsync(text, sessionMarker: null, cancellationToken);
     }
 
     private async Task RestoreAfterDelayAsync(uint ours, string marker, CancellationToken token)
@@ -115,21 +115,21 @@ public sealed class ClipboardPaster : IDisposable
         try
         {
             await Task.Delay(RestoreDelay, _time, token);
+            if (_pending is not { } pending || pending.Sequence != ours)
+            {
+                return;
+            }
+            _pending = null;
+            // Restore only if nothing touched the clipboard since our write: a copy
+            // the user made in the meantime wins.
+            if (_clipboard.SequenceNumber == ours && (await _clipboard.ReadAsync(token))?.SessionMarker == marker)
+            {
+                await _clipboard.RestoreAsync(pending.Snapshot, token);
+            }
         }
         catch (OperationCanceledException)
         {
-            return;
-        }
-        if (_pending is not { } pending || pending.Sequence != ours)
-        {
-            return;
-        }
-        _pending = null;
-        // Restore only if nothing touched the clipboard since our write: a copy
-        // the user made in the meantime wins.
-        if (_clipboard.SequenceNumber == ours && (await _clipboard.ReadAsync())?.SessionMarker == marker)
-        {
-            await _clipboard.RestoreAsync(pending.Snapshot);
+            // A new paste or copy took over; the transcript stays on the clipboard.
         }
     }
 

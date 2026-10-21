@@ -98,7 +98,7 @@ public sealed partial class WasapiCapture : IAudioCapture
     public event EventHandler<AudioCaptureMessageEventArgs>? EngineDied;
 
     /// <inheritdoc/>
-    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null)
+    public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null, CancellationToken cancellationToken = default)
     {
         if (_captureThread is not null)
         {
@@ -113,7 +113,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             throw new AudioCaptureException(AudioCaptureError.Storage, "The recording file could not be created.", e);
         }
         _sink = pcmSink;
-        _writerTask = Task.Run(WriteLoopAsync);
+        _writerTask = Task.Run(WriteLoopAsync, CancellationToken.None); // the audio writer outlives a cancelled start
 
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _captureThread = new Thread(() => CaptureLoop(opened))
@@ -125,7 +125,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         _captureThread.Start();
         try
         {
-            await opened.Task.WaitAsync(TimeSpan.FromMilliseconds(StartTimeoutMilliseconds));
+            await opened.Task.WaitAsync(TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), cancellationToken);
         }
         catch (TimeoutException)
         {

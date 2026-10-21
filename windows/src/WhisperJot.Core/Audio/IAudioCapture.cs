@@ -80,7 +80,8 @@ public interface IAudioCapture
     /// disk before any network I/O" holds per chunk. It runs on the writer
     /// thread: it must not block.
     /// </param>
-    Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null);
+    /// <param name="cancellationToken">Abandons the wait for the device; the engine still needs StopAsync.</param>
+    Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Stops, closes the file and releases the device, first draining the

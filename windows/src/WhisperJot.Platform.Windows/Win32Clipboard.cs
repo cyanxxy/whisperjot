@@ -79,15 +79,16 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
     public uint SequenceNumber => PInvoke.GetClipboardSequenceNumber();
 
     /// <inheritdoc/>
-    public Task<ClipboardContents?> ReadAsync() => WithClipboardAsync<ClipboardContents?>(ReadOpen, whenLocked: null);
+    public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
+        WithClipboardAsync<ClipboardContents?>(ReadOpen, whenLocked: null, cancellationToken);
 
     /// <inheritdoc/>
-    public Task<bool> WriteTextAsync(string text, string? sessionMarker) =>
-        WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false);
+    public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default) =>
+        WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false, cancellationToken);
 
     /// <inheritdoc/>
-    public Task<bool> RestoreAsync(ClipboardContents contents) =>
-        WithClipboardAsync(() => RestoreOpen(contents), whenLocked: false);
+    public Task<bool> RestoreAsync(ClipboardContents contents, CancellationToken cancellationToken = default) =>
+        WithClipboardAsync(() => RestoreOpen(contents), whenLocked: false, cancellationToken);
 
     private unsafe ClipboardContents ReadOpen()
     {
@@ -178,7 +179,7 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
     /// runs without an await in between: the clipboard belongs to the thread
     /// that opened it until it closes it.
     /// </summary>
-    private async Task<T> WithClipboardAsync<T>(Func<T> body, T whenLocked)
+    private async Task<T> WithClipboardAsync<T>(Func<T> body, T whenLocked, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < OpenAttempts; attempt++)
         {
@@ -193,7 +194,7 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
                     PInvoke.CloseClipboard();
                 }
             }
-            await Task.Delay(OpenRetryGap);
+            await Task.Delay(OpenRetryGap, cancellationToken);
         }
         return whenLocked;
     }

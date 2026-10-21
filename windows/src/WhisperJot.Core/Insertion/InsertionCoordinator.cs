@@ -58,7 +58,11 @@ public sealed partial class InsertionCoordinator : ITextInserter
     }
 
     /// <inheritdoc/>
-    /// <remarks>Never throws: any failure ends with the text on the clipboard, so "copied" is always true.</remarks>
+    /// <remarks>
+    /// Never throws: any failure ends with the text on the clipboard, so "copied"
+    /// is always true. That fallback copy is never cancelled: it is where the
+    /// words go when nothing else worked.
+    /// </remarks>
     public async Task<InsertionOutcome> InsertAsync(string text, DictationContext context, CancellationToken cancellationToken)
     {
         try
@@ -68,7 +72,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.LadderFailed(_log, e);
-            await _paster.CopyOnlyAsync(text);
+            await _paster.CopyOnlyAsync(text, CancellationToken.None);
             return InsertionOutcome.FellBackToClipboard;
         }
     }
@@ -79,7 +83,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         if (ForegroundMoved(context))
         {
             Log.ForegroundChanged(_log);
-            await _paster.CopyOnlyAsync(text);
+            await _paster.CopyOnlyAsync(text, CancellationToken.None);
             return InsertionOutcome.FrontmostChanged;
         }
 
@@ -90,11 +94,11 @@ public sealed partial class InsertionCoordinator : ITextInserter
                 return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
             case FocusVerdict.Elsewhere:
                 // Proven focus theft: same treatment as a changed foreground.
-                await _paster.CopyOnlyAsync(text);
+                await _paster.CopyOnlyAsync(text, CancellationToken.None);
                 return InsertionOutcome.FrontmostChanged;
             case FocusVerdict.Unknown when !AppQuirks.IsTerminal(context.TargetProcessName):
                 // We can't say where keys would go; the chip lets the user finish it.
-                await _paster.CopyOnlyAsync(text);
+                await _paster.CopyOnlyAsync(text, CancellationToken.None);
                 return InsertionOutcome.FellBackToClipboard;
         }
 
@@ -103,14 +107,14 @@ public sealed partial class InsertionCoordinator : ITextInserter
         if (ForegroundMoved(context))
         {
             Log.ForegroundChanged(_log);
-            await _paster.CopyOnlyAsync(text);
+            await _paster.CopyOnlyAsync(text, CancellationToken.None);
             return InsertionOutcome.FrontmostChanged;
         }
         if (!_foreground.AcceptsSyntheticInput)
         {
             // An elevated window drops our input without an error.
             Log.InputBlocked(_log);
-            await _paster.CopyOnlyAsync(text);
+            await _paster.CopyOnlyAsync(text, CancellationToken.None);
             return InsertionOutcome.FellBackToClipboard;
         }
 
@@ -122,7 +126,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         {
             return InsertionOutcome.Inserted;
         }
-        await _paster.CopyOnlyAsync(text);
+        await _paster.CopyOnlyAsync(text, CancellationToken.None);
         return InsertionOutcome.FellBackToClipboard;
     }
 

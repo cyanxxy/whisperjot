@@ -20,26 +20,44 @@ using WhisperJot.Core.Session;
 namespace WhisperJot.Core.Insertion;
 
 /// <summary>
-/// The Windows insertion ladder: guards, then typing or a guarded paste, then
-/// the clipboard with a visible hint. Never blind: whenever focus is not provably
-/// where the user started, the text goes to the clipboard instead.
+/// The Windows insertion ladder: the text goes where the cursor is now, typed
+/// or pasted. The clipboard is only for what Windows makes impossible: no
+/// window can take keys (the lock screen), or the window runs as administrator
+/// and silently drops input from a normal app.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Unlike macOS, the target is the app in front when the words are ready, not
+/// the one in front at key-down: switching apps while it transcribes sends the
+/// words to the app you switched to, never to "Copied, press Ctrl+V" (the
+/// user's choice for the Windows app).
+/// </para>
+/// <para>
 /// Windows has no accessibility API that inserts at the caret (UI Automation's
-/// ValuePattern replaces the whole value), so UI Automation is used to check
-/// focus, not to write. Short single-line text is typed as Unicode, which leaves
-/// the clipboard alone; anything with a line break is pasted, because a typed
-/// newline is an Enter key and sends the message in every chat app.
+/// ValuePattern replaces the whole value), so text is typed or pasted. Short
+/// single-line text is typed as Unicode, which leaves the clipboard alone;
+/// anything longer or with a line break is pasted, and typed (line breaks as
+/// Shift+Enter) only when the paste cannot run.
+/// </para>
 /// </remarks>
 public sealed partial class InsertionCoordinator : ITextInserter
 {
     /// <summary>Longer than this, typing is slower than a paste and more likely to be reordered.</summary>
     public const int MaxTypedLength = 200;
 
+    /// <summary>How long an open menu may keep the keys before the text gives up and waits on the clipboard.</summary>
+    public static readonly TimeSpan MenuWait = TimeSpan.FromSeconds(1.5);
+
+    private static readonly TimeSpan MenuPoll = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The app in front can change while focus is checked; past this many changes, insert anyway.</summary>
+    private const int MaxRetargets = 3;
+
     private readonly ClipboardPaster _paster;
     private readonly IKeyboardOutput _keyboard;
     private readonly IFocusInspector _focus;
     private readonly IForegroundWindow _foreground;
+    private readonly TimeProvider _time;
     private readonly ILogger _log;
 
     /// <summary>Creates the ladder.</summary>
@@ -48,13 +66,15 @@ public sealed partial class InsertionCoordinator : ITextInserter
         IKeyboardOutput keyboard,
         IFocusInspector focus,
         IForegroundWindow foreground,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        TimeProvider? time = null)
     {
         _paster = paster;
         _keyboard = keyboard;
         _focus = focus;
         _foreground = foreground;
         _log = logger ?? NullLogger.Instance;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <inheritdoc/>
@@ -77,50 +97,46 @@ public sealed partial class InsertionCoordinator : ITextInserter
         }
     }
 
-    private async Task<InsertionOutcome> RunLadderAsync(string text, DictationContext context, CancellationToken cancellationToken)
+    private async Task<InsertionOutcome> RunLadderAsync(string text, DictationContext startedIn, CancellationToken cancellationToken)
     {
-        // Guard 1: is the user still where they started dictating?
-        if (ForegroundMoved(context))
+        var target = _foreground.Current;
+        for (var retarget = 0; ; retarget++)
         {
-            Log.ForegroundChanged(_log);
-            await _paster.CopyOnlyAsync(text, CancellationToken.None);
-            return InsertionOutcome.FrontmostChanged;
+            if (target.TargetProcessId is null)
+            {
+                // The lock screen or the secure desktop: nothing can take keys.
+                Log.NoWindow(_log);
+                return await CopyAsync(text);
+            }
+            if (target.TargetProcessId != startedIn.TargetProcessId)
+            {
+                Log.InsertingIntoAppInFront(_log);
+            }
+            switch (await InspectAsync(target, cancellationToken))
+            {
+                case FocusVerdict.SecureField:
+                    Log.SecureField(_log);
+                    return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
+                case FocusVerdict.Elsewhere or FocusVerdict.Unknown:
+                    Log.FocusUnavailable(_log);
+                    return await CopyAsync(text);
+            }
+            // Checking focus takes time; an Alt+Tab meanwhile moves the target, not the words to the clipboard.
+            var now = _foreground.Current;
+            if (now.TargetProcessId == target.TargetProcessId || retarget == MaxRetargets)
+            {
+                break;
+            }
+            target = now;
         }
 
-        switch (await _focus.InspectAsync(context, cancellationToken))
-        {
-            case FocusVerdict.SecureField:
-                Log.SecureField(_log);
-                return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
-            case FocusVerdict.Elsewhere:
-                // Proven focus theft: same treatment as a changed foreground.
-                Log.FocusElsewhere(_log);
-                await _paster.CopyOnlyAsync(text, CancellationToken.None);
-                return InsertionOutcome.FrontmostChanged;
-            case FocusVerdict.Unknown when !AppQuirks.IsTerminal(context.TargetProcessName):
-                // We can't say where keys would go; the chip lets the user finish it.
-                Log.FocusUnknown(_log);
-                await _paster.CopyOnlyAsync(text, CancellationToken.None);
-                return InsertionOutcome.FellBackToClipboard;
-        }
-
-        // Guard 1 again: inspecting focus takes time, and an Alt+Tab in that
-        // window would land the keys in the wrong app.
-        if (ForegroundMoved(context))
-        {
-            Log.ForegroundChanged(_log);
-            await _paster.CopyOnlyAsync(text, CancellationToken.None);
-            return InsertionOutcome.FrontmostChanged;
-        }
         if (!_foreground.AcceptsSyntheticInput)
         {
             // An elevated window drops our input without an error.
             Log.InputBlocked(_log);
-            await _paster.CopyOnlyAsync(text, CancellationToken.None);
-            return InsertionOutcome.FellBackToClipboard;
+            return await CopyAsync(text);
         }
-
-        if (ShouldType(text, context))
+        if (ShouldType(text, target))
         {
             if (await _keyboard.TypeTextAsync(text, cancellationToken))
             {
@@ -134,24 +150,52 @@ public sealed partial class InsertionCoordinator : ITextInserter
             Log.Pasted(_log);
             return InsertionOutcome.Inserted;
         }
+        // The clipboard was busy: type it instead, line breaks and all.
+        if (await _keyboard.TypeTextAsync(text, cancellationToken))
+        {
+            Log.TypedAfterPasteFailed(_log);
+            return InsertionOutcome.Inserted;
+        }
         Log.PasteFailed(_log);
+        return await CopyAsync(text);
+    }
+
+    /// <summary>
+    /// The focus verdict, giving an open menu a moment to close: typed keys
+    /// would drive the menu, so the words wait for it rather than go to the clipboard.
+    /// </summary>
+    private async Task<FocusVerdict> InspectAsync(DictationContext target, CancellationToken cancellationToken)
+    {
+        var verdict = await _focus.InspectAsync(target, cancellationToken);
+        var waited = TimeSpan.Zero;
+        while (verdict == FocusVerdict.Elsewhere && waited < MenuWait)
+        {
+            await Task.Delay(MenuPoll, _time, cancellationToken);
+            waited += MenuPoll;
+            verdict = await _focus.InspectAsync(target, cancellationToken);
+        }
+        return verdict;
+    }
+
+    private async Task<InsertionOutcome> CopyAsync(string text)
+    {
         await _paster.CopyOnlyAsync(text, CancellationToken.None);
         return InsertionOutcome.FellBackToClipboard;
     }
 
-    private bool ForegroundMoved(DictationContext context) =>
-        context.TargetProcessId is int expected && _foreground.ProcessId is int now && now != expected;
-
-    private static bool ShouldType(string text, DictationContext context) =>
+    private static bool ShouldType(string text, DictationContext target) =>
         text.Length <= MaxTypedLength
         && !text.Contains('\n', StringComparison.Ordinal)
         && !text.Contains('\r', StringComparison.Ordinal)
-        && !AppQuirks.MustPaste(context.TargetProcessName);
+        && !AppQuirks.MustPaste(target.TargetProcessName);
 
     private static partial class Log
     {
-        [LoggerMessage(Level = LogLevel.Information, Message = "Foreground changed since the session began: no blind insert")]
-        public static partial void ForegroundChanged(ILogger logger);
+        [LoggerMessage(Level = LogLevel.Information, Message = "The app in front changed since the dictation began: inserting into the one in front now")]
+        public static partial void InsertingIntoAppInFront(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "No window can take keys (the lock screen or a secure desktop): clipboard")]
+        public static partial void NoWindow(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "A password field has focus: refusing (text in History only)")]
         public static partial void SecureField(ILogger logger);
@@ -159,14 +203,11 @@ public sealed partial class InsertionCoordinator : ITextInserter
         [LoggerMessage(Level = LogLevel.Error, Message = "The insertion ladder failed; the text is on the clipboard")]
         public static partial void LadderFailed(ILogger logger, Exception exception);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "The foreground window does not accept synthetic input: clipboard only")]
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The window in front runs as administrator and drops input from this app: clipboard only")]
         public static partial void InputBlocked(ILogger logger);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Keyboard focus is outside the dictation's window (another app, or an open menu): clipboard")]
-        public static partial void FocusElsewhere(ILogger logger);
-
-        [LoggerMessage(Level = LogLevel.Information, Message = "Nothing could say where keys would go: clipboard")]
-        public static partial void FocusUnknown(ILogger logger);
+        [LoggerMessage(Level = LogLevel.Information, Message = "Keyboard focus stayed outside the window in front (a menu that did not close): clipboard")]
+        public static partial void FocusUnavailable(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by typing")]
         public static partial void Typed(ILogger logger);
@@ -177,7 +218,10 @@ public sealed partial class InsertionCoordinator : ITextInserter
         [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by pasting")]
         public static partial void Pasted(ILogger logger);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "The paste could not run (clipboard busy, or keys refused): clipboard")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "The clipboard was busy; inserted by typing instead")]
+        public static partial void TypedAfterPasteFailed(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Neither paste nor typing could run: clipboard")]
         public static partial void PasteFailed(ILogger logger);
     }
 }

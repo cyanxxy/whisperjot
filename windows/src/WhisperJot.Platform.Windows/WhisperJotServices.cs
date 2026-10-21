@@ -77,7 +77,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _paster = new ClipboardPaster(_clipboard, keyboard, time);
         var focus = new UiaFocusInspector(loggers.CreateLogger<UiaFocusInspector>());
         var insertion = new InsertionCoordinator(
-            _paster, keyboard, focus, new ForegroundWindow(), loggers.CreateLogger<InsertionCoordinator>());
+            _paster, keyboard, focus, new ForegroundWindow(), loggers.CreateLogger<InsertionCoordinator>(), time);
 
         Coordinator = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
             () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>()), Transcription, insertion, Layout)

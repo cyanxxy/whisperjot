@@ -82,13 +82,27 @@ public sealed class SendInputKeyboard : IKeyboardOutput
 
     private static INPUT[] UnicodeInputs(ReadOnlySpan<char> text)
     {
-        var inputs = new INPUT[text.Length * 2];
+        var inputs = new List<INPUT>(text.Length * 2);
         for (var i = 0; i < text.Length; i++)
         {
-            inputs[2 * i] = Unicode(text[i], up: false);
-            inputs[(2 * i) + 1] = Unicode(text[i], up: true);
+            var unit = text[i];
+            if (unit == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                continue; // CRLF is one line break
+            }
+            if (unit is '\n' or '\r')
+            {
+                // A typed Enter sends the message in chat apps; Shift+Enter is a new line everywhere.
+                inputs.Add(SyntheticInput.Key(VIRTUAL_KEY.VK_SHIFT, up: false));
+                inputs.Add(SyntheticInput.Key(VIRTUAL_KEY.VK_RETURN, up: false));
+                inputs.Add(SyntheticInput.Key(VIRTUAL_KEY.VK_RETURN, up: true));
+                inputs.Add(SyntheticInput.Key(VIRTUAL_KEY.VK_SHIFT, up: true));
+                continue;
+            }
+            inputs.Add(Unicode(unit, up: false));
+            inputs.Add(Unicode(unit, up: true));
         }
-        return inputs;
+        return [.. inputs];
     }
 
     private static INPUT Unicode(char unit, bool up) => new()

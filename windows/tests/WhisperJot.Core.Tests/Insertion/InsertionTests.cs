@@ -16,6 +16,7 @@ using System.Text;
 using Microsoft.Extensions.Time.Testing;
 using WhisperJot.Core.Insertion;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Tests.Transcription;
 
 namespace WhisperJot.Core.Tests.Insertion;
 
@@ -98,20 +99,35 @@ internal sealed class FakeFocus(FocusVerdict verdict) : IFocusInspector
 {
     public FocusVerdict Verdict { get; set; } = verdict;
 
+    /// <summary>Verdicts to give first, one per inspection, before <see cref="Verdict"/>.</summary>
+    public Queue<FocusVerdict> Sequence { get; } = new();
+
     public Action? DuringInspection { get; set; }
 
     public Exception? Failure { get; set; }
 
+    public List<DictationContext> Inspected { get; } = [];
+
     public Task<FocusVerdict> InspectAsync(DictationContext context, CancellationToken cancellationToken)
     {
+        Inspected.Add(context);
         DuringInspection?.Invoke();
-        return Failure is null ? Task.FromResult(Verdict) : Task.FromException<FocusVerdict>(Failure);
+        if (Failure is not null)
+        {
+            return Task.FromException<FocusVerdict>(Failure);
+        }
+        return Task.FromResult(Sequence.TryDequeue(out var next) ? next : Verdict);
     }
 }
 
 internal sealed class FakeForeground : IForegroundWindow
 {
     public int? ProcessId { get; set; } = 42;
+
+    public string ProcessName { get; set; } = "notepad";
+
+    public DictationContext Current =>
+        ProcessId is int pid ? new DictationContext(ProcessName, ProcessName, pid) : DictationContext.Empty;
 
     public bool AcceptsSyntheticInput { get; set; } = true;
 }
@@ -131,7 +147,7 @@ public sealed class InsertionCoordinatorTests : IDisposable
     public InsertionCoordinatorTests()
     {
         _paster = new ClipboardPaster(_clipboard, _keyboard, _time);
-        _ladder = new InsertionCoordinator(_paster, _keyboard, _focus, _foreground);
+        _ladder = new InsertionCoordinator(_paster, _keyboard, _focus, _foreground, time: _time);
     }
 
     public void Dispose() => _paster.Dispose();
@@ -164,49 +180,63 @@ public sealed class InsertionCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Terminals_are_pasted_even_when_their_focus_cannot_be_read()
+    public async Task Terminals_are_pasted()
     {
-        _focus.Verdict = FocusVerdict.Unknown;
-        _foreground.ProcessId = 7;
-        var terminal = new DictationContext("windowsterminal", "Terminal", 7);
+        _foreground.ProcessName = "windowsterminal";
+        var terminal = new DictationContext("windowsterminal", "Terminal", 42);
         Assert.Equal(InsertionOutcome.Inserted, await Insert("git status", terminal));
         Assert.Null(_keyboard.Typed);
         Assert.Equal(1, _keyboard.Pastes);
     }
 
     [Fact]
-    public async Task Unknown_focus_elsewhere_falls_back_to_the_clipboard()
-    {
-        _focus.Verdict = FocusVerdict.Unknown;
-        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("hello"));
-        Assert.Equal("hello", _clipboard.CurrentText);
-        Assert.Null(_keyboard.Typed);
-    }
-
-    [Fact]
-    public async Task A_changed_foreground_never_gets_a_blind_insert()
+    public async Task Switching_apps_before_the_words_arrive_inserts_into_the_app_in_front_now()
     {
         _foreground.ProcessId = 99;
-        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("hello"));
-        Assert.Equal("hello", _clipboard.CurrentText); // the chip offers it
-        Assert.Null(_keyboard.Typed);
-        Assert.Equal(0, _keyboard.Pastes);
+        _foreground.ProcessName = "winword";
+        Assert.Equal(InsertionOutcome.Inserted, await Insert("hello"));
+        Assert.Equal("hello", _keyboard.Typed);
+        Assert.Equal(99, _focus.Inspected.Single().TargetProcessId); // focus was checked in the new app
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
     }
 
     [Fact]
-    public async Task A_switch_during_focus_inspection_is_caught_by_the_re_check()
+    public async Task A_switch_during_focus_inspection_follows_the_user()
     {
-        _focus.DuringInspection = () => _foreground.ProcessId = 99; // Alt+Tab mid-flight
-        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("hello"));
-        Assert.Null(_keyboard.Typed);
+        _focus.DuringInspection = () =>
+        {
+            _foreground.ProcessId = 99; // Alt+Tab mid-flight
+            _focus.DuringInspection = null;
+        };
+        Assert.Equal(InsertionOutcome.Inserted, await Insert("hello"));
+        Assert.Equal([42, 99], _focus.Inspected.Select(c => c.TargetProcessId));
+        Assert.Equal("hello", _keyboard.Typed);
     }
 
     [Fact]
-    public async Task Proven_focus_theft_is_treated_like_a_changed_foreground()
+    public async Task An_open_menu_gets_a_moment_to_close_then_the_text_goes_in()
+    {
+        _focus.Sequence.Enqueue(FocusVerdict.Elsewhere);
+        _focus.Sequence.Enqueue(FocusVerdict.Elsewhere);
+        Assert.Equal(InsertionOutcome.Inserted, await Clock.DriveAsync(Insert("hello"), _time));
+        Assert.Equal("hello", _keyboard.Typed);
+    }
+
+    [Fact]
+    public async Task A_menu_that_never_closes_leaves_the_text_on_the_clipboard()
     {
         _focus.Verdict = FocusVerdict.Elsewhere;
-        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("hello"));
-        Assert.Null(_keyboard.Typed);
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Clock.DriveAsync(Insert("hello"), _time));
+        Assert.Null(_keyboard.Typed); // keys would have driven the menu
+        Assert.Equal("hello", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task With_no_window_in_front_the_text_waits_on_the_clipboard()
+    {
+        _foreground.ProcessId = null; // the lock screen
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("hello"));
+        Assert.Equal("hello", _clipboard.CurrentText);
     }
 
     [Fact]
@@ -236,12 +266,26 @@ public sealed class InsertionCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Typing_refused_falls_back_to_a_paste_then_the_clipboard()
+    public async Task Typing_refused_falls_back_to_a_paste()
     {
         _keyboard.TypingWorks = false;
         Assert.Equal(InsertionOutcome.Inserted, await Insert("hello"));
         Assert.Equal(1, _keyboard.Pastes);
+    }
 
+    [Fact]
+    public async Task A_busy_clipboard_means_the_text_is_typed_instead()
+    {
+        _clipboard.Locked = true;
+        Assert.Equal(InsertionOutcome.Inserted, await Insert("Line one.\nLine two."));
+        Assert.Equal("Line one.\nLine two.", _keyboard.Typed);
+        Assert.Equal(0, _keyboard.Pastes);
+    }
+
+    [Fact]
+    public async Task Only_when_neither_paste_nor_typing_can_run_does_the_clipboard_hold_it()
+    {
+        _keyboard.TypingWorks = false;
         _keyboard.PasteWorks = false;
         Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("again"));
         Assert.Equal("again", _clipboard.CurrentText);

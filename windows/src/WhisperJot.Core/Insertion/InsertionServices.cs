@@ -45,6 +45,9 @@ public interface IForegroundWindow
     /// <summary>The foreground window's process, or null when there is none (a secure desktop, a lock screen).</summary>
     int? ProcessId { get; }
 
+    /// <summary>The app in front now, as a dictation context; empty when there is none.</summary>
+    DictationContext Current { get; }
+
     /// <summary>
     /// Whether keystrokes this process synthesizes can reach the foreground
     /// window. Windows drops input sent to a more privileged (elevated) window
@@ -56,7 +59,11 @@ public interface IForegroundWindow
 /// <summary>Synthesized keystrokes, tagged so the app's own keyboard hook ignores them.</summary>
 public interface IKeyboardOutput
 {
-    /// <summary>Types <paramref name="text"/> as Unicode characters. Returns whether every event was accepted.</summary>
+    /// <summary>
+    /// Types <paramref name="text"/> as Unicode characters, each line break as
+    /// Shift+Enter (a new line, never a send in chat apps). Returns whether every
+    /// event was accepted.
+    /// </summary>
     Task<bool> TypeTextAsync(string text, CancellationToken cancellationToken);
 
     /// <summary>Presses Ctrl+V. Returns whether the events were accepted (not whether the app pasted: there is no receipt).</summary>

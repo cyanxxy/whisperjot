@@ -32,6 +32,9 @@ public sealed class ForegroundWindow : IForegroundWindow
     public int? ProcessId => ForegroundProcessId();
 
     /// <inheritdoc/>
+    public DictationContext Current => CaptureContext();
+
+    /// <inheritdoc/>
     /// <remarks>
     /// User Interface Privilege Isolation drops input sent from a less
     /// privileged process to an elevated one, without an error. When the target's

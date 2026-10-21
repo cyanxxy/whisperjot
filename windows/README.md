@@ -116,12 +116,16 @@ dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # t
   about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
   as on macOS. Microsoft, ElevenLabs and xAI get the same FLAC; OpenAI gets
   the WAV its guide lists, and Meta the WAV its file endpoint requires.
-- **Insertion.** UI Automation cannot insert at the caret on Windows, so it is
-  used to check focus (the right process, not a password field). Short
-  single-line text is typed with `SendInput` and leaves the clipboard alone; text
-  with a line break is pasted with Ctrl+V, because a typed newline is Enter and
-  sends the message in chat apps. Elevated windows silently drop synthesized
-  input, so they get the "press Ctrl+V" fallback.
+- **Insertion.** The text goes where the cursor is when the words are ready,
+  even if you switched apps while it transcribed (unlike macOS, which then
+  offers "press ⌘V"). Where keys will land is asked of the window manager
+  (`GetGUIThreadInfo`), not UI Automation, which Chromium and Electron apps
+  answer too slowly; UI Automation only checks for password fields. Short
+  single-line text is typed with `SendInput` and leaves the clipboard alone;
+  longer text is pasted, and typed (line breaks as Shift+Enter, never a send)
+  when the clipboard is busy. An open menu gets a moment to close first. The
+  clipboard is only used when Windows makes inserting impossible: no window
+  in front (the lock screen), or a window running as administrator.
 - **The coordinator** runs on one owner `SynchronizationContext` (the UI
   thread), as the macOS one runs on `@MainActor`. Audio and hook threads post to
   it; nothing locks.
@@ -137,8 +141,8 @@ dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # t
   real state.
 - **Elevated windows.** A keyboard hook in a normal (medium-integrity) process
   does not see keys while an elevated window has focus, so dictation cannot
-  start into an app running as administrator. If focus moves to one mid-flight,
-  the text goes to the clipboard, because Windows would drop synthesized input.
+  start into an app running as administrator. If one is in front when the words
+  are ready, they go to the clipboard, because Windows drops input sent to it.
 - **Password fields** are checked through UI Automation at key-down, in
   parallel with the microphone start; a password field cancels the session and
   deletes its audio, and insertion checks again before any text lands.

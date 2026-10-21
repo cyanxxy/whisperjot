@@ -2,7 +2,7 @@
 
 Current posture: **public, in the google-gemini org.** Releases are cut by hand
 from a local machine —
-`scripts/release.sh` is the only path a release has ever gone through and the
+`macos/scripts/release.sh` is the only path a release has ever gone through and the
 only one known to work. `.github/workflows/release.yml` is
 manual-dispatch only and has never produced a release — see "CI releases" below
 before trusting it.
@@ -43,7 +43,7 @@ To get a certificate with a local private key (once, ~2 minutes):
 4. Confirm: `security find-identity -v -p codesigning` now lists
    *Developer ID Application: Ammaar Reshi (7S264298H8)*.
 
-`scripts/release.sh` finds it automatically and signs the DMG; without it the
+`macos/scripts/release.sh` finds it automatically and signs the DMG; without it the
 script still builds and notarizes, but warns that the container is unsigned.
 
 ## One-time setup (personal Apple Developer Program account)
@@ -66,12 +66,12 @@ and accept the agreement. Nothing below can be issued until that is done.
 2. In [App Store Connect](https://appstoreconnect.apple.com) → Users and Access →
    Integrations: create an **API key** (Developer role). Note key ID + issuer ID,
    download the `.p8` once.
-3. Local notarization profile (enables `scripts/release.sh` to notarize):
+3. Local notarization profile (enables `macos/scripts/release.sh` to notarize):
    ```bash
    xcrun notarytool store-credentials jot-notary \
      --key AuthKey_XXXX.p8 --key-id KEYID --issuer ISSUER-UUID
    ```
-4. Already done in `project.yml`: `DEVELOPMENT_TEAM` is the personal team and
+4. Already done in `macos/project.yml`: `DEVELOPMENT_TEAM` is the personal team and
    `PRODUCT_BUNDLE_IDENTIFIER` is `com.ammaar.jot`. ⚠️ Do not change either after
    shipping — TCC keys permissions to team + bundle id, so a change silently
    revokes accessibility and microphone access for every existing user, who then
@@ -80,7 +80,7 @@ and accept the agreement. Nothing below can be issued until that is done.
 ## Local release build
 
 ```bash
-./scripts/release.sh
+./macos/scripts/release.sh
 ```
 
 Produces `build/release/WhisperJot-<version>.dmg`, notarized + stapled when the
@@ -93,7 +93,7 @@ with a local identity. Override the team with `JOT_TEAM_ID` if you need to.
 For a build only you will ever run, skip notarization:
 
 ```bash
-JOT_ALLOW_UNNOTARIZED=1 ./scripts/release.sh
+JOT_ALLOW_UNNOTARIZED=1 ./macos/scripts/release.sh
 ```
 
 It marks the output `-UNNOTARIZED-DO-NOT-SHARE` so it cannot be mistaken for a
@@ -133,7 +133,7 @@ no DMG. Expect a hard failure, not a fork build.
 ## At public launch (not before)
 
 - **Sparkle auto-updates**: generate EdDSA keys (`generate_keys`), add
-  `SUFeedURL` + `SUPublicEDKey` to project.yml info, host `appcast.xml` on GitHub
+  `SUFeedURL` + `SUPublicEDKey` to macos/project.yml info, host `appcast.xml` on GitHub
   Releases, add `generate_appcast` to release.yml. Pointless before a public URL
   exists; bump `CURRENT_PROJECT_VERSION` every release (Sparkle compares build
   numbers, not versions).
@@ -143,7 +143,7 @@ no DMG. Expect a hard failure, not a fork build.
 
 ## Every release
 
-1. `./scripts/test.sh` green; magic checklist pass (docs/design/product-reliability.md §8).
-2. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in project.yml.
-3. Tag + push, or run `scripts/release.sh` locally.
+1. `./macos/scripts/test.sh` green; magic checklist pass (docs/design/product-reliability.md §8).
+2. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in macos/project.yml.
+3. Tag + push, or run `macos/scripts/release.sh` locally.
 4. Smoke the DMG on a clean account: onboarding → key → permissions → first dictation.

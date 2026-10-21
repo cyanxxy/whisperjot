@@ -23,7 +23,7 @@ name: Release
 # .p12 to put in SIGNING_CERT_P12, and without a certificate the job dies at
 # `xcodebuild archive` with "No Accounts", well before signing.
 #
-# Until then, releases are cut by hand: ./scripts/release.sh (see docs/RELEASING.md).
+# Until then, releases are cut by hand: ./macos/scripts/release.sh (see docs/RELEASING.md).
 # Re-enable the tag trigger only after this has produced a real release once.
 on:
   workflow_dispatch:
@@ -72,10 +72,10 @@ jobs:
             --key notary.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
 
       - name: Build release DMG
-        run: ./scripts/release.sh
+        run: ./macos/scripts/release.sh
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: build/release/*.dmg
+          files: macos/build/release/*.dmg
           generate_release_notes: true

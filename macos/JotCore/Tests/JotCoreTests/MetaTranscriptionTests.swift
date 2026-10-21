@@ -139,6 +139,8 @@ final class MetaTranscriptionTests: XCTestCase {
         XCTAssertEqual(map(400, #"{"error":{"message":"audio exceeds 10 minutes","type":"invalid_request"}}"#),
                        .badRequest("audio exceeds 10 minutes"))
         XCTAssertEqual(map(413), .badRequest("http_413"))
+        XCTAssertEqual(map(402, #"{"error":{"message":"Insufficient balance","type":"billing_error"}}"#), .rateLimitedDaily,
+                       "a billing wall does not clear by waiting")
         XCTAssertEqual(map(404, #"{"message":"unknown model"}"#), .modelUnavailable(model: "m", detail: "unknown model"))
         // Concurrency / hourly caps clear on their own: the queue retries.
         XCTAssertEqual(map(429), .rateLimitedTransient)

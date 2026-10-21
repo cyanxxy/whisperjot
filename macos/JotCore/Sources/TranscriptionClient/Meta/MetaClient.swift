@@ -181,13 +181,17 @@ public actor MetaClient {
     }
 
     /// Non-200 → the error the rest of the app branches on, on Meta's
-    /// documented statuses: 400 bad audio, 406, 413 too large, 429 concurrency
-    /// or hourly session limit, 500 transcription or budget failure.
+    /// documented statuses: 400 bad audio, 402 billing, 406, 413 too large,
+    /// 429 concurrency or hourly session limit, 500 transcription or budget
+    /// failure (speech-to-text and error-handling guides as of 2026-10-21).
     static func httpError(status: Int, data: Data, model: String) -> TranscriptionError {
         let message = errorMessage(from: data)
         switch status {
         case 401, 403:
             return .auth
+        case 402:
+            // Insufficient balance or no billing set up: does not clear by waiting.
+            return .rateLimitedDaily
         case 400 where message.map(isKeyProblem) ?? false:
             return .auth
         case 400, 406, 413:

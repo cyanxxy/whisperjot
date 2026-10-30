@@ -34,6 +34,9 @@ namespace WhisperJot.App;
     Justification = "The Application lives as long as the process; Quit releases the tray icon and the log.")]
 public partial class App : Application
 {
+    /// <summary>How long quitting waits for the recording in flight to reach the disk.</summary>
+    private static readonly TimeSpan QuitDeadline = TimeSpan.FromSeconds(5);
+
     private readonly AppInstance _instance;
     private FileLoggerFactory? _loggers;
     private ILogger _log = NullLogger.Instance;
@@ -221,8 +224,13 @@ public partial class App : Application
             _tray?.Dispose();
             if (_services is not null)
             {
-                // Waits for a recording in progress to reach the disk.
-                await _services.DisposeAsync();
+                // Waits for a recording in progress to reach the disk, but not
+                // forever: a wedged audio device would otherwise leave a process
+                // with no tray icon still holding the single-instance
+                // registration, so the app could not be reopened without Task
+                // Manager. The deadline lands in the catch below, and Exit runs
+                // either way.
+                await _services.DisposeAsync().AsTask().WaitAsync(QuitDeadline);
             }
             _pill?.Close();
         }

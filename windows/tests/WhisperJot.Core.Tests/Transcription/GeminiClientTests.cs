@@ -16,6 +16,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Time.Testing;
+using WhisperJot.Core.Network;
+using WhisperJot.Core.Tests.History;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Transcription;
@@ -26,8 +28,9 @@ public sealed class GeminiClientTests : IDisposable
 
     private readonly RecordingHandler _handler = new();
     private readonly FakeTimeProvider _time = new();
+    private readonly FakeNetwork _network = new();
 
-    private GeminiClient Client(string? key = "secret-key") => new(new HttpClient(_handler), () => key, _time);
+    private GeminiClient Client(string? key = "secret-key") => new(new HttpClient(_handler), () => key, _time, network: _network);
 
     private static readonly Uri Endpoint = GeminiConfig.DefaultEndpoint;
 
@@ -171,7 +174,6 @@ public sealed class GeminiClientTests : IDisposable
     }
 
     [Theory]
-    [InlineData(HttpRequestError.NameResolutionError, null, TranscriptionErrorKind.Offline)]
     [InlineData(HttpRequestError.ConnectionError, SocketError.NetworkUnreachable, TranscriptionErrorKind.Offline)]
     [InlineData(HttpRequestError.ConnectionError, SocketError.ConnectionRefused, TranscriptionErrorKind.Network)]
     [InlineData(HttpRequestError.ResponseEnded, null, TranscriptionErrorKind.Network)]
@@ -180,6 +182,25 @@ public sealed class GeminiClientTests : IDisposable
     {
         Exception? inner = socket is SocketError code ? new SocketException((int)code) : null;
         _handler.Throw(new HttpRequestException(error, "boom", inner));
+
+        var thrown = await Assert.ThrowsAsync<TranscriptionException>(() =>
+            Client().CleanupAsync("p", "m", Endpoint, TimeSpan.FromSeconds(5), CancellationToken.None));
+
+        Assert.Equal(expected, thrown.Kind);
+    }
+
+    [Theory]
+    // A host that does not resolve while Windows reports a connection is a typo
+    // in the resource name or the endpoint override, not an outage: "offline"
+    // would park the dictation until the next reconnect or launch.
+    [InlineData(NetworkStatus.Online, TranscriptionErrorKind.Network)]
+    [InlineData(NetworkStatus.Unknown, TranscriptionErrorKind.Network)]
+    [InlineData(NetworkStatus.Offline, TranscriptionErrorKind.Offline)]
+    public async Task A_name_that_does_not_resolve_is_offline_only_when_the_os_says_so(
+        NetworkStatus status, TranscriptionErrorKind expected)
+    {
+        _network.Set(status);
+        _handler.Throw(new HttpRequestException(HttpRequestError.NameResolutionError, "no such host", new SocketException((int)SocketError.HostNotFound)));
 
         var thrown = await Assert.ThrowsAsync<TranscriptionException>(() =>
             Client().CleanupAsync("p", "m", Endpoint, TimeSpan.FromSeconds(5), CancellationToken.None));

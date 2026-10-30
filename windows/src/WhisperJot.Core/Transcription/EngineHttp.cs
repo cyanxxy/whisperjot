@@ -16,6 +16,7 @@
 using System.Net.Http.Headers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Network;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -36,18 +37,26 @@ public sealed class EngineHttp
     private readonly Func<IReadOnlyDictionary<string, string>> _auth;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
+    private readonly INetworkReachability? _network;
 
     /// <summary>Creates the helper.</summary>
     /// <param name="http">A shared client with an infinite timeout.</param>
     /// <param name="auth">The auth headers, read at request time.</param>
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
-    public EngineHttp(HttpClient http, Func<IReadOnlyDictionary<string, string>> auth, TimeProvider? time = null, ILogger? logger = null)
+    /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    public EngineHttp(
+        HttpClient http,
+        Func<IReadOnlyDictionary<string, string>> auth,
+        TimeProvider? time = null,
+        ILogger? logger = null,
+        INetworkReachability? network = null)
     {
         _http = http;
         _auth = auth;
         _time = time ?? TimeProvider.System;
         _logger = logger ?? NullLogger.Instance;
+        _network = network;
     }
 
     /// <summary>
@@ -82,7 +91,8 @@ public sealed class EngineHttp
                 },
                 deadline,
                 _time,
-                cancellationToken)
+                cancellationToken,
+                _network)
             .ConfigureAwait(false);
         if (reply.Status == 200)
         {
@@ -96,7 +106,7 @@ public sealed class EngineHttp
     /// <summary>For key checks: the body and status, or null when no answer came back.</summary>
     public async Task<(byte[] Body, int Status)?> GetAsync(Uri url, CancellationToken cancellationToken)
     {
-        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), GetTimeout, _time, cancellationToken)
+        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), GetTimeout, _time, cancellationToken, _network)
             .ConfigureAwait(false);
         return reply is null ? null : (reply.Body, reply.Status);
     }

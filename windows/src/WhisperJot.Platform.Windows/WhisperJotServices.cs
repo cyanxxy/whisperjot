@@ -74,7 +74,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
         _clipboard = new Win32Clipboard();
         var keyboard = new SendInputKeyboard(time);
-        _paster = new ClipboardPaster(_clipboard, keyboard, time);
+        _paster = new ClipboardPaster(_clipboard, keyboard, time, loggers.CreateLogger<ClipboardPaster>());
         var focus = new UiaFocusInspector(loggers.CreateLogger<UiaFocusInspector>());
         var insertion = new InsertionCoordinator(
             _paster, keyboard, focus, new ForegroundWindow(), loggers.CreateLogger<InsertionCoordinator>(), time);
@@ -244,7 +244,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time)
     {
-        var gemini = new GeminiClient(_http, () => Secrets.Read(SecretAccount.Gemini), time, loggers.CreateLogger<GeminiClient>());
+        // The reachability goes to every client: it is what tells a host that
+        // does not resolve from a network that is not there (HttpTransport.Map).
+        var gemini = new GeminiClient(_http, () => Secrets.Read(SecretAccount.Gemini), time, loggers.CreateLogger<GeminiClient>(), _network);
         var cleanup = new GeminiCleanupPass(gemini, Dictionary, Settings, time, loggers.CreateLogger<GeminiCleanupPass>());
         // FLAC for Gemini, as on macOS: half the bytes, and ten minutes fit inline.
         var geminiService = new GeminiTranscriptionService(
@@ -267,25 +269,25 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                 // WAV: the format OpenAI's guide lists for this model.
                 [TranscriptionProvider.OpenAI] = Service(
                     new OpenAIEngine(_http, Key(SecretAccount.OpenAI), Pinned(TranscriptionProvider.OpenAI), time,
-                        loggers.CreateLogger<OpenAIEngine>()),
+                        loggers.CreateLogger<OpenAIEngine>(), _network),
                     wav),
                 // FLAC for the three that document it, as on macOS: half the bytes.
                 [TranscriptionProvider.Microsoft] = Service(
                     new MicrosoftEngine(_http, Key(SecretAccount.Microsoft), () => Settings.Current.MicrosoftResource, Clean,
-                        Pinned(TranscriptionProvider.Microsoft), time, loggers.CreateLogger<MicrosoftEngine>()),
+                        Pinned(TranscriptionProvider.Microsoft), time, loggers.CreateLogger<MicrosoftEngine>(), _network),
                     flac),
                 [TranscriptionProvider.ElevenLabs] = Service(
                     new ElevenLabsEngine(_http, Key(SecretAccount.ElevenLabs), Clean, Pinned(TranscriptionProvider.ElevenLabs), time,
-                        loggers.CreateLogger<ElevenLabsEngine>()),
+                        loggers.CreateLogger<ElevenLabsEngine>(), _network),
                     flac),
                 [TranscriptionProvider.Xai] = Service(
                     new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
-                        loggers.CreateLogger<GrokEngine>()),
+                        loggers.CreateLogger<GrokEngine>(), _network),
                     flac),
                 // WAV: the only container Meta's file endpoint takes.
                 [TranscriptionProvider.Meta] = Service(
                     new MetaEngine(_http, Key(SecretAccount.Meta), Pinned(TranscriptionProvider.Meta), time,
-                        loggers.CreateLogger<MetaEngine>()),
+                        loggers.CreateLogger<MetaEngine>(), _network),
                     wav),
             },
             () => Settings.Current.TranscriptionProvider);

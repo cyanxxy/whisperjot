@@ -382,7 +382,14 @@ public sealed partial class WasapiCapture : IAudioCapture
             try
             {
                 enumerator = MMDeviceEnumerator.CreateInstance<IMMDeviceEnumerator>();
-                enumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture, ERole.eCommunications, out device);
+                // eConsole is the microphone the user picked in Sound settings,
+                // and the role documented for "voice commands"; eCommunications
+                // is the separate default for "talking to another person"
+                // (ERole, learn.microsoft.com, as of 2026-10-30), which Windows
+                // hands to a headset on its own — it recorded a desk-mic user
+                // from the headset instead. The Mac takes the default input
+                // device (kAudioHardwarePropertyDefaultInputDevice); this is it.
+                enumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture, ERole.eConsole, out device);
                 var clientId = typeof(IAudioClient).GUID;
                 device.Activate(&clientId, CLSCTX.CLSCTX_ALL, null, out var activated);
                 client = (IAudioClient)activated;

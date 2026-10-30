@@ -35,7 +35,11 @@ internal sealed class FakeClipboard : IClipboard
 
     public string? CurrentText => _contents.Formats.Count == 0 ? null : Encoding.UTF8.GetString(_contents.Formats[0].Data.Span);
 
-    public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) => Task.FromResult(Locked ? null : _contents);
+    /// <summary>A clipboard another app has wedged: the read throws instead of answering.</summary>
+    public Exception? ReadThrows { get; set; }
+
+    public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
+        ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error) : Task.FromResult(Locked ? null : _contents);
 
     public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default)
     {
@@ -72,17 +76,23 @@ internal sealed class FakeKeyboard : IKeyboardOutput
 
     public bool PasteWorks { get; set; } = true;
 
+    /// <summary>Characters the window accepts, one entry per call; past the end it takes everything.</summary>
+    public Queue<int> StopsAfter { get; } = new();
+
+    /// <summary>Everything typed so far, across calls, as the app would see it.</summary>
     public string? Typed { get; private set; }
 
     public int Pastes { get; private set; }
 
-    public Task<bool> TypeTextAsync(string text, CancellationToken cancellationToken)
+    public Task<int> TypeTextAsync(string text, CancellationToken cancellationToken)
     {
-        if (TypingWorks)
+        if (!TypingWorks)
         {
-            Typed = text;
+            return Task.FromResult(0);
         }
-        return Task.FromResult(TypingWorks);
+        var delivered = StopsAfter.TryDequeue(out var limit) ? Math.Min(limit, text.Length) : text.Length;
+        Typed += text[..delivered];
+        return Task.FromResult(delivered);
     }
 
     public Task<bool> PressPasteAsync(CancellationToken cancellationToken)
@@ -274,6 +284,45 @@ public sealed class InsertionCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Typing_that_stops_partway_is_finished_rather_than_pasted_over()
+    {
+        _keyboard.StopsAfter.Enqueue(5); // the window stops taking input mid-word
+
+        Assert.Equal(InsertionOutcome.Inserted, await Insert("Let's meet at 3."));
+
+        Assert.Equal("Let's meet at 3.", _keyboard.Typed); // the rest, not the whole thing again
+        Assert.Equal(0, _keyboard.Pastes);
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_window_that_will_not_take_the_rest_hands_the_whole_text_to_the_clipboard()
+    {
+        _keyboard.StopsAfter.Enqueue(5);
+        _keyboard.StopsAfter.Enqueue(0); // and it is still refusing
+
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("Let's meet at 3."));
+
+        Assert.Equal("Let's", _keyboard.Typed);
+        Assert.Equal(0, _keyboard.Pastes); // a paste would put the whole thing in a second time
+        Assert.Equal("Let's meet at 3.", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_paste_keystroke_that_never_went_out_does_not_cost_the_user_their_clipboard()
+    {
+        _keyboard.PasteWorks = false;
+
+        // Multi-line, so the ladder pastes first and types only after that failed.
+        Assert.Equal(InsertionOutcome.Inserted, await Insert("Line one.\nLine two."));
+        Assert.Equal("Line one.\nLine two.", _keyboard.Typed);
+
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
     public async Task A_busy_clipboard_means_the_text_is_typed_instead()
     {
         _clipboard.Locked = true;
@@ -359,12 +408,29 @@ public sealed class ClipboardPasterTests : IDisposable
     }
 
     [Fact]
-    public async Task A_failed_keystroke_leaves_the_transcript_on_the_clipboard_without_a_restore()
+    public async Task A_failed_keystroke_still_gives_the_users_clipboard_back()
     {
         _keyboard.PasteWorks = false;
         Assert.False(await _paster.PasteAsync("transcript", CancellationToken.None));
-        _time.Advance(ClipboardPaster.RestoreDelay * 2);
-        Assert.Equal("transcript", _clipboard.CurrentText);
+
+        // The caller types the text or re-copies it; either way a transcript
+        // nobody pasted must not keep the user's own clipboard.
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_clipboard_that_throws_during_the_restore_does_not_fault_the_task()
+    {
+        await _paster.PasteAsync("transcript", CancellationToken.None);
+        _clipboard.ReadThrows = new InvalidOperationException("another app has the clipboard");
+
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask; // nobody awaits this in the app: it must not fault
+
+        Assert.True(_paster.RestoreTask.IsCompletedSuccessfully);
+        Assert.Equal("transcript", _clipboard.CurrentText); // the safe end: the words stay put
     }
 
     [Fact]

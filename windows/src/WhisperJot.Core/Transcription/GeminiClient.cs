@@ -17,6 +17,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Network;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -40,18 +41,26 @@ public sealed class GeminiClient
     private readonly Func<string?> _apiKey;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
+    private readonly INetworkReachability? _network;
 
     /// <summary>Creates a client.</summary>
     /// <param name="http">A shared client with an infinite timeout; deadlines are per request.</param>
     /// <param name="apiKey">Reads the key at request time, so a key change applies immediately.</param>
     /// <param name="time">The clock for deadlines and waits.</param>
     /// <param name="logger">Where log lines go.</param>
-    public GeminiClient(HttpClient http, Func<string?> apiKey, TimeProvider? time = null, ILogger<GeminiClient>? logger = null)
+    /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    public GeminiClient(
+        HttpClient http,
+        Func<string?> apiKey,
+        TimeProvider? time = null,
+        ILogger<GeminiClient>? logger = null,
+        INetworkReachability? network = null)
     {
         _http = http;
         _apiKey = apiKey;
         _time = time ?? TimeProvider.System;
         _logger = logger ?? (ILogger)NullLogger.Instance;
+        _network = network;
     }
 
     /// <summary>
@@ -115,7 +124,7 @@ public sealed class GeminiClient
     public async Task<KeyCheck> ValidateKeyAsync(Uri endpoint, CancellationToken cancellationToken)
     {
         var url = GeminiConfig.Combine(endpoint, "v1beta/models?pageSize=1");
-        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ValidateKeyTimeout, _time, cancellationToken)
+        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ValidateKeyTimeout, _time, cancellationToken, _network)
             .ConfigureAwait(false);
         return reply switch
         {
@@ -138,7 +147,7 @@ public sealed class GeminiClient
         foreach (var model in candidates)
         {
             var url = GeminiConfig.Combine(endpoint, $"v1beta/models/{model}");
-            var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ResolveModelTimeout, _time, cancellationToken)
+            var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ResolveModelTimeout, _time, cancellationToken, _network)
                 .ConfigureAwait(false);
             if (reply?.Status == 200)
             {
@@ -220,7 +229,7 @@ public sealed class GeminiClient
         var url = GeminiConfig.Combine(endpoint, path);
         for (var attempt = 0; ; attempt++)
         {
-            var reply = await HttpTransport.SendAsync(_http, () => JsonPost(url, body), deadline, _time, cancellationToken)
+            var reply = await HttpTransport.SendAsync(_http, () => JsonPost(url, body), deadline, _time, cancellationToken, _network)
                 .ConfigureAwait(false);
             if (reply.Status == 200)
             {

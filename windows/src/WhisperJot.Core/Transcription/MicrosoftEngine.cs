@@ -15,6 +15,7 @@
 
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using WhisperJot.Core.Network;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -171,6 +172,7 @@ public sealed class MicrosoftEngine : ITranscriptionEngine
     /// <param name="modelOverride">The model pinned in Settings → Advanced, read per request; blank or malformed means the default.</param>
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
+    /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
     public MicrosoftEngine(
         HttpClient http,
         Func<string?> apiKey,
@@ -178,9 +180,10 @@ public sealed class MicrosoftEngine : ITranscriptionEngine
         Func<bool> clean,
         Func<string?>? modelOverride = null,
         TimeProvider? time = null,
-        ILogger<MicrosoftEngine>? logger = null)
+        ILogger<MicrosoftEngine>? logger = null,
+        INetworkReachability? network = null)
     {
-        _http = new EngineHttp(http, EngineHttp.KeyHeader("Ocp-Apim-Subscription-Key", apiKey), time, logger);
+        _http = new EngineHttp(http, EngineHttp.KeyHeader("Ocp-Apim-Subscription-Key", apiKey), time, logger, network);
         _resource = resource;
         _clean = clean;
         _modelOverride = modelOverride ?? (() => null);

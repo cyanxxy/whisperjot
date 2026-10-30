@@ -138,10 +138,29 @@ public sealed partial class InsertionCoordinator : ITextInserter
         }
         if (ShouldType(text, target))
         {
-            if (await _keyboard.TypeTextAsync(text, cancellationToken))
+            var typed = await _keyboard.TypeTextAsync(text, cancellationToken);
+            if (typed == text.Length)
             {
                 Log.Typed(_log);
                 return InsertionOutcome.Inserted;
+            }
+            if (typed > 0)
+            {
+                // Part of the text is in the app already (the window stopped
+                // taking input partway), so a paste would insert the whole thing
+                // a second time. Type what is missing instead.
+                var rest = text[typed..];
+                if (await _keyboard.TypeTextAsync(rest, cancellationToken) == rest.Length)
+                {
+                    Log.TypedTheRest(_log, typed, text.Length);
+                    return InsertionOutcome.Inserted;
+                }
+                // Still refused. The words go to the clipboard whole, as
+                // everywhere else in the ladder; a chip offering only the tail
+                // would need a terminal state of its own, and those are pinned
+                // across both apps by the shared state machine.
+                Log.TypingStoppedPartway(_log, typed, text.Length);
+                return await CopyAsync(text);
             }
             Log.TypingRefused(_log);
         }
@@ -151,7 +170,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
             return InsertionOutcome.Inserted;
         }
         // The clipboard was busy: type it instead, line breaks and all.
-        if (await _keyboard.TypeTextAsync(text, cancellationToken))
+        if (await _keyboard.TypeTextAsync(text, cancellationToken) == text.Length)
         {
             Log.TypedAfterPasteFailed(_log);
             return InsertionOutcome.Inserted;
@@ -214,6 +233,14 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Typing was refused; pasting instead")]
         public static partial void TypingRefused(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information,
+            Message = "Typing stopped after {Typed} of {Total} characters; the rest went in on a second attempt")]
+        public static partial void TypedTheRest(ILogger logger, int typed, int total);
+
+        [LoggerMessage(Level = LogLevel.Warning,
+            Message = "Typing stopped after {Typed} of {Total} characters and would not resume; the whole text goes to the clipboard rather than in twice")]
+        public static partial void TypingStoppedPartway(ILogger logger, int typed, int total);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by pasting")]
         public static partial void Pasted(ILogger logger);

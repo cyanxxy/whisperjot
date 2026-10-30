@@ -576,10 +576,16 @@ public sealed partial class DictationCoordinator : IDisposable
             }
             Apply(new EngineFailed(failure));
             _capture = null;
-            _ = ReleaseFailedEngineAsync(capture);
-            DiscardArtifacts(_session);
+            var failed = _session;
             _session = null;
             RaiseChanged();
+            // The engine still holds audio.pcm open, and Windows will not delete
+            // an open file: discarding before the release leaves the folder
+            // behind with a "recording" meta.json, and the next launch takes that
+            // for the most recent interrupted session — it uploads the empty
+            // audio and drops a real interruption to a manual retry. Tracked, so
+            // quitting inside the device's drain waits for the folder to go.
+            TrackTeardown(() => ReleaseFailedEngineThenDiscardAsync(capture, failed));
             return;
         }
         if (!IsStillWarming(capture, sessionId))
@@ -600,7 +606,7 @@ public sealed partial class DictationCoordinator : IDisposable
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
         Justification = "Releasing an engine that already failed: any error is logged and must not mask the original failure.")]
-    private async Task ReleaseFailedEngineAsync(IAudioCapture capture)
+    private async Task ReleaseFailedEngineThenDiscardAsync(IAudioCapture capture, ActiveSession? session)
     {
         try
         {
@@ -610,6 +616,9 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Log.EngineReleaseFailed(_log, e);
         }
+        // The stop closed the audio file, so the folder can go now. Back on the
+        // owner thread: the await captured its context.
+        DiscardArtifacts(session);
     }
 
     private void StartCapTimers()

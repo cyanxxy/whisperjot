@@ -235,6 +235,28 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void A_failed_start_discards_the_folder_only_once_the_engine_has_let_go_of_the_audio()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartError = new AudioCaptureException(AudioCaptureError.EngineFailed, "the mic did not start");
+        h.Capture.StopDelay = TimeSpan.FromMilliseconds(200); // the device is still draining
+        var recordings = Path.Combine(h.Sandbox, "recordings");
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+
+        // The real engine still has audio.pcm open here, and Windows refuses to
+        // delete an open file: the folder would survive with a "recording"
+        // meta.json for the next launch to "recover".
+        Assert.Equal(1, h.Capture.StopCount);
+        Assert.Empty(h.Discarded);
+        Assert.Single(Directory.GetDirectories(recordings));
+
+        h.WaitUntil(() => h.Discarded.Count == 1);
+
+        Assert.Empty(Directory.GetDirectories(recordings));
+    }
+
+    [Fact]
     public void Microphone_access_off_says_where_to_turn_it_on()
     {
         using var h = new CoordinatorHarness();
@@ -356,6 +378,24 @@ public sealed class DictationCoordinatorTests
 
         h.RunToCompletion(h.Coordinator.PrepareForTerminationAsync);
         Assert.Equal(SessionStatus.Cancelled, CoordinatorHarness.ReadMeta(folder)?.Status);
+    }
+
+    [Fact]
+    public void Quitting_waits_for_the_folder_a_failed_start_leaves_behind()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartError = new AudioCaptureException(AudioCaptureError.EngineFailed, "the mic did not start");
+        h.Capture.StopDelay = TimeSpan.FromMilliseconds(50);
+        var recordings = Path.Combine(h.Sandbox, "recordings");
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        Assert.True(h.Coordinator.NeedsTerminationGrace); // the empty folder is not gone yet
+
+        h.RunToCompletion(h.Coordinator.PrepareForTerminationAsync);
+
+        // Left behind, it would be the next launch's most recent interrupted
+        // session: an empty upload, and a real interruption demoted to Retry.
+        Assert.Empty(Directory.GetDirectories(recordings));
     }
 
     [Fact]

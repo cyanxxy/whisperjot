@@ -15,6 +15,7 @@
 
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using WhisperJot.Core.Network;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -47,7 +48,8 @@ internal static class HttpTransport
         Func<HttpRequestMessage> build,
         TimeSpan deadline,
         TimeProvider time,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        INetworkReachability? network = null)
     {
         using var deadlineSource = new CancellationTokenSource(deadline, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineSource.Token);
@@ -67,7 +69,7 @@ internal static class HttpTransport
         }
         catch (HttpRequestException e)
         {
-            throw Map(e);
+            throw Map(e, network?.Status ?? NetworkStatus.Unknown);
         }
     }
 
@@ -77,11 +79,12 @@ internal static class HttpTransport
         Func<HttpRequestMessage> build,
         TimeSpan timeout,
         TimeProvider time,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        INetworkReachability? network = null)
     {
         try
         {
-            return await SendAsync(http, build, timeout, time, cancellationToken).ConfigureAwait(false);
+            return await SendAsync(http, build, timeout, time, cancellationToken, network).ConfigureAwait(false);
         }
         catch (TranscriptionException)
         {
@@ -95,12 +98,23 @@ internal static class HttpTransport
     /// queue and drain on reconnect, so a server problem misread as offline
     /// would wait forever for a network that is already there.
     /// </summary>
-    internal static TranscriptionException Map(HttpRequestException error)
+    /// <remarks>
+    /// A name that does not resolve is the ambiguous case, and the error alone
+    /// cannot settle it: an outage and a mistyped host (the Microsoft resource
+    /// name, the endpoint override) both fail this way. CFNetwork tells the two
+    /// apart for the Swift side, which maps only "not connected" to offline and
+    /// a bad host to network; here <paramref name="network"/> — what Windows
+    /// says about connectivity — stands in for that. Unknown counts as online,
+    /// as everywhere else: calling it offline parks the dictation until the next
+    /// reconnect or launch.
+    /// </remarks>
+    internal static TranscriptionException Map(HttpRequestException error, NetworkStatus network)
     {
         var socket = FindSocketError(error);
-        var offline = error.HttpRequestError == HttpRequestError.NameResolutionError
-            || socket is SocketError.NetworkDown or SocketError.NetworkUnreachable or SocketError.HostUnreachable
-                or SocketError.HostNotFound or SocketError.TryAgain;
+        var unresolved = error.HttpRequestError == HttpRequestError.NameResolutionError
+            || socket is SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoRecovery;
+        var offline = (unresolved && network == NetworkStatus.Offline)
+            || socket is SocketError.NetworkDown or SocketError.NetworkUnreachable or SocketError.HostUnreachable;
         if (offline)
         {
             return new TranscriptionException(TranscriptionErrorKind.Offline, innerException: error);

@@ -61,12 +61,18 @@ public interface IKeyboardOutput
 {
     /// <summary>
     /// Types <paramref name="text"/> as Unicode characters, each line break as
-    /// Shift+Enter (a new line, never a send in chat apps). Returns whether every
-    /// event was accepted.
+    /// Shift+Enter (a new line, never a send in chat apps). Returns how many
+    /// characters the OS accepted: fewer than the whole string means that many
+    /// are already in the app, so the caller must not insert the text again.
     /// </summary>
-    Task<bool> TypeTextAsync(string text, CancellationToken cancellationToken);
+    Task<int> TypeTextAsync(string text, CancellationToken cancellationToken);
 
-    /// <summary>Presses Ctrl+V. Returns whether the events were accepted (not whether the app pasted: there is no receipt).</summary>
+    /// <summary>
+    /// Presses Ctrl+V. Returns whether the keystroke reached the OS, not whether
+    /// the app pasted: there is no receipt. A release that cannot be sent is
+    /// retried rather than reported as a failed paste — the keys are already
+    /// delivered, and insisting otherwise puts the text in twice.
+    /// </summary>
     Task<bool> PressPasteAsync(CancellationToken cancellationToken);
 }
 

@@ -13,6 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace WhisperJot.Core.Insertion;
 
 /// <summary>
@@ -21,7 +24,7 @@ namespace WhisperJot.Core.Insertion;
 /// clipboard while a transcript sits on it, and a second instance would
 /// snapshot the transcript instead and wipe it. Owner-thread only.
 /// </summary>
-public sealed class ClipboardPaster : IDisposable
+public sealed partial class ClipboardPaster : IDisposable
 {
     /// <summary>Slow apps read the clipboard late; restoring sooner pastes the user's old clipboard.</summary>
     public static readonly TimeSpan RestoreDelay = TimeSpan.FromSeconds(1);
@@ -29,6 +32,7 @@ public sealed class ClipboardPaster : IDisposable
     private readonly IClipboard _clipboard;
     private readonly IKeyboardOutput _keyboard;
     private readonly TimeProvider _time;
+    private readonly ILogger _log;
 
     /// <summary>
     /// The user's clipboard as it was before our first unrestored write, and the
@@ -41,11 +45,12 @@ public sealed class ClipboardPaster : IDisposable
     private CancellationTokenSource? _restore;
 
     /// <summary>Creates the process's paster.</summary>
-    public ClipboardPaster(IClipboard clipboard, IKeyboardOutput keyboard, TimeProvider time)
+    public ClipboardPaster(IClipboard clipboard, IKeyboardOutput keyboard, TimeProvider time, ILogger? logger = null)
     {
         _clipboard = clipboard;
         _keyboard = keyboard;
         _time = time;
+        _log = logger ?? NullLogger.Instance;
     }
 
     /// <summary>The pending restore, for tests and for quitting cleanly.</summary>
@@ -87,16 +92,15 @@ public sealed class ClipboardPaster : IDisposable
             return false;
         }
         var ours = _clipboard.SequenceNumber;
-        if (!await _keyboard.PressPasteAsync(cancellationToken))
-        {
-            // The text stays on the clipboard: it is the fallback content.
-            return false;
-        }
-
+        var pressed = await _keyboard.PressPasteAsync(cancellationToken);
+        // The restore is scheduled whether or not the keystroke went out: the
+        // transcript is on the clipboard either way, and the user's own contents
+        // must come back however the words end up reaching the app. If nothing
+        // else works, the ladder's last rung re-copies the transcript to stay.
         _pending = (snapshot, ours);
         _restore = new CancellationTokenSource();
         RestoreTask = RestoreAfterDelayAsync(ours, marker, _restore.Token);
-        return true;
+        return pressed;
     }
 
     /// <summary>
@@ -110,6 +114,8 @@ public sealed class ClipboardPaster : IDisposable
         return _clipboard.WriteTextAsync(text, sessionMarker: null, cancellationToken);
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "A fire-and-forget restore must reach a terminal state; any clipboard failure is logged, never left as an unobserved task exception.")]
     private async Task RestoreAfterDelayAsync(uint ours, string marker, CancellationToken token)
     {
         try
@@ -131,6 +137,13 @@ public sealed class ClipboardPaster : IDisposable
         {
             // A new paste or copy took over; the transcript stays on the clipboard.
         }
+        catch (Exception e)
+        {
+            // Nobody awaits this task, so a clipboard that refuses to be read or
+            // written must end here, logged: the transcript stays on the
+            // clipboard, which is the safe end of the ladder anyway.
+            Log.RestoreFailed(_log, e);
+        }
     }
 
     /// <summary>Abandons a pending restore (quitting): the transcript stays on the clipboard rather than racing the exit.</summary>
@@ -141,5 +154,11 @@ public sealed class ClipboardPaster : IDisposable
         _restore?.Cancel();
         _restore?.Dispose();
         _restore = null;
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The clipboard could not be given back; the transcript stays on it")]
+        public static partial void RestoreFailed(ILogger logger, Exception exception);
     }
 }

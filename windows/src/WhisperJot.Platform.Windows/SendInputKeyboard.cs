@@ -37,7 +37,7 @@ public sealed class SendInputKeyboard : IKeyboardOutput
     }
 
     /// <inheritdoc/>
-    public async Task<bool> TypeTextAsync(string text, CancellationToken cancellationToken)
+    public async Task<int> TypeTextAsync(string text, CancellationToken cancellationToken)
     {
         var start = 0;
         while (start < text.Length)
@@ -50,7 +50,7 @@ public sealed class SendInputKeyboard : IKeyboardOutput
             }
             if (!SyntheticInput.Send(UnicodeInputs(text.AsSpan(start, end - start))))
             {
-                return false;
+                return start; // the batches before this one are already in the app
             }
             start = end;
             if (start < text.Length)
@@ -58,7 +58,7 @@ public sealed class SendInputKeyboard : IKeyboardOutput
                 await Task.Delay(ChunkGap, _time, cancellationToken);
             }
         }
-        return true;
+        return text.Length;
     }
 
     /// <inheritdoc/>
@@ -73,11 +73,20 @@ public sealed class SendInputKeyboard : IKeyboardOutput
             return false;
         }
         await Task.Delay(PasteKeyGap, _time, CancellationToken.None); // the releases must always follow
-        return SyntheticInput.Send(
-            [
-                SyntheticInput.Key(VIRTUAL_KEY.VK_V, up: true),
-                SyntheticInput.Key(VIRTUAL_KEY.VK_CONTROL, up: true),
-            ]);
+        INPUT[] releases =
+        [
+            SyntheticInput.Key(VIRTUAL_KEY.VK_V, up: true),
+            SyntheticInput.Key(VIRTUAL_KEY.VK_CONTROL, up: true),
+        ];
+        if (!SyntheticInput.Send(releases))
+        {
+            // Ctrl+V is already delivered, so this is not a failed paste — but a
+            // Ctrl left down turns what the user types next into shortcuts, so
+            // the release is worth one more try.
+            await Task.Delay(PasteKeyGap, _time, CancellationToken.None);
+            _ = SyntheticInput.Send(releases);
+        }
+        return true;
     }
 
     private static INPUT[] UnicodeInputs(ReadOnlySpan<char> text)

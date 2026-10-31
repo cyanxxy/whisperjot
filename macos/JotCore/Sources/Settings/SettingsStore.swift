@@ -32,7 +32,9 @@ public extension Notification.Name {
 /// UserDefaults-backed settings (M3 minimal; the Settings UI lands at M7).
 /// Endpoint + model IDs are overridable because preview models get renamed.
 public struct SettingsStore: Sendable {
-    private static let defaults = UserDefaults.standard
+    // Computed, not a stored global: UserDefaults is not Sendable, and
+    // `.standard` is the framework's own cached singleton either way.
+    private static var defaults: UserDefaults { .standard }
 
     public init() {}
 

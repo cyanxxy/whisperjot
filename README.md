@@ -11,7 +11,7 @@ clean, punctuated text lands at your cursor, in any app.
 
 <br>
 
-![macOS 27+](https://img.shields.io/badge/macOS-27%2B-000000?logo=apple&logoColor=white)
+![macOS 26+](https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white)
 ![Windows: in development](https://img.shields.io/badge/Windows-in%20development-0078D4?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-2EA043)
@@ -112,7 +112,7 @@ The full list of network hosts is in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## 🚀 Install
 
-You need **macOS 27+** and **Xcode 27+**.
+You need **macOS 26+** and **Xcode 27+**.
 
 ### Let your coding agent do it
 
@@ -121,7 +121,7 @@ Paste this into Claude Code, Codex, Cursor or whatever you use:
 ```text
 Install WhisperJot on my Mac from source: https://github.com/cyanxxy/whisperjot
 
-1. Check I'm on macOS 27+ with Xcode 27+ (`sw_vers`, `xcodebuild -version`).
+1. Check I'm on macOS 26+ with Xcode 27+ (`sw_vers`, `xcodebuild -version`).
    Stop and tell me if I'm not — don't try to work around it.
 2. `brew install xcodegen` if it isn't already there.
 3. Clone it somewhere sensible, or `git pull` if I already have it. The repo

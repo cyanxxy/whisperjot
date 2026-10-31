@@ -14,6 +14,7 @@
 
 import Foundation
 import Network
+import Synchronization
 
 /// One-shot connectivity snapshot — for flows that must distinguish "your key is
 /// wrong" from "you're offline" (onboarding key validation).
@@ -21,14 +22,16 @@ public enum NetworkReachability {
     public static func probablyOnline(timeout: TimeInterval = 1.0) -> Bool {
         let monitor = NWPathMonitor()
         let semaphore = DispatchSemaphore(value: 0)
-        var satisfied = false
+        // The handler runs on the monitor's queue while this call waits on the
+        // caller's thread, so the answer crosses threads and needs the lock.
+        let satisfied = Mutex(false)
         monitor.pathUpdateHandler = { path in
-            satisfied = path.status == .satisfied
+            satisfied.withLock { $0 = path.status == .satisfied }
             semaphore.signal()
         }
         monitor.start(queue: DispatchQueue(label: "com.ammaar.jot.reachability"))
         _ = semaphore.wait(timeout: .now() + timeout)
         monitor.cancel()
-        return satisfied
+        return satisfied.withLock { $0 }
     }
 }

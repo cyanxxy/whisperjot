@@ -871,7 +871,7 @@ struct AdvancedPane: View {
             } header: {
                 Text("Troubleshooting")
             } footer: {
-                Text("Setup walks through the service, microphone and Accessibility again. Your History and recordings live in the data folder.")
+                Text("Setup walks through the service, microphone and permissions again. Your History and recordings live in the data folder.")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in

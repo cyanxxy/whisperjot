@@ -24,7 +24,7 @@ import JotCore
 /// GlassEffectContainer, so a state change MORPHS one piece of glass — dot into
 /// pill, pill into the success circle — instead of crossfading two surfaces.
 struct PillView: View {
-    @ObservedObject var model: PillModel
+    let model: PillModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
 

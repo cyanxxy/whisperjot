@@ -1052,17 +1052,32 @@ private struct AccessibilityScreen: View {
     var body: some View {
         ScreenScaffold("Let it type for you.", "macOS needs your OK before \(AppIdentity.displayName) can place text at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
-                PermissionCard(icon: "keyboard", title: "Accessibility", granted: granted) {
+                // The list's name changed in macOS 27, so it comes from
+                // AccessibilityTrust — naming it anything else sends people
+                // hunting for a row that is not there on their Mac.
+                PermissionCard(icon: "keyboard", title: AccessibilityTrust.paneName, granted: granted) {
                     Task { await AccessibilityTrust.request() }
+                }
+                if !granted, !AccessibilityTrust.promptAppears {
+                    // macOS 27 raises no permission dialog of its own (see
+                    // AccessibilityTrust), so Grant only opens the list. These
+                    // are the two steps that dialog used to carry. On 26 the
+                    // dialog still says them, and repeating it here is noise.
+                    Text("Switch \(AppIdentity.displayName) on in the list that opens. If it isn't listed, add it with the + button.")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        .multilineTextAlignment(.center)
+                        .transition(.opacity)
                 }
                 if slowGrant && !granted {
                     // The old hint ("a relaunch may be needed") was wrong for
                     // the common case: a switch left ON for an earlier copy of
-                    // the app, which no relaunch can fix. Grant clears it.
+                    // the app, which no relaunch can fix. Clearing the record
+                    // is the only thing that does.
                     VStack(spacing: JotUI.Spacing.xxs) {
                         Text("Already switched on? That switch is from an earlier copy of \(AppIdentity.displayName).")
                         Button("Clear it and grant again") {
-                            Task { await AccessibilityTrust.request() }
+                            Task { await AccessibilityTrust.clearStaleRecordAndRequest() }
                         }
                         .buttonStyle(.link)
                     }

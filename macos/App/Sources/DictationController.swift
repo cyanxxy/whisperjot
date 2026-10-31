@@ -222,8 +222,11 @@ final class DictationController {
         // Settings must take effect the moment they're flipped — not on the next
         // unrelated pill transition (dogfood: resting-dot toggle "didn't work").
         NotificationCenter.default.addObserver(forName: .gtSettingDidChange, object: nil, queue: .main) { [weak self] note in
+            // Read the key out here: `Notification` is not Sendable, so only the
+            // String may cross into the main-actor task.
+            let key = note.object as? String
             Task { @MainActor in
-                self?.applySettingChange(key: note.object as? String)
+                self?.applySettingChange(key: key)
             }
         }
         // Parakeet's first load on a Mac can take minutes (a one-time Neural
@@ -433,9 +436,13 @@ final class DictationController {
     func fixSetup() {
         switch currentSetupGap() {
         case .accessibility:
-            // Clears a record left by an earlier build before prompting — the
-            // menu's "fix" used to reopen a list showing the app already on.
-            Task { await AccessibilityTrust.request() }
+            // Clears a record left by an earlier build before prompting: whoever
+            // reaches for the menu's fix has had the app running a while, so the
+            // likely cause is a rebuild whose row is still listed and switched
+            // on. Plain `request()` would reopen that same list and change
+            // nothing. Onboarding uses `request()` because a first run has no
+            // stale row to clear.
+            Task { await AccessibilityTrust.clearStaleRecordAndRequest() }
         case .microphone:
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in

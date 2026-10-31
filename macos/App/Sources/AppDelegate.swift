@@ -15,6 +15,10 @@
 import AppKit
 import JotCore
 
+// AppKit only ever calls a delegate on the main thread, and every member here
+// touches NSApp or the controllers it owns; saying so is what lets the URL
+// dispatch hand `self` to a main-actor Task without a data-race warning.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private var dictationController: DictationController?

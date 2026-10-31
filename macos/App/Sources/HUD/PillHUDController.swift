@@ -104,7 +104,7 @@ final class PillHUDController {
 }
 
 private struct PillRootView: View {
-    @ObservedObject var model: PillModel
+    let model: PillModel
 
     var body: some View {
         VStack {

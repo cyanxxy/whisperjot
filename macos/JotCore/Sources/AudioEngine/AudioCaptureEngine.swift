@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import AVFoundation
+// `@preconcurrency`: AVFAudio predates `Sendable`, so `AVAudioPCMBuffer` is
+// unmarked even though the tap hands each buffer to the write queue exactly
+// once and never looks at it again. That hand-off is sound and unexpressible,
+// and the alternative is an unsafe opt-out at every tap callback.
+@preconcurrency import AVFoundation
 import Accelerate
 import CoreAudio
 import Foundation
@@ -35,31 +39,39 @@ import Foundation
 /// therefore serialized by construction rather than by a flag read at the right
 /// moment; that race once left a rebuilt engine (and the mic indicator) running
 /// after the session had ended.
-public final class AudioCaptureEngine: AudioCapturing {
+/// `@unchecked` and not a checked conformance: the synchronization above is
+/// manual by necessity. The tap closure runs on a real-time audio thread, where
+/// it can neither await nor contend with an actor, so the state it touches sits
+/// behind `stateLock` and the write queue rather than inside an actor or a
+/// `Mutex`-wrapped struct. Swift cannot verify that discipline; the compiler is
+/// being told what the class already guarantees, and nothing here changes how
+/// it runs. Every new mutable property must go through `withStateLock` or be
+/// confined to `queue`, or that guarantee quietly stops being true.
+public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     // Assigned on main — `captureTrailingSpeech` reassigns onLevel mid-session —
     // and read on the tap thread and the write queue, so every access goes
     // through stateLock. A getter hands back a copy, and callers invoke that
     // copy outside the lock: a callback that takes the lock must not deadlock.
-    public var onLevel: ((Float) -> Void)? {
+    public var onLevel: (@Sendable (Float) -> Void)? {
         get { withStateLock { levelCallback } }
         set { withStateLock { levelCallback = newValue } }
     }
-    public var onDeviceChange: ((String) -> Void)? {
+    public var onDeviceChange: (@Sendable (String) -> Void)? {
         get { withStateLock { deviceChangeCallback } }
         set { withStateLock { deviceChangeCallback = newValue } }
     }
-    public var onWriteFailure: (() -> Void)? {
+    public var onWriteFailure: (@Sendable () -> Void)? {
         get { withStateLock { writeFailureCallback } }
         set { withStateLock { writeFailureCallback = newValue } }
     }
-    public var onEngineDied: ((String) -> Void)? {
+    public var onEngineDied: (@Sendable (String) -> Void)? {
         get { withStateLock { engineDiedCallback } }
         set { withStateLock { engineDiedCallback = newValue } }
     }
-    private var levelCallback: ((Float) -> Void)?
-    private var deviceChangeCallback: ((String) -> Void)?
-    private var writeFailureCallback: (() -> Void)?
-    private var engineDiedCallback: ((String) -> Void)?
+    private var levelCallback: (@Sendable (Float) -> Void)?
+    private var deviceChangeCallback: (@Sendable (String) -> Void)?
+    private var writeFailureCallback: (@Sendable () -> Void)?
+    private var engineDiedCallback: (@Sendable (String) -> Void)?
 
     /// Set once per session in `start`, cleared by stop(); under stateLock. Never
     /// reassigned mid-session — see the note on `AudioCapturing.start`.
@@ -315,9 +327,8 @@ public final class AudioCaptureEngine: AudioCapturing {
             }
             tailWaiter = continuation
             stateLock.unlock()
-            let timeoutGuard = { [weak self] in self?.resumeTailWaiter() }
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) {
-                timeoutGuard()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                self?.resumeTailWaiter()
             }
         }
     }
@@ -333,7 +344,7 @@ public final class AudioCaptureEngine: AudioCapturing {
     /// The async counterpart of `queue.sync {}`: waits its turn on the write
     /// queue without blocking a cooperative thread — and the turn can come after
     /// a rebuild that takes 0.3–2s on a Bluetooth route.
-    private func onWriteQueue<T>(_ body: @escaping () -> T) async -> T {
+    private func onWriteQueue<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
             queue.async { continuation.resume(returning: body()) }
         }

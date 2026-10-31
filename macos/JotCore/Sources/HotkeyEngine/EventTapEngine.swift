@@ -27,7 +27,13 @@ import Foundation
 ///    and key-up of any key-down it swallowed. Everything else passes.
 ///  - Self-healing: re-enables on kCGEventTapDisabledBy* and polls tapIsEnabled
 ///    every 5s — a non-nil tap is not a healthy tap.
-public final class EventTapEngine {
+///
+/// `@unchecked Sendable` for the same reason as `AudioCaptureEngine`: the tap
+/// callback runs on its own CFRunLoop thread and cannot await, so `router` sits
+/// behind `lock` and the timers are confined to `timerQueue` (audit L17 — an
+/// unsynchronized `DispatchSourceTimer` mutation is a crash). Swift cannot
+/// check that; new mutable state has to join one of those two disciplines.
+public final class EventTapEngine: @unchecked Sendable {
     public enum State: Equatable {
         case stopped
         /// Tap creation failed — Accessibility permission is missing.

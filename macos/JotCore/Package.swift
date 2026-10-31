@@ -1,4 +1,4 @@
-// swift-tools-version: 5.10
+// swift-tools-version: 6.0
 // Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,9 +15,12 @@
 
 import PackageDescription
 
+// Tools 6.0 puts both targets in the Swift 6 language mode, which is the point:
+// data-race safety is checked, not advisory. See AudioCaptureEngine for the one
+// place that checking has to be taken on trust, and why.
 let package = Package(
     name: "JotCore",
-    platforms: [.macOS("27.0")],
+    platforms: [.macOS("26.0")],
     products: [
         .library(name: "JotCore", targets: ["JotCore"])
     ],

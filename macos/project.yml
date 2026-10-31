@@ -18,7 +18,7 @@ name: Jot
 options:
   createIntermediateGroups: true
   deploymentTarget:
-    macOS: "27.0"
+    macOS: "26.0"
 
 packages:
   JotCore:
@@ -37,10 +37,10 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: App/Jot.entitlements
         ENABLE_HARDENED_RUNTIME: NO # enabled for notarized release builds (M8)
-        SWIFT_VERSION: "5.10"
+        SWIFT_VERSION: "6.0"
         MARKETING_VERSION: "0.4.0"
         CURRENT_PROJECT_VERSION: "9"
-        MACOSX_DEPLOYMENT_TARGET: "27.0"
+        MACOSX_DEPLOYMENT_TARGET: "26.0"
       configs:
         # A clean clone must build with no Apple account at all — ./scripts/build.sh
         # is the README's first command and used to fail for everyone not on the
@@ -86,7 +86,7 @@ targets:
         LSUIElement: true # menu bar app: no Dock icon
         NSMicrophoneUsageDescription: "WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet."
         NSHumanReadableCopyright: "Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0."
-        LSMinimumSystemVersion: "27.0"
+        LSMinimumSystemVersion: "26.0"
         CFBundleURLTypes:
           - CFBundleURLName: io.github.cyanxxy.whisperjot.url
             CFBundleURLSchemes: [whisperjot]

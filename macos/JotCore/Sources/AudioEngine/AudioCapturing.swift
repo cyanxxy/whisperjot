@@ -52,20 +52,28 @@ public struct AudioCaptureResult: Equatable, Sendable {
 }
 
 /// Seam for the coordinator so it can be tested headless with a fake recorder.
-public protocol AudioCapturing: AnyObject {
+///
+/// `Sendable` because the coordinator genuinely uses a capture from more than
+/// one isolation domain, and has to: it is built and started on the main actor,
+/// its callbacks fire on the tap thread and the write queue, and `stop()` is
+/// awaited off the main actor on purpose — the HAL drain it performs takes tens
+/// to hundreds of milliseconds and must not freeze the UI (`finalizeSession`).
+/// A conformer therefore owns its own synchronization; `AudioCaptureEngine`
+/// documents how it does that under "Threading".
+public protocol AudioCapturing: AnyObject, Sendable {
     /// ~30Hz RMS level in 0…1, delivered on an arbitrary queue.
-    var onLevel: ((Float) -> Void)? { get set }
+    var onLevel: (@Sendable (Float) -> Void)? { get set }
     /// Fired when the input device changed mid-recording (informational).
-    var onDeviceChange: ((String) -> Void)? { get set }
+    var onDeviceChange: (@Sendable (String) -> Void)? { get set }
     /// Fired once when disk writes fail persistently (F22) — captured audio up to
     /// that point is preserved; the coordinator should finalize early.
-    var onWriteFailure: (() -> Void)? { get set }
+    var onWriteFailure: (@Sendable () -> Void)? { get set }
     /// Fired once when the engine dies mid-recording and cannot be revived
     /// (rebuild failed, or the reconnect circuit breaker tripped). Captured
     /// audio up to the seam is preserved; the coordinator should finalize with
     /// what exists — a pill that keeps "listening" while nothing records is the
     /// worst kind of word loss. The message describes the cause for the user.
-    var onEngineDied: ((String) -> Void)? { get set }
+    var onEngineDied: (@Sendable (String) -> Void)? { get set }
     /// Starts the engine and begins writing CAF to `url` immediately.
     ///
     /// `pcmSink`, when non-nil, receives every converted buffer as raw bytes in

@@ -46,7 +46,7 @@ The repository is a monorepo:
 ./scripts/build.sh windows   # dotnet build of windows/WhisperJot.slnx
 ```
 
-**macOS** needs macOS 27+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is
+**macOS** needs macOS 26+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is
 generated from `macos/project.yml`; never edit or commit it. Tests are XCTest
 in `macos/JotCore/Tests/JotCoreTests`
 (`swift test --package-path macos/JotCore --filter TranscriptionEngineTests`).

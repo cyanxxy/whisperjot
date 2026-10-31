@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Synchronization
 import XCTest
 @testable import JotCore
 
@@ -21,47 +22,71 @@ import XCTest
 final class LiveTranscriptionSessionTests: XCTestCase {
 
     /// A socket that says what the test tells it to say.
-    final class FakeTransport: LiveTransport, @unchecked Sendable {
-        private let lock = NSLock()
-        private var inbox: [Data]
-        /// What the server says once activityEnd reaches it — the real order,
-        /// since a server cannot end a turn it has not been told is over.
-        private var afterEnd: [Data]
-        private(set) var sent: [Data] = []
-        var connectError: Error?
-        var sendErrorAfter: Int?
-        var receiveHangs = false
-        /// Models `URLSessionWebSocketTask.receive()`: it does not observe Task
-        /// cancellation, and only returns once the socket itself is closed.
-        var receiveIgnoresCancellation = false
-        private(set) var closeCount = 0
-
-        init(script: [Data], afterEnd: [Data] = []) {
-            self.inbox = script
-            self.afterEnd = afterEnd
+    ///
+    /// State lives in a `Mutex` because every method here is `async` and
+    /// `NSLock.lock()` is unavailable from an async context — rightly, since
+    /// holding a lock across a suspension point is a deadlock waiting to
+    /// happen. None of these critical sections suspends, and now none can.
+    final class FakeTransport: LiveTransport {
+        private struct State {
+            var inbox: [Data]
+            /// What the server says once activityEnd reaches it — the real
+            /// order, since a server cannot end a turn it has not been told is
+            /// over.
+            var afterEnd: [Data]
+            var sent: [Data] = []
+            var connectError: Error?
+            var sendErrorAfter: Int?
+            var receiveHangs = false
+            /// Models `URLSessionWebSocketTask.receive()`: it does not observe
+            /// Task cancellation, and only returns once the socket is closed.
+            var receiveIgnoresCancellation = false
+            var closeCount = 0
         }
 
-        private var isClosed: Bool { lock.lock(); defer { lock.unlock() }; return closeCount > 0 }
+        private let state: Mutex<State>
+
+        init(script: [Data], afterEnd: [Data] = []) {
+            state = Mutex(State(inbox: script, afterEnd: afterEnd))
+        }
+
+        var sent: [Data] { state.withLock { $0.sent } }
+        var closeCount: Int { state.withLock { $0.closeCount } }
+        var connectError: Error? {
+            get { state.withLock { $0.connectError } }
+            set { state.withLock { $0.connectError = newValue } }
+        }
+        var sendErrorAfter: Int? {
+            get { state.withLock { $0.sendErrorAfter } }
+            set { state.withLock { $0.sendErrorAfter = newValue } }
+        }
+        var receiveHangs: Bool {
+            get { state.withLock { $0.receiveHangs } }
+            set { state.withLock { $0.receiveHangs = newValue } }
+        }
+        var receiveIgnoresCancellation: Bool {
+            get { state.withLock { $0.receiveIgnoresCancellation } }
+            set { state.withLock { $0.receiveIgnoresCancellation = newValue } }
+        }
+
+        private var isClosed: Bool { state.withLock { $0.closeCount > 0 } }
 
         func connect() async throws {
-            if let connectError { throw connectError }
+            if let error = connectError { throw error }
         }
 
         func send(_ data: Data) async throws {
-            lock.lock()
-            let count = sent.count
-            let limit = sendErrorAfter
-            lock.unlock()
+            let (count, limit) = state.withLock { ($0.sent.count, $0.sendErrorAfter) }
             if let limit, count >= limit {
                 throw URLError(.networkConnectionLost)
             }
-            lock.lock()
-            sent.append(data)
-            if Self.kind(of: data) == "activityEnd" {
-                inbox.append(contentsOf: afterEnd)
-                afterEnd = []
+            state.withLock {
+                $0.sent.append(data)
+                if Self.kind(of: data) == "activityEnd" {
+                    $0.inbox.append(contentsOf: $0.afterEnd)
+                    $0.afterEnd = []
+                }
             }
-            lock.unlock()
         }
 
         func receive() async throws -> Data {
@@ -83,10 +108,9 @@ final class LiveTranscriptionSessionTests: XCTestCase {
             // but notice frames that activityEnd releases, and a close.
             let limit = Date().addingTimeInterval(30)
             while Date() < limit {
-                lock.lock()
-                let next = inbox.isEmpty ? nil : inbox.removeFirst()
-                let closed = closeCount > 0
-                lock.unlock()
+                let (next, closed) = state.withLock {
+                    ($0.inbox.isEmpty ? nil : $0.inbox.removeFirst(), $0.closeCount > 0)
+                }
                 if let next { return next }
                 if closed { throw URLError(.cancelled) }
                 try await Task.sleep(nanoseconds: 5_000_000)
@@ -94,7 +118,7 @@ final class LiveTranscriptionSessionTests: XCTestCase {
             throw URLError(.timedOut)
         }
 
-        func close() { lock.lock(); closeCount += 1; lock.unlock() }
+        func close() { state.withLock { $0.closeCount += 1 } }
 
         static func kind(of data: Data) -> String? {
             guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
@@ -107,10 +131,7 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         }
 
         /// What was actually put on the wire, in order, as decoded JSON keys.
-        var sentKinds: [String] {
-            lock.lock(); defer { lock.unlock() }
-            return sent.compactMap(Self.kind(of:))
-        }
+        var sentKinds: [String] { sent.compactMap(Self.kind(of:)) }
     }
 
     private func frame(_ object: [String: Any]) -> Data {

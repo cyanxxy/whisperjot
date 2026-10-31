@@ -19,6 +19,10 @@ import JotCore
 /// Owns the NSStatusItem. Plain NSStatusItem (not MenuBarExtra) so the icon can be
 /// animated per state: listening = equalizer bars, processing = sequential pulse.
 /// Template-only rendering (menu bar convention; macOS shows its own mic dot).
+///
+/// Main-actor by nature: it owns an NSStatusItem and mutates its button's image
+/// and tooltip, all of which are main-actor-only AppKit state.
+@MainActor
 final class StatusItemController: NSObject {
     enum VisualState {
         case idle
@@ -75,7 +79,17 @@ final class StatusItemController: NSObject {
         case .listening, .processing:
             let interval = newState == .listening ? 0.12 : 0.25
             let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-                self?.tickAnimation()
+                // Added to RunLoop.main below, so this fires on the main thread
+                // and the synchronous tick keeps the glyph in step — hopping
+                // through a Task would put every frame a beat late. Checked
+                // rather than `MainActor.assumeIsolated`, which would turn a
+                // future off-main tick into a crash mid-dictation instead of a
+                // late frame; a menu-bar animation is never worth that.
+                guard Thread.isMainThread else {
+                    Task { @MainActor in self?.tickAnimation() }
+                    return
+                }
+                MainActor.assumeIsolated { self?.tickAnimation() }
             }
             // .common, not the default mode: an open menu runs the run loop in
             // event-tracking mode, and a default-mode timer froze the glyph for

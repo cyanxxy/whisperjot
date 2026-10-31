@@ -13,13 +13,22 @@
 // limitations under the License.
 
 import Foundation
+import Synchronization
 
 /// Where everything lives on disk. One folder per dictation, Superwhisper-proven
 /// layout: audio.caf (crash-safe master), audio.flac (upload copy, M3+), meta.json.
 public enum FileLayout {
     /// Test hook: unit tests MUST sandbox here — the suite once wrote failed-
     /// session folders straight into the user's real History.
-    public static var overrideRoot: URL?
+    ///
+    /// Locked rather than a plain `static var` so Swift 6 can see that the one
+    /// mutable thing in this type is safe to touch from any thread.
+    public static var overrideRoot: URL? {
+        get { lockedOverrideRoot.withLock { $0 } }
+        set { lockedOverrideRoot.withLock { $0 = newValue } }
+    }
+
+    private static let lockedOverrideRoot = Mutex<URL?>(nil)
 
     public static var appSupportRoot: URL {
         if let overrideRoot { return overrideRoot }

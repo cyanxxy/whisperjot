@@ -14,6 +14,7 @@
 
 import Foundation
 import Security
+import Synchronization
 
 /// API-key storage per TN3137, one item per transcription service (`Account`):
 /// SecItem + data-protection keychain when the build
@@ -153,11 +154,14 @@ public enum KeychainStore {
         var unreadable = false
     }
 
-    private static let lock = NSLock()
-    private static var memory: [Account: Memory] = [:]
+    /// A `Mutex` rather than an `NSLock` beside a `static var`: it makes the
+    /// lock and the storage one value, so there is no way to reach the
+    /// dictionary without holding the lock, and no shared mutable global for
+    /// Swift 6 to object to.
+    private static let memory = Mutex<[Account: Memory]>([:])
 
     private static func withMemory<T>(_ account: Account, _ body: (inout Memory) -> T) -> T {
-        lock.withLock { body(&memory[account, default: Memory()]) }
+        memory.withLock { body(&$0[account, default: Memory()]) }
     }
 
     /// The Keychain holds a key this build may not read: it was saved by an
@@ -195,7 +199,7 @@ public enum KeychainStore {
 
     /// Test hook: back to a fresh launch.
     static func resetMemory() {
-        lock.withLock { memory = [:] }
+        memory.withLock { $0 = [:] }
     }
 
     // MARK: - Read

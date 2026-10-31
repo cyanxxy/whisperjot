@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Synchronization
 import XCTest
 @testable import JotCore
 
@@ -20,34 +21,81 @@ final class DictationCoordinatorTests: XCTestCase {
 
     // MARK: Fakes
 
+    /// `AudioCapturing` is `Sendable`, so every field lives behind one lock
+    /// rather than as mutable stored state. The properties keep the shape tests
+    /// already use; only the storage moved.
     final class FakeCapture: AudioCapturing {
-        var onLevel: ((Float) -> Void)?
-        var onDeviceChange: ((String) -> Void)?
-        var onWriteFailure: (() -> Void)?
-        var onEngineDied: ((String) -> Void)?
-        var startError: Error?
-        var result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0)
+        private struct State {
+            var onLevel: (@Sendable (Float) -> Void)?
+            var onDeviceChange: (@Sendable (String) -> Void)?
+            var onWriteFailure: (@Sendable () -> Void)?
+            var onEngineDied: (@Sendable (String) -> Void)?
+            var startError: Error?
+            var result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0)
+            var stopDelayNanos: UInt64 = 0
+            var started = false
+            var stopCount = 0
+            var pcmSink: (@Sendable (Data) -> Void)?
+        }
+
+        private let state = Mutex(State())
+
+        var onLevel: (@Sendable (Float) -> Void)? {
+            get { state.withLock { $0.onLevel } }
+            set { state.withLock { $0.onLevel = newValue } }
+        }
+        var onDeviceChange: (@Sendable (String) -> Void)? {
+            get { state.withLock { $0.onDeviceChange } }
+            set { state.withLock { $0.onDeviceChange = newValue } }
+        }
+        var onWriteFailure: (@Sendable () -> Void)? {
+            get { state.withLock { $0.onWriteFailure } }
+            set { state.withLock { $0.onWriteFailure = newValue } }
+        }
+        var onEngineDied: (@Sendable (String) -> Void)? {
+            get { state.withLock { $0.onEngineDied } }
+            set { state.withLock { $0.onEngineDied = newValue } }
+        }
+        var startError: Error? {
+            get { state.withLock { $0.startError } }
+            set { state.withLock { $0.startError = newValue } }
+        }
+        var result: AudioCaptureResult {
+            get { state.withLock { $0.result } }
+            set { state.withLock { $0.result = newValue } }
+        }
         /// Simulates the HAL drain + graph teardown so tests can act while a
         /// stop is still in flight (Esc during finalizing, a fast re-press).
-        var stopDelayNanos: UInt64 = 0
-        private(set) var started = false
-        private(set) var stopCount = 0
+        var stopDelayNanos: UInt64 {
+            get { state.withLock { $0.stopDelayNanos } }
+            set { state.withLock { $0.stopDelayNanos = newValue } }
+        }
+        var started: Bool { state.withLock { $0.started } }
+        var stopCount: Int { state.withLock { $0.stopCount } }
 
         /// Held so tests can assert the coordinator wires (or deliberately does
         /// not wire) a live sink, and can feed synthetic PCM through it.
-        private(set) var pcmSink: (@Sendable (Data) -> Void)?
+        var pcmSink: (@Sendable (Data) -> Void)? { state.withLock { $0.pcmSink } }
 
         func start(writingTo url: URL, pcmSink: (@Sendable (Data) -> Void)?) throws {
-            if let startError { throw startError }
-            self.pcmSink = pcmSink
-            started = true
+            try state.withLock {
+                if let error = $0.startError { throw error }
+                $0.pcmSink = pcmSink
+                $0.started = true
+            }
         }
         func stop() async -> AudioCaptureResult {
-            stopCount += 1
-            if stopDelayNanos > 0 {
-                try? await Task.sleep(nanoseconds: stopDelayNanos)
+            let delay = state.withLock {
+                $0.stopCount += 1
+                return $0.stopDelayNanos
             }
-            return result
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+            }
+            // Read AFTER the drain, not before: the whole point of
+            // `stopDelayNanos` is that a test can act while the stop is in
+            // flight, and a result set during that window is the one it means.
+            return state.withLock { $0.result }
         }
     }
 
@@ -91,20 +139,23 @@ final class DictationCoordinatorTests: XCTestCase {
     private var fakeNow = Date()
     private var sandbox: URL!
 
-    override func setUp() {
-        super.setUp()
+    // The async overrides, not the ObjC `setUp()`: this class is `@MainActor`,
+    // so its properties are too, and only the async form inherits that
+    // isolation instead of running nonisolated.
+    override func setUp() async throws {
+        try await super.setUp()
         // Never touch the user's real recordings from tests.
         sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("gt-tests-\(UUID().uuidString)", isDirectory: true)
         FileLayout.overrideRoot = sandbox
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FileLayout.overrideRoot = nil
         if let sandbox {
             try? FileManager.default.removeItem(at: sandbox)
         }
-        super.tearDown()
+        try await super.tearDown()
     }
 
     private func makeCoordinator(

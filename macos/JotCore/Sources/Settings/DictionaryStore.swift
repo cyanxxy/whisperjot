@@ -69,7 +69,9 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
 
 public struct DictionaryStore: Sendable {
     private static let key = "dictionaryEntries"
-    private static let defaults = UserDefaults.standard
+    // Computed, not a stored global: UserDefaults is not Sendable, and
+    // `.standard` is the framework's own cached singleton either way.
+    private static var defaults: UserDefaults { .standard }
 
     public init() {}
 

@@ -50,7 +50,11 @@ public struct LiveStats: Sendable {
     private static let consecutiveKey = "liveConsecutiveFailures"
     private static let trippedAtKey = "liveBreakerTrippedAt"
 
-    private let defaults: UserDefaults
+    /// `UserDefaults` is thread-safe but Foundation does not mark it
+    /// `Sendable`, and the injection seam the tests use needs the instance
+    /// itself, not a suite name. The unsafety is Foundation's annotation gap,
+    /// not this type's: every access below is a `defaults.set`/`integer(forKey:)`.
+    nonisolated(unsafe) private let defaults: UserDefaults
     private let now: @Sendable () -> Date
 
     public init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }) {

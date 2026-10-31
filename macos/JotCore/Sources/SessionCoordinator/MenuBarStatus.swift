@@ -28,7 +28,10 @@ public enum SetupGap: Equatable, Sendable {
     /// The menu-bar status line while this gap is open.
     public var message: String {
         switch self {
-        case .accessibility: return "Grant Accessibility to enable the dictation key"
+        // Named the way System Settings names it on THIS OS — the list was
+        // renamed in macOS 27, and the point of the line is that the user can
+        // find the row it is talking about.
+        case .accessibility: return "Grant \(AccessibilityTrust.paneName) to enable the dictation key"
         case .keyInactive: return "Finish setup to enable the dictation key"
         case .microphone: return "Allow microphone access in System Settings to dictate"
         case .apiKey:
@@ -45,7 +48,7 @@ public enum SetupGap: Equatable, Sendable {
     /// The menu item that takes the user straight to the fix.
     public var fixTitle: String {
         switch self {
-        case .accessibility: return "Open Accessibility Settings…"
+        case .accessibility: return "Open \(AccessibilityTrust.paneName)…"
         case .keyInactive: return "Continue Setup…"
         case .microphone: return "Open Microphone Settings…"
         case .apiKey:

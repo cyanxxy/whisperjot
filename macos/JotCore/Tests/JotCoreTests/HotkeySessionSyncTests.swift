@@ -27,8 +27,11 @@ final class HotkeySessionSyncTests: XCTestCase {
     private var capture: Fakes.FakeCapture!
     private var sandbox: URL!
 
-    override func setUp() {
-        super.setUp()
+    // The async overrides, not the ObjC `setUp()`: this class is `@MainActor`,
+    // so its properties are too, and only the async form inherits that
+    // isolation instead of running nonisolated.
+    override func setUp() async throws {
+        try await super.setUp()
         sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("gt-tests-\(UUID().uuidString)", isDirectory: true)
         FileLayout.overrideRoot = sandbox
@@ -44,10 +47,10 @@ final class HotkeySessionSyncTests: XCTestCase {
         )
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FileLayout.overrideRoot = nil
         if let sandbox { try? FileManager.default.removeItem(at: sandbox) }
-        super.tearDown()
+        try await super.tearDown()
     }
 
     private func pump() async {

@@ -116,7 +116,8 @@ You need **macOS 26+** and **Xcode 27+**.
 
 ### Let your coding agent do it
 
-Paste this into Claude Code, Codex, Cursor or whatever you use:
+Paste this into Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI — whatever
+you already have a terminal agent in:
 
 ```text
 Install WhisperJot on my Mac from source: https://github.com/cyanxxy/whisperjot
@@ -128,13 +129,25 @@ Install WhisperJot on my Mac from source: https://github.com/cyanxxy/whisperjot
    is private, so use `gh repo clone cyanxxy/whisperjot` or SSH.
 4. Run `./macos/scripts/install.sh` from the clone. It builds a Release copy,
    quits any running WhisperJot, installs it to /Applications and opens it.
+   The build takes a few minutes; don't interrupt it.
 5. If it says no Apple Development certificate was found, tell me: I should
    sign in with any Apple ID in Xcode → Settings → Accounts and run it again,
-   or macOS will forget the Accessibility permission on every update.
+   or macOS will forget the typing permission on every single update.
 6. Don't edit any files in the repo, and don't commit or push anything.
 
-When it's running, tell me what the setup window will ask me for.
+Then tell me, in your own words, what setup is about to ask for: a
+transcription service and its API key (or Parakeet, which needs no key),
+the microphone, and permission to type at my cursor. For that last one, on
+macOS 27 the list is System Settings → Privacy & Security → "Device Control
+and Data Access" and macOS raises no dialog of its own any more, so I may
+have to add WhisperJot with the + button; on macOS 26 it's called
+"Accessibility" and the usual prompt still appears. Check which I'm on and
+tell me only the one that applies.
 ```
+
+> [!TIP]
+> If the agent has no GitHub access, do step 3 yourself and let it take over
+> from step 4. Nothing after the clone needs network beyond the build.
 
 ### Or do it yourself
 
@@ -150,23 +163,26 @@ cd whisperjot
 Run it again any time to update.
 
 <details>
-<summary><b>About signing, and why it matters for Accessibility</b></summary>
+<summary><b>About signing, and why it matters for the typing permission</b></summary>
 
 <br>
 
 The script signs with the Apple Development certificate in your keychain and
-finds your team on its own, so macOS remembers WhisperJot's Accessibility
-permission across updates. Any Apple ID works: sign in once in **Xcode →
-Settings → Accounts**. The first signing asks for your login password; choose
+finds your team on its own, so macOS remembers WhisperJot's permission to type
+across updates. Any Apple ID works: sign in once in **Xcode → Settings →
+Accounts**. The first signing asks for your login password; choose
 **Always Allow**.
 
-No certificate? It still installs, signed ad hoc, but then you'll grant
-Accessibility again after every install.
+No certificate? It still installs, signed ad hoc, but then you'll grant the
+permission again after every install, because each rebuild looks like a
+different app to macOS.
 
 </details>
 
 A short setup walks you through picking a service, the microphone, and
-Accessibility, and ends with a place to try it:
+permission to type at your cursor — the list called **Device Control and Data
+Access** in System Settings on macOS 27, and **Accessibility** on macOS 26 —
+and ends with a place to try it:
 
 <div align="center">
 <img src="docs/images/try-it.png" width="520" alt="Setup's Try it screen">
@@ -212,12 +228,13 @@ follow along in [windows/README.md](windows/README.md).
 
 <br>
 
-WhisperJot has lost its Accessibility permission. Ad-hoc builds (no
-certificate, or `./macos/scripts/build.sh` on its own) look like a new app to macOS
-after every rebuild, even though the switch in System Settings still looks
-on. Install with `./macos/scripts/install.sh` and a signing certificate so the
-permission survives updates, keep a single copy of the app, then reset and
-grant it again:
+WhisperJot has lost its permission to type — **System Settings → Privacy &
+Security → Device Control and Data Access** on macOS 27, or **Accessibility**
+on macOS 26. Ad-hoc builds (no certificate, or `./macos/scripts/build.sh` on
+its own) look like a new app to macOS after every rebuild, even though the
+switch in that list still looks on. Install with `./macos/scripts/install.sh`
+and a signing certificate so the permission survives updates, keep a single
+copy of the app, then reset and grant it again:
 
 ```bash
 tccutil reset Accessibility io.github.cyanxxy.whisperjot

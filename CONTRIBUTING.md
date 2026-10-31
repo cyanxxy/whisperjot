@@ -43,12 +43,20 @@ This project follows
    `MotionTokens.swift`. If a value isn't in the tokens file, add it there first —
    no magic numbers in views. The full design contract is `docs/design/experience.md`.
 4. **Prompt changes need evidence in the PR.** `PromptV1.swift` steers the
-   optional flash-lite cleanup pass (Settings › Dictation → Tone). There is no
-   automated eval set yet, so verification is by hand and the results belong in
-   the PR description: dictate a self-correction, question-shaped speech ("what
-   if we shipped it on Friday"), spoken punctuation, and an all-filler take —
-   then confirm the ValidationGate did not trip on any of them. Building a real
-   eval set is open work and a good first contribution.
+   optional flash-lite cleanup pass (Settings › Dictation → Tone). The evidence
+   is the cleanup eval in `shared/eval/` — run it against the live model and
+   paste its table into the PR description:
+
+   ```bash
+   JOT_CLEANUP_EVAL=1 GEMINI_API_KEY=... ./scripts/test.sh macos
+   ```
+
+   Its offline half (the corpus's own coherence, and that `ValidationGate`
+   accepts every reference cleanup while still rejecting every known-bad output)
+   runs on every build with no key. Add a case for whatever the change is meant
+   to improve; `shared/eval/README.md` says how. Dictating by hand is still
+   worth doing — the eval scores text, not the feel of the thing — but it is no
+   longer the only record.
 5. **Never-lose-words is an invariant, not a feature.** Any change touching audio,
    networking, or insertion must keep these true: audio is on disk before network I/O
    begins; every failure writes a terminal status; errors are never modal; nothing is

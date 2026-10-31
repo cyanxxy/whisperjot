@@ -24,5 +24,6 @@
 
   <ItemGroup>
     <Content Include="$(SharedVectorsDir)**\*.json" LinkBase="vectors" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(SharedEvalDir)**\*.json" LinkBase="eval" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

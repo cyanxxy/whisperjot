@@ -259,7 +259,7 @@ swift test --package-path macos/JotCore --filter InsertionCoordinatorTests   # o
 | `macos/JotCore/` | All the Mac logic, as a headless Swift package, tested without launching the app |
 | `macos/App/` | The AppKit/SwiftUI shell: menu bar, pill, windows |
 | `windows/` | The Windows app in progress (.NET 10, WinUI 3); see [windows/README.md](windows/README.md) |
-| `shared/` | What both apps read: test vectors that keep the two in step, and the app's identity |
+| `shared/` | What both apps read: test vectors that keep the two in step, the cleanup eval corpus, and the app's identity |
 | `docs/` | Privacy, releasing, and design notes |
 
 The Xcode project is generated from `macos/project.yml`; never edit the

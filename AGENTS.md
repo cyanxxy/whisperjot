@@ -28,7 +28,9 @@ The repository is a monorepo:
     root. It only talks to Windows; behaviour belongs in Core.
   - **`windows/src/WhisperJot.Headless/`**: the full pipeline with no UI.
 - **`shared/`**: what both apps read. `shared/vectors/` holds language-neutral
-  test fixtures; `shared/identity.json` the app's name, ids and links.
+  test fixtures; `shared/eval/` the hand-authored cleanup eval corpus (what good
+  cleanup should look like, as opposed to what the code currently does — see
+  `shared/eval/README.md`); `shared/identity.json` the app's name, ids and links.
 - **Identity:** the app's name, bundle id, data folder, secret-store service,
   URL scheme, icon and links come from `macos/project.yml` → Info.plist on macOS
   and `shared/identity.json` on Windows (a test keeps the two equal), read

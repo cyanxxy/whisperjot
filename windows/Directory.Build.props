@@ -30,5 +30,8 @@
        read, so the two ports cannot drift apart silently. -->
   <PropertyGroup>
     <SharedVectorsDir>$(MSBuildThisFileDirectory)..\shared\vectors\</SharedVectorsDir>
+    <!-- Hand-authored quality expectations rather than generated fixtures; see
+         shared/eval/README.md. -->
+    <SharedEvalDir>$(MSBuildThisFileDirectory)..\shared\eval\</SharedEvalDir>
   </PropertyGroup>
 </Project>

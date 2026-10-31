@@ -20,11 +20,15 @@ clean, punctuated text lands at your cursor, in any app.
 
 <img src="docs/images/pill-listening.png" width="560" alt="The WhisperJot pill while listening">
 
+<sub><a href="#why">Why</a> · <a href="#keys">Keys</a> · <a href="#services">Services</a> · <a href="#privacy">Privacy</a> · <a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#troubleshooting">Troubleshooting</a></sub>
+
 <sub>Created by <a href="https://github.com/cyanxxy">Mansour Damanpak</a> · based on <a href="https://github.com/google-gemini/jot-gemini-transcribe-macOS">Jot</a> by Ammaar Reshi</sub>
 
 </div>
 
 ---
+
+<a id="why"></a>
 
 ## ✨ Why WhisperJot
 
@@ -40,8 +44,9 @@ with a cursor. Let go and the text is there.
 <td width="50%" valign="top">
 
 **🧠 Text, not a transcript**<br>
-It drops the "um"s and applies your self-corrections — *"at 1pm — actually,
-make it 2"* becomes *"at 2pm"* — and learns the names it gets wrong.
+It drops the "um"s and applies your self-corrections, so *"at 1pm, actually
+make it 2"* becomes *"at 2pm"*. Teach it the names it gets wrong and they
+stay fixed.
 
 </td>
 </tr>
@@ -63,6 +68,8 @@ a few seconds of speech in well under a second.
 </tr>
 </table>
 
+<a id="keys"></a>
+
 ## ⌨️ How to use it
 
 | Do this | And WhisperJot… |
@@ -77,27 +84,31 @@ Prefer another key? Use **right ⌘**, **right ⌥** or **right ⌃** instead
 (Settings → General). A hands-free take runs up to 10 minutes, with a
 heads-up a minute before the end.
 
+<a id="services"></a>
+
 ## 🌐 Pick your transcription service
 
 Bring your own key, or none at all. Switch any time in
-**Settings → Transcription**. Optional tone matching — Slack casual, Mail
-polished, from the same spoken sentence — works with every service and needs
+**Settings → Transcription**. Optional tone matching (Slack casual, Mail
+polished, from the same spoken sentence) works with every service and needs
 a Gemini key.
 
 | Service | Smart cleanup | Live streaming | Runs |
 |---|:---:|:---:|---|
-| **Google Gemini 3.5 Transcribe** *(default)* | ✅ | ✅ | Cloud, your key |
-| **Microsoft MAI-Transcribe-2** | ✅ | ✅ | Cloud, your key |
-| **xAI Grok Voice Transcribe 2.0** | ✅ | ✅ | Cloud, your key |
-| **ElevenLabs Scribe v2** | ✅ | — | Cloud, your key |
-| **OpenAI GPT-Transcribe** | — | — | Cloud, your key |
-| **Meta Muse Voice Transcribe** | — | — | Cloud, your key |
-| **NVIDIA Parakeet** (v3 · Ultra) | — | — | 🖥️ **On your Mac** |
+| **Google Gemini 3.5 Transcribe** *(default)* | ✓ | ✓ | Cloud, your key |
+| **Microsoft MAI-Transcribe-2** | ✓ | ✓ | Cloud, your key |
+| **xAI Grok Voice Transcribe 2.0** | ✓ | ✓ | Cloud, your key |
+| **ElevenLabs Scribe v2** | ✓ | ✗ | Cloud, your key |
+| **OpenAI GPT-Transcribe** | ✗ | ✗ | Cloud, your key |
+| **Meta Muse Voice Transcribe** | ✗ | ✗ | Cloud, your key |
+| **NVIDIA Parakeet** (v3 · Ultra) | ✗ | ✗ | 🖥️ **On your Mac** |
 
 > [!TIP]
 > Parakeet needs a one-time download (about 480 MB for v3, 630 MB for Ultra).
 > The very first load compiles the model for the Neural Engine, which takes a
 > minute or two. Let it finish; afterwards it loads from cache almost instantly.
+
+<a id="privacy"></a>
 
 ## 🛡️ Privacy
 
@@ -110,20 +121,22 @@ a Gemini key.
 
 The full list of network hosts is in [docs/PRIVACY.md](docs/PRIVACY.md).
 
+<a id="install"></a>
+
 ## 🚀 Install
 
 You need **macOS 26+** and **Xcode 27+**.
 
 ### Let your coding agent do it
 
-Paste this into Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI — whatever
-you already have a terminal agent in:
+Paste this into Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI, or
+whatever terminal agent you already have:
 
 ```text
 Install WhisperJot on my Mac from source: https://github.com/cyanxxy/whisperjot
 
 1. Check I'm on macOS 26+ with Xcode 27+ (`sw_vers`, `xcodebuild -version`).
-   Stop and tell me if I'm not — don't try to work around it.
+   Stop and tell me if I'm not, and don't try to work around it.
 2. `brew install xcodegen` if it isn't already there.
 3. Clone it somewhere sensible, or `git pull` if I already have it. The repo
    is private, so use `gh repo clone cyanxxy/whisperjot` or SSH.
@@ -139,8 +152,8 @@ Then tell me, in your own words, what setup is about to ask for: a
 transcription service and its API key (or Parakeet, which needs no key),
 the microphone, and permission to type at my cursor. For that last one, on
 macOS 27 the list is System Settings → Privacy & Security → "Device Control
-and Data Access" and macOS raises no dialog of its own any more, so I may
-have to add WhisperJot with the + button; on macOS 26 it's called
+and Data Access", and macOS raises no dialog of its own any more, so I may
+have to add WhisperJot with the + button. On macOS 26 it's called
 "Accessibility" and the usual prompt still appears. Check which I'm on and
 tell me only the one that applies.
 ```
@@ -180,13 +193,15 @@ different app to macOS.
 </details>
 
 A short setup walks you through picking a service, the microphone, and
-permission to type at your cursor — the list called **Device Control and Data
-Access** in System Settings on macOS 27, and **Accessibility** on macOS 26 —
-and ends with a place to try it:
+permission to type at your cursor: the list called **Device Control and Data
+Access** in System Settings on macOS 27, and **Accessibility** on macOS 26.
+It ends with a place to try it.
 
 <div align="center">
 <img src="docs/images/try-it.png" width="520" alt="Setup's Try it screen">
 </div>
+
+<a id="how-it-works"></a>
 
 ## 🔧 How it works
 
@@ -217,18 +232,20 @@ app, ported rather than rewritten, in C# on .NET 10 with a WinUI 3 interface.
 Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
 
 **Not ready to install yet.** The logic, the Windows layer and the tray app all
-exist and are tested — CI builds them on every push — but none of it has been
+exist and are tested, and CI builds them on every push, but none of it has been
 tried by hand on a real PC, and there's no signed installer. Developers can
 follow along in [windows/README.md](windows/README.md).
+
+<a id="troubleshooting"></a>
 
 ## 🩺 Troubleshooting
 
 <details>
-<summary><b>It stopped typing, and only shows "Copied — press ⌘V"</b></summary>
+<summary><b>It stopped typing, and only offers the clipboard chip</b></summary>
 
 <br>
 
-WhisperJot has lost its permission to type — **System Settings → Privacy &
+WhisperJot has lost its permission to type: **System Settings → Privacy &
 Security → Device Control and Data Access** on macOS 27, or **Accessibility**
 on macOS 26. Ad-hoc builds (no certificate, or `./macos/scripts/build.sh` on
 its own) look like a new app to macOS after every rebuild, even though the

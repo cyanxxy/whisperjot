@@ -15,23 +15,27 @@
 import XCTest
 @testable import JotCore
 
+private func currentQueueLabel() -> String {
+    String(cString: __dispatch_queue_get_label(nil))
+}
+
+// Free functions, not members: the task's operation is a `sending` closure, and
+// capturing a non-Sendable XCTestCase's metatype into one defeats the
+// region-based isolation checker in the Swift that ships with Xcode 26.
+private func nonisolatedWork() async -> [String] {
+    let before = currentQueueLabel()
+    await Task.yield()
+    return [before, currentQueueLabel()]
+}
+
 /// Parakeet's model load blocks a thread for minutes on a first compile; it
 /// must run on its own queue, not Swift's shared pool — before and after a
 /// suspension, as FluidAudio's nonisolated loaders do.
 final class QueueTaskExecutorTests: XCTestCase {
-    private static func currentQueueLabel() -> String {
-        String(cString: __dispatch_queue_get_label(nil))
-    }
-
-    private static func nonisolatedWork() async -> [String] {
-        let before = currentQueueLabel()
-        await Task.yield()
-        return [before, currentQueueLabel()]
-    }
-
     func testNonisolatedWorkRunsOnTheExecutorsQueue() async {
         let executor = QueueTaskExecutor(label: "test.queue-executor")
-        let labels = await Task(executorPreference: executor) { await Self.nonisolatedWork() }.value
+        let task = Task(executorPreference: executor) { await nonisolatedWork() }
+        let labels = await task.value
         XCTAssertEqual(labels, ["test.queue-executor", "test.queue-executor"])
     }
 }

@@ -27,11 +27,7 @@ namespace WhisperJot.Core.Settings;
 /// </summary>
 /// <param name="NativeSmart">The service's own smart mode (fillers removed, self-corrections collapsed).</param>
 /// <param name="CleanupPass">The opt-in second pass through the cleanup model, which carries per-app tone.</param>
-public sealed record FormattingPolicy(bool NativeSmart, bool CleanupPass)
-{
-    /// <summary>The gate only has a real reference to compare against when a second model rewrote the text.</summary>
-    public bool RunsValidationGate => CleanupPass;
-}
+public sealed record FormattingPolicy(bool NativeSmart, bool CleanupPass);
 
 /// <summary>
 /// Every setting, as one immutable value. Readers take <see cref="SettingsStore.Current"/>

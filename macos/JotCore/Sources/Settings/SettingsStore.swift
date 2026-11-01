@@ -129,9 +129,6 @@ public struct SettingsStore: Sendable {
         }
 
         public var mode: GeminiClient.TranscriptionMode { nativeSmart ? .smart : .verbatim }
-        /// The gate only has a real reference to compare against when a second
-        /// model actually rewrote the text.
-        public var runsValidationGate: Bool { cleanupPass }
     }
 
     public var formattingPolicy: FormattingPolicy {

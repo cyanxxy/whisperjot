@@ -107,11 +107,6 @@ public final class PCMRing: @unchecked Sendable {
         return accepted
     }
 
-    public var droppedBytes: Int64 {
-        lock.lock(); defer { lock.unlock() }
-        return dropped
-    }
-
     /// Non-zero means the transcript is missing audio. On its own this is enough
     /// to disqualify a session from promotion, without waiting for the byte
     /// reconciliation to notice.
@@ -123,11 +118,6 @@ public final class PCMRing: @unchecked Sendable {
     public var droppedChunks: Int {
         lock.lock(); defer { lock.unlock() }
         return droppedChunkCount
-    }
-
-    public var pendingBytes: Int {
-        lock.lock(); defer { lock.unlock() }
-        return queuedBytes
     }
 
     /// Human-readable, for the log line written at the end of every live session.

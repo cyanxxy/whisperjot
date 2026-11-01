@@ -48,6 +48,22 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void Clearing_the_last_result_forgets_it_without_disturbing_the_session()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal("clean", h.Coordinator.LastResult);
+
+        // "Delete all History" leaves no dictation it deleted one paste away.
+        h.Dispatcher.Run(h.Coordinator.ClearLastResult);
+        Assert.Null(h.Coordinator.LastResult);
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+    }
+
+    [Fact]
     public void A_failure_while_completing_still_ends_in_a_terminal_state()
     {
         using var h = new CoordinatorHarness();

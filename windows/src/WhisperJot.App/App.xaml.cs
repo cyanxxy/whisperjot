@@ -96,9 +96,20 @@ public partial class App : Application
                 _loggers.CreateLogger<TrayIcon>());
             await _services.StartAsync();
             Log.Started(_log, _services.Layout.Root);
-            if (!HasTranscriptionKey(_services))
+            // Switching service changes which key the tooltip's nudge is about.
+            _services.Settings.Changed += (_, _) => RefreshTrayTooltip();
+            RefreshTrayTooltip();
+            if (!_services.Settings.Current.HasCompletedOnboarding && !HasTranscriptionKey(_services))
             {
-                ShowSettings(); // first run: nothing works without a key
+                // First run: nothing works without a key. Closing the window is a
+                // deliberate "I'll add it later", and it is remembered the way the
+                // macOS wizard remembers it — from then on the tray icon's tooltip
+                // carries the nudge instead of Settings reopening every launch.
+                ShowSettings();
+                if (_settings is { } firstRun)
+                {
+                    firstRun.Closed += (_, _) => CompleteOnboarding();
+                }
             }
             else if (_instance.GetActivatedEventArgs() is { Kind: ExtendedActivationKind.Protocol } link)
             {
@@ -130,6 +141,32 @@ public partial class App : Application
             _earcons?.Play(earcon);
         }
         _lastState = state;
+        RefreshTrayTooltip();
+    }
+
+    /// <summary>
+    /// The tray icon is the app's whole resting presence on Windows, so its
+    /// hover text follows the session. Meter updates are filtered out above, so
+    /// this runs once per state change.
+    /// </summary>
+    private void RefreshTrayTooltip()
+    {
+        if (_services is { } services && _tray is { } tray)
+        {
+            tray.SetTooltip(TrayStatus.For(services.Identity.DisplayName, _lastState, HasTranscriptionKey(services)));
+        }
+    }
+
+    /// <summary>
+    /// Remembers that setup was offered, so a user who chose to add their key
+    /// later is not sent back to Settings at every launch.
+    /// </summary>
+    private void CompleteOnboarding()
+    {
+        if (!_quitting)
+        {
+            _services?.Settings.Update(settings => settings with { HasCompletedOnboarding = true });
+        }
     }
 
     private static bool HasTranscriptionKey(WhisperJotServices services) =>

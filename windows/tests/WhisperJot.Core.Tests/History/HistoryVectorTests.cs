@@ -32,6 +32,19 @@ public sealed class HistoryVectorTests
 
     public sealed record DispositionExpectation(string Disposition, string? Code, string? Message);
 
+    private sealed record DrainTriggerVector(
+        IReadOnlyList<string> Order, IReadOnlyList<TriggerRulesCase> Triggers, IReadOnlyList<DrainOrderCase> Drains);
+
+    public sealed record TriggerRulesCase(string Name, IReadOnlyList<string> FailedCodes, bool MayLiftQuota)
+    {
+        public override string ToString() => Name;
+    }
+
+    public sealed record DrainOrderCase(IReadOnlyList<string> Pending, IReadOnlyList<string> Expect)
+    {
+        public override string ToString() => string.Join(" + ", Pending);
+    }
+
     private sealed record RetentionVector(IReadOnlyList<RetentionCase> Cases);
 
     public sealed record RetentionCase(
@@ -45,6 +58,12 @@ public sealed class HistoryVectorTests
 
     public static TheoryData<RetentionCase> RetentionCases() =>
         [.. SharedVectors.Load<RetentionVector>("retention.json").Cases];
+
+    public static TheoryData<TriggerRulesCase> TriggerRulesCases() =>
+        [.. SharedVectors.Load<DrainTriggerVector>("drain-triggers.json").Triggers];
+
+    public static TheoryData<DrainOrderCase> DrainOrderCases() =>
+        [.. SharedVectors.Load<DrainTriggerVector>("drain-triggers.json").Drains];
 
     [Theory]
     [MemberData(nameof(DispositionCases))]
@@ -83,6 +102,46 @@ public sealed class HistoryVectorTests
         var covered = SharedVectors.Load<DispositionVector>("retry-disposition.json").Cases
             .Select(c => c.Error.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.All(Enum.GetNames<TranscriptionErrorKind>(), kind => Assert.Contains(kind, covered));
+    }
+
+    [Theory]
+    [MemberData(nameof(TriggerRulesCases))]
+    public void Each_drain_trigger_re_sends_what_it_does_on_macOS(TriggerRulesCase vector)
+    {
+        var trigger = Enum.Parse<DrainTrigger>(vector.Name, ignoreCase: true);
+
+        Assert.Equal(vector.FailedCodes, [.. trigger.FailedCodes().Order(StringComparer.Ordinal)]);
+        Assert.Equal(vector.MayLiftQuota, trigger.MayLiftQuota());
+    }
+
+    [Theory]
+    [MemberData(nameof(DrainOrderCases))]
+    public void Queued_triggers_drain_in_the_macOS_order(DrainOrderCase vector)
+    {
+        var pending = vector.Pending.Aggregate(
+            0, (mask, name) => mask | Enum.Parse<DrainTrigger>(name, ignoreCase: true).Bit());
+
+        var drained = new List<string>();
+        while (DrainTriggerRules.Next(pending) is { } next)
+        {
+            pending &= ~next.Bit();
+            drained.Add(next.ToString());
+        }
+
+        Assert.Equal(vector.Expect, drained, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The pending mask is indexed by the enum's values, so declaration order
+    /// *is* drain order: a trigger inserted in the middle would silently
+    /// reorder every drain.
+    /// </summary>
+    [Fact]
+    public void The_trigger_declaration_order_matches_macOS()
+    {
+        var order = SharedVectors.Load<DrainTriggerVector>("drain-triggers.json").Order;
+
+        Assert.Equal(order, Enum.GetNames<DrainTrigger>(), StringComparer.OrdinalIgnoreCase);
     }
 
     [Theory]

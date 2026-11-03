@@ -87,6 +87,18 @@ public static class DrainTriggerRules
     /// <summary>Whether a "quota" row may be re-sent even on the same quota day.</summary>
     public static bool MayLiftQuota(this DrainTrigger trigger) =>
         trigger is DrainTrigger.Launch or DrainTrigger.ApiKeyChanged;
+
+    /// <summary>The bit <paramref name="trigger"/> holds in a pending mask.</summary>
+    internal static int Bit(this DrainTrigger trigger) => 1 << (int)trigger;
+
+    /// <summary>
+    /// The trigger to drain next out of <paramref name="pending"/>'s bits: the
+    /// lowest, so the first one declared. Order decides which trigger claims a
+    /// row both of them fetch, and every drain fetches "quota", so it is pinned
+    /// by shared/vectors/drain-triggers.json.
+    /// </summary>
+    internal static DrainTrigger? Next(int pending) =>
+        pending == 0 ? null : (DrainTrigger)int.TrailingZeroCount(pending & -pending);
 }
 
 /// <summary>
@@ -196,7 +208,7 @@ public sealed class RetryQueue : IDisposable
     /// </summary>
     public Task DrainAsync(DrainTrigger trigger = DrainTrigger.NetworkRestored, CancellationToken cancellationToken = default)
     {
-        Interlocked.Or(ref _pending, 1 << (int)trigger);
+        Interlocked.Or(ref _pending, trigger.Bit());
         return RunPendingAsync(cancellationToken);
     }
 
@@ -207,7 +219,7 @@ public sealed class RetryQueue : IDisposable
     /// </summary>
     public void RequestDrain(DrainTrigger trigger)
     {
-        Interlocked.Or(ref _pending, 1 << (int)trigger);
+        Interlocked.Or(ref _pending, trigger.Bit());
         RunInBackground();
     }
 
@@ -301,14 +313,13 @@ public sealed class RetryQueue : IDisposable
         while (true)
         {
             var pending = Volatile.Read(ref _pending);
-            if (pending == 0)
+            if (DrainTriggerRules.Next(pending) is not { } next)
             {
                 return null;
             }
-            var lowest = pending & -pending;
-            if (Interlocked.CompareExchange(ref _pending, pending & ~lowest, pending) == pending)
+            if (Interlocked.CompareExchange(ref _pending, pending & ~next.Bit(), pending) == pending)
             {
-                return (DrainTrigger)int.TrailingZeroCount(lowest);
+                return next;
             }
         }
     }
@@ -629,7 +640,7 @@ public sealed class RetryQueue : IDisposable
         if (online == 1 && wasOnline == 0 && Volatile.Read(ref _started) == 1)
         {
             _logger.NetworkRestored();
-            Interlocked.Or(ref _pending, 1 << (int)DrainTrigger.NetworkRestored);
+            Interlocked.Or(ref _pending, DrainTrigger.NetworkRestored.Bit());
             RunInBackground();
         }
     }

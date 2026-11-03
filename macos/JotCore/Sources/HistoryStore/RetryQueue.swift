@@ -87,7 +87,7 @@ enum RetryDisposition: Equatable {
 @MainActor
 public final class RetryQueue {
     /// Why a drain is running — decides which failed rows are worth re-sending.
-    public enum DrainTrigger: Hashable, Sendable {
+    public enum DrainTrigger: Hashable, Sendable, CaseIterable {
         case launch
         case networkRestored
         /// A key was saved: "auth" walls may have lifted, and a new key has its
@@ -109,6 +109,18 @@ public final class RetryQueue {
 
         /// Whether a "quota" row may be re-sent even on the same quota day.
         var mayLiftQuota: Bool { self == .launch || self == .apiKeyChanged }
+
+        /// The trigger to drain next out of `pending`: the first one declared
+        /// (`CaseIterable` synthesizes `allCases` in declaration order).
+        /// Taking an arbitrary element instead (`Set.popFirst()`) drained queued
+        /// signals in a different order from launch to launch — Swift reseeds
+        /// its hash per process — and in a different order from Windows, which
+        /// pops the lowest bit of its pending mask. Order decides which trigger
+        /// claims a row both of them fetch, and every drain fetches "quota".
+        /// Pinned by `shared/vectors/drain-triggers.json`.
+        static func next(from pending: Set<DrainTrigger>) -> DrainTrigger? {
+            allCases.first { pending.contains($0) }
+        }
     }
 
     static let maxAttempts = 5
@@ -127,8 +139,9 @@ public final class RetryQueue {
     private var pathKnown = false
     /// `start()` has run: network-restored drains may go.
     private var started = false
-    /// Triggers that arrived while busy. Dropping them lost real signals: a key
-    /// fixed during a long drain never re-opened its "auth" rows.
+    /// Triggers waiting to drain. Dropping the ones that arrive while a drain
+    /// runs lost real signals: a key fixed during a long drain never re-opened
+    /// its "auth" rows.
     private var pendingTriggers: Set<DrainTrigger> = []
 
     public var onDrained: ((Int) -> Void)?
@@ -202,22 +215,24 @@ public final class RetryQueue {
     }
 
     public func drain(trigger: DrainTrigger = .networkRestored) async {
-        guard !draining else {
-            pendingTriggers.insert(trigger)
-            return
-        }
+        pendingTriggers.insert(trigger)
+        guard !draining else { return }
         draining = true
         // Rows that already failed transiently in this cycle are not re-sent by
         // a follow-up trigger — that would burn their attempt budget twice in a
         // row for nothing. Walled rows are NOT recorded: the follow-up may be
         // exactly the signal that lifts the wall.
         var attempted: Set<String> = []
-        var next: DrainTrigger? = trigger
-        while let current = next {
+        while let current = takeNextPendingTrigger() {
             await runDrain(current, attempted: &attempted)
-            next = pendingTriggers.popFirst()
         }
         draining = false
+    }
+
+    private func takeNextPendingTrigger() -> DrainTrigger? {
+        guard let next = DrainTrigger.next(from: pendingTriggers) else { return nil }
+        pendingTriggers.remove(next)
+        return next
     }
 
     private func runDrain(_ trigger: DrainTrigger, attempted: inout Set<String>) async {
@@ -298,7 +313,7 @@ public final class RetryQueue {
         draining = false
         // Signals that arrived meanwhile still run — but the user's notice for
         // THIS row must not wait behind a whole drain.
-        if let next = pendingTriggers.popFirst() {
+        if let next = DrainTrigger.next(from: pendingTriggers) {
             Task { await self.drain(trigger: next) }
         }
         return outcome

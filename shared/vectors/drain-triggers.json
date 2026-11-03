@@ -1,0 +1,208 @@
+{
+  "drains" : [
+    {
+      "expect" : [
+        "launch"
+      ],
+      "pending" : [
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "networkRestored"
+      ],
+      "pending" : [
+        "networkRestored"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "networkRestored"
+      ],
+      "pending" : [
+        "networkRestored",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "apiKeyChanged"
+      ],
+      "pending" : [
+        "apiKeyChanged"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "apiKeyChanged"
+      ],
+      "pending" : [
+        "apiKeyChanged",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "networkRestored",
+        "apiKeyChanged"
+      ],
+      "pending" : [
+        "apiKeyChanged",
+        "networkRestored"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "networkRestored",
+        "apiKeyChanged"
+      ],
+      "pending" : [
+        "apiKeyChanged",
+        "networkRestored",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "networkRestored",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "networkRestored"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "networkRestored",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "networkRestored",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "apiKeyChanged",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "apiKeyChanged"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "apiKeyChanged",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "apiKeyChanged",
+        "launch"
+      ]
+    },
+    {
+      "expect" : [
+        "networkRestored",
+        "apiKeyChanged",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "apiKeyChanged",
+        "networkRestored"
+      ]
+    },
+    {
+      "expect" : [
+        "launch",
+        "networkRestored",
+        "apiKeyChanged",
+        "transcriptionConfigChanged"
+      ],
+      "pending" : [
+        "transcriptionConfigChanged",
+        "apiKeyChanged",
+        "networkRestored",
+        "launch"
+      ]
+    }
+  ],
+  "order" : [
+    "launch",
+    "networkRestored",
+    "apiKeyChanged",
+    "transcriptionConfigChanged"
+  ],
+  "triggers" : [
+    {
+      "failedCodes" : [
+        "auth",
+        "network",
+        "quota",
+        "rate_limit",
+        "timeout"
+      ],
+      "mayLiftQuota" : true,
+      "name" : "launch"
+    },
+    {
+      "failedCodes" : [
+        "network",
+        "rate_limit",
+        "timeout"
+      ],
+      "mayLiftQuota" : false,
+      "name" : "networkRestored"
+    },
+    {
+      "failedCodes" : [
+        "auth",
+        "model",
+        "network",
+        "quota",
+        "rate_limit",
+        "timeout"
+      ],
+      "mayLiftQuota" : true,
+      "name" : "apiKeyChanged"
+    },
+    {
+      "failedCodes" : [
+        "model",
+        "network",
+        "rate_limit",
+        "timeout"
+      ],
+      "mayLiftQuota" : false,
+      "name" : "transcriptionConfigChanged"
+    }
+  ]
+}

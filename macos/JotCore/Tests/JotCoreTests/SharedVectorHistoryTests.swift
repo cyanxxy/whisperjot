@@ -88,6 +88,61 @@ final class SharedVectorHistoryTests: XCTestCase {
         try SharedVectors.check("retry-disposition.json", generated: DispositionVector(cases: cases))
     }
 
+    // MARK: - Drain triggers: what each one re-sends, and in what order
+
+    struct DrainTriggerVector: Codable, Equatable {
+        struct Trigger: Codable, Equatable {
+            var name: String
+            var failedCodes: [String]
+            var mayLiftQuota: Bool
+        }
+        struct Drain: Codable, Equatable {
+            var pending: [String]
+            /// The triggers in the order the queue drains them.
+            var expect: [String]
+        }
+        /// Declaration order, which is drain order.
+        var order: [String]
+        var triggers: [Trigger]
+        var drains: [Drain]
+    }
+
+    /// Stable names for the vector. Exhaustive, so a new trigger stops the build
+    /// here rather than drifting out of the file.
+    private static func name(_ trigger: RetryQueue.DrainTrigger) -> String {
+        switch trigger {
+        case .launch: return "launch"
+        case .networkRestored: return "networkRestored"
+        case .apiKeyChanged: return "apiKeyChanged"
+        case .transcriptionConfigChanged: return "transcriptionConfigChanged"
+        }
+    }
+
+    func testDrainTriggerVectorMatchesSwift() throws {
+        let all = RetryQueue.DrainTrigger.allCases
+        let triggers = all.map {
+            DrainTriggerVector.Trigger(
+                name: Self.name($0), failedCodes: $0.failedCodes.sorted(), mayLiftQuota: $0.mayLiftQuota
+            )
+        }
+        // Every set of triggers that can be waiting at once, drained to empty.
+        // `pending` is listed backwards so a replay that echoes its input
+        // instead of ordering it fails.
+        let drains: [DrainTriggerVector.Drain] = (1..<(1 << all.count)).map { mask in
+            let members = all.indices.filter { mask & (1 << $0) != 0 }.map { all[$0] }.reversed()
+            var pending = Set(members)
+            var sequence: [String] = []
+            while let next = RetryQueue.DrainTrigger.next(from: pending) {
+                pending.remove(next)
+                sequence.append(Self.name(next))
+            }
+            return .init(pending: members.map(Self.name), expect: sequence)
+        }
+        try SharedVectors.check("drain-triggers.json", generated: DrainTriggerVector(
+            order: all.map(Self.name), triggers: triggers, drains: drains
+        ))
+    }
+
     // MARK: - Retention: which audio a sweep or a finished session purges
 
     struct RetentionVector: Codable, Equatable {

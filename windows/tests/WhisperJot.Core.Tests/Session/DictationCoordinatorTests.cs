@@ -468,6 +468,48 @@ public sealed class DictationCoordinatorTests
 
     // Esc in flight keeps long recordings
 
+    /// <summary>
+    /// Pressing the key while the last one is still in flight used to do nothing
+    /// at all — the user spoke a whole sentence into a dictation that was never
+    /// recording, and nothing said why.
+    /// </summary>
+    [Fact]
+    public void A_key_press_while_the_last_one_is_still_working_says_so()
+    {
+        using var h = new CoordinatorHarness();
+        h.Transcription.Delay = TimeSpan.FromSeconds(2);
+        h.Capture.Result = Seconds(60);
+        h.Handle(HotkeyIntent.Begin);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Pump();
+        Assert.Equal(new Transcribing(), h.State);
+
+        h.Handle(HotkeyIntent.Begin);
+
+        Assert.Equal(new Transcribing(), h.State); // the session in flight is untouched
+        Assert.Equal("Still transcribing the last one — one moment", h.Coordinator.CoachingHint);
+    }
+
+    /// <summary>
+    /// The other half of the same rule: once the last one has ENDED, the next key
+    /// press is a new dictation, straight from the terminal state.
+    /// </summary>
+    [Fact]
+    public void A_key_press_after_a_finished_dictation_starts_the_next_one()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.Result = Seconds(60);
+        h.Handle(HotkeyIntent.Begin);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Pump();
+        Assert.True(h.State.IsTerminal);
+
+        h.Handle(HotkeyIntent.Begin);
+
+        Assert.Equal(new Warming(), h.State);
+        Assert.Null(h.Coordinator.CoachingHint);
+    }
+
     [Fact]
     public void Esc_while_transcribing_keeps_a_long_recording()
     {

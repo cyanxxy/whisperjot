@@ -34,6 +34,13 @@ public static class DictationStateMachine
     {
         (Idle, HotkeyBegin) => new Warming(),
 
+        // A terminal state is terminal for everything EXCEPT the next key
+        // press. Starting the next dictation is a lifecycle rule like any
+        // other, so it belongs here where the shared vector can pin it: the
+        // coordinator used to assign Idle directly to get around the table's
+        // refusal, which published a spurious Idle on every key press.
+        (Done or Cancelled or Failed, HotkeyBegin) => new Warming(),
+
         (Warming, EngineStarted) => new Recording(Locked: false),
         (Warming, EngineFailed failed) => new Failed(failed.Failure),
         (Warming, Cancel or AbortAccidental) => new Cancelled(),

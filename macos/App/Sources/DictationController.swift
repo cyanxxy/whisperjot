@@ -187,6 +187,13 @@ final class DictationController {
             for await intent in intentStream {
                 guard let self else { break }
                 let accepted = self.coordinator.handle(intent)
+                if !accepted, intent == .begin {
+                    // A refused begin is a dictation that did not happen, so it
+                    // gets the same error earcon any other failure would: the
+                    // coordinator's hint explains it, but the user is usually
+                    // looking at the app they are dictating into, not the pill.
+                    self.earcons.play(.error)
+                }
                 if !accepted, intent == .begin,
                    HotkeySessionSync.shouldResetGrammar(
                        afterRefusedBeginIn: self.coordinator.state,
@@ -751,7 +758,14 @@ final class DictationController {
             }
             return
         }
-        coordinator.handle(.begin)
+        // Only lock in a session that actually started. `.begin` is refused
+        // while the previous dictation is still finishing (and on a secure
+        // field), and locking in anyway latched hands-free onto a session that
+        // did not exist — the next press then read as the stop for it.
+        guard coordinator.handle(.begin) else {
+            earcons.play(.error)
+            return
+        }
         coordinator.handle(.lockIn)
     }
 

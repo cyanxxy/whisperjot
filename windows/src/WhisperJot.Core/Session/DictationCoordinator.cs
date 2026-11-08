@@ -370,11 +370,29 @@ public sealed partial class DictationCoordinator : IDisposable
         }
     }
 
+    /// <summary>
+    /// What to tell someone who pressed the key while the previous dictation was
+    /// still finishing. Named by what the app is doing, because "busy" on its own
+    /// reads as a bug.
+    /// </summary>
+    internal static string BusyHint(DictationState state) => state switch
+    {
+        Transcribing => "Still transcribing the last one — one moment",
+        Inserting => "Still placing the last one — one moment",
+        Finalizing => "Still finishing the last one — one moment",
+        _ => "One moment — the last dictation hasn't finished",
+    };
+
     private bool BeginSession()
     {
         if (!_state.IsAtRest)
         {
             Log.BeginIgnoredActive(_log, _state);
+            // Say so. This used to return silently: no earcon, no notice, no
+            // History row — the user spoke a whole sentence into a dictation that
+            // was never recording, and nothing anywhere said why. §2 of
+            // product-reliability forbids exactly that.
+            SetCoachingHint(BusyHint(_state));
             return false;
         }
         // F18: never record over a secure field.
@@ -384,9 +402,10 @@ public sealed partial class DictationCoordinator : IDisposable
             Log.BeginRefused(_log);
             return false;
         }
-        _state = new Idle();
         _coachingHint = null;
         _pendingLockIn = false; // never inherit a stale latch from a dead session
+        // The machine takes a terminal state straight to Warming, so there is no
+        // longer an assignment here reaching around it.
         Apply(new HotkeyBegin());
 
         var id = Guid.NewGuid();
@@ -421,6 +440,10 @@ public sealed partial class DictationCoordinator : IDisposable
         ProbeSecureField(id, context);
 
         _noiseFloor = new NoiseFloorEstimator();
+        // Reset with it. A stale level from the PREVIOUS dictation reads as "still
+        // speaking" at key-up, so a blip after a loud sentence held finalization
+        // for the whole trailing-capture cap before anything new had been metered.
+        _latestLevel = 0;
         _noiseHandlingActive = _deps.NoiseHandlingEnabled();
 
         var capture = _deps.AudioFactory();

@@ -126,6 +126,15 @@ public enum DictationStateMachine {
         case (.idle, .hotkeyBegin):
             return .warming
 
+        // A terminal state is terminal for everything EXCEPT the next key
+        // press. Starting the next dictation is a lifecycle rule like any
+        // other, so it belongs here where a table test can pin it: the
+        // coordinator used to assign `state = .idle` directly to get around
+        // the table's refusal, which published a spurious `.idle` on every key
+        // press that three separate places existed to defend against.
+        case (.done, .hotkeyBegin), (.cancelled, .hotkeyBegin), (.failed, .hotkeyBegin):
+            return .warming
+
         // warming
         case (.warming, .engineStarted):
             return .recording(locked: false)

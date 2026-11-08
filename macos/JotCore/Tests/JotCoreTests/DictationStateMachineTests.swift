@@ -130,12 +130,29 @@ final class DictationStateMachineTests: XCTestCase {
         XCTAssertNil(DictationStateMachine.transition(locked, on: .lockIn))
     }
 
+    /// Terminal means terminal for every event that belongs to the session
+    /// that just ended: a late completion or a stray finalize must not revive
+    /// it.
     func testTerminalStatesAreTerminal() {
         for state in [DictationState.done(.inserted), .cancelled, .failed(.network)] {
             XCTAssertTrue(state.isTerminal)
-            for event in [DictationEvent.hotkeyBegin, .finalize, .transcriptReady, .inserted] {
-                XCTAssertNil(DictationStateMachine.transition(state, on: event))
+            for event in [DictationEvent.finalize, .transcriptReady, .inserted,
+                          .audioFinalized, .lockIn, .cancel] {
+                XCTAssertNil(DictationStateMachine.transition(state, on: event), "\(state) on \(event)")
             }
+        }
+    }
+
+    /// The one exception, and the reason it is in the table: the next key press
+    /// starts the next dictation from wherever the last one ended. The
+    /// coordinator used to reach around the machine for this.
+    func testTheNextKeyPressStartsOverFromAnyTerminalState() {
+        for state in [DictationState.done(.inserted), .done(.silent), .done(.queuedForRetry),
+                      .cancelled, .failed(.network), .failed(.noAudio)] {
+            XCTAssertEqual(
+                DictationStateMachine.transition(state, on: .hotkeyBegin), .warming,
+                "a key press after \(state) is a new dictation"
+            )
         }
     }
 

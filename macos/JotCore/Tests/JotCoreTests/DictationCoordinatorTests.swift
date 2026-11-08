@@ -728,6 +728,43 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertEqual(c.coachingHint, "Hold to talk · tap Space while holding for hands-free")
     }
 
+    // Pressing the key while the last one is still in flight used to do nothing
+    // at all: no earcon, no notice, no History row. The user spoke a whole
+    // sentence into a dictation that was never recording.
+
+    func testAKeyPressWhileTheLastOneIsStillWorkingSaysSo() async {
+        var t = FakeTranscription()
+        t.delayNanos = 60_000_000
+        let c = makeCoordinator(transcription: t)
+        c.handle(.begin)
+        c.handle(.finalize)
+        await pump()
+        XCTAssertEqual(c.state, .transcribing)
+
+        c.handle(.begin)
+
+        XCTAssertEqual(c.state, .transcribing, "the session in flight is untouched")
+        XCTAssertEqual(c.coachingHint, "Still transcribing the last one — one moment")
+        await settle()
+    }
+
+    // The other half of the same rule: once the last one has ENDED, the next key
+    // press is a new dictation, straight from the terminal state.
+
+    func testAKeyPressAfterAFinishedDictationStartsTheNextOne() async {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        c.handle(.finalize)
+        await settle()
+        XCTAssertTrue(c.state.isTerminal)
+
+        c.handle(.begin)
+
+        XCTAssertEqual(c.state, .warming)
+        XCTAssertNil(c.coachingHint)
+        await settle()
+    }
+
     // Audit #1: a quick tap must never destroy an in-flight session.
 
     func testTapDuringTranscriptionDoesNotCancelIt() async {

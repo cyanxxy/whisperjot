@@ -451,6 +451,106 @@
       "from" : "inserting",
       "on" : "insertionBlockedSecure",
       "to" : "done:heldForSecureField"
+    },
+    {
+      "from" : "cancelled",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:inserted",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:awaitingChip",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:copiedToClipboard",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:heldForSecureField",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:queuedForRetry",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "done:silent",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:audio",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:noMicrophone",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:noAudio",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:network",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:auth",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:modelAccess",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:badRequest",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:rateLimited",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:quotaExhausted",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:timeout",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:validation",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:safetyBlocked",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:storage",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
     }
   ]
 }

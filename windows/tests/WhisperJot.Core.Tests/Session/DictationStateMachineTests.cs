@@ -96,6 +96,46 @@ public sealed class DictationStateMachineTests
         Assert.All(running, state => Assert.False(state.IsAtRest));
     }
 
+    /// <summary>
+    /// Terminal means terminal for every event that belongs to the session that
+    /// just ended: a late completion or a stray finalize must not revive it.
+    /// </summary>
+    [Fact]
+    public void Terminal_states_ignore_the_events_of_the_session_that_ended()
+    {
+        DictationState[] terminal =
+            [new Done(DictationOutcome.Inserted), new Cancelled(), new Failed(DictationFailure.Network)];
+        DictationEvent[] events =
+        [
+            new StopRecording(), new TranscriptReady(), new DictationEvent.Inserted(),
+            new AudioFinalized(), new LockIn(), new Cancel(),
+        ];
+
+        foreach (var state in terminal)
+        {
+            Assert.All(events, e => Assert.Null(DictationStateMachine.Transition(state, e)));
+        }
+    }
+
+    /// <summary>
+    /// The one exception, and the reason it is in the table: the next key press
+    /// starts the next dictation from wherever the last one ended. The coordinator
+    /// used to reach around the machine for this.
+    /// </summary>
+    [Fact]
+    public void The_next_key_press_starts_over_from_any_terminal_state()
+    {
+        DictationState[] terminal =
+        [
+            new Done(DictationOutcome.Inserted), new Done(DictationOutcome.Silent),
+            new Done(DictationOutcome.QueuedForRetry), new Cancelled(),
+            new Failed(DictationFailure.Network), new Failed(DictationFailure.NoAudio),
+        ];
+
+        Assert.All(terminal, state =>
+            Assert.Equal(new Warming(), DictationStateMachine.Transition(state, new HotkeyBegin())));
+    }
+
     private static DictationState Run(params DictationEvent[] events) =>
         events.Aggregate((DictationState)new Idle(), (state, e) => DictationStateMachine.Transition(state, e) ?? state);
 

@@ -88,6 +88,18 @@ public final class DictationCoordinator: ObservableObject {
     /// room. This clause can only ever prevent a discard, never cause one.
     static let discardSNRThreshold: Double = 6
 
+    /// What to tell someone who pressed the key while the previous dictation
+    /// was still finishing. Named by what the app is doing, because "busy" on
+    /// its own reads as a bug.
+    static func busyHint(for state: DictationState) -> String {
+        switch state {
+        case .transcribing: return "Still transcribing the last one — one moment"
+        case .inserting: return "Still placing the last one — one moment"
+        case .finalizing: return "Still finishing the last one — one moment"
+        default: return "One moment — the last dictation hasn't finished"
+        }
+    }
+
     /// F20: soft warning at 9:00, hard stop + transcribe at 10:00.
     static let recordingWarnSeconds: TimeInterval = 540
     static let recordingCapSeconds: TimeInterval = 600
@@ -352,6 +364,11 @@ public final class DictationCoordinator: ObservableObject {
     private func beginSession() -> Bool {
         guard state == .idle || state.isTerminal else {
             Log.session.info("begin ignored: session already active (\(String(describing: self.state), privacy: .public))")
+            // Say so. This used to return silently: no earcon, no notice, no
+            // History row — the user spoke a whole sentence into a dictation
+            // that was never recording, and nothing anywhere said why. §2 of
+            // product-reliability forbids exactly that.
+            coachingHint = Self.busyHint(for: state)
             return false
         }
         // F18: never record over a secure input field.
@@ -369,9 +386,10 @@ public final class DictationCoordinator: ObservableObject {
             }
             return false
         }
-        state = .idle
         coachingHint = nil
         pendingLockIn = false // never inherit a stale latch from a dead session
+        // The machine takes a terminal state straight to `.warming`, so there
+        // is no longer an assignment here reaching around it.
         apply(.hotkeyBegin)
 
         let id = UUID()
@@ -391,13 +409,26 @@ public final class DictationCoordinator: ObservableObject {
             }
 
             noiseFloor = NoiseFloorEstimator()
+            // Reset with it. A stale level from the PREVIOUS dictation reads as
+            // "still speaking" at key-up, so a blip after a loud sentence held
+            // finalization for the whole trailingCaptureCap before anything new
+            // had been metered.
+            latestLevel = 0
             noiseHandlingActive = noiseHandlingEnabled()
 
             let capture = audioFactory()
             self.capture = capture
-            capture.onLevel = { [weak self] level in
+            // Identity-guarded like the two callbacks below it. An engine that
+            // is still DRAINING for the previous session keeps metering, and
+            // `stop()` never clears its level callback: a quiet release and
+            // re-press inside that ~160 ms window fed session A's tail into
+            // session B's room estimate — the numbers written into B's
+            // meta.json and used for its silence-discard, `roseAboveRoom` and
+            // `tooNoisy` decisions. The C# port already guarded this.
+            capture.onLevel = { [weak self, weak capture] level in
                 Task { @MainActor [weak self] in
-                    self?.ingestLevel(level, updatingMeter: true)
+                    guard let self, let capture, self.capture === capture else { return }
+                    self.ingestLevel(level, updatingMeter: true)
                 }
             }
             capture.onDeviceChange = { [weak self] message in
@@ -513,8 +544,14 @@ public final class DictationCoordinator: ObservableObject {
                 (error as? AudioCaptureEngine.CaptureError) == .noInputDevice ? .noMicrophone : .audio
             apply(.engineFailed(failure))
             // Release the failed engine + its open CAF handle (audit L19).
+            // Tracked like every other teardown, so `needsTerminationGrace` is
+            // honest while the handle is still open: quitting in this window
+            // used to be reported as safe. The CAF's folder is already
+            // unlinked on macOS, but the C# port has to route the same release
+            // through its teardown tracking because Windows cannot delete a
+            // file that is still open — one rule, both platforms.
             if let failed = self.capture {
-                Task.detached(priority: .utility) { _ = await failed.stop() }
+                trackTeardown { _ = await failed.stop() }
             }
             self.capture = nil
             discardSessionArtifacts()

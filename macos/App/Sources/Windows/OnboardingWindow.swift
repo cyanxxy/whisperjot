@@ -1025,8 +1025,12 @@ private struct MicScreen: View {
                 maxLevel = max(maxLevel, value)
             }
         }
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf")
-        try? engine.start(writingTo: scratch)
+        // Removed before the write as well as after: the only way this file
+        // outlives the check is a crash mid-check, and then the user's voice
+        // sits in $TMPDIR outside retention and outside "Delete all history"
+        // until the OS happens to sweep it.
+        try? FileManager.default.removeItem(at: Self.micTestScratch)
+        try? engine.start(writingTo: Self.micTestScratch)
         meter = engine
     }
 
@@ -1039,8 +1043,12 @@ private struct MicScreen: View {
         meter = nil
         deadCheck?.invalidate()
         deadCheck = nil
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf"))
+        try? FileManager.default.removeItem(at: Self.micTestScratch)
     }
+
+    /// One definition, so the write and both removals cannot drift apart.
+    static let micTestScratch = FileManager.default.temporaryDirectory
+        .appendingPathComponent("onboarding-mic-test.caf")
 }
 
 private struct AccessibilityScreen: View {

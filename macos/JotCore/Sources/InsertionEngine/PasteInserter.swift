@@ -153,7 +153,14 @@ public final class PasteInserter {
         // observe the old pasteboard. The 100ms here was pure latency between
         // the transcript existing and the user seeing it.
         guard await postKeystroke() else {
-            // Leave the text on the clipboard — it's the fallback content.
+            // Leave the text on the clipboard — it IS the fallback content, and
+            // the chip is about to tell the user to press ⌘V themselves. But
+            // keep the snapshot: dropping it lost the user's real clipboard for
+            // good, and worse, the next paste would then snapshot our own
+            // leftover transcript as if it were theirs and faithfully "restore"
+            // that. Recorded with no restore task, which is exactly the state
+            // the top of this method already knows how to pick up.
+            pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
             return false
         }
 

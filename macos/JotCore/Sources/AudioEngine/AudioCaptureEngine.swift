@@ -118,6 +118,21 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// eating audio while the level meter keeps dancing.
     private var consecutiveWriteFailures = 0
     private var writeFailureReported = false
+    /// How much sustained failure ends the session.
+    ///
+    /// Expressed in SECONDS, because the buffer count it used to be written as
+    /// was calibrated against a buffer rate the engine does not have: 15
+    /// buffers was commented as "~0.3s" on the assumption of ~47 Hz, but
+    /// `installTap`'s 1024-frame request is clamped and buffers really arrive
+    /// at ~10 Hz (see the note in `buildEngine`), making it ~1.5s — five times
+    /// the intended patience while audio was being dropped.
+    static let writeFailureGrace: TimeInterval = 0.3
+    /// The same grace as a buffer count, derived rather than guessed.
+    static var writeFailureBufferThreshold: Int {
+        max(2, Int((writeFailureGrace * expectedBuffersPerSecond).rounded()))
+    }
+    /// What `installTap` actually delivers, per the latency audit.
+    static let expectedBuffersPerSecond: Double = 10
 
     // Level metering (throttled to ~30Hz)
     private var levelAccumulator: Float = 0
@@ -668,11 +683,19 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 self.landTailBuffer(stamp)
                 self.stateLock.lock()
                 self.consecutiveWriteFailures += 1
-                let shouldReport = self.consecutiveWriteFailures >= 15 && !self.writeFailureReported
+                // Every failed write is a hole in the recording, whether or not
+                // the run is long enough to end the session. Without this, a
+                // short burst of failures left a transcript quietly missing a
+                // chunk with nothing in meta.json saying so — the opposite of
+                // what gap markers exist for.
+                self.gapMarkers.append(Double(self.framesWritten) / self.targetFormat.sampleRate)
+                let failing = self.consecutiveWriteFailures
+                let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
                 if shouldReport { self.writeFailureReported = true }
                 self.stateLock.unlock()
                 if shouldReport {
-                    self.onWriteFailure?() // ~0.3s of sustained failure (F22)
+                    Log.audio.error("AudioCaptureEngine: \(failing) consecutive write failures — ending the session (F22)")
+                    self.onWriteFailure?()
                 }
             }
         }

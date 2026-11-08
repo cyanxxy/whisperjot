@@ -276,4 +276,26 @@ final class HotkeyProcessorTests: XCTestCase {
         XCTAssertEqual(send(.hotkeyDown, at: 0.1).intents, [], "duplicate down (flag glitch) ignored")
         XCTAssertEqual(send(.hotkeyUp, at: 1).intents, [.finalize])
     }
+
+    /// Typing during the double-tap window is an accident, not a deliberate
+    /// cancel — and it is ALWAYS an accident, because the window closes before
+    /// the interruption window does. `(.pendingSecondTap, .otherKeyDown)`
+    /// relies on that arithmetic; if the tuning changes, this fails and the
+    /// branch needs its "or cancel" arm back.
+    func testPendingSecondTapIsAlwaysInsideTheInterruptionWindow() {
+        XCTAssertLessThan(
+            HotkeyTuning.holdThreshold + HotkeyTuning.doubleTapWindow,
+            HotkeyTuning.interruptionWindow,
+            "a session can outlive the interruption window inside pendingSecondTap now"
+        )
+    }
+
+    /// The gesture itself: a tap, then a keystroke before the second tap.
+    func testTypingDuringTheDoubleTapWindowAbortsAsAccidental() {
+        processor.doubleTapLockEnabled = true
+        send(.hotkeyDown, at: 0)
+        send(.hotkeyUp, at: 0.1) // short tap — window opens
+        XCTAssertEqual(send(.otherKeyDown, at: 0.3).intents, [.abortAccidental])
+        XCTAssertEqual(send(.doubleTapTimeout, at: 0.7).intents, [], "the window was disarmed")
+    }
 }

@@ -194,10 +194,17 @@ public struct HotkeyProcessor {
             fx.intents = [.cancel]
             fx.disarmTimer = true
 
-        case (.pendingSecondTap(let startAt), .otherKeyDown):
+        case (.pendingSecondTap, .otherKeyDown):
             phase = .idle
             fx.disarmTimer = true
-            fx.intents = [now - startAt < HotkeyTuning.interruptionWindow ? .abortAccidental : .cancel]
+            // Always accidental, by arithmetic: this phase is only entered
+            // after a press SHORTER than holdThreshold (0.30) and lasts at
+            // most doubleTapWindow (0.50), so the session can never be older
+            // than 0.80s here — inside interruptionWindow (1.0). The
+            // alternative `.cancel` arm this used to carry was unreachable.
+            // `testPendingSecondTapIsAlwaysInsideTheInterruptionWindow` fails
+            // if the tuning ever makes that untrue.
+            fx.intents = [.abortAccidental]
 
         case (.pendingSecondTap, .hotkeyUp):
             swallowNextUp = false

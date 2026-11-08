@@ -47,7 +47,15 @@ public enum LegacyMigration {
         guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         let old = base.appendingPathComponent(legacyAppSupportFolder, isDirectory: true)
         let new = FileLayout.appSupportRoot
-        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        guard fm.fileExists(atPath: old.path) else { return }
+        guard !fm.fileExists(atPath: new.path) else {
+            // A user who has been through both renames has two old folders, and
+            // WhisperJotMigration runs first: without this, the whole
+            // "Google Transcribe" History was orphaned silently.
+            Log.session.info("LegacyMigration: \(legacyAppSupportFolder, privacy: .public) found alongside an existing folder — adopting its recordings")
+            LegacyFolderAdoption.adoptRecordings(from: old, into: new, label: "LegacyMigration")
+            return
+        }
         do {
             try fm.moveItem(at: old, to: new)
             Log.session.info("LegacyMigration: moved Application Support folder")

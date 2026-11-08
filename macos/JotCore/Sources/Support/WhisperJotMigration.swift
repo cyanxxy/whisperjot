@@ -44,7 +44,16 @@ public enum WhisperJotMigration {
         guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         let old = base.appendingPathComponent(previousFolder, isDirectory: true)
         let new = FileLayout.appSupportRoot
-        guard old != new, fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        guard old != new, fm.fileExists(atPath: old.path) else { return }
+        guard !fm.fileExists(atPath: new.path) else {
+            // This build already has a data folder — usually because the OTHER
+            // legacy migration got there first. Take the recordings across
+            // rather than leaving a whole History orphaned with nothing logged;
+            // reindex will rebuild their rows.
+            Log.session.info("WhisperJotMigration: \(previousFolder, privacy: .public) found alongside an existing folder — adopting its recordings")
+            LegacyFolderAdoption.adoptRecordings(from: old, into: new, label: "WhisperJotMigration")
+            return
+        }
         do {
             try fm.moveItem(at: old, to: new)
             Log.session.info("WhisperJotMigration: moved Application Support folder")

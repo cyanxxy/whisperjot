@@ -18,10 +18,10 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Core: insertion ladder and clipboard restore | Done, tested |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
-| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete) | Written; built by CI on Windows |
+| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete), Dictionary editor | Written; built by CI on Windows |
 | MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) built by CI; signing next |
 | Earcons, start at sign-in | Done |
-| Guided first-run setup, Dictionary editor | Next |
+| Guided first-run setup | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
 | Live streaming (Gemini, Microsoft, xAI), Parakeet via ONNX | Later |
 

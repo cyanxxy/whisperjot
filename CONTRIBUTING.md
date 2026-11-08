@@ -68,10 +68,15 @@ This project follows
 
 ```bash
 brew install xcodegen
-xcodegen generate
-swift test --package-path macos/JotCore   # fast, headless
+./scripts/test.sh                       # every suite this machine can run
+swift test --package-path macos/JotCore # just the Mac logic: fast, headless
+(cd macos && xcodegen generate)         # the Xcode project, when you want it
 ```
 
-The failure-mode matrix (`docs/design/product-reliability.md`) and the architecture
-contract (`docs/design/architecture.md`) are the best places to understand how the
-pieces fit.
+`xcodegen` reads `macos/project.yml`, so it has to run from `macos/`. The
+generated `.xcodeproj` is not checked in — never edit or commit it.
+
+The failure-mode matrix (`docs/design/product-reliability.md` §2) is the best
+place to understand how the pieces fit, together with `AGENTS.md`.
+`docs/design/architecture.md` and `docs/design/PLAN.md` are historical planning
+records that diverge from what shipped; the code is authoritative.

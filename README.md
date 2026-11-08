@@ -20,7 +20,7 @@ clean, punctuated text lands at your cursor, in any app.
 
 <img src="docs/images/pill-listening.png" width="560" alt="The WhisperJot pill while listening">
 
-<sub><a href="#why">Why</a> · <a href="#keys">Keys</a> · <a href="#services">Services</a> · <a href="#privacy">Privacy</a> · <a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#troubleshooting">Troubleshooting</a></sub>
+<sub><a href="#why">Why</a> · <a href="#keys">Keys</a> · <a href="#services">Services</a> · <a href="#history">History</a> · <a href="#privacy">Privacy</a> · <a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#troubleshooting">Troubleshooting</a></sub>
 
 <sub>Created by <a href="https://github.com/cyanxxy">Mansour Damanpak</a> · based on <a href="https://github.com/google-gemini/jot-gemini-transcribe-macOS">Jot</a> by Ammaar Reshi</sub>
 
@@ -107,6 +107,27 @@ a Gemini key.
 > Parakeet needs a one-time download (about 480 MB for v3, 630 MB for Ultra).
 > The very first load compiles the model for the Neural Engine, which takes a
 > minute or two. Let it finish; afterwards it loads from cache almost instantly.
+
+<a id="history"></a>
+
+## 📓 History, and getting names right
+
+Every dictation lands in **History**, next to the audio it came from: **Retry**
+one the network ate, **Fix** a word that came out wrong, copy it again, delete
+it. It keeps a running count of words dictated and your average WPM, because
+it's nice to know.
+
+Three things keep names and jargon coming out right:
+
+| Switch | What it does |
+|---|---|
+| **Dictionary** | Add a name or a term and it's spelled right *as you speak*, not corrected afterwards. |
+| **Learning from your edits** *(on)* | Fix "mansur" to "Mansour" just after it types, and the correction becomes a Dictionary entry — marked ✨, with an Undo. Settings → Dictation. |
+| **Words on screen** *(off)* | Borrows up to 30 names from the window you're dictating into, for when there's nothing learned yet — a terminal full of file names, say. Settings → Dictation. |
+
+Audio keeps for **7 days** by default; 24 hours, 30 days, forever or never are
+all in **Settings → Privacy & Storage**, next to a one-click **Delete all
+history**.
 
 <a id="privacy"></a>
 
@@ -296,9 +317,21 @@ swift test --package-path macos/JotCore --filter InsertionCoordinatorTests   # o
 | `shared/` | What both apps read: test vectors that keep the two in step, the cleanup eval corpus, and the app's identity |
 | `docs/` | Privacy, releasing, and design notes |
 
-The Xcode project is generated from `macos/project.yml`; never edit the
-`.xcodeproj`. Contributors and coding agents: start with
-[AGENTS.md](AGENTS.md).
+The Xcode project is generated from `macos/project.yml` (`cd macos && xcodegen
+generate`); it is not checked in, so never edit or commit the `.xcodeproj`.
+
+Rules both apps implement — the session state machine, the hotkey grammar, the
+validation gate, error mapping, request shapes, the Dictionary — are pinned by
+JSON in `shared/vectors/`: the Swift suite generates and checks it, the C# suite
+replays it, so the two can't quietly drift apart. Change the Swift first, then
+regenerate:
+
+```bash
+JOT_WRITE_VECTORS=1 swift test --package-path macos/JotCore --filter SharedVector
+```
+
+Contributors and coding agents: start with [AGENTS.md](AGENTS.md), then
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 🙏 Credits
 

@@ -18,7 +18,10 @@
 #   scripts/release.sh
 #
 # Signing is cloud-managed through the Apple account Xcode is signed into, so
-# there is no identity to pass; JOT_TEAM_ID overrides the team if needed.
+# there is no identity to pass; JOT_TEAM_ID overrides the team if needed. The
+# default below must stay equal to DEVELOPMENT_TEAM in project.yml — exporting
+# under a different team produces a build macOS treats as a different app, so
+# every existing user loses their accessibility and microphone grants.
 #
 # Anything you hand to another person MUST be Developer ID-signed and notarized,
 # or Gatekeeper refuses to open it (macOS 15+ removed the right-click-Open
@@ -62,7 +65,7 @@ cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>method</key><string>developer-id</string>
-  <key>teamID</key><string>${JOT_TEAM_ID:-7S264298H8}</string>
+  <key>teamID</key><string>${JOT_TEAM_ID:-WB8643V34A}</string>
   <key>signingStyle</key><string>automatic</string>
 </dict>
 </plist>

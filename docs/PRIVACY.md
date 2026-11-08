@@ -3,7 +3,7 @@
 ## The promise
 
 Your voice goes from your Mac directly to Google's Gemini API, using your own API
-key — or, only if you choose it in Settings → Advanced, to another transcription
+key — or, only if you choose it in Settings → Transcription, to another
 service with your own key for it, or nowhere at all with the on-device Parakeet
 model. There is no middleman server, no account, no analytics, no telemetry.
 Everything else stays on your Mac. The code is open — verify all of this.
@@ -12,8 +12,9 @@ Everything else stays on your Mac. The code is open — verify all of this.
 
 1. **The audio of each dictation** (FLAC-compressed), sent to
    `generativelanguage.googleapis.com` — the only network host this app talks to
-   by default. If you switch the transcription service in Settings → Advanced,
-   the audio goes instead to that one service, and Google receives no audio:
+   by default. If you switch the transcription service in Settings →
+   Transcription, the audio goes instead to that one service, and Google
+   receives no audio:
 
    | Service | Host |
    |---|---|

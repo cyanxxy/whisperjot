@@ -31,7 +31,9 @@ repository's Apache 2.0 license. See `macos/App/Resources/Sounds/ATTRIBUTION.md`
 | [Sauce](https://github.com/Clipy/Sauce) (Clipy) | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) (Gwendal Roué) | MIT |
 | [FluidAudio](https://github.com/FluidInference/FluidAudio) (FluidInference) | Apache 2.0 |
-| [Sparkle](https://github.com/sparkle-project/Sparkle) (from M8) | Sparkle License (permissive, MIT-style) |
+
+(Sparkle is not a dependency yet — auto-updates are a public-launch item in
+`docs/RELEASING.md`. Add its row here in the same change that adds the package.)
 
 ## .NET packages (Windows app)
 

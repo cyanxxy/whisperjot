@@ -16,6 +16,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -133,6 +134,14 @@ public sealed class MetaEngine : ITranscriptionEngine
     public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var model = ModelId;
+        // Meta's limits are 10 minutes and 32 MB, and 10 minutes is exactly F20's
+        // recording cap — the trailing-speech capture can tip a capped recording
+        // just past it. Checked before the upload: the whole WAV used to go out,
+        // be refused, and then (because the Dictionary fails open on a 400) go
+        // out a second time keyword-free before failing.
+        AudioLimits.CheckDuration(AudioLimits.Pcm16Duration(upload.Data.Length), TranscriptionProvider.Meta);
+        AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.Meta);
+
         var form = new Multipart();
         form.Field("request", MetaApi.RequestSettings(model, keywords), "application/json");
         form.File("audio", upload.FileName, upload.MimeType, upload.Data.Span);

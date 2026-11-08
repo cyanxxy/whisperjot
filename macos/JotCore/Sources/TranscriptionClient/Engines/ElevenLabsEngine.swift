@@ -24,13 +24,18 @@ public enum ElevenLabs {
     public static var model: String { SettingsStore().modelOverride(for: .elevenLabs) ?? defaultModel }
     /// Past 100 keyterms a request bills at least 20 seconds, which for a
     /// three-second dictation is a sevenfold price. The documented hard caps
-    /// are 1,000 terms, under 50 characters, at most five words.
+    /// are 1,000 terms, at most 50 characters, at most five words.
     static let maxKeyterms = 100
+    static let maxKeytermLength = 50
     static let forbidden = CharacterSet(charactersIn: "<>{}[]\\")
 
     static func keyterms(_ keywords: [String]) -> [String] {
+        // "At most 50 characters" is inclusive, so a 50-character keyterm is
+        // legal — `< 50` dropped it. GrokEngine already used `<= 50` for the
+        // same documented rule.
         Array(keywords.filter {
-            $0.count < 50 && $0.split(separator: " ").count <= 5 && $0.rangeOfCharacter(from: forbidden) == nil
+            $0.count <= maxKeytermLength && $0.split(separator: " ").count <= 5
+                && $0.rangeOfCharacter(from: forbidden) == nil
         }.prefix(maxKeyterms))
     }
 

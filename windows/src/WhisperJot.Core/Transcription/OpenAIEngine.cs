@@ -16,6 +16,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -38,14 +39,25 @@ public static class OpenAIApi
          "project_spend_limit_exceeded", "organization_usage_limit_exceeded"],
         StringComparer.Ordinal);
 
+    /// <summary>
+    /// Defensive cap, matching every other engine. The endpoint documents no
+    /// keyword limit, but it does reject the WHOLE request over one bad keyword,
+    /// and an unbounded Dictionary is one upload spent to learn that.
+    /// </summary>
+    public const int MaxKeywords = 100;
+
     /// <summary>A keyword that is not single-line, or holds &lt; or &gt;, rejects the WHOLE request, so those never go out.</summary>
     public static IReadOnlyList<string> Keywords(IReadOnlyList<string> keywords) =>
-        [.. keywords.Where(k => k.IndexOfAny(['<', '>', '\r', '\n']) < 0)];
+        [.. keywords.Where(k => k.IndexOfAny(['<', '>', '\r', '\n']) < 0).Take(MaxKeywords)];
 
     /// <summary>
-    /// The form fields before the file. <c>json</c> is the one response format
-    /// documented for this model; <c>temperature</c> is undocumented for it and
-    /// left out. No language: automatic detection, as on every other path.
+    /// The form fields before the file. <c>json</c>, because it is the format
+    /// this engine parses — not because it is the only one offered: the
+    /// json-only restriction documented for <c>gpt-4o-transcribe</c>/<c>-mini</c>
+    /// does not apply to <c>gpt-transcribe</c>, which also supports
+    /// <c>stream=true</c> (api/reference .../transcriptions/create, read
+    /// 2026-11-05). <c>temperature</c> is undocumented for it and left out. No
+    /// language: automatic detection, as on every other path.
     /// </summary>
     public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords) =>
         [("model", model), ("response_format", "json"), .. Keywords(keywords).Select(k => ("keywords[]", k))];
@@ -113,12 +125,20 @@ public sealed class OpenAIEngine : ITranscriptionEngine
     public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), OpenAIApi.DefaultModel);
 
     /// <summary>
-    /// Sends WAV: the guide's format list (unlike the SDK's) leaves FLAC out,
-    /// and ten minutes of 16 kHz mono is 19 MB, inside the 25 MB cap.
+    /// Sends FLAC. The speech-to-text GUIDE omits flac from its format list,
+    /// which is why this sent WAV; the authoritative endpoint reference lists
+    /// <c>flac</c> first (api/reference .../transcriptions/create, read
+    /// 2026-11-05). It matters because the 25 MB cap is spent on raw bytes: a
+    /// 10-minute capped recording is 19 MB as WAV — inside the cap but with
+    /// almost nothing to spare — and roughly half that as FLAC.
     /// </summary>
     public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var model = ModelId;
+        // The 25 MB cap is spent on raw bytes, and a 10-minute capped recording
+        // is 19 MB as WAV — inside the cap, but with almost nothing to spare.
+        AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.OpenAI);
+
         var form = new Multipart();
         foreach (var (name, value) in OpenAIApi.FormFields(model, keywords))
         {

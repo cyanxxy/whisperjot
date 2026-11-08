@@ -24,10 +24,17 @@ namespace WhisperJot.Core.Transcription;
 // shared/vectors/gemini-requests.json pins the serialized bodies.
 
 /// <summary>POST v1beta/interactions: audio in, transcript out.</summary>
+/// <remarks>
+/// <c>continuation_token</c> is a top-level request field, "passed back unchanged
+/// in CreateInteraction" (api-reference/interactions-api, read 2026-11-05). It is
+/// omitted on a first request, so those bodies stay byte-identical to the ones
+/// shared/vectors/gemini-requests.json pins.
+/// </remarks>
 internal sealed record InteractionsRequest(
     [property: JsonPropertyName("model")] string Model,
     [property: JsonPropertyName("input")] IReadOnlyList<InteractionsAudioInput> Input,
-    [property: JsonPropertyName("generation_config")] InteractionsGenerationConfig? GenerationConfig);
+    [property: JsonPropertyName("generation_config")] InteractionsGenerationConfig? GenerationConfig,
+    [property: JsonPropertyName("continuation_token")] string? ContinuationToken = null);
 
 internal sealed record InteractionsAudioInput(
     [property: JsonPropertyName("type")] string Type,

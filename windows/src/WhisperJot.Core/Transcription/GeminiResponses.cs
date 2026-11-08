@@ -37,14 +37,117 @@ internal static partial class GeminiResponses
     private static readonly HashSet<string> KeyReasons =
         new(["CONSUMER_SUSPENDED", "SERVICE_DISABLED", "ACCESS_TOKEN_TYPE_UNSUPPORTED"], StringComparer.Ordinal);
 
-    private static readonly HashSet<string> PermanentCodes =
-        new(["400", "invalid_argument", "failed_precondition", "unimplemented"], StringComparer.Ordinal);
-
+    // "decode"/"decoding" rather than "could not decode": the server says "could
+    // not BE decoded", which the literal phrases missed, and a message about
+    // decoding is a permanent audio problem however it is worded.
     private static readonly string[] PermanentWords =
-        ["invalid", "unsupported", "could not decode", "cannot decode", "malformed", "too long", "exceeds"];
+        ["invalid", "unsupported", "decode", "decoding", "malformed", "too long", "exceeds", "too large"];
+
+    private static readonly string[] AccountWords =
+        ["verification", "verify", "billing", "free tier", "credits"];
+
+    private static readonly string[] DailyQuotaWords = ["per day", "daily limit", "quota exceeded"];
+
+    /// <summary>
+    /// The documented error-code vocabulary of this API, from
+    /// https://aistudio.google.com/docs/api-errors (read 2026-11-05).
+    /// <para>
+    /// These are <c>snake_case</c> STRINGS, not google.rpc SCREAMING_CASE statuses
+    /// and not numeric HTTP codes — and on an Interaction resource <c>code</c> is a
+    /// URI identifying the error type, so every value is matched both whole and by
+    /// its last path component. The page also states that unlisted codes default to
+    /// the HTTP status rendered in snake_case, which is why the status arms in
+    /// <see cref="HttpError"/> still carry their own verdicts.
+    /// </para>
+    /// </summary>
+    private static class DocumentedCode
+    {
+        /// <summary>
+        /// "Don't retry" in the docs' own words: no re-send can succeed until the
+        /// user changes the request or the account. <c>deadline_exceeded</c> is
+        /// deliberately absent — for us that is a timeout, already retryable.
+        /// </summary>
+        public static readonly HashSet<string> Permanent = new(
+            [
+                "invalid_request", "failed_precondition", "out_of_range",
+                "parameter_unknown", "already_exists", "unimplemented",
+                "payload_too_large", "unsupported_media_type",
+                // The google.rpc spelling of the same verdict: the documented code
+                // on this API is invalid_request, but generateContent answers with
+                // google.rpc statuses and a body may carry either.
+                "invalid_argument",
+            ],
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The key itself is unusable.</summary>
+        public static readonly HashSet<string> Auth = new(["authentication"], StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Account-level walls: the request is well-formed but the account cannot
+        /// serve it until the user acts. <c>payment_required</c> is the docs' 402,
+        /// "the request won't succeed until credits are added".
+        /// </summary>
+        public static readonly HashSet<string> AccountWall =
+            new(["payment_required", "permission_denied"], StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A hard quota, as opposed to a per-minute throttle.</summary>
+        public static readonly HashSet<string> Quota = new(["quota_exceeded"], StringComparer.OrdinalIgnoreCase);
+
+        public static readonly HashSet<string> Throttle =
+            new(["rate_limit_exceeded", "too_many_requests"], StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Model or resource is gone or renamed — "fix your key" is wrong advice.</summary>
+        public static readonly HashSet<string> NotFound =
+            new(["not_found", "model_not_found"], StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Generation blocked. NB "blocklist" does not contain "blocked" and none of
+        /// these contain "safety", so substring matching on the message — which is
+        /// all this client used to do — missed every one of them and left blocked
+        /// content retrying forever.
+        /// </summary>
+        public static readonly HashSet<string> Blocked = new(
+            [
+                "safety", "recitation", "language", "prohibited_content", "spii",
+                "blocklist", "image_safety", "image_prohibited_content",
+                "image_recitation", "image_other", "content_blocked",
+            ],
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Retry with backoff, per the docs.</summary>
+        public static readonly HashSet<string> Retryable = new(
+            ["aborted", "api_error", "service_unavailable", "deadline_exceeded", "cancelled"],
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// A documented code arrives either bare or as a URI ending in one, so both
+        /// the whole value and its last component are offered to the sets above.
+        /// </summary>
+        public static bool Matches(HashSet<string> set, string raw)
+        {
+            if (raw.Length == 0)
+            {
+                return false;
+            }
+            if (set.Contains(raw))
+            {
+                return true;
+            }
+            var parts = raw.Split(['/', '#', ':'], StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 0 && set.Contains(parts[^1]);
+        }
+    }
 
     /// <summary>The parts of a google.rpc error body the mapping classifies on.</summary>
-    internal sealed record ErrorInfo(string? Message, string? Status, IReadOnlyList<string> Reasons)
+    /// <param name="Message">The service's own sentence, when it sent one.</param>
+    /// <param name="Status">The google.rpc status string, when present.</param>
+    /// <param name="Reasons">google.rpc.ErrorInfo reasons from <c>details</c>.</param>
+    /// <param name="Code">
+    /// The documented snake_case code (or the URI carrying it) when the body has
+    /// one. Empty for the numeric <c>code: 400</c> form, which matches no
+    /// documented code and must never be mistaken for one.
+    /// </param>
+    internal sealed record ErrorInfo(string? Message, string? Status, IReadOnlyList<string> Reasons, string Code = "")
     {
         /// <summary>
         /// Whether the key, as a key, is unusable. The <c>API_KEY_</c> reason family
@@ -79,14 +182,36 @@ internal static partial class GeminiResponses
     public static TranscriptionException HttpError(int status, ReadOnlySpan<byte> body, string modelLabel, bool modelIsInPath)
     {
         var info = ReadErrorInfo(body);
+        // A key problem outranks everything: it is the one failure whose copy must
+        // point at the key, and it arrives on several statuses.
+        if (status == 401 || info.IsKeyProblem)
+        {
+            return new TranscriptionException(TranscriptionErrorKind.Auth);
+        }
         switch (status)
         {
-            case 401:
-            case 400 or 403 when info.IsKeyProblem:
-                return new TranscriptionException(TranscriptionErrorKind.Auth);
             case 400:
                 // Permanent: a malformed request. Retrying is pointless.
                 return new TranscriptionException(TranscriptionErrorKind.BadRequest, info.Message ?? $"http_{status}");
+            case 402:
+                // "Don't retry: the request won't succeed until credits are added"
+                // (docs/api-errors, read 2026-11-05). This used to fall into the
+                // retryable default arm, so an account out of credits re-uploaded
+                // every dictation on every drain forever. Every sibling engine
+                // already treated 402/413 as non-retryable; Gemini did not.
+                return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+            case 413 or 415 or 416 or 422:
+                // Payload too large / unsupported media / unprocessable: the same
+                // bytes will be refused every time, as in the other engines.
+                return new TranscriptionException(TranscriptionErrorKind.BadRequest, info.Message ?? $"http_{status}");
+            case 403 or 404 when info.Message is { } wall && NeedsAccountAction(wall, info.Reasons):
+                // Account verification and billing come back here too, and for those
+                // the model and endpoint are both fine: pointing the user at Advanced
+                // sends them to change config that is already correct.
+                return new TranscriptionException(
+                    TranscriptionErrorKind.ModelUnavailable,
+                    $"{wall} (this is an account problem, not a key or model one — verify the account or enable billing where the key was issued)",
+                    modelLabel);
             case 403 or 404 when !modelIsInPath:
                 // Interactions names the model in the BODY, so this is a bad model
                 // name, an endpoint override that does not serve this surface, or
@@ -105,15 +230,115 @@ internal static partial class GeminiResponses
                 return new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, info.Message, modelLabel);
             case 429:
                 // Only a real daily quota is terminal; a per-minute throttle (or an
-                // unparseable body) clears on its own and stays retryable.
-                return DailyQuota().IsMatch(Encoding.UTF8.GetString(body))
-                    ? new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily)
-                    : new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient);
+                // unparseable body) clears on its own and stays retryable. The retry
+                // queue branches on exactly this to choose between "keep the row
+                // queued" and "mark it failed", so getting it wrong either re-sends
+                // against a spent quota until reset or fails a row that a minute's
+                // wait would have fixed.
+                return Throttling(info, body);
             case >= 500 and <= 599:
                 return new TranscriptionException(TranscriptionErrorKind.Network, $"http_{status}");
             default:
-                return new TranscriptionException(TranscriptionErrorKind.Network, info.Message ?? $"http_{status}");
+                // An unlisted status: the docs say such codes default to the HTTP
+                // status rendered in snake_case, so the body's own code is the only
+                // thing that can classify it.
+                return DocumentedError(info, modelLabel)
+                    ?? new TranscriptionException(TranscriptionErrorKind.Network, info.Message ?? $"http_{status}");
         }
+    }
+
+    /// <summary>
+    /// The documented split is <c>quota_exceeded</c> versus
+    /// <c>rate_limit_exceeded</c>/<c>too_many_requests</c>, so the code decides
+    /// whenever the body carries one. <c>quotaId</c> is NOT in the documented
+    /// Interactions error schema (which is code + message only), so the regex
+    /// survives only as a fallback for the generateContent surface, where it was
+    /// measured. A daily quota also names itself in the message on this surface,
+    /// and misreading that as transient is the costlier mistake.
+    /// </summary>
+    private static TranscriptionException Throttling(ErrorInfo info, ReadOnlySpan<byte> body)
+    {
+        if (DocumentedCode.Matches(DocumentedCode.Quota, info.Code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Throttle, info.Code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient);
+        }
+        if (DailyQuota().IsMatch(Encoding.UTF8.GetString(body)))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+        }
+        var message = info.Message ?? string.Empty;
+        return DailyQuotaWords.Any(word => message.Contains(word, StringComparison.OrdinalIgnoreCase))
+            ? new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily)
+            : new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient);
+    }
+
+    /// <summary>
+    /// A 403 the user fixes on their ACCOUNT, not in this app. The docs list
+    /// <c>FREE_TIER_VERIFICATION_REQUIRED</c> and billing-gated 403s among the
+    /// reasons a key that authenticates still cannot run inference — which is also
+    /// why a 200 from models.list is not proof the key works.
+    /// </summary>
+    private static bool NeedsAccountAction(string message, IReadOnlyList<string> reasons) =>
+        reasons.Any(reason =>
+            reason.Contains("VERIFICATION", StringComparison.Ordinal)
+            || reason.Contains("BILLING", StringComparison.Ordinal))
+        || AccountWords.Any(word => message.Contains(word, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The error the documented code alone justifies, or null when the body carries
+    /// no code we recognise and the HTTP status must decide.
+    /// <para>
+    /// Ordered so the account- and content-level verdicts win over the generic
+    /// "permanent request problem" bucket: those are the ones whose copy tells the
+    /// user what to actually do.
+    /// </para>
+    /// </summary>
+    private static TranscriptionException? DocumentedError(ErrorInfo info, string modelLabel)
+    {
+        var code = info.Code;
+        if (code.Length == 0)
+        {
+            return null;
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Blocked, code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.SafetyBlocked);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Auth, code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.Auth);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Quota, code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.AccountWall, code))
+        {
+            // A hard quota, not a bad request: the retry queue keeps an account wall
+            // queued and re-drains it when the user changes the key or the plan,
+            // which is exactly the recovery "add credits" needs.
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Throttle, code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.NotFound, code))
+        {
+            return new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, info.Message, modelLabel);
+        }
+        if (DocumentedCode.Matches(DocumentedCode.Permanent, code))
+        {
+            return new TranscriptionException(
+                TranscriptionErrorKind.BadRequest, info.Message ?? $"interaction_failed_{code}");
+        }
+        return DocumentedCode.Matches(DocumentedCode.Retryable, code)
+            ? new TranscriptionException(TranscriptionErrorKind.Network, $"http_{code}")
+            : null;
     }
 
     /// <summary>The error envelope's fields, tolerating both envelopes.</summary>
@@ -135,8 +360,62 @@ internal static partial class GeminiResponses
                 }
             }
         }
-        return new ErrorInfo(GetString(error, "message"), GetString(error, "status"), reasons);
+        return new ErrorInfo(GetString(error, "message"), GetString(error, "status"), reasons, StringCode(error));
     }
+
+    /// <summary>
+    /// The fault recorded on a FAILED interaction resource. The resource records
+    /// faults in <c>errors</c> — a plural ARRAY of <c>{code, message}</c> where
+    /// <c>code</c> is a URI identifying the error type (api-reference/interactions-api,
+    /// read 2026-11-05). The singular <c>error</c> object belongs to the streaming
+    /// ErrorEvent and to the non-200 HTTP envelopes.
+    /// <para>
+    /// Reading only the singular form meant the detail was ALWAYS empty on a real
+    /// failed interaction, so the key check, the safety check and the permanent-code
+    /// check could never fire: a dead key, blocked content and a malformed request
+    /// all came out as retryable network errors that re-uploaded on every drain.
+    /// Both shapes are read because reading both costs nothing and only one of them
+    /// can be wrong.
+    /// </para>
+    /// </summary>
+    private static ErrorInfo InteractionFault(JsonElement root)
+    {
+        JsonElement fault;
+        if (root.TryGetProperty("errors", out var errors)
+            && errors.ValueKind == JsonValueKind.Array
+            && errors.GetArrayLength() > 0
+            && errors[0].ValueKind == JsonValueKind.Object)
+        {
+            fault = errors[0];
+        }
+        else if (root.TryGetProperty("error", out var single) && single.ValueKind == JsonValueKind.Object)
+        {
+            fault = single;
+        }
+        else
+        {
+            return new ErrorInfo(null, null, []);
+        }
+        var reasons = new List<string>();
+        if (fault.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var detail in details.EnumerateArray())
+            {
+                if (detail.ValueKind == JsonValueKind.Object && GetString(detail, "reason") is { } reason)
+                {
+                    reasons.Add(reason);
+                }
+            }
+        }
+        return new ErrorInfo(GetString(fault, "message"), GetString(fault, "status"), reasons, StringCode(fault));
+    }
+
+    /// <summary>
+    /// The documented code, which is always a string. A numeric <c>code: 400</c>
+    /// stringifies to "400", matches no documented code, and must not be mistaken
+    /// for one — so it reads as absent.
+    /// </summary>
+    private static string StringCode(JsonElement error) => GetString(error, "code") ?? string.Empty;
 
     /// <summary>The human-readable message from either envelope, or null.</summary>
     public static string? ErrorMessage(ReadOnlySpan<byte> body)
@@ -201,7 +480,30 @@ internal static partial class GeminiResponses
     /// Only <c>model_output</c> steps count, so tool calls or reasoning never reach
     /// the cursor. Empty text is "" for the same reason as <see cref="ExtractText"/>.
     /// </summary>
-    public static string ExtractInteractionText(ReadOnlySpan<byte> body)
+    public static string ExtractInteractionText(ReadOnlySpan<byte> body, string modelLabel = "") =>
+        ParseInteraction(body, modelLabel).Text;
+
+    /// <summary>
+    /// One interaction response: the text it carried, and whether the server is
+    /// waiting to be asked for the rest.
+    /// </summary>
+    /// <param name="Text">The transcript so far.</param>
+    /// <param name="ContinuationToken">Non-null when another request should carry this token.</param>
+    public sealed record InteractionResponse(string Text, string? ContinuationToken);
+
+    /// <summary>
+    /// Parses an interaction, keeping any transcript it carries. The rule
+    /// throughout: text the server actually produced is never discarded because of
+    /// the status beside it. A partial transcript is worth more to the user than a
+    /// retry of a request that will be cut off at the same place.
+    /// <para>
+    /// The documented status values are SEVEN (api-reference/interactions-api, read
+    /// 2026-11-05) and this client used to recognise one: everything else —
+    /// including two statuses that arrive WITH usable transcript text — was thrown
+    /// away as an unknown-status failure.
+    /// </para>
+    /// </summary>
+    public static InteractionResponse ParseInteraction(ReadOnlySpan<byte> body, string modelLabel = "")
     {
         using var document = TryParse(body);
         if (document is null || document.RootElement.ValueKind != JsonValueKind.Object)
@@ -210,13 +512,66 @@ internal static partial class GeminiResponses
         }
         var root = document.RootElement;
         var status = GetString(root, "status") ?? "missing";
-        if (status != "completed")
+        var text = InteractionText(root);
+        var token = GetString(root, "continuation_token") is { Length: > 0 } value ? value : null;
+
+        switch (status)
         {
-            throw MapInteractionStatus(status, root);
+            case "completed":
+                // A completed interaction with no steps key at all is a shape we do
+                // not understand, not an empty transcript — keep it retryable.
+                if (!root.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array)
+                {
+                    throw new TranscriptionException(TranscriptionErrorKind.Network, "no_steps");
+                }
+                return new InteractionResponse(text, null);
+
+            case "incomplete":
+                // "Completed, but contains incomplete results (e.g. hitting
+                // max_tokens)" — the words are REAL. The docs' SSE variant sets the
+                // continuation token on this status, so offer it on; with none, the
+                // partial text is the whole answer and still beats a re-send into
+                // the same ceiling.
+                if (text.Length > 0 || token is not null)
+                {
+                    return new InteractionResponse(text, token);
+                }
+                throw new TranscriptionException(TranscriptionErrorKind.Network, "interaction_incomplete_empty");
+
+            case "requires_continuation":
+                if (token is null)
+                {
+                    // Resumable with nothing to resume from: salvage what came back,
+                    // and keep the row retryable only if nothing did.
+                    if (text.Length > 0)
+                    {
+                        return new InteractionResponse(text, null);
+                    }
+                    throw new TranscriptionException(
+                        TranscriptionErrorKind.Network, "interaction_continuation_missing_token");
+                }
+                return new InteractionResponse(text, token);
+
+            case "in_progress":
+            case "requires_action":
+                // Only reachable with background/stream requests, which this client
+                // never sends — retryable rather than terminal.
+                throw new TranscriptionException(TranscriptionErrorKind.Network, $"interaction_status_{status}");
+
+            default:
+                throw MapInteractionStatus(status, root, modelLabel);
         }
+    }
+
+    /// <summary>
+    /// <c>steps[].content[].text</c> over <c>model_output</c> steps only, so tool
+    /// calls and reasoning never reach the cursor.
+    /// </summary>
+    private static string InteractionText(JsonElement root)
+    {
         if (!root.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array)
         {
-            throw new TranscriptionException(TranscriptionErrorKind.Network, "no_steps");
+            return string.Empty;
         }
         var text = new StringBuilder();
         foreach (var step in steps.EnumerateArray())
@@ -247,32 +602,38 @@ internal static partial class GeminiResponses
     /// change on a re-send (the key, or the request itself) is classified as such:
     /// retrying those burned quota on every drain.
     /// </summary>
-    public static TranscriptionException MapInteractionStatus(string status, JsonElement root)
+    public static TranscriptionException MapInteractionStatus(string status, JsonElement root, string modelLabel = "")
     {
-        if (status is not ("failed" or "error"))
+        if (status is not ("failed" or "error" or "cancelled"))
         {
             return new TranscriptionException(TranscriptionErrorKind.Network, $"interaction_status_{status}");
         }
-        var hasError = root.ValueKind == JsonValueKind.Object
-            && root.TryGetProperty("error", out var error)
-            && error.ValueKind == JsonValueKind.Object;
-        var detail = hasError ? GetString(root.GetProperty("error"), "message") ?? string.Empty : string.Empty;
+        var info = root.ValueKind == JsonValueKind.Object ? InteractionFault(root) : new ErrorInfo(null, null, []);
+        var detail = info.Message ?? string.Empty;
+
+        // The documented code is the authority; the message substrings below only
+        // cover bodies that arrive without one.
+        if (DocumentedError(info, modelLabel) is { } documented)
+        {
+            return documented;
+        }
         if (detail.Contains("safety", StringComparison.OrdinalIgnoreCase)
             || detail.Contains("blocked", StringComparison.OrdinalIgnoreCase))
         {
             return new TranscriptionException(TranscriptionErrorKind.SafetyBlocked);
         }
-        if (new ErrorInfo(detail, null, []).IsKeyProblem)
+        if (info.IsKeyProblem)
         {
             return new TranscriptionException(TranscriptionErrorKind.Auth);
         }
-        var code = hasError ? CodeText(root.GetProperty("error")) : string.Empty;
-        if (PermanentCodes.Contains(code)
-            || PermanentWords.Any(word => detail.Contains(word, StringComparison.OrdinalIgnoreCase)))
+        if (PermanentWords.Any(word => detail.Contains(word, StringComparison.OrdinalIgnoreCase)))
         {
             return new TranscriptionException(
-                TranscriptionErrorKind.BadRequest, detail.Length == 0 ? $"interaction_failed_{code}" : detail);
+                TranscriptionErrorKind.BadRequest, detail.Length == 0 ? $"interaction_failed_{info.Code}" : detail);
         }
+        // Unknown and undescribed: retryable on purpose. Under never-lose-words the
+        // safe direction on a string we do not recognise is keeping the row queued
+        // and recoverable, not marking it permanently failed.
         return new TranscriptionException(TranscriptionErrorKind.Network, "interaction_failed");
     }
 
@@ -326,23 +687,6 @@ internal static partial class GeminiResponses
 
     private static string? GetString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    /// <summary>The error code as text, whether it came as a number (generateContent) or a string (interactions).</summary>
-    private static string CodeText(JsonElement error)
-    {
-        if (!error.TryGetProperty("code", out var code))
-        {
-            return string.Empty;
-        }
-#pragma warning disable CA1308 // Codes are compared against lowercase literals, as on macOS.
-        return code.ValueKind switch
-        {
-            JsonValueKind.String => (code.GetString() ?? string.Empty).ToLowerInvariant(),
-            JsonValueKind.Number => code.GetRawText().ToLowerInvariant(),
-            _ => code.GetRawText().ToLowerInvariant(),
-        };
-#pragma warning restore CA1308
-    }
 
     [GeneratedRegex("\"quotaId\"\\s*:\\s*\"[^\"]*PerDay[^\"]*\"", RegexOptions.CultureInvariant)]
     private static partial Regex DailyQuota();

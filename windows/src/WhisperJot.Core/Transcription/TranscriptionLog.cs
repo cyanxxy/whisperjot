@@ -52,4 +52,7 @@ internal static partial class TranscriptionLog
 
     [LoggerMessage(EventId = 1109, Level = LogLevel.Warning, Message = "Cleanup unreliable (3 gate trips in 24h) — tone pass turned off; smart transcription unaffected")]
     public static partial void CleanupAutoDegraded(ILogger logger);
+
+    [LoggerMessage(EventId = 1110, Level = LogLevel.Information, Message = "Interactions continuation ran out of deadline after {Rounds} round(s) — keeping what arrived")]
+    public static partial void InteractionContinuationDeadline(ILogger logger, int rounds);
 }

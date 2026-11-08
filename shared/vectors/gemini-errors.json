@@ -72,6 +72,46 @@
         "detail" : "unparseable_response",
         "kind" : "network"
       }
+    },
+    {
+      "body" : "{\"status\":\"incomplete\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"the first half\"}]}]}",
+      "text" : "the first half"
+    },
+    {
+      "body" : "{\"status\":\"incomplete\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_incomplete_empty",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"continuation_token\":\"tok-1\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"part one \"}]}]}",
+      "text" : "part one "
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"only this\"}]}]}",
+      "text" : "only this"
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_continuation_missing_token",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"in_progress\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_status_in_progress",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"failed\",\"errors\":[{\"code\":\"invalid_request\",\"message\":\"Audio could not be decoded.\"}]}",
+      "error" : {
+        "detail" : "Audio could not be decoded.",
+        "kind" : "badRequest"
+      }
     }
   ],
   "extractText" : [
@@ -340,6 +380,204 @@
       "modelIsInPath" : true,
       "modelLabel" : "gemini-3.5-transcribe",
       "status" : 418
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"payment_required\",\"message\":\"You've run out of credits.\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 402
+    },
+    {
+      "body" : "",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 402
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"payload_too_large\",\"message\":\"Request payload size exceeds the limit.\"}}",
+      "error" : {
+        "detail" : "Request payload size exceeds the limit.",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 413
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"unsupported_media_type\",\"message\":\"Unsupported audio format.\"}}",
+      "error" : {
+        "detail" : "Unsupported audio format.",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 415
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Unprocessable.\"}}",
+      "error" : {
+        "detail" : "Unprocessable.",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 422
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"out_of_range\",\"message\":\"Value out of range.\"}}",
+      "error" : {
+        "detail" : "Value out of range.",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 416
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Quota exceeded for the day.\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Too many requests.\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":429,\"message\":\"Requests per day limit reached.\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"service_unavailable\",\"message\":\"Try later.\"}}",
+      "error" : {
+        "detail" : "http_service_unavailable",
+        "kind" : "network"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 451
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"invalid_request\",\"message\":\"Bad field.\"}}",
+      "error" : {
+        "detail" : "Bad field.",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-3.5-transcribe",
+      "status" : 451
+    }
+  ],
+  "interactionResponses" : [
+    {
+      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-3.5-transcribe\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
+      "text" : "Let's meet at 2pm."
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"one \"},{\"type\":\"text\",\"text\":\"two \"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"three\"}]}]}",
+      "text" : "one two three"
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"tool_use\",\"content\":[{\"type\":\"text\",\"text\":\"SHOULD NOT APPEAR\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}]}",
+      "text" : "kept"
+    },
+    {
+      "body" : "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[]}]}",
+      "text" : ""
+    },
+    {
+      "body" : "{\"status\":\"queued\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_status_queued",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"completed\"}",
+      "error" : {
+        "detail" : "no_steps",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"failed\",\"error\":{\"message\":\"Response blocked by safety filters\"}}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      }
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_status_missing",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "garbage",
+      "error" : {
+        "detail" : "unparseable_response",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"incomplete\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"the first half\"}]}]}",
+      "text" : "the first half"
+    },
+    {
+      "body" : "{\"status\":\"incomplete\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_incomplete_empty",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"continuation_token\":\"tok-1\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"part one \"}]}]}",
+      "continuationToken" : "tok-1",
+      "text" : "part one "
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"only this\"}]}]}",
+      "text" : "only this"
+    },
+    {
+      "body" : "{\"status\":\"requires_continuation\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_continuation_missing_token",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"in_progress\",\"steps\":[]}",
+      "error" : {
+        "detail" : "interaction_status_in_progress",
+        "kind" : "network"
+      }
+    },
+    {
+      "body" : "{\"status\":\"failed\",\"errors\":[{\"code\":\"invalid_request\",\"message\":\"Audio could not be decoded.\"}]}",
+      "error" : {
+        "detail" : "Audio could not be decoded.",
+        "kind" : "badRequest"
+      }
     }
   ],
   "interactionStatuses" : [
@@ -384,8 +622,8 @@
     {
       "body" : "{\"error\":{\"code\":400}}",
       "error" : {
-        "detail" : "interaction_failed_400",
-        "kind" : "badRequest"
+        "detail" : "interaction_failed",
+        "kind" : "network"
       },
       "status" : "error"
     },
@@ -416,10 +654,102 @@
     {
       "body" : "{\"error\":{\"message\":\"invalid\"}}",
       "error" : {
-        "detail" : "interaction_status_cancelled",
-        "kind" : "network"
+        "detail" : "invalid",
+        "kind" : "badRequest"
       },
       "status" : "cancelled"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"https://ai.google.dev/errors/invalid_request\",\"message\":\"Audio could not be decoded.\"}]}",
+      "error" : {
+        "detail" : "Audio could not be decoded.",
+        "kind" : "badRequest"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"authentication\",\"message\":\"API key not valid.\"}]}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"payment_required\",\"message\":\"Out of credits.\"}]}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"prohibited_content\",\"message\":\"Generation stopped.\"}]}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"blocklist\",\"message\":\"Generation stopped.\"}]}",
+      "error" : {
+        "kind" : "safetyBlocked"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"quota_exceeded\",\"message\":\"Daily quota spent.\"}]}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"model_not_found\",\"message\":\"No such model.\"}]}",
+      "error" : {
+        "detail" : "No such model.",
+        "kind" : "modelUnavailable",
+        "model" : "gemini-3.5-transcribe"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"api_error\",\"message\":\"Internal.\"}]}",
+      "error" : {
+        "detail" : "http_api_error",
+        "kind" : "network"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[{\"code\":\"invalid_request\",\"message\":\"Bad input.\"},{\"code\":\"api_error\",\"message\":\"later\"}]}",
+      "error" : {
+        "detail" : "Bad input.",
+        "kind" : "badRequest"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{\"errors\":[]}",
+      "error" : {
+        "detail" : "interaction_failed",
+        "kind" : "network"
+      },
+      "status" : "failed"
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_status_in_progress",
+        "kind" : "network"
+      },
+      "status" : "in_progress"
+    },
+    {
+      "body" : "{}",
+      "error" : {
+        "detail" : "interaction_status_requires_action",
+        "kind" : "network"
+      },
+      "status" : "requires_action"
     }
   ],
   "retryDelay" : [

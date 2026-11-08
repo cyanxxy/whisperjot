@@ -40,16 +40,23 @@ public static class ElevenLabsApi
     /// <summary>
     /// Past 100 keyterms a request bills at least 20 seconds, which for a
     /// three-second dictation is a sevenfold price. The documented hard caps
-    /// are 1,000 terms, under 50 characters, at most five words.
+    /// are 1,000 terms, at most 50 characters, at most five words.
     /// </summary>
     public const int MaxKeyterms = 100;
+
+    /// <summary>
+    /// "At most 50 characters" is inclusive, so a 50-character keyterm is legal —
+    /// <c>&lt; 50</c> dropped it. GrokEngine already used the inclusive bound for
+    /// the same documented rule.
+    /// </summary>
+    public const int MaxKeytermLength = 50;
 
     private static readonly SearchValues<char> Forbidden = SearchValues.Create("<>{}[]\\");
 
     /// <summary>The keyterms the API accepts, up to <see cref="MaxKeyterms"/>. Lengths count user-perceived characters.</summary>
     public static IReadOnlyList<string> Keyterms(IReadOnlyList<string> keywords) =>
         [.. keywords
-            .Where(k => new StringInfo(k).LengthInTextElements < 50
+            .Where(k => new StringInfo(k).LengthInTextElements <= MaxKeytermLength
                 && k.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 5
                 && !k.AsSpan().ContainsAny(Forbidden))
             .Take(MaxKeyterms)];

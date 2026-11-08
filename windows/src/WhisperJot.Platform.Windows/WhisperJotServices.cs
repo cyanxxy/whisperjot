@@ -272,11 +272,14 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             geminiService,
             new Dictionary<TranscriptionProvider, ITranscriptionService>
             {
-                // WAV: the format OpenAI's guide lists for this model.
+                // FLAC, as on macOS: the endpoint reference lists it first (only
+                // the older speech-to-text guide omits it), and the 25 MB cap is
+                // spent on raw bytes — 19 MB as WAV for a capped recording
+                // against roughly half that as FLAC.
                 [TranscriptionProvider.OpenAI] = Service(
                     new OpenAIEngine(_http, Key(SecretAccount.OpenAI), Pinned(TranscriptionProvider.OpenAI), time,
                         loggers.CreateLogger<OpenAIEngine>(), _network),
-                    wav),
+                    flac),
                 // FLAC for the three that document it, as on macOS: half the bytes.
                 [TranscriptionProvider.Microsoft] = Service(
                     new MicrosoftEngine(_http, Key(SecretAccount.Microsoft), () => Settings.Current.MicrosoftResource, Clean,

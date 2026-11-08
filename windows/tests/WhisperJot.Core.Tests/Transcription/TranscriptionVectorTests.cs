@@ -40,8 +40,16 @@ public sealed class TranscriptionVectorTests
         IReadOnlyList<StatusCase> InteractionStatuses,
         IReadOnlyList<ParseVector> ExtractText,
         IReadOnlyList<ParseVector> ExtractInteractionText,
+        IReadOnlyList<ResponseCase> InteractionResponses,
         IReadOnlyList<MessageCase> ErrorMessage,
         IReadOnlyList<DelayCase> RetryDelay);
+
+    /// <summary>
+    /// Text AND continuation token, so the two statuses that carry usable words —
+    /// <c>incomplete</c> and <c>requires_continuation</c> — are pinned on both
+    /// platforms rather than re-derived by hand.
+    /// </summary>
+    private sealed record ResponseCase(string Body, string? Text, string? ContinuationToken, ErrorVector? Error);
 
     private sealed record HttpCase(int Status, string Body, bool ModelIsInPath, string ModelLabel, ErrorVector Error);
 
@@ -60,7 +68,8 @@ public sealed class TranscriptionVectorTests
         [property: JsonPropertyName("custom_vocabulary")] IReadOnlyList<string>? CustomVocabulary);
 
     private sealed record OpenAIVector(
-        string DefaultModel, IReadOnlyList<FieldsCase> FormFields, IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<ParseVector> ExtractText);
+        string DefaultModel, int MaxKeywords, IReadOnlyList<FieldsCase> FormFields,
+        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<ParseVector> ExtractText);
 
     private sealed record FieldsCase(IReadOnlyList<string> Keywords, IReadOnlyList<FormField> Fields);
 
@@ -160,7 +169,30 @@ public sealed class TranscriptionVectorTests
         foreach (var c in v.InteractionStatuses)
         {
             using var document = JsonDocument.Parse(c.Body);
-            c.Error.AssertMatches(GeminiResponses.MapInteractionStatus(c.Status, document.RootElement), $"{c.Status} {c.Body}");
+            c.Error.AssertMatches(
+                GeminiResponses.MapInteractionStatus(c.Status, document.RootElement, GeminiConfig.DefaultTranscribeModel),
+                $"{c.Status} {c.Body}");
+        }
+    }
+
+    [Fact]
+    public void Gemini_interaction_responses_keep_partial_transcripts()
+    {
+        var v = SharedVectors.Load<GeminiErrorsVector>("gemini-errors.json");
+        foreach (var c in v.InteractionResponses)
+        {
+            var body = Encoding.UTF8.GetBytes(c.Body);
+            if (c.Error is { } expected)
+            {
+                expected.AssertMatches(
+                    Assert.Throws<TranscriptionException>(
+                        () => GeminiResponses.ParseInteraction(body, GeminiConfig.DefaultTranscribeModel)),
+                    c.Body);
+                continue;
+            }
+            var parsed = GeminiResponses.ParseInteraction(body, GeminiConfig.DefaultTranscribeModel);
+            Assert.Equal(c.Text, parsed.Text);
+            Assert.Equal(c.ContinuationToken, parsed.ContinuationToken);
         }
     }
 
@@ -169,7 +201,8 @@ public sealed class TranscriptionVectorTests
     {
         var v = SharedVectors.Load<GeminiErrorsVector>("gemini-errors.json");
         Assert.All(v.ExtractText, c => c.AssertParses(body => GeminiResponses.ExtractText(body)));
-        Assert.All(v.ExtractInteractionText, c => c.AssertParses(body => GeminiResponses.ExtractInteractionText(body)));
+        Assert.All(v.ExtractInteractionText,
+            c => c.AssertParses(body => GeminiResponses.ExtractInteractionText(body, GeminiConfig.DefaultTranscribeModel)));
         Assert.All(v.ErrorMessage, c => Assert.Equal(c.Message, GeminiResponses.ErrorMessage(Utf8(c.Body))));
     }
 
@@ -207,6 +240,7 @@ public sealed class TranscriptionVectorTests
         var v = SharedVectors.Load<OpenAIVector>("openai.json");
 
         Assert.Equal(OpenAIApi.DefaultModel, v.DefaultModel);
+        Assert.Equal(OpenAIApi.MaxKeywords, v.MaxKeywords);
         Assert.All(v.FormFields, c => Assert.Equal(
             c.Fields.Select(f => (f.Name, f.Value)),
             OpenAIApi.FormFields(OpenAIApi.DefaultModel, c.Keywords)));

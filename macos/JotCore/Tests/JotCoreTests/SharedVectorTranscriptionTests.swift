@@ -164,10 +164,31 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         struct StatusCase: Codable, Equatable { var status: String; var body: String; var error: ErrorVector }
         struct MessageCase: Codable, Equatable { var body: String; var message: String? }
         struct DelayCase: Codable, Equatable { var body: String; var retryAfter: String?; var seconds: Double? }
+        /// Text AND continuation token, so the two statuses that carry usable
+        /// words — `incomplete` and `requires_continuation` — are pinned on
+        /// both platforms rather than being re-derived by hand.
+        struct ResponseCase: Codable, Equatable {
+            var body: String
+            var text: String?
+            var continuationToken: String?
+            var error: ErrorVector?
+
+            init(body: String, modelLabel: String) {
+                self.body = body
+                do {
+                    let parsed = try GeminiClient.parseInteraction(from: Data(body.utf8), modelLabel: modelLabel)
+                    text = parsed.text
+                    continuationToken = parsed.continuationToken
+                } catch {
+                    self.error = ErrorVector(error as? TranscriptionError ?? .network("not a TranscriptionError"))
+                }
+            }
+        }
         var httpErrors: [HTTPCase]
         var interactionStatuses: [StatusCase]
         var extractText: [ParseVector]
         var extractInteractionText: [ParseVector]
+        var interactionResponses: [ResponseCase]
         var errorMessage: [MessageCase]
         var retryDelay: [DelayCase]
     }
@@ -199,6 +220,23 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         (429, "", true),
         (418, #"{"error":{"message":"I'm a teapot"}}"#, true),
         (418, "", true),
+        // Out of credits: "Don't retry: the request won't succeed until credits
+        // are added" (docs/api-errors). This used to land in the retryable
+        // default arm and re-upload on every drain.
+        (402, #"{"error":{"code":"payment_required","message":"You've run out of credits."}}"#, false),
+        (402, "", false),
+        // Too large / unsupported: the same bytes fail every time.
+        (413, #"{"error":{"code":"payload_too_large","message":"Request payload size exceeds the limit."}}"#, false),
+        (415, #"{"error":{"code":"unsupported_media_type","message":"Unsupported audio format."}}"#, false),
+        (422, #"{"error":{"message":"Unprocessable."}}"#, false),
+        (416, #"{"error":{"code":"out_of_range","message":"Value out of range."}}"#, false),
+        // The documented 429 split, which does not depend on quotaId.
+        (429, #"{"error":{"code":"quota_exceeded","message":"Quota exceeded for the day."}}"#, false),
+        (429, #"{"error":{"code":"rate_limit_exceeded","message":"Too many requests."}}"#, false),
+        (429, #"{"error":{"code":429,"message":"Requests per day limit reached."}}"#, false),
+        // An unlisted status classified by the body's own documented code.
+        (451, #"{"error":{"code":"service_unavailable","message":"Try later."}}"#, false),
+        (451, #"{"error":{"code":"invalid_request","message":"Bad field."}}"#, false),
     ]
 
     static let statusInputs: [(String, String)] = [
@@ -212,6 +250,25 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         ("failed", #"{"error":{"message":"Audio is too long for this model."}}"#),
         ("queued", "{}"),
         ("cancelled", #"{"error":{"message":"invalid"}}"#),
+        // The Interaction RESOURCE records faults in `errors` (plural array,
+        // `code` a URI). Reading only the singular `error` left every one of
+        // these detail-less, and therefore retryable forever.
+        ("failed", #"{"errors":[{"code":"https://ai.google.dev/errors/invalid_request","message":"Audio could not be decoded."}]}"#),
+        ("failed", #"{"errors":[{"code":"authentication","message":"API key not valid."}]}"#),
+        ("failed", #"{"errors":[{"code":"payment_required","message":"Out of credits."}]}"#),
+        ("failed", #"{"errors":[{"code":"prohibited_content","message":"Generation stopped."}]}"#),
+        // "blocklist" contains neither "safety" nor "blocked" — the old
+        // substring match missed every documented blocked code.
+        ("failed", #"{"errors":[{"code":"blocklist","message":"Generation stopped."}]}"#),
+        ("failed", #"{"errors":[{"code":"quota_exceeded","message":"Daily quota spent."}]}"#),
+        ("failed", #"{"errors":[{"code":"model_not_found","message":"No such model."}]}"#),
+        ("failed", #"{"errors":[{"code":"api_error","message":"Internal."}]}"#),
+        // Several faults: the first is the one classified.
+        ("failed", #"{"errors":[{"code":"invalid_request","message":"Bad input."},{"code":"api_error","message":"later"}]}"#),
+        ("failed", #"{"errors":[]}"#),
+        // Documented statuses that are not failures and must stay retryable.
+        ("in_progress", "{}"),
+        ("requires_action", "{}"),
     ]
 
     static let textBodies = [
@@ -232,6 +289,18 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         #"{"status":"completed"}"#,
         #"{"status":"failed","error":{"message":"Response blocked by safety filters"}}"#,
         "{}", "garbage",
+        // `incomplete` is "completed, but contains incomplete results (e.g.
+        // hitting max_tokens)" — the words are real. Discarding them lost a
+        // transcript the server had already produced.
+        #"{"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}"#,
+        #"{"status":"incomplete","steps":[]}"#,
+        // Resumable: text so far plus the token to ask for the rest.
+        #"{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"part one "}]}]}"#,
+        // Resumable with nothing to resume from: salvage the text.
+        #"{"status":"requires_continuation","steps":[{"type":"model_output","content":[{"type":"text","text":"only this"}]}]}"#,
+        #"{"status":"requires_continuation","steps":[]}"#,
+        #"{"status":"in_progress","steps":[]}"#,
+        #"{"status":"failed","errors":[{"code":"invalid_request","message":"Audio could not be decoded."}]}"#,
     ]
 
     static let messageBodies = [
@@ -258,10 +327,14 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             },
             interactionStatuses: Self.statusInputs.map { status, body in
                 let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] ?? [:]
-                return .init(status: status, body: body, error: ErrorVector(GeminiClient.mapInteractionStatus(status, json: json)))
+                return .init(status: status, body: body,
+                             error: ErrorVector(GeminiClient.mapInteractionStatus(status, json: json, modelLabel: label)))
             },
             extractText: Self.textBodies.map { ParseVector(body: $0, GeminiClient.extractText(from:)) },
-            extractInteractionText: Self.interactionBodies.map { ParseVector(body: $0, GeminiClient.extractInteractionText(from:)) },
+            extractInteractionText: Self.interactionBodies.map { body in
+                ParseVector(body: body) { try GeminiClient.extractInteractionText(from: $0) }
+            },
+            interactionResponses: Self.interactionBodies.map { .init(body: $0, modelLabel: label) },
             errorMessage: Self.messageBodies.map { .init(body: $0, message: GeminiClient.errorMessage(from: Data($0.utf8))) },
             retryDelay: try Self.delayInputs.map { body, header in
                 let url = try XCTUnwrap(URL(string: "https://example.com"))
@@ -310,6 +383,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         struct FieldsCase: Codable, Equatable { var keywords: [String]; var fields: [Field] }
         struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }
         var defaultModel: String
+        var maxKeywords: Int
         var formFields: [FieldsCase]
         var httpErrors: [HTTPCase]
         var extractText: [ParseVector]
@@ -331,7 +405,10 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     func testOpenAIVectorMatchesSwift() throws {
         let vector = OpenAIVector(
             defaultModel: OpenAI.defaultModel,
-            formFields: Self.openAIKeywords.map { keywords in
+            maxKeywords: OpenAI.maxKeywords,
+            // The last case is past the cap, as Grok's is: an uncapped port
+            // sends every Dictionary term, and one bad term costs two uploads.
+            formFields: (Self.openAIKeywords + [Array(repeating: "a", count: 150)]).map { keywords in
                 .init(keywords: keywords, fields: OpenAI.formFields(keywords: keywords).map { .init(name: $0.name, value: $0.value) })
             },
             httpErrors: Self.openAIErrors.map { status, body in

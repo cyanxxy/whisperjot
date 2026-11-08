@@ -257,7 +257,13 @@ final class GeminiErrorMappingTests: XCTestCase {
     func testInteractionFailureClassification() {
         XCTAssertEqual(
             GeminiClient.mapInteractionStatus("failed", json: ["error": ["code": "invalid_argument", "message": "Audio could not be decoded."]]),
-            .badRequest("Audio could not be decoded.")
+            .badRequest("Audio could not be decoded."),
+            "the google.rpc spelling still has to be terminal"
+        )
+        XCTAssertEqual(
+            GeminiClient.mapInteractionStatus("failed", json: ["error": ["code": "invalid_request", "message": "Audio could not be decoded."]]),
+            .badRequest("Audio could not be decoded."),
+            "and so does the code this API actually documents"
         )
         XCTAssertEqual(
             GeminiClient.mapInteractionStatus("failed", json: ["error": ["message": "API key not valid."]]),
@@ -266,6 +272,98 @@ final class GeminiErrorMappingTests: XCTestCase {
         XCTAssertEqual(
             GeminiClient.mapInteractionStatus("failed", json: ["error": ["message": "Internal error, please try again."]]),
             .network("interaction_failed")
+        )
+    }
+
+    /// The Interaction RESOURCE records faults in `errors` — plural, an array,
+    /// `code` a URI. Reading only the singular `error` (which belongs to the
+    /// SSE ErrorEvent) left `detail` empty on every real failed interaction, so
+    /// the auth, safety and permanent-code checks could never fire and EVERY
+    /// failure came back retryable and re-uploaded on every drain.
+    func testPluralErrorsArrayIsClassified() throws {
+        let body = #"{"status":"failed","errors":[{"code":"https://ai.google.dev/errors/invalid_request","message":"Audio could not be decoded."}]}"#
+        XCTAssertEqual(
+            try? GeminiClient.extractInteractionText(from: Data(body.utf8)),
+            nil,
+            "a failed interaction still throws"
+        )
+        XCTAssertThrowsError(try GeminiClient.parseInteraction(from: Data(body.utf8))) { error in
+            XCTAssertEqual(error as? TranscriptionError, .badRequest("Audio could not be decoded."))
+        }
+        let dead = #"{"errors":[{"code":"authentication","message":"API key not valid."}]}"#
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(dead.utf8)) as? [String: Any])
+        XCTAssertEqual(GeminiClient.mapInteractionStatus("failed", json: json), .auth)
+    }
+
+    /// Documented blocked codes contain neither "safety" nor "blocked", so the
+    /// old message-substring match missed all of them.
+    func testDocumentedBlockedCodesAreTerminal() throws {
+        for code in ["prohibited_content", "blocklist", "recitation", "spii"] {
+            let json: [String: Any] = ["errors": [["code": code, "message": "Generation stopped."]]]
+            XCTAssertEqual(
+                GeminiClient.mapInteractionStatus("failed", json: json), .safetyBlocked,
+                "\(code) must not sit in the retry queue forever"
+            )
+        }
+    }
+
+    /// `incomplete` means "completed, but contains incomplete results (e.g.
+    /// hitting max_tokens)": the words are real and must survive.
+    func testIncompleteKeepsTheTranscript() throws {
+        let body = #"{"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}"#
+        let parsed = try GeminiClient.parseInteraction(from: Data(body.utf8))
+        XCTAssertEqual(parsed.text, "the first half")
+        XCTAssertNil(parsed.continuationToken)
+    }
+
+    /// A resumable decode hands back the text so far AND the token to ask for
+    /// the rest; re-sending the identical request (what the old code did) gets
+    /// the identical answer, so the tail was unreachable.
+    func testRequiresContinuationCarriesTokenAndText() throws {
+        let body = #"{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"part one "}]}]}"#
+        let parsed = try GeminiClient.parseInteraction(from: Data(body.utf8))
+        XCTAssertEqual(parsed.text, "part one ")
+        XCTAssertEqual(parsed.continuationToken, "tok-1")
+    }
+
+    /// Resumable with nothing to resume from: salvage the words rather than
+    /// throwing them away.
+    func testContinuationWithoutTokenKeepsWhatArrived() throws {
+        let body = #"{"status":"requires_continuation","steps":[{"type":"model_output","content":[{"type":"text","text":"only this"}]}]}"#
+        XCTAssertEqual(try GeminiClient.parseInteraction(from: Data(body.utf8)).text, "only this")
+
+        let empty = #"{"status":"requires_continuation","steps":[]}"#
+        XCTAssertThrowsError(try GeminiClient.parseInteraction(from: Data(empty.utf8))) { error in
+            XCTAssertEqual(error as? TranscriptionError, .network("interaction_continuation_missing_token"))
+        }
+    }
+
+    /// 402 and 413 used to fall into the retryable `default` arm, so an account
+    /// out of credits re-uploaded every dictation on every drain forever.
+    func testPaymentAndSizeFailuresAreNotRetryable() {
+        XCTAssertEqual(
+            map(402, #"{"error":{"code":"payment_required","message":"You've run out of credits."}}"#),
+            .rateLimitedDaily,
+            "an account wall, so the row stays queued and re-drains on a key change"
+        )
+        XCTAssertEqual(map(402, ""), .rateLimitedDaily)
+        XCTAssertEqual(
+            map(413, #"{"error":{"code":"payload_too_large","message":"Too big."}}"#),
+            .badRequest("Too big.")
+        )
+    }
+
+    /// The documented 429 split does not depend on `quotaId`, which is not in
+    /// the Interactions error schema at all.
+    func testDocumentedQuotaCodesSplit429() {
+        XCTAssertEqual(
+            map(429, #"{"error":{"code":"quota_exceeded","message":"Spent."}}"#), .rateLimitedDaily)
+        XCTAssertEqual(
+            map(429, #"{"error":{"code":"rate_limit_exceeded","message":"Slow down."}}"#), .rateLimitedTransient)
+        XCTAssertEqual(
+            map(429, #"{"error":{"code":429,"message":"Requests per day limit reached."}}"#),
+            .rateLimitedDaily,
+            "a daily quota names itself in the message when no code is sent"
         )
     }
 }

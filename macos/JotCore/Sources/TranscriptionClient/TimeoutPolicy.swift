@@ -36,4 +36,14 @@ public enum TimeoutPolicy {
     public static func overallDeadline(audioDuration: TimeInterval) -> TimeInterval {
         30 + audioDuration / 4
     }
+
+    /// Backstop for `URLSessionConfiguration.timeoutIntervalForResource`: a
+    /// whole-request ceiling URLSession enforces even if our own deadline race
+    /// is somehow not running. It must stay ABOVE `overallDeadline` for every
+    /// dictation the app will accept, or it would cut short a request the
+    /// deadline still considers live — at F20's 10-minute recording cap
+    /// `overallDeadline` is 180s, so this leaves a wide margin. It lives here
+    /// because no other file may define a timeout constant (critic
+    /// reconciliation #9); it used to sit inline in GeminiClient.
+    public static let resourceCeiling: TimeInterval = 600
 }

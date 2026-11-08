@@ -14,10 +14,12 @@
 // limitations under the License.
 
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -77,19 +79,70 @@ public sealed class GeminiClient
         TimeSpan deadline,
         CancellationToken cancellationToken)
     {
-        var body = BuildInteractionsBody(audio, model, mode, customVocabulary);
-        var reply = await PostAsync("v1beta/interactions", body, endpoint, deadline, model, modelIsInPath: false, cancellationToken)
-            .ConfigureAwait(false);
-        try
+        // Refuse before the upload rather than after it: the audio is inlined
+        // base64 in the request body, and the server's rejection costs the user a
+        // full upload of a recording it was never going to accept.
+        AudioLimits.CheckInlineRequest(audio.Data.Length, TranscriptionProvider.Gemini);
+
+        // A long decode can come back requires_continuation (or incomplete with a
+        // token): the server has given us the first part of the transcript and is
+        // waiting to be asked for the rest. Re-sending the identical request gets
+        // the identical answer, so the tail would be unreachable. The input is sent
+        // again with the token, since the token resumes a decode OF that audio.
+        var started = _time.GetTimestamp();
+        var transcript = new StringBuilder();
+        string? token = null;
+        for (var round = 0; round <= MaxContinuations; round++)
         {
-            return GeminiResponses.ExtractInteractionText(reply);
+            var remaining = deadline - _time.GetElapsedTime(started);
+            if (remaining <= MinContinuationDeadline)
+            {
+                // Out of time with words in hand: they are the answer. Throwing here
+                // would discard a transcript we already hold.
+                TranscriptionLog.InteractionContinuationDeadline(_logger, round);
+                break;
+            }
+            var body = BuildInteractionsBody(audio, model, mode, customVocabulary, token);
+            var reply = await PostAsync(
+                    "v1beta/interactions", body, endpoint, remaining, model, modelIsInPath: false, cancellationToken)
+                .ConfigureAwait(false);
+
+            GeminiResponses.InteractionResponse response;
+            try
+            {
+                response = GeminiResponses.ParseInteraction(reply, model);
+            }
+            catch (TranscriptionException e)
+            {
+                TranscriptionLog.InteractionNotUsable(_logger, model, e.Kind);
+                // A failure on a CONTINUATION must not cost the user the part that
+                // already arrived.
+                if (transcript.Length > 0)
+                {
+                    break;
+                }
+                throw;
+            }
+            transcript.Append(response.Text);
+            if (response.ContinuationToken is not { } next)
+            {
+                return transcript.ToString();
+            }
+            token = next;
         }
-        catch (TranscriptionException e)
-        {
-            TranscriptionLog.InteractionNotUsable(_logger, model, e.Kind);
-            throw;
-        }
+        return transcript.ToString();
     }
+
+    /// <summary>
+    /// How many times a single dictation may be continued. A dictation is minutes
+    /// of speech, not a research task: a handful of rounds covers a genuine long
+    /// decode, and the cap stops a server that always answers
+    /// <c>requires_continuation</c> from looping until the deadline.
+    /// </summary>
+    private const int MaxContinuations = 4;
+
+    /// <summary>Too little time left to be worth another round trip.</summary>
+    private static readonly TimeSpan MinContinuationDeadline = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// Audio-only request on generateContent (the "previous endpoint" escape
@@ -105,6 +158,9 @@ public sealed class GeminiClient
         TimeSpan deadline,
         CancellationToken cancellationToken)
     {
+        // Same inline-payload ceiling as the interactions path: the audio is
+        // base64 in the body either way.
+        AudioLimits.CheckInlineRequest(audio.Data.Length, TranscriptionProvider.Gemini);
         var body = BuildLegacyTranscribeBody(audio, customVocabulary);
         var reply = await PostAsync($"v1beta/models/{model}:generateContent", body, endpoint, deadline, model, modelIsInPath: true, cancellationToken)
             .ConfigureAwait(false);
@@ -157,13 +213,19 @@ public sealed class GeminiClient
         return null;
     }
 
-    internal static byte[] BuildInteractionsBody(AudioUpload audio, string model, TranscriptionMode mode, IReadOnlyList<string> customVocabulary)
+    internal static byte[] BuildInteractionsBody(
+        AudioUpload audio,
+        string model,
+        TranscriptionMode mode,
+        IReadOnlyList<string> customVocabulary,
+        string? continuationToken = null)
     {
         var config = BuildTranscriptionConfig(mode, customVocabulary);
         var request = new InteractionsRequest(
             model,
             [new InteractionsAudioInput("audio", audio.MimeType, Convert.ToBase64String(audio.Data.Span))],
-            config is null ? null : new InteractionsGenerationConfig(config));
+            config is null ? null : new InteractionsGenerationConfig(config),
+            continuationToken);
         return JsonSerializer.SerializeToUtf8Bytes(request, GeminiJsonContext.Default.InteractionsRequest);
     }
 

@@ -105,6 +105,56 @@ public sealed class GeminiClientTests : IDisposable
     }
 
     [Fact]
+    public async Task A_resumable_decode_is_asked_for_the_rest_and_the_parts_are_joined()
+    {
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"part one "}]}]}""")
+            .Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"and the rest"}]}]}""");
+
+        var text = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Equal("part one and the rest", text);
+        Assert.Equal(2, _handler.Requests.Count);
+        // The token is a top-level request field, and the audio is sent again with
+        // it: the token resumes a decode OF that audio.
+        var resumed = JsonNode.Parse(_handler.Requests[1].BodyText)?.AsObject();
+        Assert.NotNull(resumed);
+        Assert.Equal("tok-1", (string?)resumed["continuation_token"]);
+        Assert.True(resumed.ContainsKey("input"));
+        // A first request never carries one, so those bodies stay as pinned.
+        Assert.False(JsonNode.Parse(_handler.Requests[0].BodyText)?.AsObject().ContainsKey("continuation_token"));
+    }
+
+    [Fact]
+    public async Task An_unusable_continuation_keeps_the_part_that_already_arrived()
+    {
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}""")
+            .Respond(HttpStatusCode.OK, """{"status":"failed","errors":[{"code":"invalid_request","message":"Bad continuation."}]}""");
+
+        var text = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Equal("the first half", text);
+    }
+
+    [Fact]
+    public async Task A_server_that_always_wants_continuing_is_capped()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            _handler.Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"t","steps":[{"type":"model_output","content":[{"type":"text","text":"x"}]}]}""");
+        }
+
+        var text = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Equal("xxxxx", text);
+        Assert.Equal(5, _handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task An_endpoint_override_keeps_its_path_prefix()
     {
         _handler.Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}""");

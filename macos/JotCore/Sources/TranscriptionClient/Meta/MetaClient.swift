@@ -59,6 +59,14 @@ public actor MetaClient {
     public func transcribe(
         wav: Data, config: MetaConfig, keywords: [String], deadline: TimeInterval
     ) async throws -> String {
+        // Meta's limits are 10 minutes and 32 MB, and 10 minutes is exactly
+        // F20's recording cap — the trailing-speech capture can tip a capped
+        // recording just past it. Checked before the upload: the whole WAV
+        // used to go out, be refused, and then (because the Dictionary fails
+        // open on a 400) go out a second time keyword-free before failing.
+        try AudioLimits.checkDuration(AudioLimits.pcm16Duration(bytes: wav.count), provider: .meta)
+        try AudioLimits.checkUpload(audioBytes: wav.count, provider: .meta)
+
         let boundary = "jot-\(UUID().uuidString)"
         var request = URLRequest(url: config.endpoint.appendingPathComponent("v1/asr/transcribe"))
         request.httpMethod = "POST"

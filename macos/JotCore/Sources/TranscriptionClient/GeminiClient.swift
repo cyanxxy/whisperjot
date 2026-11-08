@@ -87,6 +87,20 @@ public extension GeminiClient {
 /// Low-level Gemini API client. Uses non-streaming `generateContent`: the probe
 /// showed the transcribe model delivers its entire result in one SSE lump anyway,
 /// so streaming buys nothing but parsing complexity today. The bidi live model is the future streaming path.
+///
+/// Checked against the docs on 2026-11-05 (the pages have moved host —
+/// `ai.google.dev/gemini-api/docs/*` now redirects to `aistudio.google.com`):
+///  - aistudio.google.com/api-reference/interactions-api — the `POST
+///    /v1beta/interactions` surface: the seven-value `status` enum, the
+///    `errors` array on the resource, and `continuation_token`.
+///  - aistudio.google.com/docs/api-errors — the `snake_case` error-code
+///    vocabulary and its per-code retry guidance, which `DocumentedCode`
+///    mirrors.
+///  - aistudio.google.com/docs/models + .../models/gemini-3.5-transcribe —
+///    both model ids this client ships with are listed Stable.
+///  - aistudio.google.com/docs/audio — the 20 MB request ceiling enforced in
+///    `AudioLimits`.
+/// The Live/WebSocket dialect cites its own pages in `LiveDialect`.
 public actor GeminiClient {
     private let session: URLSession
     private let apiKey: @Sendable () -> String?
@@ -94,7 +108,7 @@ public actor GeminiClient {
     public init(apiKey: @escaping @Sendable () -> String?) {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false // fail fast into the retry/queue path
-        config.timeoutIntervalForResource = 600
+        config.timeoutIntervalForResource = TimeoutPolicy.resourceCeiling
         self.session = URLSession(configuration: config)
         self.apiKey = apiKey
     }
@@ -108,6 +122,9 @@ public actor GeminiClient {
         flacData: Data, model: String, endpoint: URL, deadline: TimeInterval,
         customVocabulary: [String] = []
     ) async throws -> String {
+        // Same inline-payload ceiling as the interactions path: the audio is
+        // base64 in the body either way.
+        try AudioLimits.checkInlineRequest(audioBytes: flacData.count, provider: .gemini)
         let parts: [[String: Any]] = [
             ["inline_data": ["mime_type": "audio/flac", "data": flacData.base64EncodedString()]],
         ]
@@ -137,15 +154,47 @@ public actor GeminiClient {
         let thinkingConfig: [String: Any] = model.hasPrefix("gemini-2")
             ? ["thinkingBudget": 0]
             : ["thinkingLevel": "low"]
+        do {
+            return try await sendCleanup(
+                prompt: prompt, model: model, endpoint: endpoint, deadline: deadline,
+                thinkingConfig: thinkingConfig
+            )
+        } catch let error as TranscriptionError {
+            // The knob is named by model GENERATION, and a deprecated 2.x name
+            // auto-routes to 3.x server-side from 2026-12-01 — where
+            // `thinkingBudget` is a 400. Rather than guess which generation a
+            // pinned override will actually be served by, fail open: retry once
+            // with no thinking config at all. A slightly slower tone pass beats
+            // losing it, and the alternative is a dictation that fails on a
+            // field the user never chose.
+            guard case .badRequest(let message) = error, Self.mentionsThinking(message) else { throw error }
+            Log.transcription.error("cleanup rejected the thinking config (\(message, privacy: .public)) — retrying without it")
+            return try await sendCleanup(
+                prompt: prompt, model: model, endpoint: endpoint, deadline: deadline,
+                thinkingConfig: nil
+            )
+        }
+    }
+
+    static func mentionsThinking(_ message: String) -> Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("thinking") || lowered.contains("thinkinglevel")
+            || lowered.contains("thinkingbudget") || lowered.contains("thinking_level")
+            || lowered.contains("thinking_budget")
+    }
+
+    private func sendCleanup(
+        prompt: String, model: String, endpoint: URL, deadline: TimeInterval,
+        thinkingConfig: [String: Any]?
+    ) async throws -> String {
+        var generationConfig: [String: Any] = ["temperature": 0]
+        if let thinkingConfig { generationConfig["thinkingConfig"] = thinkingConfig }
         let body: [String: Any] = [
             "contents": [[
                 "role": "user",
                 "parts": [["text": prompt]],
             ]],
-            "generationConfig": [
-                "temperature": 0,
-                "thinkingConfig": thinkingConfig,
-            ],
+            "generationConfig": generationConfig,
         ]
         return try await generateContent(body: body, model: model, endpoint: endpoint, deadline: deadline)
     }
@@ -189,8 +238,12 @@ public actor GeminiClient {
     }
 
     /// First model in `candidates` this key can actually reach, or nil if none.
-    /// Onboarding runs this so "your key works" means the whole pipeline works,
-    /// not just that the key authenticates.
+    /// Onboarding runs this so "your key works" means more than "the key
+    /// authenticates" — though not everything: the docs are explicit that a
+    /// 200 from the model metadata read "doesn't guarantee that inference
+    /// calls" succeed, because verification and billing gates answer only on
+    /// the inference path. That is why `httpError` keeps a distinct
+    /// account-action message for those 403s instead of blaming the model.
     public func resolveAvailableModel(from candidates: [String], endpoint: URL) async -> String? {
         for model in candidates {
             var request = URLRequest(url: endpoint.appendingPathComponent("v1beta/models/\(model)"))
@@ -290,18 +343,42 @@ public actor GeminiClient {
     /// failed, and the pill only points at the key for `.auth`.
     static func httpError(status: Int, data: Data, modelLabel: String, modelIsInPath: Bool) -> TranscriptionError {
         let info = errorInfo(from: data)
+        // A key problem outranks everything: it is the one failure whose copy
+        // must point at the key, and it arrives on several statuses.
+        if status == 401 || info.isKeyProblem { return .auth }
         switch status {
-        case 401:
-            return .auth
-        case 400 where info.isKeyProblem, 403 where info.isKeyProblem:
-            return .auth
         case 400:
             // Permanent: malformed request — retrying is pointless.
+            return .badRequest(info.message ?? "http_\(status)")
+        case 402:
+            // "Don't retry: the request won't succeed until credits are added"
+            // (docs/api-errors, read 2026-11-05). This used to fall into the
+            // `default` arm below and be classified RETRYABLE, so an account
+            // out of credits re-uploaded every dictation on every drain
+            // forever. Every sibling engine already treated 402/413 as
+            // non-retryable; Gemini was the only one that did not.
+            return .rateLimitedDaily
+        case 413, 415, 416, 422:
+            // Payload too large / unsupported media / unprocessable: the same
+            // bytes will be refused every time. Matches the `case 400, 413,
+            // 415, 422:` arm in OpenAIEngine, ElevenLabsEngine, GrokEngine
+            // and MicrosoftEngine.
             return .badRequest(info.message ?? "http_\(status)")
         case 403, 404:
             // Key authenticated but this model is not available to it — gated,
             // renamed, or unknown. "Fix your key" would misdirect — name the
             // model instead.
+            //
+            // Account verification and billing come back here too, and for
+            // those the model and endpoint are both fine: pointing the user at
+            // Settings → Advanced sends them to change config that is already
+            // correct. Say what actually unblocks it.
+            if let message = info.message, Self.needsAccountAction(message, reasons: info.reasons) {
+                return .modelUnavailable(
+                    model: modelLabel,
+                    detail: "\(message) (this is an account problem, not a key or model one — verify the account or enable billing where the key was issued)"
+                )
+            }
             guard modelIsInPath else {
                 // interactions names the model in the BODY, so this is a bad
                 // model name, an endpoint override that doesn't serve this
@@ -320,16 +397,107 @@ public actor GeminiClient {
         case 429:
             // Only a real daily/hard quota is terminal; a per-minute throttle
             // (or an unparseable body) clears on its own and stays retryable.
+            // RetryQueue branches on exactly this distinction to choose between
+            // "keep the row queued" and "mark it failed", so getting it wrong
+            // either re-sends against a spent quota until reset or fails a row
+            // a minute's wait would have fixed.
+            //
+            // The documented split is `quota_exceeded` versus
+            // `rate_limit_exceeded`/`too_many_requests`, so the code decides
+            // whenever the body carries one.
+            if DocumentedCode.matches(DocumentedCode.quota, info.code) { return .rateLimitedDaily }
+            if DocumentedCode.matches(DocumentedCode.throttle, info.code) { return .rateLimitedTransient }
+            // `quotaId` is NOT in the documented Interactions error schema
+            // (which is `code` + `message` only), so the legacy regex survives
+            // only as a fallback for the generateContent surface, where it was
+            // measured.
             if let body = String(data: data, encoding: .utf8),
                let range = body.range(of: #""quotaId"\s*:\s*"[^"]*PerDay[^"]*""#, options: .regularExpression),
                !range.isEmpty {
+                return .rateLimitedDaily
+            }
+            // A daily quota also names itself in the message on this surface;
+            // "per day"/"daily" there is a stronger signal than the absent
+            // quotaId, and misreading it as transient is the costlier mistake.
+            let lowered = (info.message ?? "").lowercased()
+            if lowered.contains("per day") || lowered.contains("daily limit") || lowered.contains("quota exceeded") {
                 return .rateLimitedDaily
             }
             return .rateLimitedTransient
         case 500...599:
             return .network("http_\(status)")
         default:
+            // An unlisted status: the docs say such codes default to the HTTP
+            // status rendered in snake_case, so the body's own code is the only
+            // thing that can classify it. Everything the status arms above
+            // handle keeps its own (better) copy.
+            if let documented = documentedError(info, modelLabel: modelLabel) { return documented }
             return .network(info.message ?? "http_\(status)")
+        }
+    }
+
+    /// The documented error-code vocabulary of this API, from
+    /// https://aistudio.google.com/docs/api-errors (read 2026-11-05).
+    ///
+    /// These are `snake_case` STRINGS, not google.rpc SCREAMING_CASE statuses
+    /// and not numeric HTTP codes — and on an Interaction resource `code` is a
+    /// URI that identifies the error type, so everything here is matched
+    /// against the URI's last component as well as the whole string. The page
+    /// also states that unlisted codes default to the HTTP status rendered in
+    /// snake_case, which is why the numeric fallbacks below still exist.
+    enum DocumentedCode {
+        /// "Don't retry" in the docs' own words: no re-send can succeed until
+        /// the user changes something about the request or the account.
+        /// `deadline_exceeded` is deliberately absent — for us that is a
+        /// timeout, which is retryable and already classified as one.
+        static let permanent: Set<String> = [
+            "invalid_request", "failed_precondition", "out_of_range",
+            "parameter_unknown", "already_exists", "unimplemented",
+            "payload_too_large", "unsupported_media_type",
+            // The google.rpc spellings of the same verdicts. The documented
+            // code on this API is `invalid_request`, but the generateContent
+            // surface answers with google.rpc statuses and a body may carry
+            // either; both mean "no re-send will fix this".
+            "invalid_argument",
+        ]
+        /// The key itself is unusable.
+        static let auth: Set<String> = ["authentication"]
+        /// Account-level walls: the request is well-formed but the account
+        /// cannot serve it until the user acts (credits, verification, access).
+        /// `payment_required` is the docs' 402, "the request won't succeed
+        /// until credits are added".
+        static let accountWall: Set<String> = ["payment_required", "permission_denied"]
+        /// A hard quota, as opposed to a per-minute throttle.
+        static let quota: Set<String> = ["quota_exceeded"]
+        static let throttle: Set<String> = ["rate_limit_exceeded", "too_many_requests"]
+        /// Model or resource is gone/renamed — "fix your key" is wrong advice.
+        static let notFound: Set<String> = ["not_found", "model_not_found"]
+        /// Generation blocked. NB "blocklist" does not contain "blocked" and
+        /// none of these contain "safety", so substring matching on the
+        /// message — which is all this client used to do — missed every one
+        /// of them and left blocked content retrying forever.
+        static let blocked: Set<String> = [
+            "safety", "recitation", "language", "prohibited_content", "spii",
+            "blocklist", "image_safety", "image_prohibited_content",
+            "image_recitation", "image_other", "content_blocked",
+        ]
+        /// Retry with backoff, per the docs.
+        static let retryable: Set<String> = [
+            "aborted", "api_error", "service_unavailable", "deadline_exceeded", "cancelled",
+        ]
+
+        /// A documented code can arrive as a bare string or as a URI that ends
+        /// in one, so both the whole value and its last component are offered
+        /// to the sets above.
+        static func candidates(_ raw: String) -> [String] {
+            let lowered = raw.lowercased()
+            guard !lowered.isEmpty else { return [] }
+            let tail = lowered.split(whereSeparator: { $0 == "/" || $0 == "#" || $0 == ":" }).last
+            return tail.map { [lowered, String($0)] } ?? [lowered]
+        }
+
+        static func matches(_ set: Set<String>, _ raw: String) -> Bool {
+            candidates(raw).contains(where: set.contains)
         }
     }
 
@@ -339,6 +507,9 @@ public actor GeminiClient {
         var status: String?
         /// google.rpc.ErrorInfo `reason`s from `details`.
         var reasons: [String]
+        /// The documented `snake_case` code (or the URI carrying it) when the
+        /// body has one. Empty for the numeric `code: 400` form.
+        var code: String = ""
 
         /// Reasons that mean "this key, as a key, is unusable". Matching the
         /// `API_KEY_` family covers INVALID (bad and expired), SERVICE_BLOCKED,
@@ -368,8 +539,50 @@ public actor GeminiClient {
         return ErrorInfo(
             message: error["message"] as? String,
             status: error["status"] as? String,
-            reasons: details.compactMap { $0["reason"] as? String }
+            reasons: details.compactMap { $0["reason"] as? String },
+            code: (error["code"] as? String) ?? ""
         )
+    }
+
+    /// A 403 the user fixes on their ACCOUNT, not in this app. The docs list
+    /// `FREE_TIER_VERIFICATION_REQUIRED` and billing-gated 403s among the
+    /// reasons a key that authenticates still cannot run inference — which is
+    /// also why a 200 from `models.list` is not proof the key works.
+    static func needsAccountAction(_ message: String, reasons: [String]) -> Bool {
+        if reasons.contains(where: { $0.contains("VERIFICATION") || $0.contains("BILLING") }) { return true }
+        let lowered = message.lowercased()
+        return lowered.contains("verification") || lowered.contains("verify")
+            || lowered.contains("billing") || lowered.contains("free tier")
+            || lowered.contains("credits")
+    }
+
+    /// The error the documented code alone justifies, or nil when the body
+    /// carries no code we recognise and the HTTP status must decide.
+    ///
+    /// Ordered so the account- and content-level verdicts win over the generic
+    /// "permanent request problem" bucket: those are the ones whose copy tells
+    /// the user what to actually do.
+    static func documentedError(_ info: ErrorInfo, modelLabel: String) -> TranscriptionError? {
+        let code = info.code
+        guard !code.isEmpty else { return nil }
+        if DocumentedCode.matches(DocumentedCode.blocked, code) { return .safetyBlocked }
+        if DocumentedCode.matches(DocumentedCode.auth, code) { return .auth }
+        if DocumentedCode.matches(DocumentedCode.quota, code) { return .rateLimitedDaily }
+        if DocumentedCode.matches(DocumentedCode.accountWall, code) {
+            // Treated as a hard quota, not a bad request: RetryQueue keeps an
+            // account wall queued and re-drains it when the user changes the
+            // key or the plan, which is exactly the recovery "add credits" needs.
+            return .rateLimitedDaily
+        }
+        if DocumentedCode.matches(DocumentedCode.throttle, code) { return .rateLimitedTransient }
+        if DocumentedCode.matches(DocumentedCode.notFound, code) {
+            return .modelUnavailable(model: modelLabel, detail: info.message)
+        }
+        if DocumentedCode.matches(DocumentedCode.permanent, code) {
+            return .badRequest(info.message ?? "interaction_failed_\(code)")
+        }
+        if DocumentedCode.matches(DocumentedCode.retryable, code) { return .network("http_\(code)") }
+        return nil
     }
 
     // MARK: - Interactions (native smart transcription)
@@ -391,6 +604,11 @@ public actor GeminiClient {
         customVocabulary: [String],
         deadline: TimeInterval
     ) async throws -> String {
+        // Refuse before the upload rather than after it: the audio is inlined
+        // base64 in the request body, and the server's rejection costs the user
+        // a full upload of a recording it was never going to accept.
+        try AudioLimits.checkInlineRequest(audioBytes: audio.count, provider: .gemini)
+
         var body: [String: Any] = [
             "model": model,
             "input": [["type": "audio", "mime_type": mimeType, "data": audio.base64EncodedString()]],
@@ -398,13 +616,57 @@ public actor GeminiClient {
         if let config = Self.transcriptionConfig(mode: mode, customVocabulary: customVocabulary) {
             body["generation_config"] = ["transcription_config": config]
         }
-        let data = try await post(
-            path: "v1beta/interactions",
-            body: try JSONSerialization.data(withJSONObject: body),
-            endpoint: endpoint, deadline: deadline, modelLabel: model, modelIsInPath: false
-        )
-        return try Self.extractInteractionText(from: data)
+
+        // A long decode can come back `requires_continuation` (or `incomplete`
+        // with a token): the server has given us the first part of the
+        // transcript and is waiting to be asked for the rest. The old code
+        // re-sent the identical request instead, which the server answered
+        // identically — so the tail was unreachable. `continuation_token` is a
+        // top-level request field, "passed back unchanged in CreateInteraction"
+        // (api-reference/interactions-api, read 2026-11-05). The input is sent
+        // again with it, since the token resumes a decode OF that audio; this
+        // is the one part of the shape that docs do not state outright and it
+        // has not been probed live.
+        let started = Date()
+        var transcript = ""
+        for round in 0...Self.maxContinuations {
+            let remaining = deadline - Date().timeIntervalSince(started)
+            guard remaining > 2 else {
+                // Out of time with words in hand: they are the answer. Throwing
+                // here would discard a transcript we already hold.
+                Log.transcription.info("interactions continuation ran out of deadline after \(round) round(s)")
+                break
+            }
+            let data = try await post(
+                path: "v1beta/interactions",
+                body: try JSONSerialization.data(withJSONObject: body),
+                endpoint: endpoint, deadline: remaining, modelLabel: model, modelIsInPath: false
+            )
+            let response: InteractionResponse
+            do {
+                response = try Self.parseInteraction(from: data, modelLabel: model)
+            } catch {
+                // A failure on a CONTINUATION must not cost the user the part
+                // that already arrived.
+                if !transcript.isEmpty {
+                    Log.transcription.error("interactions continuation failed — keeping \(transcript.count) chars")
+                    break
+                }
+                throw error
+            }
+            transcript += response.text
+            guard let token = response.continuationToken else { return transcript }
+            body["continuation_token"] = token
+            Log.transcription.info("interactions continuing (round \(round + 1))")
+        }
+        return transcript
     }
+
+    /// How many times a single dictation may be continued. A dictation is
+    /// minutes of speech, not a research task: a handful of rounds covers a
+    /// genuine long decode, and the cap stops a server that always answers
+    /// `requires_continuation` from looping until the deadline.
+    static let maxContinuations = 4
 
     /// The ONLY place a transcription_config is constructed.
     ///
@@ -432,15 +694,96 @@ public actor GeminiClient {
     /// does — GeminiTranscriptionService owns the empty-transcript retry and the
     /// coordinator classifies silence by audio energy. Throwing here would route
     /// a quiet dictation into the failure path instead.
-    static func extractInteractionText(from data: Data) throws -> String {
+    /// The documented `status` values of an interaction
+    /// (api-reference/interactions-api, read 2026-11-05). There are SEVEN, and
+    /// this client used to recognise one of them: everything else — including
+    /// two statuses that arrive WITH usable transcript text — was thrown away
+    /// as an unknown-status failure.
+    enum InteractionStatus: String {
+        case inProgress = "in_progress"
+        case requiresAction = "requires_action"
+        case completed
+        case failed
+        case cancelled
+        /// "Completed, but contains incomplete results (e.g. hitting
+        /// max_tokens)" — the words are REAL and present.
+        case incomplete
+        /// Needs another request to finish decoding; `continuation_token`
+        /// carries where to resume from.
+        case requiresContinuation = "requires_continuation"
+    }
+
+    /// One interaction response: the text it carried, and whether the server
+    /// is waiting to be asked for the rest.
+    struct InteractionResponse: Equatable {
+        var text: String
+        /// Non-nil when another request should be sent with this token.
+        var continuationToken: String?
+    }
+
+    /// Text-only entry point, kept for the callers and vectors that only ever
+    /// cared about a finished interaction.
+    static func extractInteractionText(from data: Data, modelLabel: String = "") throws -> String {
+        try parseInteraction(from: data, modelLabel: modelLabel).text
+    }
+
+    /// Parses an interaction, keeping any transcript it carries.
+    ///
+    /// The rule throughout: text the server actually produced is never
+    /// discarded because of the status beside it. A partial transcript is worth
+    /// more to the user than a retry of a request that will be cut off at the
+    /// same place.
+    static func parseInteraction(from data: Data, modelLabel: String = "") throws -> InteractionResponse {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TranscriptionError.network("unparseable_response")
         }
-        let status = json["status"] as? String ?? "missing"
-        guard status == "completed" else { throw mapInteractionStatus(status, json: json) }
-        guard let steps = json["steps"] as? [[String: Any]] else {
-            throw TranscriptionError.network("no_steps")
+        let raw = json["status"] as? String ?? "missing"
+        let text = interactionText(in: json)
+        let token = (json["continuation_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+        switch InteractionStatus(rawValue: raw) {
+        case .completed:
+            // A completed interaction with no `steps` key at all is a shape we
+            // do not understand, not an empty transcript — keep it retryable.
+            guard json["steps"] is [[String: Any]] else {
+                throw TranscriptionError.network("no_steps")
+            }
+            return InteractionResponse(text: text, continuationToken: nil)
+
+        case .incomplete:
+            // Hit a ceiling mid-decode. The docs' SSE variant says the
+            // continuation token is set on THIS status, so offer it on; if
+            // there is none, the partial text is the whole answer and still
+            // beats a re-send into the same ceiling.
+            if !text.isEmpty || token != nil {
+                Log.transcription.info("interactions incomplete — keeping \(text.count) chars, continuation \(token != nil, privacy: .public)")
+                return InteractionResponse(text: text, continuationToken: token)
+            }
+            throw TranscriptionError.network("interaction_incomplete_empty")
+
+        case .requiresContinuation:
+            guard let token else {
+                // Resumable with nothing to resume from: salvage what came
+                // back, and keep the row retryable only if nothing did.
+                if !text.isEmpty { return InteractionResponse(text: text, continuationToken: nil) }
+                throw TranscriptionError.network("interaction_continuation_missing_token")
+            }
+            return InteractionResponse(text: text, continuationToken: token)
+
+        case .inProgress, .requiresAction:
+            // Only reachable with `background`/`stream` requests, which this
+            // client never sends — retryable rather than terminal.
+            throw TranscriptionError.network("interaction_status_\(raw)")
+
+        case .failed, .cancelled, .none:
+            throw mapInteractionStatus(raw, json: json, modelLabel: modelLabel)
         }
+    }
+
+    /// `steps[].content[].text` over `model_output` steps only, so tool calls
+    /// and reasoning never reach the cursor.
+    static func interactionText(in json: [String: Any]) -> String {
+        let steps = json["steps"] as? [[String: Any]] ?? []
         return steps
             .filter { ($0["type"] as? String) == "model_output" }
             .flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
@@ -457,29 +800,73 @@ public actor GeminiClient {
     /// request itself) is classified as such: retrying those burned quota on
     /// every drain and, before the queue stopped pausing on transient errors,
     /// blocked every newer row behind them.
-    static func mapInteractionStatus(_ status: String, json: [String: Any]) -> TranscriptionError {
-        let error = json["error"] as? [String: Any]
-        let detail = error?["message"] as? String ?? ""
-        if status == "failed" || status == "error" {
-            let lowered = detail.lowercased()
-            if lowered.contains("safety") || lowered.contains("blocked") {
-                return .safetyBlocked
-            }
-            Log.transcription.error("interactions failed: \(detail, privacy: .private)")
-            if ErrorInfo(message: detail, status: nil, reasons: []).isKeyProblem {
-                return .auth
-            }
-            let code = error?["code"].map { "\($0)".lowercased() } ?? ""
-            let permanentCodes: Set<String> = ["400", "invalid_argument", "failed_precondition", "unimplemented"]
-            let permanentWords = ["invalid", "unsupported", "could not decode", "cannot decode",
-                                  "malformed", "too long", "exceeds"]
-            if permanentCodes.contains(code) || permanentWords.contains(where: lowered.contains) {
-                return .badRequest(detail.isEmpty ? "interaction_failed_\(code)" : detail)
-            }
-            return .network("interaction_failed")
+    /// The fault recorded on a FAILED interaction resource.
+    ///
+    /// The resource records faults in `errors` — a plural ARRAY of
+    /// `{code, message}` where `code` is a URI identifying the error type
+    /// (api-reference/interactions-api, read 2026-11-05). The singular `error`
+    /// object belongs to the streaming `ErrorEvent`, and to the non-200 HTTP
+    /// envelopes handled by `errorInfo(from:)`.
+    ///
+    /// Reading only the singular form here meant `detail` was ALWAYS empty on a
+    /// real failed interaction, so the key check, the safety check and the
+    /// permanent-code check below could never fire and every failure — a dead
+    /// key, blocked content, a malformed request — came out as a retryable
+    /// network error that re-uploaded on every drain forever. Both shapes are
+    /// read now because reading both costs nothing and only one of them can be
+    /// wrong.
+    static func interactionFault(in json: [String: Any]) -> ErrorInfo {
+        let fault: [String: Any]?
+        if let errors = json["errors"] as? [[String: Any]], let first = errors.first {
+            fault = first
+        } else {
+            fault = json["error"] as? [String: Any]
         }
-        Log.transcription.error("interactions unexpected status \(status, privacy: .public)")
-        return .network("interaction_status_\(status)")
+        guard let fault else { return ErrorInfo(message: nil, status: nil, reasons: []) }
+        let details = fault["details"] as? [[String: Any]] ?? []
+        return ErrorInfo(
+            message: fault["message"] as? String,
+            status: fault["status"] as? String,
+            reasons: details.compactMap { $0["reason"] as? String },
+            // A numeric `code: 400` stringifies to "400", which matches no
+            // documented code and must not be mistaken for one.
+            code: (fault["code"] as? String) ?? ""
+        )
+    }
+
+    static func mapInteractionStatus(
+        _ status: String, json: [String: Any], modelLabel: String = ""
+    ) -> TranscriptionError {
+        guard status == "failed" || status == "error" || status == "cancelled" else {
+            Log.transcription.error("interactions unexpected status \(status, privacy: .public)")
+            return .network("interaction_status_\(status)")
+        }
+        let info = interactionFault(in: json)
+        let detail = info.message ?? ""
+        Log.transcription.error("interactions \(status, privacy: .public) [\(info.code, privacy: .public)]: \(detail, privacy: .private)")
+
+        // The documented code is the authority; the message substrings below
+        // only cover bodies that arrive without one.
+        if let documented = documentedError(info, modelLabel: modelLabel) { return documented }
+        let lowered = detail.lowercased()
+        if lowered.contains("safety") || lowered.contains("blocked") {
+            return .safetyBlocked
+        }
+        if info.isKeyProblem {
+            return .auth
+        }
+        // "decode" rather than "could not decode": the server says "could not
+        // BE decoded", which the literal phrases missed, and a message about
+        // decoding is a permanent audio problem however it is worded.
+        let permanentWords = ["invalid", "unsupported", "decode", "decoding",
+                              "malformed", "too long", "exceeds", "too large"]
+        if permanentWords.contains(where: lowered.contains) {
+            return .badRequest(detail.isEmpty ? "interaction_failed_\(info.code)" : detail)
+        }
+        // Unknown and undescribed: retryable on purpose. Under never-lose-words
+        // the safe direction on a string we do not recognise is keeping the row
+        // queued and recoverable, not marking it permanently failed.
+        return .network("interaction_failed")
     }
 
     /// Extracts a short retry hint from a 429: Retry-After header or the

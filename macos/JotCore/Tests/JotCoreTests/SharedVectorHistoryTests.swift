@@ -368,4 +368,112 @@ final class SharedVectorHistoryTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Crash recovery: the triage, the labels, the budget
+
+    /// The crash-recovery contract, which had no vector at all — both platforms
+    /// implemented it from prose, and had already drifted (the transcript-first
+    /// ordering was asserted in C# and untested in Swift).
+    struct RecoveryVector: Codable, Equatable {
+        struct TriageCase: Codable, Equatable {
+            var hasTranscript: Bool
+            var hasAudio: Bool
+            var isMostRecent: Bool
+            var disposition: RecoveryTriage.Disposition
+        }
+        struct LabelCase: Codable, Equatable {
+            var previousCode: String?
+            var existingMessage: String?
+            var code: String
+            var message: String?
+        }
+        struct QuotaDayCase: Codable, Equatable {
+            var since: String
+            var now: String
+            var isNewDay: Bool
+        }
+        var maxAttempts: Int
+        var retryWindowSeconds: Double
+        var recoveredCode: String
+        var noAudioCode: String
+        var triage: [TriageCase]
+        var labels: [LabelCase]
+        var quotaDay: [QuotaDayCase]
+    }
+
+    /// Pacific, because the quota resets on Google's clock — including the two
+    /// cases either side of midnight there, which is where a local-timezone
+    /// fallback used to give a different answer on each platform.
+    private static let quotaDayInputs: [(String, String)] = [
+        ("2026-11-05T10:00:00Z", "2026-11-05T11:00:00Z"),      // same Pacific day
+        ("2026-11-05T07:30:00Z", "2026-11-05T09:00:00Z"),      // both still Nov 4 in Pacific
+        ("2026-11-05T07:30:00Z", "2026-11-05T17:00:00Z"),      // crosses Pacific midnight
+        ("2026-11-05T23:00:00Z", "2026-11-06T06:00:00Z"),      // same Pacific day, next UTC day
+        ("2026-11-06T06:00:00Z", "2026-11-05T23:00:00Z"),      // clock went backwards
+        ("2026-11-05T10:00:00Z", "2026-11-05T10:00:00Z"),      // no time passed
+    ]
+
+    func testRecoveryVectorMatchesSwift() throws {
+        let formatter = ISO8601DateFormatter()
+        var triage: [RecoveryVector.TriageCase] = []
+        for hasTranscript in [true, false] {
+            for hasAudio in [true, false] {
+                for isMostRecent in [true, false] {
+                    triage.append(.init(
+                        hasTranscript: hasTranscript, hasAudio: hasAudio, isMostRecent: isMostRecent,
+                        disposition: RecoveryTriage.decide(
+                            hasTranscript: hasTranscript, hasAudio: hasAudio, isMostRecent: isMostRecent
+                        )
+                    ))
+                }
+            }
+        }
+        let labelInputs: [(String?, String?)] = [
+            (nil, nil),
+            ("engine_died", nil),
+            ("engine_died", "something more specific"),
+            ("recovered", nil),
+            ("recovered", "kept"),
+            (nil, "kept"),
+        ]
+        let vector = RecoveryVector(
+            maxAttempts: RetryQueue.maxAttempts,
+            retryWindowSeconds: RetryQueue.retryWindow,
+            recoveredCode: RecoveryTriage.recoveredCode,
+            noAudioCode: RecoveryTriage.noAudioCode,
+            triage: triage,
+            labels: labelInputs.map { previous, existing in
+                let labels = RecoveryTriage.manualRetryLabels(previousCode: previous, existingMessage: existing)
+                return .init(previousCode: previous, existingMessage: existing,
+                             code: labels.code, message: labels.message)
+            },
+            quotaDay: try Self.quotaDayInputs.map { since, now in
+                let last = try XCTUnwrap(formatter.date(from: since))
+                let current = try XCTUnwrap(formatter.date(from: now))
+                return .init(since: since, now: now,
+                             isNewDay: RetryQueue.isNewQuotaDay(since: last, now: current))
+            }
+        )
+        try SharedVectors.check("recovery.json", generated: vector)
+    }
+
+    /// A hand-authored meta.json from before `schemaVersion` existed. NOT
+    /// generated — the whole point is that it is not what today's encoder
+    /// writes, and both platforms must still decode it. A build that cannot
+    /// read it would make every dictation recorded by an older build vanish
+    /// from History at once.
+    func testMetaFromBeforeSchemaVersionStillDecodes() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SharedVectorMetaLegacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sample = try Data(contentsOf: SharedVectors.url("meta/pre-schema-version.json"))
+        try sample.write(to: FileLayout.metaJSON(in: root))
+
+        let meta = try XCTUnwrap(SessionMeta.read(from: root), "a pre-schemaVersion file must still decode")
+
+        XCTAssertNil(meta.schemaVersion, "absent means v1, not unreadable")
+        XCTAssertEqual(meta.status, .inserted)
+        XCTAssertEqual(meta.cleanedTranscript, "written before schemaVersion existed")
+    }
 }

@@ -40,6 +40,18 @@ internal static partial class HistoryLog
     [LoggerMessage(Level = LogLevel.Information, Message = "Reindex pruned {Count} orphaned row(s)")]
     public static partial void ReindexPruned(this ILogger logger, int count);
 
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reindex: salvaging {Folder} as {SessionId} — audio kept, row retryable")]
+    public static partial void SalvagingSession(this ILogger logger, string folder, Guid sessionId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reindex: {Folder} has an undecodable meta.json ({Reason}) and no audio — nothing to recover")]
+    public static partial void SalvageFoundNoAudio(this ILogger logger, string folder, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reindex: {Folder} has a meta.json that could not be read ({Reason}) — left untouched, skipped this pass")]
+    public static partial void MetaLeftUntouched(this ILogger logger, string folder, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Recovery: {Folder} is indexed but its meta will not read — left for manual Retry")]
+    public static partial void IndexedMetaWillNotRead(this ILogger logger, string folder);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not remove {Path}")]
     public static partial void RemoveFailed(this ILogger logger, string path, Exception error);
 

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import CryptoKit
 import Foundation
 
 /// Per-dictation metadata, persisted as meta.json in the session folder.
@@ -37,6 +38,15 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         case failed
     }
 
+    /// What the shape of this file is. Optional (like every field added after
+    /// v1) so meta.json written by older builds still decodes, and read back
+    /// as `1` when absent.
+    ///
+    /// It exists so a file this build cannot understand can be told apart from
+    /// a file that is corrupt — and, above all, from a file that is ABSENT.
+    /// Those three used to be one case: `read` returned nil for all of them and
+    /// every caller treated nil as "this session does not exist".
+    public var schemaVersion: Int?
     public var id: UUID
     public var startedAt: Date
     public var status: Status
@@ -70,7 +80,11 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     public var firstRetryAt: Date?
     public var lastRetryAt: Date?
 
+    /// The shape this build writes.
+    public static let currentSchemaVersion = 1
+
     public init(id: UUID, startedAt: Date, status: Status) {
+        self.schemaVersion = Self.currentSchemaVersion
         self.id = id
         self.startedAt = startedAt
         self.status = status
@@ -92,11 +106,127 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         }
     }
 
+    /// Why `read` came back empty. The distinction matters: a folder with no
+    /// meta at all but audio on disk still holds the user's words, and used to
+    /// be indistinguishable from a folder that was never a session.
+    public enum ReadFailure: Error, Equatable, Sendable {
+        /// There is no meta.json in the folder.
+        case missing
+        /// A meta.json is there and does not decode.
+        case corrupt(String)
+        /// A meta.json is there and could not be READ. Its bytes may be
+        /// perfectly good, so nothing may replace it on the strength of this.
+        case unreadable(String)
+
+        /// Whether salvage may write over what is on disk. A file that is
+        /// absent, or that nothing can decode, loses nothing by being replaced
+        /// — but a file we merely failed to READ may hold the user's
+        /// transcript, and replacing it on a transient error would destroy the
+        /// very words salvage exists to save.
+        public var mayReplaceFile: Bool {
+            switch self {
+            case .missing, .corrupt: return true
+            case .unreadable: return false
+            }
+        }
+    }
+
     public static func read(from folder: URL) -> SessionMeta? {
+        try? readOrFail(from: folder).get()
+    }
+
+    /// `read`, but saying what went wrong — and SAYING it: a decode failure
+    /// used to be swallowed by `try?` with no log at any level, so a session
+    /// that had become invisible to History, crash recovery, retry and
+    /// retention left no trace of having done so.
+    public static func readOrFail(from folder: URL) -> Result<SessionMeta, ReadFailure> {
         let url = FileLayout.metaJSON(in: folder)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            // "No such file" is the ordinary case and means there is nothing
+            // on disk to lose. Every OTHER read error — a lock, a permission,
+            // a file on an iCloud or network volume that has not materialised
+            // — leaves bytes there that may be the user's transcript, so it
+            // must never be reported as absence: salvage replaces what is
+            // absent, and replacing those bytes would destroy them.
+            let nsError = error as NSError
+            let absent = nsError.domain == NSCocoaErrorDomain
+                && (nsError.code == NSFileNoSuchFileError || nsError.code == NSFileReadNoSuchFileError)
+            if absent { return .failure(.missing) }
+            Log.history.error(
+                "SessionMeta: meta.json at \(folder.lastPathComponent, privacy: .public) could not be read (\(String(describing: error), privacy: .public))"
+            )
+            return .failure(.unreadable(String(describing: error)))
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(SessionMeta.self, from: data)
+        do {
+            return .success(try decoder.decode(SessionMeta.self, from: data))
+        } catch {
+            Log.history.error(
+                "SessionMeta: meta.json at \(folder.lastPathComponent, privacy: .public) will not decode (\(String(describing: error), privacy: .public)) — \(data.count) bytes"
+            )
+            return .failure(.corrupt(String(describing: error)))
+        }
+    }
+
+    /// A minimal meta for a session folder whose own meta.json is gone or
+    /// unreadable, so the audio inside it becomes a visible, retryable History
+    /// row instead of a file nothing in the app can see.
+    ///
+    /// The id is derived from the folder name rather than minted fresh: salvage
+    /// runs on every reindex, and a random id would add a duplicate row each
+    /// time if the repair write also failed. `startedAt` comes from the
+    /// timestamp-prefixed folder name, falling back to the audio file's
+    /// creation date.
+    public static func salvaged(fromFolder folder: URL, audio: URL) -> SessionMeta {
+        var meta = SessionMeta(
+            id: derivedID(forFolderNamed: folder.lastPathComponent),
+            startedAt: startDate(forFolderNamed: folder.lastPathComponent)
+                ?? creationDate(of: audio)
+                ?? Date(),
+            // Permanent until the user acts, and deliberately not a code the
+            // automatic drain picks up: nothing is known about this recording,
+            // so uploading it unasked is exactly the surprise RecoveryScanner
+            // avoids for older interruptions.
+            status: .failed
+        )
+        meta.errorCode = "meta_unreadable"
+        meta.errorMessage = "The details of this dictation were lost, but the audio is here — Retry to transcribe it."
+        meta.audioDurationSeconds = FileLayout.estimatedDuration(ofCAF: audio)
+        return meta
+    }
+
+    /// Stable id for a folder name, so repeated salvage of the same folder
+    /// yields the same row.
+    static func derivedID(forFolderNamed name: String) -> UUID {
+        var digest = SHA256()
+        digest.update(data: Data("jot-salvaged-session".utf8))
+        digest.update(data: Data(name.utf8))
+        var bytes = Array(digest.finalize().prefix(16))
+        // Present it as a v4-shaped UUID so nothing downstream has to care
+        // where it came from.
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    /// Session folders are named `yyyyMMdd-HHmmss-<first 8 of the id>`.
+    static func startDate(forFolderNamed name: String) -> Date? {
+        let parts = name.split(separator: "-")
+        guard parts.count >= 2 else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.date(from: "\(parts[0])-\(parts[1])")
+    }
+
+    static func creationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date
     }
 }

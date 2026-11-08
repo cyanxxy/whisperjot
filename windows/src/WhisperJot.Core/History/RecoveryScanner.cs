@@ -88,55 +88,59 @@ public sealed class RecoveryScanner
             var folder = record.Folder;
             if (SessionMetaFile.TryRead(folder) is not { } meta)
             {
+                // The reindex salvages a folder whose meta cannot be read, so
+                // reaching here means the repair write ALSO failed — worth a line,
+                // because this row is now visible in History but not recoverable
+                // from here.
+                _logger.IndexedMetaWillNotRead(Path.GetFileName(folder));
                 continue;
             }
 
-            // Crashed after the transcript was stored (mid-insertion): the text
-            // exists, so surface it without re-uploading anything. This comes
-            // before the audio check: under "never keep audio" the recording is
-            // already purged, and checking it first buried the recovered words
-            // as a dead-end "no_audio_file" failure.
-            if (meta.RawTranscript is not null)
+            // The triage itself lives in RecoveryTriage, where shared/vectors
+            // pins it against the macOS implementation: these rules decide
+            // whether a user's words come back.
+            var pcm = FileLayout.AudioPcm(folder);
+            switch (RecoveryTriage.Decide(
+                hasTranscript: meta.RawTranscript is not null,
+                hasAudio: File.Exists(pcm),
+                isMostRecent: index == 0))
             {
-                var recovered = meta with { Status = SessionStatus.Recovered };
-                if (!_store.Persist(recovered, folder))
+                case RecoveryDisposition.SurfaceStoredTranscript:
                 {
+                    // Crashed after the transcript was stored (mid-insertion):
+                    // the text exists, so surface it without re-uploading.
+                    var recovered = meta with { Status = SessionStatus.Recovered };
+                    if (!_store.Persist(recovered, folder))
+                    {
+                        continue;
+                    }
+                    RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
+                    if (index == 0)
+                    {
+                        RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
+                    }
                     continue;
                 }
-                RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
-                if (index == 0)
+
+                case RecoveryDisposition.FailNoAudio:
+                    _store.Persist(
+                        meta with { Status = SessionStatus.Failed, ErrorCode = RecoveryTriage.NoAudioCode }, folder);
+                    continue;
+
+                case RecoveryDisposition.AutoTranscribe:
+                    await RecoverMostRecentAsync(record, meta, folder, pcm, cancellationToken).ConfigureAwait(false);
+                    continue;
+
+                default:
                 {
-                    RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
+                    // Older interruptions: keep the audio, mark for a manual
+                    // retry (quota-respectful).
+                    var (code, message) = RecoveryTriage.ManualRetryLabels(meta.ErrorCode, meta.ErrorMessage);
+                    _store.Persist(
+                        meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = code, ErrorMessage = message },
+                        folder);
+                    continue;
                 }
-                continue;
-            }
-
-            var pcm = FileLayout.AudioPcm(folder);
-            if (!File.Exists(pcm))
-            {
-                _store.Persist(meta with { Status = SessionStatus.Failed, ErrorCode = "no_audio_file" }, folder);
-                continue;
-            }
-
-            if (index == 0)
-            {
-                await RecoverMostRecentAsync(record, meta, folder, pcm, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                // Older interruptions: keep the audio, mark for a manual retry
-                // (quota-respectful). The "recovered" code keeps them out of
-                // automatic drains, so it is always set, or an interruption that
-                // already carried a code would upload on its own at the next drain.
-                var previous = meta.ErrorCode;
-                _store.Persist(meta with
-                {
-                    Status = SessionStatus.QueuedForRetry,
-                    ErrorCode = "recovered",
-                    ErrorMessage = previous is not null && previous != "recovered" && meta.ErrorMessage is null
-                        ? previous
-                        : meta.ErrorMessage,
-                }, folder);
             }
         }
     }

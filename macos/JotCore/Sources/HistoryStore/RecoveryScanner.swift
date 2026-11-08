@@ -54,33 +54,40 @@ public final class RecoveryScanner {
 
         for (index, record) in interrupted.enumerated() {
             let folder = record.folderURL
-            guard var meta = SessionMeta.read(from: folder) else { continue }
+            guard var meta = SessionMeta.read(from: folder) else {
+                // The reindex above salvages a folder whose meta cannot be
+                // read, so reaching here means the repair write ALSO failed —
+                // worth a line, because this row is now visible in History but
+                // not recoverable from here.
+                Log.history.error("RecoveryScanner: \(folder.lastPathComponent, privacy: .public) is indexed but its meta will not read — left for manual Retry")
+                continue
+            }
 
-            // Crashed AFTER the transcript was stored (mid-insertion): the text
-            // exists — surface it without re-uploading anything (audit L18).
-            // MUST come before the audio check: under "Never keep audio" the CAF
-            // is already purged, and the old order buried the recovered WORDS
-            // as a dead-end "no_audio_file" failure (production pass 2, P0).
-            if meta.rawTranscript != nil {
+            // The decision itself is pure and pinned by
+            // shared/vectors/recovery.json — including the ordering, which is
+            // the part that matters: see RecoveryTriage.decide.
+            let cafURL = FileLayout.audioCAF(in: folder)
+            let disposition = RecoveryTriage.decide(
+                hasTranscript: meta.rawTranscript != nil,
+                hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
+                isMostRecent: index == 0
+            )
+
+            switch disposition {
+            case .surfaceStoredTranscript:
                 meta.status = .recovered
                 guard store.persist(meta: meta, folder: folder) else { continue }
                 RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
                 if index == 0 {
                     onRecovered?("Recovered your last dictation — it's in History")
                 }
-                continue
-            }
 
-            let cafURL = FileLayout.audioCAF(in: folder)
-            guard FileManager.default.fileExists(atPath: cafURL.path) else {
+            case .failNoAudio:
                 meta.status = .failed
-                meta.errorCode = "no_audio_file"
+                meta.errorCode = RecoveryTriage.noAudioCode
                 store.persist(meta: meta, folder: folder)
-                continue
-            }
 
-            if index == 0 {
-                // Auto-transcribe only the most recent (quota-respectful).
+            case .autoTranscribe:
                 do {
                     // Crashed sessions never wrote a duration — estimate from the
                     // CAF so the network deadline scales properly (audit #7).
@@ -106,16 +113,16 @@ public final class RecoveryScanner {
                 } catch {
                     classifyFailure(error, meta: meta, folder: folder)
                 }
-            } else {
-                // Older interruptions: keep audio, mark for manual retry. The
-                // "recovered" code keeps them out of automatic drains — always
-                // set, or an interruption that already carried a code (e.g.
-                // engine_died) would upload on its own at the next drain.
-                if let previous = meta.errorCode, previous != "recovered", meta.errorMessage == nil {
-                    meta.errorMessage = previous
-                }
+
+            case .manualRetry:
+                // Keep the audio, make the row visible, and never upload it
+                // unasked. The labels are pure too, for the same reason.
+                let labels = RecoveryTriage.manualRetryLabels(
+                    previousCode: meta.errorCode, existingMessage: meta.errorMessage
+                )
                 meta.status = .queuedForRetry
-                meta.errorCode = "recovered"
+                meta.errorCode = labels.code
+                meta.errorMessage = labels.message
                 store.persist(meta: meta, folder: folder)
             }
         }

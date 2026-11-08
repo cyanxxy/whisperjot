@@ -123,8 +123,12 @@ public final class RetryQueue {
         }
     }
 
-    static let maxAttempts = 5
-    static let retryWindow: TimeInterval = 24 * 3600
+    /// The retry budget: how many drains may try a row, and how long it stays
+    /// worth trying. `nonisolated` because a constant is not main-actor state —
+    /// and because `shared/vectors/recovery.json` pins these so the two
+    /// platforms cannot drift apart on how long a queued dictation is kept.
+    nonisolated static let maxAttempts = 5
+    nonisolated static let retryWindow: TimeInterval = 24 * 3600
 
     private let store: HistoryStore
     private let transcription: TranscriptionServicing
@@ -519,9 +523,17 @@ public final class RetryQueue {
     }
 
     /// Gemini's daily quotas reset at midnight Pacific.
-    static func isNewQuotaDay(since last: Date, now: Date) -> Bool {
+    nonisolated static func isNewQuotaDay(since last: Date, now: Date) -> Bool {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        // Quota resets on Google's clock, so the zone is part of the rule, not
+        // a local preference. Falling back to `.current` made the answer depend
+        // on where the user is — and made the two platforms disagree, since the
+        // C# port falls back to a fixed offset. A fixed -08:00 is the honest
+        // fallback: it is what the zone is for most of the year, and it is the
+        // same answer on every machine.
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")
+            ?? TimeZone(secondsFromGMT: -8 * 3600)
+            ?? .gmt
         return now > last && !calendar.isDate(last, inSameDayAs: now)
     }
 }

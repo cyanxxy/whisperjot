@@ -238,7 +238,9 @@ public sealed class HistoryStore
         var onDisk = new List<DictationRecord>();
         foreach (var folder in SessionFolders())
         {
-            if (SessionMetaFile.TryRead(folder) is { } meta)
+            var (meta, failure) = SessionMetaFile.Read(folder);
+            meta ??= Salvage(folder, failure);
+            if (meta is not null)
             {
                 onDisk.Add(DictationRecord.From(meta, folder));
             }
@@ -274,6 +276,60 @@ public sealed class HistoryStore
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    /// <summary>
+    /// A session folder whose meta.json is missing or will not decode, but which
+    /// still holds audio.
+    /// <para>
+    /// This used to be skipped silently, and that was the one hole in
+    /// never-lose-words that nothing anywhere reported: with no readable meta the
+    /// folder was invisible to History, to crash recovery, to the retry queue and
+    /// to retention — a recording on disk the app could neither show, transcribe,
+    /// retry nor delete. The words are recoverable from the audio alone, so a
+    /// minimal row is synthesized and written back; the user sees a failed
+    /// dictation with a working Retry instead of nothing at all.
+    /// </para>
+    /// </summary>
+    private SessionMeta? Salvage(string folder, MetaReadFailure? failure)
+    {
+        if (failure is { MayReplaceFile: false })
+        {
+            // The bytes are still on disk and may be the user's transcript.
+            // Replacing them would be the data loss this method exists to
+            // prevent, and synthesizing a row without writing would give the
+            // session a derived id the real meta.json does not share — two rows
+            // for one recording once the file reads again. So: leave it
+            // entirely, and say so, because the session stays invisible until a
+            // later reindex finds it readable.
+            _logger.MetaLeftUntouched(Path.GetFileName(folder), ((MetaReadFailure.Unreadable)failure).Reason);
+            return null;
+        }
+        var audio = FileLayout.AudioPcm(folder);
+        if (!File.Exists(audio))
+        {
+            // No meta and no audio: there is nothing here to lose. An empty folder
+            // from an interrupted key-down, or something that was never a session.
+            if (failure is MetaReadFailure.Corrupt corrupt)
+            {
+                _logger.SalvageFoundNoAudio(Path.GetFileName(folder), corrupt.Reason);
+            }
+            return null;
+        }
+        var meta = SessionMetaFile.Salvaged(folder, audio);
+        _logger.SalvagingSession(Path.GetFileName(folder), meta.Id);
+        // Written back so the next reindex reads a real meta rather than
+        // salvaging again; the id is derived from the folder name, so even if this
+        // write fails the row stays the same row.
+        try
+        {
+            SessionMetaFile.Write(meta, folder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.MetaWriteFailed(meta.Id, e);
+        }
+        return meta;
     }
 
     // MARK: - Reads

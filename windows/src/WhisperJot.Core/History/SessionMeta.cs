@@ -13,6 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using WhisperJot.Core.Storage;
@@ -59,6 +62,22 @@ public enum SessionStatus
 /// </summary>
 public sealed record SessionMeta
 {
+    /// <summary>The shape this build writes.</summary>
+    public const int CurrentSchemaVersion = 1;
+
+    /// <summary>
+    /// What the shape of this file is. Optional (like every field added after
+    /// v1) so meta.json written by older builds still decodes, and read as
+    /// <see cref="CurrentSchemaVersion"/> when absent.
+    /// <para>
+    /// It exists so a file this build cannot understand can be told apart from a
+    /// file that is corrupt — and, above all, from a file that is ABSENT. Those
+    /// three used to be one case: the reader returned null for all of them and
+    /// every caller treated null as "this session does not exist".
+    /// </para>
+    /// </summary>
+    public int? SchemaVersion { get; init; }
+
     /// <summary>The session id.</summary>
     public required Guid Id { get; init; }
 
@@ -120,6 +139,42 @@ public sealed record SessionMeta
     public DateTimeOffset? LastRetryAt { get; init; }
 }
 
+/// <summary>
+/// Why reading a meta.json came back empty. The distinction matters: a folder
+/// with no meta at all but audio on disk still holds the user's words, and used
+/// to be indistinguishable from a folder that was never a session.
+/// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1034:Nested types should not be visible",
+    Justification = "A closed hierarchy (C#'s discriminated-union idiom, mirroring the Swift enum): MetaReadFailure.X reads as a case, and the cases' plain names would collide at namespace level.")]
+public abstract record MetaReadFailure
+{
+    private MetaReadFailure()
+    {
+    }
+
+    /// <summary>There is no meta.json in the folder.</summary>
+    public sealed record Missing : MetaReadFailure;
+
+    /// <summary>A meta.json is there and will not decode.</summary>
+    /// <param name="Reason">What the decoder said, for the log.</param>
+    public sealed record Corrupt(string Reason) : MetaReadFailure;
+
+    /// <summary>
+    /// A meta.json is there and could not be READ. Its bytes may be perfectly
+    /// good, so nothing may replace it on the strength of this.
+    /// </summary>
+    /// <param name="Reason">What the file system said, for the log.</param>
+    public sealed record Unreadable(string Reason) : MetaReadFailure;
+
+    /// <summary>
+    /// Whether salvage may write over what is on disk. A file that is absent,
+    /// or that nothing can decode, loses nothing by being replaced — but a file
+    /// we merely failed to READ may hold the user's transcript, and replacing it
+    /// on a transient error would destroy the very words salvage exists to save.
+    /// </summary>
+    public bool MayReplaceFile => this is not Unreadable;
+}
+
 /// <summary>Reads and writes meta.json atomically.</summary>
 public static class SessionMetaFile
 {
@@ -131,24 +186,127 @@ public static class SessionMetaFile
     /// </summary>
     public static void Write(SessionMeta meta, string folder)
     {
+        ArgumentNullException.ThrowIfNull(meta);
         var destination = FileLayout.MetaJson(folder);
         var temp = destination + ".tmp";
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(meta, CoreJsonContext.Default.SessionMeta);
+        // Stamped on the way out rather than defaulted on the record, so a file
+        // written before the field existed still reads back with no version —
+        // which is how a pre-v1 file is told apart from one this build wrote.
+        var stamped = meta.SchemaVersion is null
+            ? meta with { SchemaVersion = SessionMeta.CurrentSchemaVersion }
+            : meta;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(stamped, CoreJsonContext.Default.SessionMeta);
         File.WriteAllBytes(temp, bytes);
         File.Move(temp, destination, overwrite: true);
     }
 
     /// <summary>The meta in <paramref name="folder"/>, or null if it is missing or unreadable.</summary>
-    public static SessionMeta? TryRead(string folder)
+    public static SessionMeta? TryRead(string folder) => Read(folder).Meta;
+
+    /// <summary>
+    /// <see cref="TryRead"/>, but saying what went wrong — and SAYING it: a
+    /// decode failure used to be swallowed with no log at any level, so a
+    /// session that had become invisible to History, crash recovery, retry and
+    /// retention left no trace of having done so.
+    /// </summary>
+    /// <param name="folder">The session folder.</param>
+    /// <returns>The meta, or why there is none.</returns>
+    public static (SessionMeta? Meta, MetaReadFailure? Failure) Read(string folder)
     {
+        byte[] bytes;
         try
         {
-            var bytes = File.ReadAllBytes(FileLayout.MetaJson(folder));
-            return JsonSerializer.Deserialize(bytes, CoreJsonContext.Default.SessionMeta);
+            bytes = File.ReadAllBytes(FileLayout.MetaJson(folder));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, new MetaReadFailure.Missing());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // NOT absence. A sharing violation (a scanner or backup agent has
+            // the file open), a permission, or a cloud-backed file that has not
+            // hydrated all leave bytes on disk that may be the user's
+            // transcript — and salvage replaces what it believes is absent.
+            return (null, new MetaReadFailure.Unreadable(e.Message));
+        }
+        try
+        {
+            return JsonSerializer.Deserialize(bytes, CoreJsonContext.Default.SessionMeta) is { } meta
+                ? (meta, null)
+                : (null, new MetaReadFailure.Corrupt("null"));
+        }
+        catch (JsonException e)
+        {
+            return (null, new MetaReadFailure.Corrupt(e.Message));
+        }
+    }
+
+    /// <summary>
+    /// A minimal meta for a session folder whose own meta.json is gone or
+    /// unreadable, so the audio inside it becomes a visible, retryable History
+    /// row instead of a file nothing in the app can see.
+    /// <para>
+    /// The id is derived from the folder name rather than minted fresh: salvage
+    /// runs on every reindex, and a random id would add a duplicate row each
+    /// time if the repair write also failed. The start comes from the
+    /// timestamp-prefixed folder name, falling back to the audio file's
+    /// creation date.
+    /// </para>
+    /// </summary>
+    /// <param name="folder">The session folder.</param>
+    /// <param name="audioPath">The recording inside it.</param>
+    public static SessionMeta Salvaged(string folder, string audioPath)
+    {
+        var name = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        return new SessionMeta
+        {
+            SchemaVersion = SessionMeta.CurrentSchemaVersion,
+            Id = DerivedId(name),
+            StartedAt = StartDate(name) ?? CreationDate(audioPath) ?? DateTimeOffset.UtcNow,
+            // Permanent until the user acts, and deliberately not a code the
+            // automatic drain picks up: nothing is known about this recording, so
+            // uploading it unasked is exactly the surprise crash recovery avoids
+            // for older interruptions.
+            Status = SessionStatus.Failed,
+            ErrorCode = "meta_unreadable",
+            ErrorMessage = "The details of this dictation were lost, but the audio is here — Retry to transcribe it.",
+            AudioDurationSeconds = FileLayout.EstimatedDuration(audioPath)?.TotalSeconds,
+        };
+    }
+
+    /// <summary>
+    /// Stable id for a folder name, so repeated salvage of the same folder
+    /// yields the same row. Same derivation as macOS, down to the bytes.
+    /// </summary>
+    internal static Guid DerivedId(string folderName)
+    {
+        var seed = Encoding.UTF8.GetBytes("jot-salvaged-session" + folderName);
+        var bytes = SHA256.HashData(seed)[..16];
+        // Presented as a v4-shaped UUID so nothing downstream has to care where
+        // it came from.
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x40);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        return new Guid(bytes, bigEndian: true);
+    }
+
+    /// <summary>Session folders are named <c>yyyyMMdd-HHmmss-XXXXXXXX</c>.</summary>
+    internal static DateTimeOffset? StartDate(string folderName)
+    {
+        var parts = folderName.Split('-', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
         {
             return null;
         }
+        return DateTime.TryParseExact(
+            $"{parts[0]}-{parts[1]}", "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local)
+            ? new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local))
+            : null;
+    }
+
+    private static DateTimeOffset? CreationDate(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? new DateTimeOffset(file.CreationTimeUtc, TimeSpan.Zero) : null;
     }
 }

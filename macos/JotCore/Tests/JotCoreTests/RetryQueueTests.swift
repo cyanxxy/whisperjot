@@ -524,6 +524,52 @@ final class RecoveryScannerTests: RetryFixture {
         XCTAssertEqual(meta(row).errorCode, "offline")
     }
 
+    /// Crashed AFTER the transcript was stored (mid-insertion): the words
+    /// exist, so they must be surfaced without re-uploading anything. This
+    /// branch is first in `scanAndRecover` on purpose — under "Never keep
+    /// audio" the CAF is already gone, and checking audio first buried the
+    /// recovered WORDS as a dead-end "no_audio_file" failure. Nothing in the
+    /// Swift suite exercised it; the C# suite did.
+    func testStoredTranscriptIsRecoveredWithoutReuploading() async throws {
+        let row = try makeRow(.transcribing, transcript: "already said")
+        await scanner().scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0, "the text is already here — re-uploading would burn quota")
+        XCTAssertEqual(meta(row).status, .recovered)
+        XCTAssertEqual(meta(row).rawTranscript, "already said")
+    }
+
+    /// And it must come BEFORE the audio check, which is the whole point of the
+    /// ordering: purged audio plus a stored transcript is a recovery, not a
+    /// failure.
+    func testStoredTranscriptWinsOverMissingAudio() async throws {
+        let row = try makeRow(.transcribing, transcript: "no audio but words", audio: false)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .recovered)
+        XCTAssertNil(meta(row).errorCode, "not a no_audio_file dead end")
+        XCTAssertEqual(meta(row).rawTranscript, "no audio but words")
+    }
+
+    /// No transcript and no audio: there is nothing to recover, and the row
+    /// must say so rather than sit queued forever.
+    func testNoAudioAndNoTranscriptFailsExplicitly() async throws {
+        let row = try makeRow(.recording, audio: false)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(row).status, .failed)
+        XCTAssertEqual(meta(row).errorCode, "no_audio_file")
+    }
+
+    /// An interruption that already carried a code keeps it as the message
+    /// while `errorCode` becomes "recovered", so it stays out of automatic
+    /// drains. Asserted in C#, previously not in Swift.
+    func testPreviousCodeIsCarriedIntoTheMessage() async throws {
+        let older = try makeRow(.recording, code: "engine_died", age: 3600)
+        _ = try makeRow(.recording, age: 60)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(older).errorCode, "recovered")
+        XCTAssertEqual(meta(older).errorMessage, "engine_died")
+    }
+
     func testOlderInterruptionsAreManualOnly() async throws {
         let older = try makeRow(.recording, age: 3600)
         _ = try makeRow(.recording, age: 60)

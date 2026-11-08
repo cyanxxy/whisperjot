@@ -73,6 +73,123 @@ public sealed class HistoryStoreTests : RetryFixture
         Assert.Equal("from disk", Assert.Single(Store.Records()).DisplayText);
     }
 
+    /// <summary>
+    /// The one hole in never-lose-words that nothing reported: with no readable
+    /// meta the folder was invisible to History, crash recovery, retry and
+    /// retention — a recording the app could neither show, transcribe, retry nor
+    /// delete.
+    /// </summary>
+    [Theory]
+    [InlineData("{ not json at all")]
+    [InlineData(null)] // no meta.json at all
+    public void Reindex_salvages_a_folder_whose_meta_is_gone_or_broken(string? metaContents)
+    {
+        var folder = Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[32_000]); // one second
+        if (metaContents is not null)
+        {
+            File.WriteAllText(FileLayout.MetaJson(folder), metaContents);
+        }
+
+        Store.Reindex();
+
+        var record = Assert.Single(Store.Records());
+        Assert.Equal("meta_unreadable", record.ErrorCode);
+        // Written back, so the next reindex reads a real meta instead of salvaging again.
+        var repaired = SessionMetaFile.TryRead(folder);
+        Assert.NotNull(repaired);
+        Assert.Equal(SessionStatus.Failed, repaired.Status);
+        Assert.Equal(1, repaired.AudioDurationSeconds);
+        // The start comes from the folder name, not from "now".
+        Assert.Equal(2026, repaired.StartedAt.Year);
+        Assert.Equal(11, repaired.StartedAt.Month);
+    }
+
+    /// <summary>
+    /// Salvage runs on every reindex, so a fresh id each time would add a
+    /// duplicate row whenever the repair write also failed.
+    /// </summary>
+    [Fact]
+    public void Salvaging_the_same_folder_twice_is_the_same_row()
+    {
+        var folder = Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[32_000]);
+        File.WriteAllText(FileLayout.MetaJson(folder), "{ not json");
+
+        Store.Reindex();
+        var first = Assert.Single(Store.Records()).Id;
+        File.WriteAllText(FileLayout.MetaJson(folder), "{ not json"); // break it again
+        Store.Reindex();
+
+        Assert.Equal(first, Assert.Single(Store.Records()).Id);
+    }
+
+    /// <summary>
+    /// Salvage REPLACES meta.json, so it may only run where there is nothing to
+    /// lose. A file that is merely unreadable this instant — held open by a
+    /// scanner, behind a permission, on a cloud folder that has not hydrated —
+    /// still holds the user's transcript, and overwriting it would be the data
+    /// loss the whole mechanism exists to prevent.
+    /// </summary>
+    [Fact]
+    public void An_unreadable_meta_is_left_alone_rather_than_overwritten()
+    {
+        var folder = Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[32_000]);
+        // A directory where meta.json belongs: present, and unreadable with the
+        // same UnauthorizedAccessException on every OS this suite runs on.
+        Directory.CreateDirectory(FileLayout.MetaJson(folder));
+
+        var (meta, failure) = SessionMetaFile.Read(folder);
+
+        Assert.Null(meta);
+        // Unreadable, NOT missing — that distinction is what keeps salvage's
+        // hands off it.
+        Assert.IsType<MetaReadFailure.Unreadable>(failure);
+        Assert.False(failure.MayReplaceFile);
+
+        Store.Reindex();
+
+        Assert.Empty(Store.Records()); // no row invented for a file that may still be good
+        Assert.True(Directory.Exists(FileLayout.MetaJson(folder)), "and nothing was written over it");
+    }
+
+    /// <summary>
+    /// An empty folder from an interrupted key-down is not a lost dictation, so
+    /// it must not become a Failed row the user has to dismiss.
+    /// </summary>
+    [Fact]
+    public void A_folder_with_neither_meta_nor_audio_is_left_alone()
+    {
+        Directory.CreateDirectory(Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF"));
+
+        Store.Reindex();
+
+        Assert.Empty(Store.Records());
+    }
+
+    /// <summary>
+    /// Absent means v1, not unreadable: a build that could not read meta.json
+    /// written before the field existed would make every older dictation vanish
+    /// from History at once.
+    /// </summary>
+    [Fact]
+    public void Meta_is_written_with_a_schema_version_and_read_without_one()
+    {
+        var meta = new SessionMeta { Id = Guid.NewGuid(), StartedAt = Clock.GetUtcNow(), Status = SessionStatus.Inserted };
+        var folder = FolderOf(meta);
+        Directory.CreateDirectory(folder);
+        Assert.Null(meta.SchemaVersion);
+
+        SessionMetaFile.Write(meta, folder);
+
+        Assert.Contains("\"schemaVersion\": 1", File.ReadAllText(FileLayout.MetaJson(folder)), StringComparison.Ordinal);
+        Assert.Equal(SessionMeta.CurrentSchemaVersion, SessionMetaFile.TryRead(folder)?.SchemaVersion);
+    }
+
     [Fact]
     public void Retryable_records_honour_codes_and_skip_manual_interruptions()
     {

@@ -228,8 +228,11 @@ public final class HistoryStore: @unchecked Sendable {
             at: recordingsRoot, includingPropertiesForKeys: nil
         )) ?? []
         for folder in folders where folder.hasDirectoryPath {
-            if let meta = SessionMeta.read(from: folder) {
+            switch SessionMeta.readOrFail(from: folder) {
+            case .success(let meta):
                 upsert(meta: meta, folder: folder)
+            case .failure(let reason):
+                salvage(folder: folder, reason: reason)
             }
         }
         // Prune orphaned rows — from the UNFILTERED table. records() hides
@@ -247,6 +250,49 @@ public final class HistoryStore: @unchecked Sendable {
         if !orphans.isEmpty {
             Log.history.info("reindex pruned \(orphans.count) orphaned row(s)")
         }
+    }
+
+    /// A session folder whose meta.json is missing or will not decode, but
+    /// which still holds audio.
+    ///
+    /// This used to be skipped silently, and that was the one hole in
+    /// never-lose-words that nothing anywhere reported: with no readable meta
+    /// the folder was invisible to History, to RecoveryScanner, to RetryQueue
+    /// and to retention — a recording on disk that the app could neither show,
+    /// transcribe, retry nor delete. The words are recoverable from the audio
+    /// alone, so a minimal row is synthesized and written back; the user sees a
+    /// failed dictation with a working Retry instead of nothing at all.
+    private func salvage(folder: URL, reason: SessionMeta.ReadFailure) {
+        guard reason.mayReplaceFile else {
+            // The bytes are still on disk and may be the user's transcript.
+            // Replacing them would be the data loss this method exists to
+            // prevent, and synthesizing a row without writing would give the
+            // session a derived id that the real meta.json does not share —
+            // two rows for one recording once the file reads again. So: leave
+            // it entirely, and say so, because the session stays invisible
+            // until a later reindex finds it readable.
+            Log.history.error("reindex: \(folder.lastPathComponent, privacy: .public) has a meta.json that could not be read (\(String(describing: reason), privacy: .public)) — left untouched, skipped this pass")
+            return
+        }
+        let audio = FileLayout.audioCAF(in: folder)
+        guard FileManager.default.fileExists(atPath: audio.path) else {
+            // No meta and no audio: there is nothing here to lose. An empty
+            // folder from an interrupted key-down, or something that was never
+            // a session.
+            if case .corrupt = reason {
+                Log.history.error("reindex: \(folder.lastPathComponent, privacy: .public) has an undecodable meta.json and no audio — nothing to recover")
+            }
+            return
+        }
+        let meta = SessionMeta.salvaged(fromFolder: folder, audio: audio)
+        Log.history.error(
+            "reindex: salvaging \(folder.lastPathComponent, privacy: .public) (meta \(String(describing: reason), privacy: .public)) as \(meta.id, privacy: .public) — audio kept, row retryable"
+        )
+        // Written back so the next reindex reads a real meta rather than
+        // salvaging again; the id is derived from the folder name, so even if
+        // this write fails the row stays the same row.
+        meta.write(to: folder)
+        upsert(meta: meta, folder: folder)
     }
 
     // MARK: - Reads

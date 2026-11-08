@@ -6,6 +6,7 @@
 
   ],
   "id" : "A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF",
+  "schemaVersion" : 1,
   "startedAt" : "2026-09-21T14:13:20Z",
   "status" : "failed"
 }

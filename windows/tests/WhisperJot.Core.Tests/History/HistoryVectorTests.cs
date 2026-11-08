@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Globalization;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Transcription;
@@ -202,6 +203,7 @@ public sealed class HistoryVectorTests
     {
         var meta = LoadMeta("full.json");
 
+        Assert.Equal(SessionMeta.CurrentSchemaVersion, meta.SchemaVersion);
         Assert.Equal(Guid.Parse("6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60"), meta.Id);
         Assert.Equal(new DateTimeOffset(2026, 9, 21, 14, 13, 20, TimeSpan.Zero), meta.StartedAt);
         Assert.Equal(SessionStatus.Inserted, meta.Status);
@@ -254,6 +256,66 @@ public sealed class HistoryVectorTests
         Assert.Equal(meta with { GapMarkers = read.GapMarkers }, read);
         Assert.Equal(meta.GapMarkers, read.GapMarkers);
         Assert.False(File.Exists(FileLayout.MetaJson(folder) + ".tmp"));
+    }
+
+    // MARK: - Crash recovery: the triage, the labels, the budget
+
+    private sealed record RecoveryVector(
+        int MaxAttempts,
+        double RetryWindowSeconds,
+        string RecoveredCode,
+        string NoAudioCode,
+        IReadOnlyList<TriageCase> Triage,
+        IReadOnlyList<LabelCase> Labels,
+        IReadOnlyList<QuotaDayCase> QuotaDay);
+
+    public sealed record TriageCase(bool HasTranscript, bool HasAudio, bool IsMostRecent, string Disposition);
+
+    public sealed record LabelCase(string? PreviousCode, string? ExistingMessage, string Code, string? Message);
+
+    public sealed record QuotaDayCase(string Since, string Now, bool IsNewDay);
+
+    /// <summary>
+    /// The crash-recovery contract, which had no vector at all — both platforms
+    /// implemented it from prose, and had already drifted.
+    /// </summary>
+    [Fact]
+    public void Recovery_triage_labels_and_budget_match_macOS()
+    {
+        var v = SharedVectors.Load<RecoveryVector>("recovery.json");
+
+        Assert.Equal(RetryQueue.MaxAttempts, v.MaxAttempts);
+        Assert.Equal(RetryQueue.RetryWindow.TotalSeconds, v.RetryWindowSeconds);
+        Assert.Equal(RecoveryTriage.RecoveredCode, v.RecoveredCode);
+        Assert.Equal(RecoveryTriage.NoAudioCode, v.NoAudioCode);
+
+        Assert.All(v.Triage, c => Assert.Equal(
+            Enum.Parse<RecoveryDisposition>(c.Disposition, ignoreCase: true),
+            RecoveryTriage.Decide(c.HasTranscript, c.HasAudio, c.IsMostRecent)));
+
+        Assert.All(v.Labels, c => Assert.Equal(
+            (c.Code, c.Message), RecoveryTriage.ManualRetryLabels(c.PreviousCode, c.ExistingMessage)));
+
+        // Pacific, because the quota resets on Google's clock — including the two
+        // cases either side of midnight there.
+        Assert.All(v.QuotaDay, c => Assert.Equal(
+            c.IsNewDay,
+            RetryQueue.IsNewQuotaDay(DateTimeOffset.Parse(c.Since, CultureInfo.InvariantCulture), DateTimeOffset.Parse(c.Now, CultureInfo.InvariantCulture))));
+    }
+
+    /// <summary>
+    /// A hand-authored meta.json from before <c>schemaVersion</c> existed. A build
+    /// that cannot read it would make every dictation recorded by an older build
+    /// vanish from History at once.
+    /// </summary>
+    [Fact]
+    public void Meta_from_before_the_schema_version_still_decodes()
+    {
+        var meta = LoadMeta("pre-schema-version.json");
+
+        Assert.Null(meta.SchemaVersion); // absent means v1, not unreadable
+        Assert.Equal(SessionStatus.Inserted, meta.Status);
+        Assert.Equal("written before schemaVersion existed", meta.CleanedTranscript);
     }
 
     private static SessionMeta LoadMeta(string name)

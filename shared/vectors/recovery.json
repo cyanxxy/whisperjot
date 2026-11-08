@@ -1,0 +1,119 @@
+{
+  "labels" : [
+    {
+      "code" : "recovered"
+    },
+    {
+      "code" : "recovered",
+      "message" : "engine_died",
+      "previousCode" : "engine_died"
+    },
+    {
+      "code" : "recovered",
+      "existingMessage" : "something more specific",
+      "message" : "something more specific",
+      "previousCode" : "engine_died"
+    },
+    {
+      "code" : "recovered",
+      "previousCode" : "recovered"
+    },
+    {
+      "code" : "recovered",
+      "existingMessage" : "kept",
+      "message" : "kept",
+      "previousCode" : "recovered"
+    },
+    {
+      "code" : "recovered",
+      "existingMessage" : "kept",
+      "message" : "kept"
+    }
+  ],
+  "maxAttempts" : 5,
+  "noAudioCode" : "no_audio_file",
+  "quotaDay" : [
+    {
+      "isNewDay" : false,
+      "now" : "2026-11-05T11:00:00Z",
+      "since" : "2026-11-05T10:00:00Z"
+    },
+    {
+      "isNewDay" : true,
+      "now" : "2026-11-05T09:00:00Z",
+      "since" : "2026-11-05T07:30:00Z"
+    },
+    {
+      "isNewDay" : true,
+      "now" : "2026-11-05T17:00:00Z",
+      "since" : "2026-11-05T07:30:00Z"
+    },
+    {
+      "isNewDay" : false,
+      "now" : "2026-11-06T06:00:00Z",
+      "since" : "2026-11-05T23:00:00Z"
+    },
+    {
+      "isNewDay" : false,
+      "now" : "2026-11-05T23:00:00Z",
+      "since" : "2026-11-06T06:00:00Z"
+    },
+    {
+      "isNewDay" : false,
+      "now" : "2026-11-05T10:00:00Z",
+      "since" : "2026-11-05T10:00:00Z"
+    }
+  ],
+  "recoveredCode" : "recovered",
+  "retryWindowSeconds" : 86400,
+  "triage" : [
+    {
+      "disposition" : "surfaceStoredTranscript",
+      "hasAudio" : true,
+      "hasTranscript" : true,
+      "isMostRecent" : true
+    },
+    {
+      "disposition" : "surfaceStoredTranscript",
+      "hasAudio" : true,
+      "hasTranscript" : true,
+      "isMostRecent" : false
+    },
+    {
+      "disposition" : "surfaceStoredTranscript",
+      "hasAudio" : false,
+      "hasTranscript" : true,
+      "isMostRecent" : true
+    },
+    {
+      "disposition" : "surfaceStoredTranscript",
+      "hasAudio" : false,
+      "hasTranscript" : true,
+      "isMostRecent" : false
+    },
+    {
+      "disposition" : "autoTranscribe",
+      "hasAudio" : true,
+      "hasTranscript" : false,
+      "isMostRecent" : true
+    },
+    {
+      "disposition" : "manualRetry",
+      "hasAudio" : true,
+      "hasTranscript" : false,
+      "isMostRecent" : false
+    },
+    {
+      "disposition" : "failNoAudio",
+      "hasAudio" : false,
+      "hasTranscript" : false,
+      "isMostRecent" : true
+    },
+    {
+      "disposition" : "failNoAudio",
+      "hasAudio" : false,
+      "hasTranscript" : false,
+      "isMostRecent" : false
+    }
+  ]
+}

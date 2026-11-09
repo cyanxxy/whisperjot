@@ -50,6 +50,7 @@ jobs:
             -scheme Jot \
             -configuration Debug \
             -destination 'platform=macOS' \
+            ARCHS=arm64 \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= \
             | tail -20
 
@@ -72,9 +73,25 @@ jobs:
       - name: Test Core
         run: dotnet test --project tests/WhisperJot.Core.Tests
 
+  # Both architectures the app ships for, each built on its own hardware rather
+  # than cross-compiled: Native AOT can cross-compile x64 <-> Arm64 on Windows,
+  # but only with the matching MSVC Arm64 build tools present, and an Arm64
+  # runner also proves the Windows App SDK's Arm64 packages resolve.
   windows-build:
-    name: Windows · Build and test
-    runs-on: windows-latest
+    name: Windows · Build and test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            platform: x64
+            rid: win-x64
+          - arch: arm64
+            runner: windows-11-arm
+            platform: ARM64
+            rid: win-arm64
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         working-directory: windows
@@ -84,21 +101,21 @@ jobs:
         with:
           global-json-file: windows/global.json
       - name: Build
-        run: dotnet build WhisperJot.slnx -c Release
+        run: dotnet build WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }}
       - name: Test
-        run: dotnet test --solution WhisperJot.slnx -c Release --no-build
+        run: dotnet test --solution WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }} --no-build
       # Native AOT compiles only on Windows; this is where AOT regressions surface.
       - name: Native AOT publish (headless)
-        run: dotnet publish src/WhisperJot.Headless -r win-x64 -c Release -o artifacts/headless
+        run: dotnet publish src/WhisperJot.Headless -r ${{ matrix.rid }} -c Release -o artifacts/headless
       - name: MSIX package (app, unsigned)
-        run: dotnet publish src/WhisperJot.App -c Release -p:Platform=x64 -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=${{ github.workspace }}/windows/artifacts/msix/
+        run: dotnet publish src/WhisperJot.App -c Release -p:Platform=${{ matrix.platform }} -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=${{ github.workspace }}/windows/artifacts/msix/
       - name: Upload the MSIX
         uses: actions/upload-artifact@v4
         with:
-          name: whisperjot-windows-x64-msix
-          # The app package and the x64 Windows App Runtime it depends on, not the
-          # other architectures' runtimes or the sideloading scripts.
+          name: whisperjot-windows-${{ matrix.arch }}-msix
+          # The app package and the Windows App Runtime for this architecture,
+          # not the other architectures' runtimes or the sideloading scripts.
           path: |
-            windows/artifacts/msix/**/*_x64.msix
-            windows/artifacts/msix/**/Dependencies/x64/*.msix
+            windows/artifacts/msix/**/*_${{ matrix.arch }}.msix
+            windows/artifacts/msix/**/Dependencies/${{ matrix.arch }}/*.msix
           if-no-files-found: error

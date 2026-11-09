@@ -46,15 +46,19 @@ The repository is a monorepo:
 ./scripts/build.sh windows   # dotnet build of windows/WhisperJot.slnx
 ```
 
-**macOS** needs macOS 26+, Xcode 27+ and `xcodegen`. The `.xcodeproj` is
+**macOS** needs an Apple silicon Mac on macOS 26+, Xcode 27+ and `xcodegen`.
+The app is built arm64 only, deliberately — `ARCHS` in `macos/project.yml` says
+why — so there is no Intel slice to keep working. The `.xcodeproj` is
 generated from `macos/project.yml`; never edit or commit it. Tests are XCTest
 in `macos/JotCore/Tests/JotCoreTests`
 (`swift test --package-path macos/JotCore --filter TranscriptionEngineTests`).
 `./macos/scripts/install.sh` installs a Release build.
 
-**Windows** needs the .NET 10 SDK. Core and its tests build anywhere; the
-platform projects build anywhere and run only on Windows; the WinUI app and
-Native AOT publishing need Windows. Tests are xUnit v3 in
+**Windows** needs the .NET 10 SDK. It ships for Windows 10 1809 (build 17763)
+and newer on both x64 and Arm64, so a change must neither raise that floor nor
+assume an architecture; `windows/Directory.Build.props` holds both. Core and
+its tests build anywhere; the platform projects build anywhere and run only on
+Windows; the WinUI app and Native AOT publishing need Windows. Tests are xUnit v3 in
 `windows/tests/WhisperJot.Core.Tests`
 (`dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterTests"`
 from `windows/`).

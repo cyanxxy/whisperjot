@@ -47,6 +47,9 @@ echo "▸ Archiving Release"
 # this machine. Archive + exportArchive is the path that does — Xcode signs
 # through the account. -allowProvisioningUpdates lets it mint what it needs.
 rm -rf "$BUILD_DIR"
+# ARCHS on the command line, not only in project.yml: a setting there applies
+# to Jot.xcodeproj, while JotCore builds as its own project in the graph and
+# would still compile an x86_64 slice that nothing links.
 env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
   xcodebuild archive \
     -project Jot.xcodeproj \
@@ -55,6 +58,7 @@ env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=a
     -archivePath "$BUILD_DIR/Jot.xcarchive" \
     -destination 'platform=macOS' \
     ENABLE_HARDENED_RUNTIME=YES \
+    ARCHS=arm64 \
     -allowProvisioningUpdates \
     -quiet
 

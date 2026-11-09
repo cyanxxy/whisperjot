@@ -20,6 +20,23 @@ options:
   deploymentTarget:
     macOS: "26.0"
 
+# Project-wide, so the SwiftPM targets inherit it too. On the app target alone
+# the app would link arm64 while JotCore still compiled an x86_64 slice that
+# nothing links — minutes of work per build for nothing.
+settings:
+  base:
+    # Apple silicon only. Xcode's default is the universal pair, and the Intel
+    # slice is one nobody can run the app on: the models this app exists for
+    # run on the Neural Engine (Parakeet, Apple Speech) or on Metal (the GGUF
+    # runtime, which is arm64-only by construction — macos/scripts/build-transcribe.sh
+    # says why). An x86_64 slice could only ever be a CPU-only shadow of the
+    # app, and once that runtime is built it does not link at all, so every
+    # Release build failed on a machine that had it.
+    ARCHS: arm64
+    # arm64 is the only architecture offered, so a build must not fall back to
+    # "whatever this machine is" and resurrect x86_64.
+    ONLY_ACTIVE_ARCH: NO
+
 packages:
   JotCore:
     path: JotCore

@@ -11,7 +11,7 @@ clean, punctuated text lands at your cursor, in any app.
 
 <br>
 
-![macOS 26+](https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white)
+![macOS 26+, Apple silicon](https://img.shields.io/badge/macOS-26%2B%20·%20Apple%20silicon-000000?logo=apple&logoColor=white)
 ![Windows: in development](https://img.shields.io/badge/Windows-in%20development-0078D4?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-2EA043)
@@ -146,7 +146,18 @@ The full list of network hosts is in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## 🚀 Install
 
-You need **macOS 26+** and **Xcode 27+**.
+You need **macOS 26+** on an **Apple silicon Mac** — any M-series — and
+**Xcode 27+**.
+
+Apple silicon only, not a universal build, and that is a real restriction
+rather than a tautology: Apple's own compatibility list for macOS 26 still
+includes four Intel Macs (the 2019 16-inch MacBook Pro, the 2020 four-port
+13-inch MacBook Pro, the 2020 iMac and the 2019 Mac Pro). None of them has a
+Neural Engine for Core ML to use, and the on-device models are the point of
+this app: Parakeet and Apple's own transcriber run on the Neural Engine, and
+the GGUF runtime is Metal. An Intel slice could only ever be a CPU-only
+shadow of the app — and once that runtime is built it does not link for
+x86_64 at all.
 
 ### Let your coding agent do it
 
@@ -252,10 +263,17 @@ A Windows version is being built in [`windows/`](windows/README.md): the same
 app, ported rather than rewritten, in C# on .NET 10 with a WinUI 3 interface.
 Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
 
+**Every Windows it can run on, on both architectures**, unlike the Mac side:
+**Windows 10 version 1809 (build 17763) or newer, including Windows 11**, on
+**x64 and Arm64**. 1809 is the oldest client the Windows App SDK supports, so
+it is the floor here too, and the Arm build is compiled for Arm rather than
+left to x64 emulation. There's no 32-bit x86 build.
+
 **Not ready to install yet.** The logic, the Windows layer and the tray app all
-exist and are tested, and CI builds them on every push, but none of it has been
-tried by hand on a real PC, and there's no signed installer. Developers can
-follow along in [windows/README.md](windows/README.md).
+exist and are tested, and CI builds and packages both architectures on every
+push, but none of it has been tried by hand on a real PC, and there's no signed
+installer. Developers can follow along in
+[windows/README.md](windows/README.md).
 
 <a id="troubleshooting"></a>
 

@@ -1,7 +1,18 @@
 <Solution>
+  <!-- The platforms a solution build can be asked for. Only the ones named
+       here exist: before ARM64 was listed, `-p:Platform=ARM64` was refused as
+       an invalid solution configuration, so the Arm build could not be asked
+       for at all. "Any CPU" stays first, and stays the default, so the plain
+       `dotnet build` in the README and in CI keeps working. -->
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="ARM64" />
+  </Configurations>
   <Folder Name="/src/">
     <Project Path="src/WhisperJot.App/WhisperJot.App.csproj">
-      <!-- WinUI apps build for a real architecture, never Any CPU. -->
+      <!-- WinUI apps build for a real architecture, never Any CPU, so a
+           solution build that names no architecture gets the common one. -->
       <Platform Solution="*|Any CPU" Project="x64" />
     </Project>
     <Project Path="src/WhisperJot.Core/WhisperJot.Core.csproj" />

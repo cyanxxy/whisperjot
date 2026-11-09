@@ -19,11 +19,31 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
 | WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (copy, retry, delete), Dictionary editor | Written; built by CI on Windows |
-| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) built by CI; signing next |
+| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) built by CI for x64 and Arm64; signing next |
 | Earcons, start at sign-in | Done |
 | Guided first-run setup | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
 | Live streaming (Gemini, Microsoft, xAI), Parakeet via ONNX | Later |
+
+## What it runs on
+
+**Windows 10 version 1809 (build 17763) or newer, including every Windows 11,
+on x64 and Arm64.** Nothing older, and no 32-bit x86.
+
+Those are not numbers we picked. 1809 is the oldest Windows client the
+[Windows App SDK supports](https://learn.microsoft.com/windows/apps/windows-app-sdk/support),
+and [.NET 10 supports it](https://learn.microsoft.com/dotnet/core/install/windows)
+too, so it is the floor here as well; `WindowsMinVersion` in
+[`Directory.Build.props`](Directory.Build.props) states it, which turns the
+promise into a build error (CA1416) the moment the code calls something
+newer. x86 is left out because nothing ships on it and it is a third struct
+layout for CsWin32 to get right, not because .NET dropped it.
+
+Arm64 is compiled for Arm. Windows on Arm would run the x64 build under
+emulation, but an app that holds a low-level keyboard hook, encodes audio and
+will decode speech on-device should not pay for translation to do it. CI
+builds, tests, AOT-publishes and packages both architectures, each on its own
+runner.
 
 ## Stack
 
@@ -101,6 +121,20 @@ dotnet run --project src/WhisperJot.Headless                 # hold Right Ctrl, 
 dotnet publish src/WhisperJot.Headless -r win-x64 -c Release # Native AOT
 dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # the app, unpackaged, for debugging
 ```
+
+For Arm64, name it: `-p:Platform=ARM64` for a build, `-r win-arm64` for a
+publish. A solution build with no `-p:Platform` builds the app for x64, which
+is what `dotnet build WhisperJot.slnx` above does.
+
+```bash
+dotnet build WhisperJot.slnx -c Release -p:Platform=ARM64
+dotnet publish src/WhisperJot.Headless -r win-arm64 -c Release
+```
+
+Cross-compiling Arm64 from an x64 PC (or the reverse) needs the matching
+"C++ ARM64/ARM64EC build tools" component in the Visual Studio installer;
+Native AOT links with it. Without it, build on the machine's own
+architecture.
 
 ## Decisions worth knowing
 

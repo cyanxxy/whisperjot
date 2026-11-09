@@ -15,9 +15,16 @@
          source-generated marshalling Native AOT supports. -->
     <CsWin32RunAsBuildTask>true</CsWin32RunAsBuildTask>
     <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
-    <!-- Some structs (NOTIFYICONDATAW) are laid out differently on 32-bit x86.
-         The app ships for x64 and ARM64 only, which share the 64-bit layout. -->
-    <CsWin32PlatformTarget>x64</CsWin32PlatformTarget>
+    <!-- CsWin32 generates one architecture's declarations, not a portable set:
+         NOTIFYICONDATAW is laid out differently on 32-bit x86, so an AnyCPU
+         generation refuses Shell_NotifyIcon outright and says to name an
+         architecture. Name the one being built rather than a fixed one. For
+         every API in NativeMethods.txt today x64 and arm64 come out
+         byte-identical (diffed 2026-11-09), so this changes no generated code
+         yet; it is here so the next API added cannot quietly get the layout of
+         the other architecture. -->
+    <CsWin32PlatformTarget Condition="'$(Platform)' == 'ARM64' or $(RuntimeIdentifier.EndsWith('-arm64'))">arm64</CsWin32PlatformTarget>
+    <CsWin32PlatformTarget Condition="'$(CsWin32PlatformTarget)' == ''">x64</CsWin32PlatformTarget>
   </PropertyGroup>
 
   <ItemGroup>

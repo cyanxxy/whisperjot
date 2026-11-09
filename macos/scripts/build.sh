@@ -43,10 +43,14 @@ done
 xcodegen generate
 # Some corporate-managed git configs set safe.bareRepository=explicit, which
 # breaks SPM's bare clone cache.
+# ARCHS on the command line, not only in project.yml: a setting there applies
+# to Jot.xcodeproj, while JotCore builds as its own project in the graph and
+# would still compile an x86_64 slice that nothing links.
 exec env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
   xcodebuild build \
     -project Jot.xcodeproj \
     -scheme Jot \
     -configuration Debug \
     -destination 'platform=macOS,arch=arm64' \
+    ARCHS=arm64 \
     -quiet ${signing[@]+"${signing[@]}"} "$@"

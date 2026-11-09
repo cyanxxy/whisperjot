@@ -19,11 +19,28 @@
 
   <!-- Windows projects: one SDK and one projection version for all of them.
        The default projection for older SDKs predates .NET 9 and is not
-       trim-clean; this one is. The minimum supported OS stays Windows 10 2004. -->
+       trim-clean; this one is.
+
+       The oldest Windows is not a number we chose: it is the oldest one the
+       app's own dependencies run on. Windows App SDK 2 lists Windows 10 1809
+       (build 17763) as its earliest client, and .NET 10 supports 1809 as well
+       ("Windows App SDK and supported Windows releases" and "Install .NET on
+       Windows", both read 2026-11-09). Declaring it here is what makes the
+       promise checkable: any API newer than 17763 that the code calls without
+       a runtime check is a build error (CA1416), found by the analyzer rather
+       than by someone on an old laptop.
+
+       Both 64-bit architectures. Windows on Arm runs x64 under emulation, but
+       an app that holds a keyboard hook, encodes audio and will decode speech
+       locally should not pay for translation. 32-bit x86 is not offered: .NET
+       10 still supports it, nothing ships on it, and it is a third struct
+       layout for CsWin32 (see WhisperJot.Platform.Windows.csproj). -->
   <PropertyGroup>
     <WindowsTargetFramework>net10.0-windows10.0.26100.0</WindowsTargetFramework>
-    <WindowsMinVersion>10.0.19041.0</WindowsMinVersion>
+    <WindowsMinVersion>10.0.17763.0</WindowsMinVersion>
     <WindowsSdkProjectionVersion>10.0.26100.87</WindowsSdkProjectionVersion>
+    <WindowsPlatforms>x64;ARM64</WindowsPlatforms>
+    <WindowsRuntimeIdentifiers>win-x64;win-arm64</WindowsRuntimeIdentifiers>
   </PropertyGroup>
 
   <!-- The shared, language-neutral fixtures that the Swift and C# suites both

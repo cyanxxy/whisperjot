@@ -66,6 +66,11 @@ echo "▸ Building (Release)"
 xcodegen generate --quiet
 # Some corporate-managed git configs set safe.bareRepository=explicit, which
 # breaks SPM's bare clone cache.
+#
+# ARCHS is passed here as well as in project.yml: the app is Apple silicon
+# only (project.yml says why), but a setting in project.yml applies to
+# Jot.xcodeproj alone, while JotCore builds as its own project in the graph
+# and would still compile an x86_64 slice that nothing links.
 env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
   xcodebuild build \
     -project Jot.xcodeproj \
@@ -73,6 +78,7 @@ env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=a
     -configuration Release \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$DERIVED" \
+    ARCHS=arm64 \
     -quiet "${signing[@]}"
 
 app=$(find "$DERIVED/Build/Products/Release" -maxdepth 1 -name '*.app' | head -1)

@@ -382,8 +382,13 @@ public struct SettingsStore: Sendable {
         /// never produced. Without it every model in the catalog would
         /// download and then refuse to load, so the card is not shown at all
         /// rather than offered as a dead end.
+        ///
+        /// Whatever is selected is always offered even so: a picker that hides
+        /// the current choice shows nothing selected, leaving the user no way
+        /// to see what to change away from.
         public static var offered: [TranscriptionProvider] {
-            allCases.filter { $0 != .gguf || TranscribeNative.isAvailable }
+            let selected = SettingsStore().transcriptionProvider
+            return allCases.filter { $0 == selected || $0 != .gguf || TranscribeNative.isAvailable }
         }
 
         /// The company, for status lines ("Couldn't reach …").
@@ -410,12 +415,16 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return "ElevenLabs Scribe v2"
             case .openAI: return "OpenAI GPT-Transcribe"
             case .xai: return "xAI Grok Voice Transcribe 2.0"
-            // The model picked in Transcription (v3 or Ultra).
-            case .parakeet: return "\(SettingsStore().parakeetVariant.displayName) (on this Mac)"
-            case .appleSpeech: return "Apple Speech (on this Mac)"
-            case .gguf:
-                return (SettingsStore().ggufModel?.displayName).map { "\($0) (on this Mac)" }
-                    ?? "No model chosen"
+            // What the user picked for this service, which is the only part
+            // that varies: the variant for Parakeet, the language for Apple
+            // Speech, the model file for GGUF. Where it runs is said by the
+            // card's own badge, so it is not repeated here — and "Apple
+            // Speech" under the title "Apple Speech" said nothing at all.
+            case .parakeet: return SettingsStore().parakeetVariant.displayName
+            case .appleSpeech:
+                guard let locale = SettingsStore().appleSpeechLocale else { return "The Mac's language" }
+                return locale.localizedString(forIdentifier: locale.identifier) ?? locale.identifier(.bcp47)
+            case .gguf: return SettingsStore().ggufModel?.displayName ?? "No model chosen"
             }
         }
 
@@ -452,13 +461,33 @@ public struct SettingsStore: Sendable {
     }
 
     /// Whether the service dictation will use is ready: its key is stored, or
-    /// for the local model, the model is on disk. Every "is Jot set up?"
-    /// question asks this, not the Gemini key specifically.
+    /// for an on-device model, that model is here. Every "is this app set up?"
+    /// question asks this — the menu-bar nudge, whether onboarding reopens,
+    /// and whether the engine is activated when setup completes — so it has to
+    /// ask about the service that is actually selected.
+    ///
+    /// It used to answer `ParakeetModel.isInstalled` for every service with no
+    /// Keychain item, which told an Apple Speech user the app was not set up
+    /// because a model they had never chosen was not downloaded, and left the
+    /// dictation key inactive on the "I'll add it later" path.
     public var hasTranscriptionKey: Bool {
-        guard let account = transcriptionProvider.keychainAccount else {
+        switch transcriptionProvider {
+        case .parakeet:
             return ParakeetModel.isInstalled
+        case .appleSpeech:
+            // Whether the language is installed is an async question, and this
+            // one is asked while activating the engine. The hardware check is
+            // the part that can be answered here; a language that is missing
+            // fails one dictation with the recording kept and a notice saying
+            // so, which is the same promise the other local engines make.
+            return AppleSpeech.isAvailable
+        case .gguf:
+            return ggufModel.map(GGUFCatalog.isInstalled) ?? false
+        // Listed rather than defaulted: a new service must decide what "ready"
+        // means here instead of inheriting a Keychain lookup it may not use.
+        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai:
+            return transcriptionProvider.keychainAccount.map(KeychainStore.hasKey) ?? false
         }
-        return KeychainStore.hasKey(account)
     }
 
     /// Which Parakeet build runs on this Mac. An unknown stored value reads as
@@ -511,13 +540,18 @@ public struct SettingsStore: Sendable {
 
     /// The model a service transcribes with, when the user pinned one in
     /// Advanced (a vendor renamed or shipped a model). Gemini's is the
-    /// existing transcription-model override; Parakeet's model is picked in
-    /// Transcription instead. A malformed stored value reads as no override.
+    /// existing transcription-model override; an on-device model has none,
+    /// since it is picked in Transcription and no name is sent anywhere. A
+    /// malformed stored value reads as no override.
     public func modelOverride(for provider: TranscriptionProvider) -> String? {
         switch provider {
         case .gemini:
             return transcribeModelOverride
-        case .parakeet:
+        case let local where local.isOnDevice:
+            // Nothing is sent, so there is no model name to pin: Parakeet's
+            // variant, GGUF's catalog entry and Apple Speech's language are
+            // all picked in Transcription. Only the cloud engines read this,
+            // so storing one here would be a value nothing ever reads.
             return nil
         default:
             let raw = Self.defaults.string(forKey: Self.modelOverrideKey(provider))?
@@ -532,7 +566,7 @@ public struct SettingsStore: Sendable {
         let value = (trimmed?.isEmpty ?? true) ? nil : trimmed
         switch provider {
         case .gemini: setTranscribeModelOverride(value)
-        case .parakeet: return
+        case let local where local.isOnDevice: return
         default: Self.set(value, forKey: Self.modelOverrideKey(provider))
         }
     }

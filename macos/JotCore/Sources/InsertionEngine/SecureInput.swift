@@ -63,10 +63,10 @@ public enum SecureInput {
     }
 
     private static func name(of pid: pid_t) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
         let length = proc_name(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else { return nil }
-        let name = String(cString: buffer)
+        let name = String(decoding: buffer.prefix(Int(length)), as: UTF8.self)
         return name.isEmpty ? nil : name
     }
 }

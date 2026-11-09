@@ -594,13 +594,13 @@ struct PrivacyPane: View {
             Section {
                 LabeledContent("Audio") { Text(audioDestination) }
                 LabeledContent("Transcript text") { Text("Only if tone matching is on — then to Google, once. Otherwise it never leaves") }
-                LabeledContent("Dictionary terms") { Text(provider == .parakeet ? "Never leave — applied on this Mac" : "Sent with the audio, so names are spelled right as you speak") }
+                LabeledContent("Dictionary terms") { Text(provider.isOnDevice ? "Never leave — applied on this Mac" : "Sent with the audio, so names are spelled right as you speak") }
                 LabeledContent("Everything else") { Text("Never leaves this Mac") }
             } header: {
                 Text("What leaves your Mac")
             } footer: {
-                Text(provider == .parakeet
-                     ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. With Parakeet, \(AppIdentity.displayName) needs no network at all — only Gemini, if you turn tone matching on."
+                Text(provider.isOnDevice
+                     ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Your recordings are transcribed on this Mac, so \(AppIdentity.displayName) needs no network at all — only Gemini, if you turn tone matching on."
                      : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
             }
 
@@ -804,10 +804,12 @@ struct AdvancedPane: View {
 
     var body: some View {
         Form {
-            switch provider {
-            case .gemini, .parakeet:
+            // Gemini has its own fields below. An on-device model has no
+            // model name to send anywhere — `modelOverride` refuses to store
+            // one — so the field was a control that changed nothing.
+            if provider == .gemini || provider.isOnDevice {
                 EmptyView()
-            default:
+            } else {
                 ServiceModelSection(provider: provider).id(provider)
             }
 
@@ -1032,6 +1034,10 @@ struct TranscriptionServiceSection: View {
     @State private var appleInstalling = false
     @State private var appleInstallProgress: Double?
     @State private var appleInstallFailed: String?
+    /// Whether this Mac has Apple's on-device transcriber at all. Read once:
+    /// both the card and the setup rows ask, and neither should call into the
+    /// framework while laying out.
+    @State private var appleAvailable = AppleSpeech.isAvailable
     @State private var unloadWhenIdle = SettingsStore().unloadLocalModelWhenIdle
     @State private var idleMinutes = SettingsStore().localModelIdleMinutes
     @State private var ggufModelID = SettingsStore().ggufModel?.id
@@ -1056,27 +1062,8 @@ struct TranscriptionServiceSection: View {
 
     var body: some View {
         Group {
-            Section {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: JotUI.Spacing.s), GridItem(.flexible(), spacing: JotUI.Spacing.s)],
-                    spacing: JotUI.Spacing.s
-                ) {
-                    ForEach(Provider.offered, id: \.self) { option in
-                        ServiceCard(
-                            provider: option, selected: option == provider, ready: readiness[option] ?? false,
-                            preparing: (option == .parakeet && parakeetPreparing)
-                                || (option == .appleSpeech && appleInstalling)
-                        ) {
-                            withAnimation(JotMotion.fastEffects) { provider = option }
-                        }
-                    }
-                }
-                .padding(.vertical, JotUI.Spacing.xxs)
-            } header: {
-                Text("Service")
-            } footer: {
-                Text(footer)
-            }
+            serviceGroup("Cloud services", Provider.offered.filter { !$0.isOnDevice })
+            serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
 
             if provider != .gemini {
                 Section {
@@ -1151,6 +1138,55 @@ struct TranscriptionServiceSection: View {
             }
             return (option, ready)
         })
+    }
+
+    /// One group of service cards. Cloud and on-device are separate groups
+    /// because one flat grid made the services that need no key look like the
+    /// ones that do, and made each local model read as more clutter rather
+    /// than as a choice — a model to download, or the one macOS already has.
+    @ViewBuilder
+    private func serviceGroup(_ title: String, _ options: [Provider]) -> some View {
+        Section {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: JotUI.Spacing.s), GridItem(.flexible(), spacing: JotUI.Spacing.s)],
+                spacing: JotUI.Spacing.s
+            ) {
+                ForEach(options, id: \.self) { option in
+                    ServiceCard(
+                        provider: option, selected: option == provider, ready: readiness[option] ?? false,
+                        blocker: blocker(for: option),
+                        preparing: (option == .parakeet && parakeetPreparing)
+                            || (option == .appleSpeech && appleInstalling)
+                    ) {
+                        withAnimation(JotMotion.fastEffects) { provider = option }
+                    }
+                }
+            }
+            .padding(.vertical, JotUI.Spacing.xxs)
+        } header: {
+            Text(title)
+        } footer: {
+            // The note describes the service you picked, so it belongs under
+            // the group holding it rather than at the bottom of both.
+            if options.contains(provider) { Text(footer) }
+        }
+    }
+
+    /// What a card says when it is not ready: the thing this service is
+    /// actually waiting for. "Needs a key" for a service that has no key sent
+    /// the user hunting for a key page that does not exist.
+    private func blocker(for option: Provider) -> String {
+        switch option {
+        case .parakeet:
+            return "Not downloaded"
+        case .appleSpeech:
+            return appleAvailable ? "Language not installed" : "Not on this Mac"
+        case .gguf:
+            guard TranscribeNative.isAvailable else { return "Not in this build" }
+            return ggufModelID == nil ? "No model chosen" : "Not downloaded"
+        default:
+            return "Needs a key"
+        }
     }
 
     // MARK: Key
@@ -1521,7 +1557,7 @@ struct TranscriptionServiceSection: View {
     /// so "Download" asks macOS for them and "Release" hands them back.
     @ViewBuilder
     private var appleSpeechRows: some View {
-        if !AppleSpeech.isAvailable {
+        if !appleAvailable {
             Label("This Mac has no on-device Apple speech model", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(JotUI.Colors.error)
         } else {
@@ -1587,7 +1623,7 @@ struct TranscriptionServiceSection: View {
     }
 
     private func refreshAppleSpeech() {
-        guard AppleSpeech.isAvailable else { return }
+        guard appleAvailable else { return }
         Task {
             let supported = await AppleSpeech.supportedLocales()
             let installed = await AppleSpeech.installedLocales()
@@ -1691,7 +1727,7 @@ struct TranscriptionServiceSection: View {
             return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with vocabulary boosting on it also guides the model while it transcribes."
                 + Self.sharedNote(provider)
         case .appleSpeech:
-            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. It is the one service that uses your Dictionary while transcribing, as a hint to the model rather than a correction afterwards."
+            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. Your Dictionary guides the model while it transcribes, as a hint rather than a correction afterwards."
                 + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes."
@@ -1771,6 +1807,8 @@ private struct ServiceCard: View {
     let provider: Provider
     let selected: Bool
     let ready: Bool
+    /// What this service is waiting for, shown when it is not ready.
+    let blocker: String
     var preparing = false
     let action: () -> Void
     @State private var hovering = false
@@ -1800,7 +1838,7 @@ private struct ServiceCard: View {
                         .accessibilityHidden(true)
                 }
                 HStack(spacing: JotUI.Spacing.xxs) {
-                    if provider == .parakeet { Chip("On this Mac") } else { Chip("Cloud") }
+                    Chip(provider.isOnDevice ? "On this Mac" : "Cloud")
                     if provider.supportsSmart { Chip("Smart") }
                     if provider.supportsLive { Chip("Live") }
                     Spacer(minLength: 0)
@@ -1835,7 +1873,7 @@ private struct ServiceCard: View {
     private var readinessText: String {
         if preparing { return "Preparing…" }
         if ready { return "Ready" }
-        return provider == .parakeet ? "Not downloaded" : "Needs a key"
+        return blocker
     }
 
     private var readinessLabel: some View {

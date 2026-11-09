@@ -22,7 +22,7 @@ final class TranscriptionEngineTests: XCTestCase {
 
     override func tearDown() {
         for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant",
-                    "transcribeModelOverride"]
+                    "transcribeModelOverride", "ggufModel"]
             + SettingsStore.TranscriptionProvider.allCases.map(SettingsStore.modelOverrideKey) {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -253,6 +253,22 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertEqual(Set(keyed).count, keyed.count, "one Keychain item each, never shared")
     }
 
+    /// Every picker must show the service that is actually selected, even one
+    /// this build cannot run: hiding it left the grid with nothing selected
+    /// and no way to tell what to change away from.
+    func testTheOfferedServicesAlwaysIncludeTheSelectedOne() {
+        typealias P = SettingsStore.TranscriptionProvider
+        let settings = SettingsStore()
+        settings.setTranscriptionProvider(.gemini)
+        XCTAssertEqual(P.offered.contains(.gguf), TranscribeNative.isAvailable,
+                       "without the runtime the GGUF card is a dead end")
+        settings.setTranscriptionProvider(.gguf)
+        XCTAssertTrue(P.offered.contains(.gguf))
+        // Appending the selection instead of filtering would put it last,
+        // moving a card the user is looking at.
+        XCTAssertEqual(P.offered, P.allCases.filter(P.offered.contains), "the grid keeps allCases order")
+    }
+
     func testLiveFollowsTheServicesStreamingSupport() {
         let settings = SettingsStore()
         settings.setLiveTranscription(true)
@@ -267,10 +283,46 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertFalse(settings.liveTranscriptionActive)
     }
 
-    func testTheLocalModelAsksForADownloadNotAKey() {
-        SettingsStore().setTranscriptionProvider(.parakeet)
+    /// Each on-device service asks for what it is actually missing. None of
+    /// them has a key to add, and GGUF's display name is already "Local
+    /// model", so the old "the \(name) model" read "the Local model model".
+    func testEachLocalServiceAsksForWhatItIsMissingNotAKey() {
+        let settings = SettingsStore()
+        settings.setTranscriptionProvider(.parakeet)
         XCTAssertEqual(SetupGap.apiKey.message, "Download the Parakeet model in Settings → Transcription")
         XCTAssertEqual(SetupGap.apiKey.fixTitle, "Download Model…")
+
+        settings.setTranscriptionProvider(.appleSpeech)
+        XCTAssertEqual(SetupGap.apiKey.message, "Choose a language for Apple Speech in Settings → Transcription")
+        XCTAssertEqual(SetupGap.apiKey.fixTitle, "Choose a Language…")
+
+        settings.setTranscriptionProvider(.gguf)
+        XCTAssertEqual(SetupGap.apiKey.message, "Choose a model in Settings → Transcription")
+
+        settings.setTranscriptionProvider(.openAI)
+        XCTAssertEqual(SetupGap.apiKey.message, "Add your OpenAI API key in Settings → Transcription")
+        XCTAssertEqual(SetupGap.apiKey.fixTitle, "Add API Key…")
+    }
+
+    /// "Is it set up?" has to ask about the service that is selected. It
+    /// answered with Parakeet's download for every service that has no key,
+    /// so choosing Apple Speech or a GGUF model left a permanent setup nudge
+    /// in the menu bar — and, on the "I'll add it later" path, a dictation key
+    /// that was never activated.
+    func testReadinessAsksAboutTheSelectedServiceAlone() {
+        let settings = SettingsStore()
+        let parakeetInstalled = ParakeetModel.isInstalled
+
+        settings.setGGUFModel(nil)
+        settings.setTranscriptionProvider(.gguf)
+        XCTAssertFalse(settings.hasTranscriptionKey, "no model chosen is not ready, whatever Parakeet has")
+
+        settings.setTranscriptionProvider(.appleSpeech)
+        XCTAssertEqual(settings.hasTranscriptionKey, AppleSpeech.isAvailable,
+                       "Apple Speech is ready when this Mac has the framework, not when Parakeet is downloaded")
+
+        settings.setTranscriptionProvider(.parakeet)
+        XCTAssertEqual(settings.hasTranscriptionKey, parakeetInstalled)
     }
 
     /// A model pinned in Advanced reaches the request; blank or malformed
@@ -294,8 +346,17 @@ final class TranscriptionEngineTests: XCTestCase {
 
         settings.setModelOverride("gemini-4-transcribe", for: .gemini)
         XCTAssertEqual(settings.transcribeModelOverride, "gemini-4-transcribe", "Gemini keeps its own key")
-        settings.setModelOverride("anything", for: .parakeet)
-        XCTAssertNil(settings.modelOverride(for: .parakeet), "Parakeet's model is picked in Transcription")
+        // An on-device model is a file on this Mac, not a name in a request,
+        // so an override here would be a value no engine ever reads — and
+        // Advanced hides the field for exactly these.
+        for local in SettingsStore.TranscriptionProvider.allCases.filter(\.isOnDevice) {
+            settings.setModelOverride("anything", for: local)
+            XCTAssertNil(settings.modelOverride(for: local), "\(local) is picked in Transcription")
+            XCTAssertNil(
+                UserDefaults.standard.string(forKey: SettingsStore.modelOverrideKey(local)),
+                "\(local) must not even store an override"
+            )
+        }
     }
 
     /// A variant stored by another build — a newer choice, or the Phonon-2 one

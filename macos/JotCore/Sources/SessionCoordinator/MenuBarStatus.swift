@@ -36,12 +36,21 @@ public enum SetupGap: Equatable, Sendable {
         case .microphone: return "Allow microphone access in System Settings to dictate"
         case .apiKey:
             // Names the service dictation is set to, so a Meta user is not
-            // sent to paste a Gemini key.
+            // sent to paste a Gemini key — and an on-device one is told what it
+            // is actually waiting for, which is never a key.
             let provider = SettingsStore().transcriptionProvider
-            guard provider.keychainAccount != nil else {
+            switch provider {
+            case .parakeet:
                 return "Download the \(provider.displayName) model in Settings → Transcription"
+            case .appleSpeech:
+                return "Choose a language for \(provider.displayName) in Settings → Transcription"
+            // Its display name is already "Local model", so "the … model"
+            // would read "the Local model model".
+            case .gguf:
+                return "Choose a model in Settings → Transcription"
+            case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai:
+                return "Add your \(provider.displayName) API key in Settings → Transcription"
             }
-            return "Add your \(provider.displayName) API key in Settings → Transcription"
         }
     }
 
@@ -52,7 +61,11 @@ public enum SetupGap: Equatable, Sendable {
         case .keyInactive: return "Continue Setup…"
         case .microphone: return "Open Microphone Settings…"
         case .apiKey:
-            return SettingsStore().transcriptionProvider.keychainAccount == nil ? "Download Model…" : "Add API Key…"
+            switch SettingsStore().transcriptionProvider {
+            case .appleSpeech: return "Choose a Language…"
+            case let local where local.isOnDevice: return "Download Model…"
+            default: return "Add API Key…"
+            }
         }
     }
 

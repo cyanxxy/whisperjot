@@ -217,9 +217,12 @@ public enum AXInserter {
         if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
             return id
         }
-        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        var url = URL(fileURLWithPath: String(cString: buffer))
+        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        // The call returns the byte count, which is what bounds the path;
+        // `String(cString:)` scanned for the NUL instead and is deprecated.
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        var url = URL(fileURLWithPath: String(decoding: buffer.prefix(Int(length)), as: UTF8.self))
         while url.pathComponents.count > 1 {
             url.deleteLastPathComponent()
             if ["xpc", "app", "appex"].contains(url.pathExtension) {

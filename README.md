@@ -354,8 +354,13 @@ Contributors and coding agents: start with [AGENTS.md](AGENTS.md), then
 ## 🙏 Credits
 
 WhisperJot is built on [**Jot**](https://github.com/google-gemini/jot-gemini-transcribe-macOS)
-by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). On-device
-transcription uses [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). The hotkey grammar
+was shaped by studying [**Hex**](https://github.com/kitlangton/Hex) by
+[Kit Langton](https://github.com/kitlangton) (MIT, now at
+[anomalyco/hex](https://github.com/anomalyco/hex)) — the 0.3-second line between a
+tap and a hold is its idea, learned from how it behaves rather than from its
+code. On-device transcription uses
+[NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
 (CC-BY-4.0) through [FluidAudio](https://github.com/FluidInference/FluidAudio).
 Neither app is an official Google product.
 

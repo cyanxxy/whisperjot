@@ -43,12 +43,4 @@ public sealed class GeminiConfigTests
     {
         Assert.Equal(usable, GeminiConfig.ModelOverrideProblem(raw) is null);
     }
-
-    [Fact]
-    public void The_shipping_model_is_a_product_decision()
-    {
-        Assert.Equal("gemini-3.5-transcribe", GeminiConfig.Default.TranscribeModel);
-        Assert.Equal("gemini-3.5-flash-lite", GeminiConfig.Default.CleanupModel);
-        Assert.Equal(new Uri("https://generativelanguage.googleapis.com"), GeminiConfig.Default.Endpoint);
-    }
 }

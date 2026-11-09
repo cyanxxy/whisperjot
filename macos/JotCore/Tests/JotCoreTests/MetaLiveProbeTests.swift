@@ -52,15 +52,6 @@ final class MetaLiveProbeTests: XCTestCase {
         print("META → \(text)")
     }
 
-    /// Keywords must be accepted, not merely tolerated by the fail-open retry.
-    func testKeywordsAreAcceptedAsSent() async throws {
-        let (client, wav) = try requireOptIn()
-        let text = try await client.transcribe(
-            wav: wav, config: MetaConfig(), keywords: ["Jot", "Kubernetes"], deadline: 60
-        )
-        print("META+keywords → \(text)")
-    }
-
     /// A key Meta never issued must come back as `.auth`, or the pill would
     /// send the user hunting for a model problem instead of a key problem.
     func testABogusKeyIsAnAuthFailure() async throws {

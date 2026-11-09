@@ -20,10 +20,10 @@ import Foundation
 /// published example for this endpoint uses the query form, and it does work —
 /// but a TLS-terminating proxy logs the request line, query string included, so
 /// `?key=` writes the user's long-lived API key into whatever keeps those logs.
-/// The header form was verified against the live service by
-/// `LiveWebSocketAuthProbeTests`: both arms return `setupComplete`, so there is
-/// no reason to accept the worse one. This matches `GeminiClient`'s rule for
-/// every other call the app makes.
+/// The header form was verified against the live service — the handshake
+/// answers `setupComplete` either way — so there is no reason to accept the
+/// worse one. This matches `GeminiClient`'s rule for every other call the app
+/// makes.
 public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
 
     public static let endpoint =

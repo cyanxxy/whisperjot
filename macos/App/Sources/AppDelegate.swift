@@ -104,6 +104,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Release the GGUF model before anything static is torn down.
+    ///
+    /// ggml's Metal teardown asserts its residency sets are empty
+    /// (`GGML_ASSERT([rsets->data count] == 0)` in `ggml-metal-device.m`), and
+    /// a loaded session still holds buffers — so a quit with a GGUF model
+    /// resident aborts the process. Observed directly: the same probe that
+    /// transcribes cleanly ends with signal 6 until the session is freed.
+    ///
+    /// Hex hits this too and answers it by ending with `_exit` so no static
+    /// destructor ever runs (`desktop/process_exit.rs`). Freeing is enough on
+    /// the clean path — measured — so that is the normal route here, and
+    /// `_exit` is kept for the case freeing cannot cover: a native run that
+    /// is wedged, which cannot be aborted on Metal and would otherwise hang
+    /// the quit or abort it. Nothing is lost by it; settings, meta and
+    /// History are written atomically when they change, and the recording's
+    /// own drain has already run by this point.
+    func applicationWillTerminate(_ notification: Notification) {
+        let freed = DispatchSemaphore(value: 0)
+        Task.detached {
+            await TranscribeNative.releaseModel()
+            freed.signal()
+        }
+        if freed.wait(timeout: .now() + Self.modelReleaseGrace) == .timedOut {
+            Log.session.error("GGUF model did not release in time — ending the process directly")
+            // Flush first: `_exit` runs no atexit handlers.
+            fflush(stdout)
+            fflush(stderr)
+            _exit(0)
+        }
+    }
+
+    /// How long quitting waits for the model to let go of its Metal buffers.
+    /// Freeing a session is bookkeeping, not inference, so this is generous.
+    private static let modelReleaseGrace: DispatchTimeInterval = .milliseconds(750)
+
     /// Hard cap on the quit wait: a long HAL drain is ~hundreds of ms.
     private static let terminationGrace: TimeInterval = 2
     private var terminationReplied = false

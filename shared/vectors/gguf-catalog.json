@@ -1,0 +1,136 @@
+{
+  "models" : [
+    {
+      "architecture" : "whisper",
+      "bytes" : 886381824,
+      "filename" : "whisper-large-v3-turbo-Q8_0.gguf",
+      "id" : "whisper_large_v3_turbo",
+      "languages" : [
+
+      ],
+      "licence" : "MIT",
+      "repository" : "handy-computer/whisper-large-v3-turbo-gguf",
+      "revision" : "d222c9f621c1128299248f2ded4d8a1820519780",
+      "sha256" : "d5e65f2b0828802ae2c231673d31982cebe3a778c95d9494a9f3efee6bd17448"
+    },
+    {
+      "architecture" : "qwen3_asr",
+      "bytes" : 850423456,
+      "filename" : "Qwen3-ASR-0.6B-Q8_0.gguf",
+      "id" : "qwen3_asr_06b",
+      "languages" : [
+        "zh",
+        "en",
+        "yue",
+        "ar",
+        "de",
+        "fr",
+        "es",
+        "pt",
+        "id",
+        "it",
+        "ko",
+        "ru",
+        "th",
+        "vi",
+        "ja",
+        "tr",
+        "hi",
+        "ms",
+        "nl",
+        "sv",
+        "da",
+        "fi",
+        "pl",
+        "cs",
+        "fil",
+        "fa",
+        "el",
+        "ro",
+        "hu",
+        "mk"
+      ],
+      "licence" : "Apache-2.0",
+      "repository" : "handy-computer/Qwen3-ASR-0.6B-gguf",
+      "revision" : "e4e16599b900eb0cb36e524514756bb92eb092b7",
+      "sha256" : "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8"
+    },
+    {
+      "architecture" : "sensevoice",
+      "bytes" : 252684608,
+      "filename" : "SenseVoiceSmall-Q8_0.gguf",
+      "id" : "sensevoice_small",
+      "languages" : [
+        "zh",
+        "yue",
+        "en",
+        "ja",
+        "ko"
+      ],
+      "licence" : "MIT",
+      "repository" : "handy-computer/SenseVoiceSmall-gguf",
+      "revision" : "4a08b8e900b38a977e32eb08d5d0697d6e72ba04",
+      "sha256" : "6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29"
+    },
+    {
+      "architecture" : "granite_speech5_ctc",
+      "bytes" : 505663136,
+      "filename" : "granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf",
+      "id" : "granite_speech_5",
+      "languages" : [
+        "en",
+        "fr",
+        "de",
+        "es",
+        "pt",
+        "it",
+        "ja"
+      ],
+      "licence" : "Apache-2.0",
+      "repository" : "17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF",
+      "revision" : "62f64d9d5ad35989b06caf199cafe7155944a22b",
+      "sha256" : "f3efdc05b85b3a764bb5bb7022e69f61cafcecc11605c881c6396a6ed07ec91b"
+    },
+    {
+      "architecture" : "gigaam",
+      "bytes" : 273724832,
+      "filename" : "gigaam-v3-e2e-rnnt-Q8_0.gguf",
+      "id" : "gigaam_v3",
+      "languages" : [
+        "ru"
+      ],
+      "licence" : "MIT",
+      "repository" : "handy-computer/gigaam-v3-e2e-rnnt-gguf",
+      "revision" : "3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d",
+      "sha256" : "78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a"
+    },
+    {
+      "architecture" : "whisper",
+      "bytes" : 539212484,
+      "filename" : "ggml-model-q5_0.bin",
+      "id" : "nb_whisper_medium",
+      "languages" : [
+        "no",
+        "nb",
+        "nn"
+      ],
+      "licence" : "Apache-2.0",
+      "repository" : "NbAiLab/nb-whisper-medium",
+      "revision" : "0ed074d5985bd56ca4140159a9dbffbc3fb5117e",
+      "sha256" : "18733de634af639a43b0f8c5f5a2ea0920de4c5b32a5570ec130981581c0e5e7"
+    },
+    {
+      "architecture" : "whisper",
+      "bytes" : 886381536,
+      "filename" : "ivrit-whisper-large-v3-turbo-Q8_0.gguf",
+      "id" : "ivrit_whisper_large_v3_turbo",
+      "languages" : [
+        "he"
+      ],
+      "licence" : "Apache-2.0",
+      "repository" : "adolan/ivrit-whisper-large-v3-turbo-gguf",
+      "revision" : "a12befaff80add995ac6a8fe10cbb7f38438c7b5",
+      "sha256" : "23756afa3d3c52cd3cb55e259c8373373eba6d19c3858a67531ba2772b7f272f"
+    }
+  ]
+}

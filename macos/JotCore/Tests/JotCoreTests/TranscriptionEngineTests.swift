@@ -243,10 +243,14 @@ final class TranscriptionEngineTests: XCTestCase {
 
     func testWhatEachServiceSupports() {
         typealias P = SettingsStore.TranscriptionProvider
-        XCTAssertEqual(P.allCases.filter(\.supportsLive), [.gemini, .microsoft, .xai])
+        // Parakeet streams locally (`ParakeetLiveTranscriber`); the other
+        // three stream over a socket.
+        XCTAssertEqual(P.allCases.filter(\.supportsLive), [.gemini, .microsoft, .xai, .parakeet])
         XCTAssertEqual(P.allCases.filter(\.supportsSmart), [.gemini, .microsoft, .elevenLabs, .xai])
-        XCTAssertEqual(P.allCases.filter { $0.keychainAccount == nil }, [.parakeet])
-        XCTAssertEqual(Set(P.allCases.compactMap(\.keychainAccount)).count, P.allCases.count - 1, "one Keychain item each")
+        // The on-device models need no key; everything else does.
+        XCTAssertEqual(P.allCases.filter { $0.keychainAccount == nil }, [.parakeet, .appleSpeech, .gguf])
+        let keyed = P.allCases.compactMap(\.keychainAccount)
+        XCTAssertEqual(Set(keyed).count, keyed.count, "one Keychain item each, never shared")
     }
 
     func testLiveFollowsTheServicesStreamingSupport() {

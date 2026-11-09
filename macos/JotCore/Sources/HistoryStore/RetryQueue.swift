@@ -69,6 +69,14 @@ enum RetryDisposition: Equatable {
             return .permanent(code: "empty", message: nil)
         case .safetyBlocked:
             return .permanent(code: "safety", message: nil)
+        case .noSpeech:
+            // Near-unreachable: a row only reaches the queue after the gate
+            // already passed it at capture time. A recovered recording from a
+            // crashed process has not been gated, though, and this is where
+            // one with no speech in it lands. The row fails rather than
+            // disappearing — the recording is the user's, and a detector that
+            // is wrong about it must leave them a manual Retry.
+            return .permanent(code: "no_speech", message: nil)
         }
     }
 }

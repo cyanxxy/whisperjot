@@ -892,6 +892,20 @@ public final class DictationCoordinator: ObservableObject {
 
     private func failTranscription(sessionID: UUID, error: Error) async {
         guard session?.id == sessionID else { return }
+        // The speech detector heard no speech, so nothing was sent. It is the
+        // authority on that question — the energy heuristics below exist only
+        // because, without it, loudness was all we had — so this needs no
+        // tiebreaker: discard quietly, the same as a micro-clip or a muted
+        // microphone. The detector only ever says this when it ran and
+        // succeeded (`SileroSpeechDetector` returns nil otherwise), so a
+        // missing or broken model can never reach here.
+        if case .some(.noSpeech) = error as? TranscriptionError {
+            lastSilenceReason = .noSpeech
+            apply(.silenceOnly)
+            discardSessionArtifacts()
+            session = nil
+            return
+        }
         // Empty transcript: silence is judged by AUDIO ENERGY, not duration —
         // a long quiet hold is "no speech", never "Failed" (F9b; dogfood bug).
         // Speech energy present but no transcript = real failure, retryable (F9a).
@@ -962,6 +976,8 @@ public final class DictationCoordinator: ObservableObject {
         case .timeout: failure = .timeout; code = "timeout"
         case .emptyTranscript: failure = .validation; code = "empty"
         case .safetyBlocked: failure = .safetyBlocked; code = "safety"
+        // Handled above as a quiet discard; never reaches the failure matrix.
+        case .noSpeech: failure = .validation; code = "no_speech"
         case nil: failure = .network; code = "unknown"
         }
         updateMeta { $0.status = .failed; $0.errorCode = code; $0.errorMessage = detail }

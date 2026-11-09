@@ -201,17 +201,91 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "experimentalNoiseHandling")
     }
 
-    /// Stream audio to the Live API over a WebSocket and show words as they are
-    /// spoken, instead of uploading the clip at key-up.
+    /// Which GGUF model transcribes, when that service is chosen. An id
+    /// this build does not know (a downgrade, or a model we dropped) reads as
+    /// nothing chosen rather than failing a dictation.
+    public var ggufModel: GGUFCatalog.Artifact? {
+        Self.defaults.string(forKey: "ggufModel").flatMap(GGUFCatalog.artifact(id:))
+    }
+
+    public func setGGUFModel(_ id: String?) {
+        Self.set(id, forKey: "ggufModel")
+    }
+
+    /// Let the Dictionary bias Parakeet's decoder, not just correct its
+    /// output. OFF by default for two reasons, both in
+    /// `ParakeetVocabulary`'s notes: it needs a second model downloaded, and
+    /// it decodes the clip on a different path (overlapping windows), so the
+    /// default stays exactly what shipped.
+    public var parakeetVocabularyBoosting: Bool {
+        Self.defaults.bool(forKey: "parakeetVocabularyBoosting")
+    }
+
+    public func setParakeetVocabularyBoosting(_ enabled: Bool) {
+        Self.set(enabled, forKey: "parakeetVocabularyBoosting")
+    }
+
+    /// Give the loaded on-device model back when nothing has used it for a
+    /// while. OFF by default, and deliberately: a reload costs seconds (the
+    /// first one on a Mac, minutes), so this trades the next dictation's
+    /// latency for a few hundred megabytes. Worth it on a small Mac, wrong as
+    /// a default.
+    public var unloadLocalModelWhenIdle: Bool {
+        Self.defaults.bool(forKey: "unloadLocalModelWhenIdle")
+    }
+
+    public func setUnloadLocalModelWhenIdle(_ enabled: Bool) {
+        Self.set(enabled, forKey: "unloadLocalModelWhenIdle")
+    }
+
+    /// How long the model may sit unused before it is given back. Clamped to
+    /// 5 minutes at the low end: anything shorter and an ordinary pause
+    /// between dictations starts paying for a reload.
+    public var localModelIdleMinutes: Int {
+        let stored = Self.defaults.object(forKey: "localModelIdleMinutes") as? Int ?? 15
+        return max(5, min(stored, 240))
+    }
+
+    public func setLocalModelIdleMinutes(_ minutes: Int) {
+        Self.set(max(5, min(minutes, 240)), forKey: "localModelIdleMinutes")
+    }
+
+    /// Which language Apple Speech transcribes in. Unset means the Mac's own
+    /// language, resolved through Apple's locale equivalence
+    /// (`AppleSpeech.resolvedLocale`), so most people never choose one.
+    public var appleSpeechLocale: Locale? {
+        Self.defaults.string(forKey: "appleSpeechLocale").map(Locale.init(identifier:))
+    }
+
+    public func setAppleSpeechLocale(_ locale: Locale?) {
+        Self.set(locale?.identifier(.bcp47), forKey: "appleSpeechLocale")
+    }
+
+    /// Run the on-device speech detector before transcribing, on every
+    /// service. ON by default: a capture with no speech in it has nothing to
+    /// transcribe, and sending it only buys an invented sentence. Entirely
+    /// local, and it fails open — a detector that is missing or broken gates
+    /// nothing (`SileroSpeechDetector`).
+    public var speechGate: Bool {
+        Self.defaults.object(forKey: "speechGate") as? Bool ?? true
+    }
+
+    public func setSpeechGate(_ enabled: Bool) {
+        Self.set(enabled, forKey: "speechGate")
+    }
+
+    /// Stream audio as it is captured and show words as they are spoken,
+    /// instead of transcribing the clip at key-up.
     ///
     /// Experimental and off by default. It is a genuinely different transport
-    /// with a genuinely different failure surface — a socket can die mid-sentence
-    /// where an upload either succeeds or does not — so it earns its way on by
+    /// with a genuinely different failure surface — a socket can die
+    /// mid-sentence where an upload either succeeds or does not, and a local
+    /// decoder can fall behind the microphone — so it earns its way on by
     /// dogfooding, not by being the new default.
     ///
-    /// Turning this on never risks words. The CAF is written exactly as before,
-    /// and a live stream that ends any way other than cleanly is discarded in
-    /// favour of the batch upload over that file.
+    /// Turning this on never risks words. The CAF is written exactly as
+    /// before, and a live stream that ends any way other than cleanly is
+    /// discarded in favour of transcribing that file.
     public var liveTranscription: Bool {
         Self.defaults.bool(forKey: "liveTranscription")
     }
@@ -272,6 +346,15 @@ public struct SettingsStore: Sendable {
         /// NVIDIA Parakeet TDT 0.6B v3, on this Mac. No key, no network once
         /// the model is downloaded.
         case parakeet
+        /// Apple's own on-device model, through the Speech framework. No key,
+        /// no network, and nothing for Jot to download: the assets are the
+        /// OS's and Settings asks it to fetch them.
+        case appleSpeech
+        /// A GGUF model on transcribe.cpp's Metal runtime (Whisper,
+        /// Qwen3-ASR, SenseVoice, …), for the languages and trade-offs
+        /// Parakeet does not cover. Only offered in a build that has the
+        /// native runtime (`TranscribeNative.isAvailable`).
+        case gguf
 
         /// The Keychain item holding this service's key; nil for a local model.
         public var keychainAccount: KeychainStore.Account? {
@@ -282,7 +365,7 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return .elevenLabs
             case .openAI: return .openAI
             case .xai: return .xai
-            case .parakeet: return nil
+            case .parakeet, .appleSpeech, .gguf: return nil
             }
         }
 
@@ -296,6 +379,8 @@ public struct SettingsStore: Sendable {
             case .openAI: return "OpenAI"
             case .xai: return "Grok"
             case .parakeet: return "Parakeet"
+            case .appleSpeech: return "Apple Speech"
+            case .gguf: return "Local model"
             }
         }
 
@@ -310,14 +395,22 @@ public struct SettingsStore: Sendable {
             case .xai: return "xAI Grok Voice Transcribe 2.0"
             // The model picked in Transcription (v3 or Ultra).
             case .parakeet: return "\(SettingsStore().parakeetVariant.displayName) (on this Mac)"
+            case .appleSpeech: return "Apple Speech (on this Mac)"
+            case .gguf:
+                return (SettingsStore().ggufModel?.displayName).map { "\($0) (on this Mac)" }
+                    ?? "No model chosen"
             }
         }
 
         /// Whether Live transcription has a streaming API to use here.
         public var supportsLive: Bool {
             switch self {
-            case .gemini, .microsoft, .xai: return true
-            case .meta, .elevenLabs, .openAI, .parakeet: return false
+            // Parakeet streams locally while the key is held
+            // (`ParakeetLiveTranscriber`); Apple's batch preset does not.
+            case .gemini, .microsoft, .xai, .parakeet: return true
+            // transcribe.cpp streams, but Jot's GGUF path is whole-clip for
+            // now: the streaming surface is a separate piece of work.
+            case .meta, .elevenLabs, .openAI, .appleSpeech, .gguf: return false
             }
         }
 
@@ -326,7 +419,7 @@ public struct SettingsStore: Sendable {
         public var supportsSmart: Bool {
             switch self {
             case .gemini, .microsoft, .elevenLabs, .xai: return true
-            case .meta, .openAI, .parakeet: return false
+            case .meta, .openAI, .parakeet, .appleSpeech, .gguf: return false
             }
         }
     }

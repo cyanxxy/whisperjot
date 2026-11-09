@@ -1,0 +1,247 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import AVFoundation
+import Foundation
+import Speech
+
+/// Apple's on-device speech recognition, through `SpeechAnalyzer` and
+/// `SpeechTranscriber` (the Speech framework's macOS 26 API, read from the
+/// MacOSX27.2 SDK's `Speech.swiftinterface` on 2026-11-08; the shipped
+/// surface is what these calls are pinned to, not the WWDC talk).
+///
+/// Why it is worth a second local model beside Parakeet: the assets belong to
+/// the OS, so there is nothing for us to download, verify or keep up to date;
+/// it covers locales Parakeet does not; and it is the only engine here that
+/// takes the user's Dictionary as a *bias on the decoder*
+/// (`AnalysisContext.contextualStrings`) instead of a string replacement
+/// afterwards.
+///
+/// What it is not: a streaming path. `SpeechTranscriber.Preset.transcription`
+/// is the batch, final-results-only preset, which is what a hold-to-dictate
+/// capture wants.
+public enum AppleSpeech {
+    public static let modelID = "apple-speech"
+
+    /// Whether this Mac has the framework's transcriber at all. False on
+    /// hardware or an install where Apple ships no assets.
+    public static var isAvailable: Bool { SpeechTranscriber.isAvailable }
+
+    /// The locale the framework will actually use for `requested`, through
+    /// Apple's own equivalence (so `en_NL` resolves to `en-US`). nil when the
+    /// language is not supported at all.
+    ///
+    /// Deliberately no fallback to English: a Mac set to a language Apple has
+    /// no model for would then have its speech decoded as English, and an
+    /// English model given German audio writes confident nonsense straight to
+    /// the cursor. Nothing is worse than wrong words, so this refuses and
+    /// Settings asks the user to pick a language it does have.
+    public static func resolvedLocale(for requested: Locale = .current) async -> Locale? {
+        await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+    }
+
+    public static func supportedLocales() async -> [Locale] {
+        await SpeechTranscriber.supportedLocales
+    }
+
+    public static func installedLocales() async -> [Locale] {
+        await SpeechTranscriber.installedLocales
+    }
+
+    /// Whether this locale's assets are on the Mac already.
+    ///
+    /// `installedLocales` is the authority, not `AssetInventory.status`:
+    /// measured on macOS 27.2, a Mac with en-US listed in `installedLocales`
+    /// (and transcribing with it) still reports `.supported` for the
+    /// `.transcription` preset's modules. Reading status as "installed" here
+    /// would refuse every dictation on a Mac that is ready to go.
+    public static func isInstalled(_ locale: Locale) async -> Bool {
+        let wanted = locale.identifier(.bcp47)
+        return await SpeechTranscriber.installedLocales
+            .contains { $0.identifier(.bcp47) == wanted }
+    }
+
+    public static func status(_ locale: Locale) async -> AssetInventory.Status {
+        await AssetInventory.status(forModules: [transcriber(locale)])
+    }
+
+    /// Downloads this locale's assets. Explicit, from Settings — never from
+    /// the dictation path, where it would turn one hold into a silent
+    /// several-hundred-megabyte download.
+    public static func install(_ locale: Locale, progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        guard let request = try await AssetInventory.assetInstallationRequest(
+            supporting: [transcriber(locale)]
+        ) else {
+            // Nothing to install: already here, or this locale needs nothing.
+            await Reservations.shared.reserve(locale)
+            return
+        }
+        let observation = progress.map { report in
+            request.progress.observe(\.fractionCompleted, options: [.initial, .new]) { progress, _ in
+                report(progress.fractionCompleted)
+            }
+        }
+        defer { observation?.invalidate() }
+        try await request.downloadAndInstall()
+        await Reservations.shared.reserve(locale)
+        Log.transcription.info("Apple Speech installed \(locale.identifier(.bcp47), privacy: .public)")
+    }
+
+    /// Hands a locale's assets back, so the OS may reclaim them.
+    public static func release(_ locale: Locale) async {
+        await Reservations.shared.release(locale)
+    }
+
+    static func transcriber(_ locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, preset: .transcription)
+    }
+
+    /// `AssetInventory` keeps a small, fixed number of locales reserved
+    /// (`maximumReservedLocales`) and an unreserved one can be reclaimed
+    /// under disk pressure. One owner for those reservations, so repeatedly
+    /// choosing the same locale does not spend the budget, and the oldest
+    /// goes when the budget is full.
+    actor Reservations {
+        static let shared = Reservations()
+        private var held: [Locale] = []
+
+        func reserve(_ locale: Locale) async {
+            guard !held.contains(locale) else { return }
+            let budget = AssetInventory.maximumReservedLocales
+            while held.count >= budget, budget > 0, let oldest = held.first {
+                _ = await AssetInventory.release(reservedLocale: oldest)
+                held.removeFirst()
+            }
+            do {
+                if try await AssetInventory.reserve(locale: locale) {
+                    held.append(locale)
+                }
+            } catch {
+                // A reservation we could not take costs nothing now: the
+                // assets are installed either way, and the OS reclaiming them
+                // later shows up as a reinstall in Settings.
+                Log.transcription.error(
+                    "could not reserve \(locale.identifier(.bcp47), privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+
+        func release(_ locale: Locale) async {
+            _ = await AssetInventory.release(reservedLocale: locale)
+            held.removeAll { $0 == locale }
+        }
+    }
+}
+
+/// Apple Speech as an engine.
+public struct AppleSpeechEngine: TranscriptionEngine {
+    private let locale: @Sendable () -> Locale?
+
+    /// `locale` is read per dictation, so changing it in Settings applies to
+    /// the next one. nil means "whatever the Mac's language resolves to".
+    public init(locale: @escaping @Sendable () -> Locale? = { SettingsStore().appleSpeechLocale }) {
+        self.locale = locale
+    }
+
+    public var modelID: String { AppleSpeech.modelID }
+
+    public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        guard AppleSpeech.isAvailable else {
+            throw TranscriptionError.modelUnavailable(
+                model: modelID, detail: "This Mac has no on-device speech model"
+            )
+        }
+        guard let resolved = await AppleSpeech.resolvedLocale(for: locale() ?? .current) else {
+            throw TranscriptionError.modelUnavailable(
+                model: modelID, detail: "Apple Speech has no model for this language"
+            )
+        }
+        guard await AppleSpeech.isInstalled(resolved) else {
+            // Kept, not failed — the same promise the Parakeet path makes:
+            // the recording waits in History for the download.
+            throw TranscriptionError.modelUnavailable(
+                model: modelID,
+                detail: "Install the \(resolved.identifier(.bcp47)) model in Settings → Transcription"
+            )
+        }
+        // The deadline is the caller's, not the model's: a wedged local run
+        // must surface as a timeout the user can retry, not as a hang.
+        do {
+            let raw = try await GeminiClient.withDeadline(seconds: deadline) {
+                try await Self.run(cafURL: cafURL, locale: resolved, keywords: keywords)
+            }
+            let text = LocalTranscriptHygiene.strip(raw)
+            if text.isEmpty, !raw.isEmpty {
+                Log.transcription.info("Apple Speech produced only a model artifact — reading it as silence")
+                throw TranscriptionError.emptyTranscript
+            }
+            return text
+        } catch is GeminiClient.DeadlineExceeded {
+            throw TranscriptionError.timeout
+        }
+    }
+
+    private static func run(cafURL: URL, locale: Locale, keywords: [String]) async throws -> String {
+        let started = ContinuousClock.now
+        let transcriber = AppleSpeech.transcriber(locale)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+        if !keywords.isEmpty {
+            // Real decoder-side biasing, which is why the Dictionary is worth
+            // passing here at all.
+            let context = AnalysisContext()
+            context.contextualStrings = [.general: keywords]
+            try await analyzer.setContext(context)
+        }
+
+        // Collecting starts before the audio is fed: the results sequence is
+        // live, and it ends when the analyzer finishes.
+        let collected = Task { try await collect(transcriber.results) }
+        do {
+            let file = try AVAudioFile(forReading: cafURL)
+            _ = try await analyzer.analyzeSequence(from: file)
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            collected.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw TranscriptionError.network("apple-speech: \(error.localizedDescription)")
+        }
+        let text = try await collected.value
+        Log.transcription.info(
+            "Apple Speech (\(locale.identifier(.bcp47), privacy: .public)) in \(Self.milliseconds(since: started), privacy: .public) ms"
+        )
+        guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
+        return text
+    }
+
+    /// Every finalized result, in the order the analyzer produced it.
+    /// Volatile (in-progress) results are skipped: this path pastes once, at
+    /// the end, so a partial would only risk duplicating a phrase.
+    private static func collect(
+        _ results: some AsyncSequence<SpeechTranscriber.Result, any Error> & Sendable
+    ) async throws -> String {
+        var pieces: [String] = []
+        for try await result in results where result.isFinal {
+            pieces.append(String(result.text.characters))
+        }
+        return pieces.joined(separator: " ")
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
+        let elapsed = ContinuousClock.now - start
+        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+    }
+}

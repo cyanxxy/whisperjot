@@ -34,7 +34,7 @@ final class DictationController {
         reader: AXReadBack(),
         learner: EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
     )
-    private let transcriptionService: RoutingTranscriptionService
+    private let transcriptionService: any TranscriptionServicing
     private let historyStore: HistoryStore?
     private var recoveryScanner: RecoveryScanner?
     private var retryQueue: RetryQueue?
@@ -95,6 +95,16 @@ final class DictationController {
         }
         let dictionary = DictionaryStore()
         let provider = settings.transcriptionProvider
+        if provider == .parakeet {
+            // Local streaming: no socket, no key, nothing leaves the Mac. It
+            // still goes through the same breaker and the same
+            // whole-clip-is-oracle reconciliation as the remote ones.
+            return ParakeetLiveTranscriber(
+                variant: settings.parakeetVariant,
+                biasTerms: dictionary.sanitizedVocabulary(),
+                replacementRules: { DictionaryStore().replacementRules() }
+            )
+        }
         if provider != .gemini {
             // Each service's own streaming API (Microsoft, Grok); same rules —
             // key presence from memory, the key itself read at connect.
@@ -135,10 +145,18 @@ final class DictationController {
         // Every other service is opt-in (Settings → Advanced); the router reads
         // the choice per dictation, so a queued recording retries on the
         // current one.
-        let service = RoutingTranscriptionService(
-            gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
+        // The speech detector wraps the router, not one engine: a hold with no
+        // speech in it must not become a Gemini request either, and every
+        // model invents text for silence. One detector, every service.
+        let service = SpeechGatedTranscriptionService(
+            wrapping: RoutingTranscriptionService(
+                gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
+            )
         )
         transcriptionService = service
+        // Does nothing unless the user turned on giving the model back when
+        // idle; one sweeper for the process.
+        ParakeetModel.startIdleSweeper()
         historyStore = try? HistoryStore.standard()
         coordinator = DictationCoordinator(
             audioFactory: { [warmEngines] in warmEngines.take() },
@@ -929,6 +947,13 @@ final class DictationController {
             correctionDeferral = nil
             correctionHoldUntil = .distantPast
             sessionStartedAt = Date()
+            // A loaded local model is not necessarily a warm one — Core ML
+            // gives its buffers back under memory pressure, and the run that
+            // reclaims them pays for it. Refresh it now, while the user is
+            // still speaking, instead of inside their transcription. It
+            // returns at once for a model that ran in the last minute, and
+            // does nothing at all for a cloud service.
+            ParakeetModel.prewarmIfSelected()
             earcons.play(.start)
             hud.repositionToActiveScreen() // follow the dictation display (audit L14)
             setPill(.listening(locked: false))

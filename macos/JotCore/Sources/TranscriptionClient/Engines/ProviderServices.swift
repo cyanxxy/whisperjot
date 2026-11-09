@@ -27,6 +27,8 @@ public enum ProviderServices {
         case .openAI: return OpenAI.defaultModel
         case .xai: return Grok.defaultModel
         case .parakeet: return ParakeetVariant.v3.modelID
+        case .appleSpeech: return AppleSpeech.modelID
+        case .gguf: return SettingsStore().ggufModel?.id ?? "gguf"
         }
     }
 
@@ -49,6 +51,8 @@ public enum ProviderServices {
             .openAI: service(OpenAIEngine(apiKey: { KeychainStore.loadAPIKey(.openAI) })),
             .xai: service(GrokEngine(apiKey: { KeychainStore.loadAPIKey(.xai) }, clean: clean)),
             .parakeet: service(ParakeetEngine()),
+            .appleSpeech: service(AppleSpeechEngine()),
+            .gguf: service(GGUFEngine()),
         ]
     }
 
@@ -70,7 +74,7 @@ public enum ProviderServices {
             return await OpenAIEngine(apiKey: { key }).validateKey()
         case .xai:
             return await GrokEngine(apiKey: { key }, clean: { true }).validateKey()
-        case .parakeet:
+        case .parakeet, .appleSpeech, .gguf:
             return .valid
         }
     }
@@ -102,7 +106,7 @@ public enum ProviderServices {
                 return request
             })
             return (LiveTranscriptionSession(transport: transport, dialect: GrokLiveDialect()), "\(Grok.model)-live")
-        case .gemini, .meta, .elevenLabs, .openAI, .parakeet:
+        case .gemini, .meta, .elevenLabs, .openAI, .parakeet, .appleSpeech, .gguf:
             return nil
         }
     }

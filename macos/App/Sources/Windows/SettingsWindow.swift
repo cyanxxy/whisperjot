@@ -552,7 +552,7 @@ struct PrivacyPane: View {
         case .elevenLabs: return "Sent to ElevenLabs (api.elevenlabs.io) with your key"
         case .openAI: return "Sent to OpenAI (api.openai.com) with your key"
         case .xai: return "Sent to xAI (api.x.ai) with your key"
-        case .parakeet: return "Never leaves — transcribed on this Mac"
+        case .parakeet, .appleSpeech, .gguf: return "Never leaves — transcribed on this Mac"
         }
     }
 
@@ -1002,6 +1002,24 @@ struct TranscriptionServiceSection: View {
     /// The model is being loaded — on its first load on this Mac, compiled
     /// for the Neural Engine, which can take minutes.
     @State private var parakeetPreparing = false
+    /// Apple Speech: the locales it offers, which of those are on this Mac,
+    /// and the one chosen (nil = follow the Mac's language). Read from the
+    /// framework when the pane appears, so an empty list means "not asked
+    /// yet", never "none".
+    @State private var appleLocales: [Locale] = []
+    @State private var appleInstalled: Set<String> = []
+    @State private var appleChoice: Locale?
+    @State private var appleInstalling = false
+    @State private var appleInstallProgress: Double?
+    @State private var appleInstallFailed: String?
+    @State private var unloadWhenIdle = SettingsStore().unloadLocalModelWhenIdle
+    @State private var ggufModelID = SettingsStore().ggufModel?.id
+    @State private var ggufProgress: Double?
+    @State private var ggufFailed: String?
+    @State private var vocabularyBoosting = SettingsStore().parakeetVocabularyBoosting
+    @State private var ctcInstalled = ParakeetVocabulary.isInstalled
+    @State private var ctcProgress: Double?
+    @State private var ctcFailed: String?
     /// The Azure fields are drafts, like the Gemini overrides: they commit on
     /// Return or on leaving the field, never per keystroke.
     private enum AzureField: Hashable { case resource, deployment }
@@ -1022,7 +1040,7 @@ struct TranscriptionServiceSection: View {
                     columns: [GridItem(.flexible(), spacing: JotUI.Spacing.s), GridItem(.flexible(), spacing: JotUI.Spacing.s)],
                     spacing: JotUI.Spacing.s
                 ) {
-                    ForEach(Provider.allCases, id: \.self) { option in
+                    ForEach(Self.offeredProviders, id: \.self) { option in
                         ServiceCard(
                             provider: option, selected: option == provider, ready: readiness[option] ?? false,
                             preparing: option == .parakeet && parakeetPreparing
@@ -1042,12 +1060,17 @@ struct TranscriptionServiceSection: View {
                 Section {
                     if provider == .parakeet {
                         parakeetRows
+                    } else if provider == .appleSpeech {
+                        appleSpeechRows
+                    } else if provider == .gguf {
+                        ggufRows
                     } else if let account = provider.keychainAccount {
                         if provider == .microsoft { microsoftRows }
                         keyRows(account)
                     }
                 } header: {
-                    Text(provider == .parakeet ? "On-device model" : "\(provider.displayName) setup")
+                    Text(provider == .parakeet || provider == .appleSpeech
+                         ? "On-device model" : "\(provider.displayName) setup")
                 }
             }
         }
@@ -1059,6 +1082,7 @@ struct TranscriptionServiceSection: View {
         .onAppear {
             refreshStatus(for: provider)
             refreshReadiness()
+            refreshAppleSpeech()
             Task { parakeetPreparing = await ParakeetModel.isPreparing() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .parakeetReadinessDidChange).receive(on: RunLoop.main)) { note in
@@ -1083,13 +1107,34 @@ struct TranscriptionServiceSection: View {
         }
     }
 
+    /// The services this build can actually offer.
+    ///
+    /// GGUF models need the transcribe.cpp runtime, which is an optional
+    /// local build (`macos/scripts/build-transcribe.sh`) that a clean clone
+    /// has never produced. Without it every model in the catalog would
+    /// download and then refuse to load, so the card is not shown at all
+    /// rather than offered as a dead end. Everything else is always
+    /// available.
+    static var offeredProviders: [Provider] {
+        Provider.allCases.filter { $0 != .gguf || TranscribeNative.isAvailable }
+    }
+
     private func refreshReadiness() {
         installedVariants = Set(ParakeetVariant.allCases.filter { ParakeetModel.isInstalled($0) })
-        readiness = Dictionary(uniqueKeysWithValues: Provider.allCases.map { option in
+        readiness = Dictionary(uniqueKeysWithValues: Self.offeredProviders.map { option in
             let ready: Bool
             switch option {
             case .parakeet:
                 ready = ParakeetModel.isInstalled
+            case .appleSpeech:
+                // The language this provider would actually use has to be
+                // installed, not merely some language: a card that says ready
+                // while the chosen locale is missing sends the user into a
+                // dictation that refuses. `refreshAppleSpeech` fills the
+                // installed set in asynchronously.
+                ready = appleSpeechReady
+            case .gguf:
+                ready = SettingsStore().ggufModel.map { GGUFCatalog.isInstalled($0) } ?? false
             case .microsoft:
                 ready = KeychainStore.hasKey(.microsoft) && Microsoft.resourceNameProblem(settings.microsoftResource) == nil
             default:
@@ -1292,6 +1337,293 @@ struct TranscriptionServiceSection: View {
                 .font(JotUI.TypeScale.labelSmall())
                 .foregroundStyle(JotUI.Colors.error)
         }
+        Toggle("Let the Dictionary guide the model", isOn: $vocabularyBoosting)
+            .onChange(of: vocabularyBoosting) { _, on in
+                settings.setParakeetVocabularyBoosting(on)
+                if on, !ParakeetVocabulary.isInstalled { downloadCtcModel() }
+            }
+        HStack {
+            if let progress = ctcProgress {
+                ProgressView(value: progress)
+                Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                    .font(JotUI.TypeScale.labelSmall())
+                    .monospacedDigit()
+            } else {
+                Text(vocabularyBoosting
+                     ? (ctcInstalled
+                        ? "Your Dictionary words guide the model while it transcribes, instead of only correcting its text afterwards. This decodes the recording differently, so transcripts may change slightly."
+                        : "Needs a second, smaller model for word spotting.")
+                     : "Your Dictionary corrects the text after the model has run.")
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if vocabularyBoosting, !ctcInstalled {
+                    Button("Download") { downloadCtcModel() }
+                } else if ctcInstalled, !vocabularyBoosting {
+                    Button("Remove", role: .destructive) {
+                        ParakeetVocabulary.remove()
+                        ctcInstalled = false
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        if let ctcFailed {
+            Text(ctcFailed)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.error)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Toggle("Give the model back when idle", isOn: $unloadWhenIdle)
+            .onChange(of: unloadWhenIdle) { _, on in
+                settings.setUnloadLocalModelWhenIdle(on)
+            }
+        Text(unloadWhenIdle
+             ? "Frees a few hundred megabytes after \(settings.localModelIdleMinutes) minutes unused. The next dictation reloads it, which takes a few seconds."
+             : "The model stays loaded, so every dictation starts immediately.")
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A GGUF model: which one, and whether it is downloaded.
+    ///
+    /// Unlike Parakeet there is no single right choice — these exist for the
+    /// languages Parakeet does not cover — so the picker leads with what each
+    /// one is for and what it costs to fetch.
+    @ViewBuilder
+    private var ggufRows: some View {
+        Picker("Model", selection: $ggufModelID) {
+            Text("None").tag(String?.none)
+            ForEach(GGUFCatalog.all, id: \.id) { model in
+                Text(GGUFCatalog.isInstalled(model)
+                     ? model.displayName
+                     : "\(model.displayName) — \(model.downloadSize)")
+                    .tag(String?.some(model.id))
+            }
+        }
+        .disabled(ggufProgress != nil)
+        .onChange(of: ggufModelID) { _, chosen in
+            ggufFailed = nil
+            settings.setGGUFModel(chosen)
+            refreshReadiness()
+        }
+        if let model = ggufModelID.flatMap(GGUFCatalog.artifact(id:)) {
+            Text(model.summary)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(.secondary)
+            HStack {
+                if let progress = ggufProgress {
+                    ProgressView(value: progress)
+                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                        .font(JotUI.TypeScale.labelSmall())
+                        .monospacedDigit()
+                } else if GGUFCatalog.isInstalled(model) {
+                    Label("Model on this Mac", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(JotUI.Colors.success)
+                    Spacer()
+                    Button("Remove Model…", role: .destructive) {
+                        GGUFCatalog.remove(model)
+                        refreshReadiness()
+                    }
+                } else {
+                    Button("Download \(model.displayName) (\(model.downloadSize))") {
+                        downloadGGUF(model)
+                    }
+                    Spacer()
+                }
+            }
+            // The weights are someone else's work; say whose and under what.
+            Text("\(model.licence) · \(model.repository)")
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(.secondary)
+            if let failure = ggufFailed {
+                Text(failure)
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func downloadGGUF(_ model: GGUFCatalog.Artifact) {
+        ggufFailed = nil
+        ggufProgress = 0
+        Task {
+            do {
+                try await GGUFDownloader.shared.install(model) { fraction in
+                    Task { @MainActor in ggufProgress = fraction }
+                }
+                await MainActor.run {
+                    ggufProgress = nil
+                    refreshReadiness()
+                }
+            } catch {
+                await MainActor.run {
+                    ggufProgress = nil
+                    ggufFailed = (error as? GGUFDownloader.Failure).map(Self.describe)
+                        ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// The first line is what went wrong; the rest is what to do about it.
+    private static func describe(_ failure: GGUFDownloader.Failure) -> String {
+        switch failure {
+        case .unreachable(let message): return message
+        case .rangeMismatch, .tooMuchData, .emptyPiece:
+            return "The download didn't arrive intact.\n\n\(GGUFDownloader.failureAdvice)"
+        case .cancelled: return "Download stopped."
+        case .install(let message): return message
+        }
+    }
+
+    /// Apple Speech's setup: which language, and whether its assets are here.
+    /// There is no model file of ours to manage — the assets belong to the OS,
+    /// so "Download" asks macOS for them and "Release" hands them back.
+    @ViewBuilder
+    private var appleSpeechRows: some View {
+        if !AppleSpeech.isAvailable {
+            Label("This Mac has no on-device Apple speech model", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(JotUI.Colors.error)
+        } else {
+            Picker("Language", selection: $appleChoice) {
+                Text("Follow the Mac's language").tag(Locale?.none)
+                ForEach(appleLocales, id: \.identifier) { locale in
+                    let tag = locale.identifier(.bcp47)
+                    Text(appleInstalled.contains(tag)
+                         ? (locale.localizedString(forIdentifier: locale.identifier) ?? tag)
+                         : "\((locale.localizedString(forIdentifier: locale.identifier) ?? tag)) — not downloaded")
+                        .tag(Locale?.some(locale))
+                }
+            }
+            .disabled(appleInstalling)
+            .onChange(of: appleChoice) { _, chosen in
+                appleInstallFailed = nil
+                guard chosen?.identifier != settings.appleSpeechLocale?.identifier else { return }
+                settings.setAppleSpeechLocale(chosen)
+            }
+            Text("Apple's model runs entirely on this Mac. macOS owns the language files, so they are shared with Dictation and cost Jot no download of its own.")
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let progress = appleInstallProgress {
+                    ProgressView(value: progress)
+                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                        .font(JotUI.TypeScale.labelSmall())
+                        .monospacedDigit()
+                } else if appleInstalling {
+                    ProgressView().controlSize(.small)
+                    Text("Asking macOS for the language files…")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else if appleSpeechReady {
+                    Label("Language ready on this Mac", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(JotUI.Colors.success)
+                    Spacer()
+                } else {
+                    Button("Download language") { installAppleSpeech() }
+                    Spacer()
+                }
+            }
+            if let appleInstallFailed {
+                Text(appleInstallFailed)
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Whether the language this provider would actually use is installed.
+    private var appleSpeechReady: Bool {
+        guard let chosen = appleChoice else {
+            // Following the Mac's language: any installed locale means the
+            // resolver has something to land on.
+            return !appleInstalled.isEmpty
+        }
+        return appleInstalled.contains(chosen.identifier(.bcp47))
+    }
+
+    private func refreshAppleSpeech() {
+        guard AppleSpeech.isAvailable else { return }
+        Task {
+            let supported = await AppleSpeech.supportedLocales()
+            let installed = await AppleSpeech.installedLocales()
+            await MainActor.run {
+                appleLocales = supported.sorted {
+                    ($0.localizedString(forIdentifier: $0.identifier) ?? $0.identifier)
+                        < ($1.localizedString(forIdentifier: $1.identifier) ?? $1.identifier)
+                }
+                appleInstalled = Set(installed.map { $0.identifier(.bcp47) })
+                appleChoice = settings.appleSpeechLocale
+                refreshReadiness()
+            }
+        }
+    }
+
+    private func installAppleSpeech() {
+        appleInstallFailed = nil
+        appleInstalling = true
+        appleInstallProgress = nil
+        Task {
+            // Nothing chosen means "follow the Mac", so install what the
+            // resolver would pick rather than guessing English.
+            guard let target = await AppleSpeech.resolvedLocale(for: appleChoice ?? .current) else {
+                await MainActor.run {
+                    appleInstalling = false
+                    appleInstallFailed = "Apple Speech has no model for this language."
+                }
+                return
+            }
+            do {
+                try await AppleSpeech.install(target) { fraction in
+                    Task { @MainActor in appleInstallProgress = fraction }
+                }
+                await MainActor.run {
+                    appleInstalling = false
+                    appleInstallProgress = nil
+                }
+                refreshAppleSpeech()
+            } catch {
+                await MainActor.run {
+                    appleInstalling = false
+                    appleInstallProgress = nil
+                    appleInstallFailed = "macOS couldn't fetch the language files: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    /// The word-spotting model vocabulary boosting needs. Separate from the
+    /// main model, and only fetched when the user turns boosting on.
+    private func downloadCtcModel() {
+        ctcFailed = nil
+        ctcProgress = 0
+        Task {
+            do {
+                try await ParakeetVocabulary.download { fraction in
+                    Task { @MainActor in ctcProgress = fraction }
+                }
+                await MainActor.run {
+                    ctcProgress = nil
+                    ctcInstalled = ParakeetVocabulary.isInstalled
+                }
+            } catch {
+                await MainActor.run {
+                    ctcProgress = nil
+                    ctcFailed = "The word-spotting model didn't download: \(error.localizedDescription)"
+                    // Leaving the switch on with no model would silently do
+                    // nothing, so it goes back off.
+                    vocabularyBoosting = false
+                    settings.setParakeetVocabularyBoosting(false)
+                }
+            }
+        }
     }
 
     private func downloadParakeet() {
@@ -1318,7 +1650,13 @@ struct TranscriptionServiceSection: View {
         case .gemini:
             return "Gemini transcribes your recordings. Every other service uses your own key with that company, or for Parakeet, no key and no network at all."
         case .parakeet:
-            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary still corrects spellings afterwards, but isn't used while transcribing."
+            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with vocabulary boosting on it also guides the model while it transcribes."
+                + Self.sharedNote(provider)
+        case .appleSpeech:
+            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for Jot to download. It is the one service that uses your Dictionary while transcribing, as a hint to the model rather than a correction afterwards."
+                + Self.sharedNote(provider)
+        case .gguf:
+            return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes."
                 + Self.sharedNote(provider)
         case .meta:
             return "Recordings go to Meta's Model API (api.meta.ai) under your key and Meta's terms." + Self.sharedNote(provider)
@@ -1354,6 +1692,8 @@ extension SettingsStore.TranscriptionProvider {
         case .openAI: return "circle.hexagongrid.fill"
         case .xai: return "bolt.fill"
         case .parakeet: return "cpu"
+        case .appleSpeech: return "apple.logo"
+        case .gguf: return "shippingbox"
         }
     }
 
@@ -1366,7 +1706,7 @@ extension SettingsStore.TranscriptionProvider {
         case .elevenLabs: return URL(string: "https://elevenlabs.io/app/settings/api-keys")
         case .openAI: return URL(string: "https://platform.openai.com/api-keys")
         case .xai: return URL(string: "https://console.x.ai")
-        case .parakeet: return nil
+        case .parakeet, .appleSpeech, .gguf: return nil
         }
     }
 
@@ -1379,6 +1719,8 @@ extension SettingsStore.TranscriptionProvider {
         case .openAI: return JotUI.Colors.Tile.openAI
         case .xai: return JotUI.Colors.Tile.xai
         case .parakeet: return JotUI.Colors.Tile.parakeet
+        case .appleSpeech: return JotUI.Colors.Tile.appleSpeech
+        case .gguf: return JotUI.Colors.Tile.gguf
         }
     }
 }

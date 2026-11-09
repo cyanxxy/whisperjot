@@ -89,6 +89,9 @@ public enum ParakeetModel {
     /// in well under a second.
     public enum Readiness: Sendable, Equatable {
         case preparing, ready, failed
+        /// Given back after sitting unused (`unloadLocalModelWhenIdle`). Not
+        /// an error: the next dictation reloads it.
+        case idle
     }
 
     /// Whether a load is under way right now.
@@ -126,15 +129,60 @@ public enum ParakeetModel {
     ) async throws {
         try await AsrModels.download(version: variant.version, progressHandler: { progress($0.fractionCompleted) })
         Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) downloaded")
+        // A fresh download is recorded only once it has loaded and run — see
+        // `prewarmIfSelected`. Any receipt from an earlier copy is wrong now.
+        LocalModelReceipt.forget(variant: variant.rawValue)
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
         prewarmIfSelected()
     }
 
     public static func remove(_ variant: ParakeetVariant = selected) {
         try? FileManager.default.removeItem(at: directory(variant))
+        LocalModelReceipt.forget(variant: variant.rawValue)
         Task { await ParakeetRuntime.shared.unload(variant) }
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
     }
+
+    /// Watches for a model nobody is using and gives it back, when the user
+    /// asked for that (`unloadLocalModelWhenIdle`, off by default). The other
+    /// half of `prewarmIfSelected`: that one keeps a model loaded, this one
+    /// hands it back.
+    ///
+    /// One sweeper for the process, checking once a minute — far coarser than
+    /// the idle window itself, because being a few minutes late to free
+    /// memory costs nothing and a tight timer wakes the CPU for nothing. It
+    /// never runs during a dictation: `unloadIfIdle` only fires when no
+    /// inference has run inside the window, and the actor serializes it
+    /// against any that starts.
+    ///
+    /// On the main actor because the task handle is process-wide mutable
+    /// state and this is called from the app's own setup; it makes the
+    /// idempotence real rather than assumed.
+    @MainActor
+    public static func startIdleSweeper() {
+        guard sweeper == nil else { return }
+        sweeper = Task.detached(priority: .background) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                let settings = SettingsStore()
+                guard settings.unloadLocalModelWhenIdle else { continue }
+                let idle = Duration.seconds(settings.localModelIdleMinutes * 60)
+                if await ParakeetRuntime.shared.unloadIfIdle(after: idle) {
+                    announce(.idle)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    public static func stopIdleSweeper() {
+        sweeper?.cancel()
+        sweeper = nil
+    }
+
+    @MainActor
+    private static var sweeper: Task<Void, Never>?
 
     /// Loads the chosen variant and runs one silent pass through it, off the
     /// main actor, when Parakeet is the transcription service — so the first
@@ -156,8 +204,27 @@ public enum ParakeetModel {
         let variant = settings.parakeetVariant
         guard isInstalled(variant) else { return }
         Task.detached(priority: .utility) {
+            // Check the model on disk before loading it. A changed tree is
+            // reported and the load goes ahead anyway: the receipt is
+            // evidence, not a gate, and refusing to dictate over it would be
+            // a worse failure than the one it warns about.
+            switch LocalModelReceipt.verify(variant: variant.rawValue, modelDirectory: directory(variant)) {
+            case .ok, .unrecorded, .absent:
+                break
+            case .changed(let paths):
+                Log.transcription.error(
+                    "Parakeet \(variant.rawValue, privacy: .public) has changed on disk since it last worked (\(paths.count, privacy: .public) files, first: \(paths.first ?? "?", privacy: .public)) — re-download it if transcription fails"
+                )
+            }
             do {
                 try await ParakeetRuntime.shared.prewarm(variant)
+                // It loaded and ran: this tree is known good, so record it if
+                // it has not been recorded yet.
+                if case .unrecorded = LocalModelReceipt.verify(
+                    variant: variant.rawValue, modelDirectory: directory(variant)
+                ) {
+                    LocalModelReceipt.record(variant: variant.rawValue, modelDirectory: directory(variant))
+                }
             } catch {
                 Log.transcription.error("Parakeet prewarm failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -174,15 +241,87 @@ actor ParakeetRuntime {
 
     private var manager: AsrManager?
     private var loadedVariant: ParakeetVariant?
+    /// The compiled bundles behind `manager`, kept so the vocabulary-boosting
+    /// path can be handed the same models instead of loading a second copy of
+    /// a 600 MB model (`SlidingWindowAsrManager.loadModels(_:)`).
+    private var loadedModels: AsrModels?
     /// A load in flight, so a dictation arriving mid-prewarm waits for it
     /// instead of starting a second one.
     private var loading: Task<AsrManager, Error>?
     private var loadingVariant: ParakeetVariant?
+    /// When this model last ran any inference, silent pass included. A loaded
+    /// model is not necessarily a warm one: Core ML and the Neural Engine
+    /// give a model's buffers back under memory pressure, and the run that
+    /// brings them back pays for it. Tracked so an idle model can be warmed
+    /// again before the words arrive instead of during them.
+    private var lastRunAt: ContinuousClock.Instant?
+
+    /// How long a model stays warm enough to skip a refresher. Not measured
+    /// for Core ML — Hex measures ggml's Metal residency at three minutes and
+    /// patches a keep-alive onto it, but the Neural Engine publishes nothing
+    /// comparable. One minute is chosen so the silent pass runs at most once
+    /// a minute, which is cheap, rather than from an observed eviction time.
+    static let warmWindow: Duration = .seconds(60)
 
     var isLoading: Bool { loading != nil }
 
+    /// Whether an inference ran recently enough that a refresher would be
+    /// wasted work.
+    func ranRecently() -> Bool {
+        guard let lastRunAt else { return false }
+        return ContinuousClock.now - lastRunAt < Self.warmWindow
+    }
+
     func isReady(_ variant: ParakeetVariant) -> Bool {
         manager != nil && loadedVariant == variant
+    }
+
+    fileprivate func adopt(models: AsrModels) {
+        loadedModels = models
+    }
+
+    /// The loaded bundles, for a second consumer that must not load its own
+    /// copy (the streaming session). nil when nothing is loaded yet or a
+    /// different variant is — the caller then falls back to the batch path,
+    /// which is what loads it.
+    func models(for variant: ParakeetVariant) -> AsrModels? {
+        guard loadedVariant == variant else { return nil }
+        return loadedModels
+    }
+
+    /// Transcribes with the user's vocabulary biasing the decoder, when that
+    /// is switched on, its CTC model is installed, and there is anything to
+    /// bias towards. Falls back to the plain path for every other case, and
+    /// for any failure inside the boosted one — a dictation must never be
+    /// lost to an optional accuracy feature.
+    func transcribe(
+        _ cafURL: URL, variant: ParakeetVariant, keywords: [String]
+    ) async throws -> String {
+        guard ParakeetVocabulary.shouldBoost(keywords: keywords) else {
+            return try await transcribe(cafURL, variant: variant)
+        }
+        // Loading the plain manager first is deliberate: it is what warms the
+        // model and fills `loadedModels`, and it is the fallback.
+        _ = try await loaded(variant)
+        guard let models = loadedModels else {
+            return try await transcribe(cafURL, variant: variant)
+        }
+        do {
+            let started = ContinuousClock.now
+            let text = try await ParakeetVocabulary.shared.transcribe(
+                cafURL, models: models, keywords: keywords
+            )
+            lastRunAt = ContinuousClock.now
+            Log.transcription.info(
+                "Parakeet \(variant.rawValue, privacy: .public) with \(keywords.count, privacy: .public) biased terms in \(Self.milliseconds(since: started), privacy: .public) ms"
+            )
+            return text
+        } catch {
+            Log.transcription.error(
+                "vocabulary boosting failed (\(error.localizedDescription, privacy: .public)) — transcribing without it"
+            )
+            return try await transcribe(cafURL, variant: variant)
+        }
     }
 
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
@@ -192,28 +331,53 @@ actor ParakeetRuntime {
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let started = ContinuousClock.now
         let result = try await manager.transcribe(cafURL, decoderState: &state)
+        lastRunAt = ContinuousClock.now
         Log.transcription.info(
             "Parakeet \(variant.rawValue, privacy: .public): \(result.duration, format: .fixed(precision: 1))s of audio in \(Self.milliseconds(since: started)) ms"
         )
         return result.text
     }
 
-    /// Load, then decode one second of silence: the first inference on a
-    /// freshly loaded Neural Engine graph is the slow one, and it should not be
-    /// the user's.
+    /// Load if needed, then decode one second of silence: the first inference
+    /// on a freshly loaded Neural Engine graph is the slow one, and it should
+    /// not be the user's.
+    ///
+    /// Safe to call on every hotkey press. A model that ran inside
+    /// `warmWindow` returns at once; an idle one pays for its own refresher
+    /// while the user is still speaking, which is the whole point of calling
+    /// it at key-down rather than at transcription time.
     func prewarm(_ variant: ParakeetVariant) async throws {
-        if loadedVariant == variant, manager != nil { return }
+        if loadedVariant == variant, manager != nil, ranRecently() { return }
         let manager = try await loaded(variant)
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let started = ContinuousClock.now
         _ = try await manager.transcribe([Float](repeating: 0, count: 16_000), decoderState: &state)
+        lastRunAt = ContinuousClock.now
         Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) warm-up pass in \(Self.milliseconds(since: started)) ms")
+    }
+
+    /// Drops the model if nothing has run for `after`. Called from an idle
+    /// timer, never from the dictation path: the next press reloads it, which
+    /// costs seconds, so this is only worth it to give back the hundreds of
+    /// megabytes a loaded model holds.
+    func unloadIfIdle(after idle: Duration) -> Bool {
+        guard manager != nil, let lastRunAt else { return false }
+        guard ContinuousClock.now - lastRunAt >= idle else { return false }
+        let variant = loadedVariant
+        manager = nil
+        loadedVariant = nil
+        loadedModels = nil
+        self.lastRunAt = nil
+        Log.transcription.info(
+            "unloaded Parakeet \(variant?.rawValue ?? "model", privacy: .public) after \(idle.components.seconds, privacy: .public)s idle"
+        )
+        return true
     }
 
     private func loaded(_ variant: ParakeetVariant) async throws -> AsrManager {
         if let manager, loadedVariant == variant { return manager }
         if let loading, loadingVariant == variant { return try await loading.value }
-        let task = Task<AsrManager, Error>(executorPreference: Self.loadExecutor) {
+        let task = Task<AsrManager, Error>(executorPreference: Self.loadExecutor) { [weak self] in
             let started = ContinuousClock.now
             // Neural Engine only. The GPU encoder option was removed: its
             // Core ML compile wrote a 1.1 GB cache over ~7 minutes at full CPU
@@ -221,6 +385,7 @@ actor ParakeetRuntime {
             let models = try await AsrModels.load(from: ParakeetModel.directory(variant), version: variant.version)
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
+            await self?.adopt(models: models)
             Log.transcription.info(
                 "Parakeet \(variant.rawValue, privacy: .public) loaded in \(Self.milliseconds(since: started)) ms"
             )
@@ -260,6 +425,8 @@ actor ParakeetRuntime {
         guard variant == nil || variant == loadedVariant else { return }
         manager = nil
         loadedVariant = nil
+        loadedModels = nil
+        lastRunAt = nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
@@ -285,13 +452,39 @@ final class QueueTaskExecutor: TaskExecutor {
 }
 
 /// Parakeet as an engine. It reads the capture CAF itself (16 kHz mono, which
-/// is the model's own rate). The Dictionary is not applied by the model —
-/// FluidAudio's vocabulary boosting needs a second, separate model — but the
-/// Dictionary's replacement rules still run on the text, as on every path.
+/// is the model's own rate).
+///
+/// The Dictionary reaches the model only when vocabulary boosting is switched
+/// on: FluidAudio's rescorer needs a second model (Parakeet CTC 110M) and a
+/// different decoder path, so it is opt-in — see `ParakeetVocabulary`. Either
+/// way the Dictionary's replacement rules still run on the text afterwards,
+/// as on every path.
 public struct ParakeetEngine: TranscriptionEngine {
     public init() {}
 
     public var modelID: String { ParakeetModel.modelID }
+
+    /// The terms worth biasing the decoder towards: the user's own Dictionary,
+    /// without the screen terms `keywords` also carries.
+    ///
+    /// `keywords` arrives as the Dictionary plus whatever terms were on screen
+    /// (`EngineTranscriptionService` builds it with
+    /// `sanitizedVocabulary(adding: context.screenTerms)`), and the screen
+    /// half is dropped here. Reconfiguring the rescorer re-tokenizes the
+    /// whole list through the CTC tokenizer, so a list that changes with the
+    /// frontmost window pays that on every single dictation — for hints that
+    /// are speculative by nature. The Dictionary is the list the user
+    /// deliberately wrote and it is stable, so one configured session serves
+    /// dictation after dictation.
+    ///
+    /// An empty Dictionary therefore means no biasing at all, not "bias
+    /// towards the screen": `ParakeetVocabulary.shouldBoost` sees no usable
+    /// terms and the plain decoder path runs. The other engines are handed
+    /// `keywords` whole, screen terms included, because their biasing is a
+    /// per-run parameter with no session to rebuild.
+    static var biasTerms: [String] {
+        DictionaryStore().sanitizedVocabulary()
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let variant = ParakeetModel.selected
@@ -307,9 +500,28 @@ public struct ParakeetEngine: TranscriptionEngine {
             ParakeetModel.announce(.preparing)
         }
         do {
-            return try await ParakeetRuntime.shared.transcribe(cafURL, variant: variant)
+            // The deadline is the caller's. A local model cannot hit a rate
+            // limit or a dead socket, but it can wedge on a Core ML load or a
+            // Neural Engine that never answers, and that has to surface as a
+            // timeout the user can retry rather than a pill that spins.
+            let raw = try await GeminiClient.withDeadline(seconds: deadline) {
+                try await ParakeetRuntime.shared.transcribe(
+                    cafURL, variant: variant, keywords: Self.biasTerms
+                )
+            }
+            // Nothing stands between this model and the user's cursor, so the
+            // artifacts a subtitle-trained model emits over near-silence are
+            // stripped here. An all-artifact answer reads as silence (F9b).
+            let text = LocalTranscriptHygiene.strip(raw)
+            if text.isEmpty, !raw.isEmpty {
+                Log.transcription.info("Parakeet produced only a model artifact — reading it as silence")
+                throw TranscriptionError.emptyTranscript
+            }
+            return text
         } catch let error as TranscriptionError {
             throw error
+        } catch is GeminiClient.DeadlineExceeded {
+            throw TranscriptionError.timeout
         } catch {
             // Retryable once, then queued: a local failure says nothing
             // permanent about this audio.

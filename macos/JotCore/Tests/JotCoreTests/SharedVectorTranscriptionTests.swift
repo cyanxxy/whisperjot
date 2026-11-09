@@ -45,6 +45,9 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             case .timeout: kind = "timeout"
             case .emptyTranscript: kind = "emptyTranscript"
             case .safetyBlocked: kind = "safetyBlocked"
+            // The speech detector's verdict, never a response's: no parser
+            // can produce it, so it appears in no vector.
+            case .noSpeech: kind = "noSpeech"
             }
         }
     }
@@ -63,6 +66,41 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                 self.error = ErrorVector(error as? TranscriptionError ?? .network("not a TranscriptionError"))
             }
         }
+    }
+
+    // MARK: - The GGUF model catalog
+
+    /// Every pinned model, as data. Both apps download from these exact
+    /// files, so a pin that drifts between them means one platform fetching
+    /// a model the other has never run — and a digest mismatch on a user's
+    /// machine after a gigabyte.
+    struct CatalogVector: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            var id: String
+            var repository: String
+            var revision: String
+            var filename: String
+            var bytes: Int64
+            var sha256: String
+            var architecture: String
+            var languages: [String]
+            var licence: String
+        }
+
+        var models: [Entry]
+    }
+
+    func testGGUFCatalogVectorMatchesSwift() throws {
+        let vector = CatalogVector(
+            models: GGUFCatalog.all.map {
+                .init(
+                    id: $0.id, repository: $0.repository, revision: $0.revision,
+                    filename: $0.filename, bytes: $0.bytes, sha256: $0.sha256,
+                    architecture: $0.architecture, languages: $0.languages, licence: $0.licence
+                )
+            }
+        )
+        try SharedVectors.check("gguf-catalog.json", generated: vector)
     }
 
     // MARK: - Timeout policy

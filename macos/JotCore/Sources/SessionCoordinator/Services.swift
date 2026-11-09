@@ -48,6 +48,10 @@ public enum TranscriptionError: Error, Equatable, Sendable {
     case rateLimitedTransient
     case timeout
     case emptyTranscript
+    /// The speech detector heard no speech, so nothing was sent (F9b). Not a
+    /// failure: a quiet discard, decided before the request rather than after
+    /// an empty answer. Only the detector raises this — never a model.
+    case noSpeech
     case safetyBlocked
 }
 

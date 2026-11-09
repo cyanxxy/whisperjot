@@ -13,7 +13,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
 import PackageDescription
+
+// The GGUF transcription models (Whisper, Qwen3-ASR, SenseVoice, GigaAM, …)
+// run on transcribe.cpp, whose native code is a prebuilt xcframework rather
+// than sources: ggml-metal is Objective-C and has to arrive as a dynamic
+// framework so dyld registers its image, which `macos/scripts/build-transcribe.sh`
+// explains in full.
+//
+// It is OPTIONAL by construction. The framework is ~9 MB of machine code, it
+// is gitignored, and a clean clone has never run the build script — so the
+// package only gains the dependency when the file is actually there, and the
+// GGUF engine compiles behind `JOT_GGUF`. Without it everything else builds
+// and every test runs; with it, one more transcription service appears.
+let ggufFramework = "../build/TranscribeCpp.xcframework"
+let hasGGUF = FileManager.default.fileExists(
+    atPath: URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent(ggufFramework)
+        .standardizedFileURL.path
+)
 
 // Tools 6.0 puts both targets in the Swift 6 language mode, which is the point:
 // data-race safety is checked, not advisory. See AudioCaptureEngine for the one
@@ -41,13 +61,24 @@ let package = Package(
                 "Sauce",
                 "KeyboardShortcuts",
                 .product(name: "FluidAudio", package: "FluidAudio"),
-            ],
-            path: "Sources"
+            ] + (hasGGUF ? [Target.Dependency.target(name: "CTranscribe")] : []),
+            path: "Sources",
+            swiftSettings: hasGGUF ? [.define("JOT_GGUF")] : [],
+            linkerSettings: hasGGUF
+                ? [
+                    .linkedLibrary("c++"),
+                    .linkedLibrary("z"),
+                    .linkedFramework("Accelerate"),
+                    .linkedFramework("Metal"),
+                    .linkedFramework("MetalKit"),
+                ]
+                : []
         ),
         .testTarget(
             name: "JotCoreTests",
             dependencies: ["JotCore"],
-            path: "Tests"
+            path: "Tests",
+            swiftSettings: hasGGUF ? [.define("JOT_GGUF")] : []
         ),
-    ]
+    ] + (hasGGUF ? [Target.binaryTarget(name: "CTranscribe", path: ggufFramework)] : [])
 )

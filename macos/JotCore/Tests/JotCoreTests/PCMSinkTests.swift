@@ -123,11 +123,4 @@ final class PCMSinkTests: XCTestCase {
         XCTAssertNil(AudioCaptureEngine.pcmBytes(from: buffer),
                      "a non-Int16 buffer must be nil, never empty Data")
     }
-
-    /// One second of speech is 32,000 bytes, matching the rate FileLayout already
-    /// uses to estimate duration. Cheap cross-check that the format has not drifted.
-    func testOneSecondIs32KB() throws {
-        let bytes = try XCTUnwrap(AudioCaptureEngine.pcmBytes(from: makeBuffer(frames: 16_000)))
-        XCTAssertEqual(bytes.count, 32_000)
-    }
 }

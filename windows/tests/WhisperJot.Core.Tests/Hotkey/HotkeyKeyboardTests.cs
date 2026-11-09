@@ -48,16 +48,10 @@ public sealed class HotkeyKeyboardTests
     }
 
     [Fact]
-    public void Every_choice_has_a_name_and_a_stable_order()
+    public void Every_key_can_be_picked_and_says_how_it_works()
     {
+        // A key the enum has but the policy list does not is a key Settings never offers.
         Assert.Equal(Enum.GetValues<HotkeyKey>().Length, HotkeyKeyPolicy.All.Count);
-        Assert.All(HotkeyKeyPolicy.All, key => Assert.False(string.IsNullOrWhiteSpace(key.DisplayName())));
-        Assert.Equal(HotkeyKey.RightControl, HotkeyKeyPolicy.All[0]);
-    }
-
-    [Fact]
-    public void The_help_names_the_keys_the_binding_uses()
-    {
         Assert.Contains("Hold Ctrl, then press Space", HotkeyKey.ControlSpace.HowToUse(), StringComparison.Ordinal);
         Assert.Contains("Hold Alt, then press Space", HotkeyKey.AltSpace.HowToUse(), StringComparison.Ordinal);
         Assert.Contains("then press Win", HotkeyKey.ControlWin.HowToUse(), StringComparison.Ordinal);

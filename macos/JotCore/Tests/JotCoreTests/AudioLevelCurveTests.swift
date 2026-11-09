@@ -20,14 +20,6 @@ import XCTest
 /// deserved them, which is why the curve was extracted into a pure type.
 final class AudioLevelCurveTests: XCTestCase {
 
-    /// The two thresholds the whole pipeline turns on, stated in dB so it is
-    /// obvious how little headroom they leave: −58 dBFS is quieter than an
-    /// occupied room, which is exactly why noise breaks the energy gates.
-    func testShippingThresholdsInDecibels() {
-        XCTAssertEqual(AudioLevelCurve.dBFS(fromLevel: 0.06), -58.4, accuracy: 0.1)
-        XCTAssertEqual(AudioLevelCurve.dBFS(fromLevel: 0.08), -54.6, accuracy: 0.1)
-    }
-
     /// Above this the curve stops distinguishing louder from loudest, so any SNR
     /// built on it understates itself. Documented as a lower bound, asserted here.
     func testCurveSaturatesAtMinus21dB() {

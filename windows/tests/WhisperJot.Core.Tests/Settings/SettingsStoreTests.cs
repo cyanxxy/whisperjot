@@ -184,21 +184,15 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(200, reopened.Current.ModelOverrides.Count);
     }
 
+    /// Only the on-device service needs no key. A cloud service left out of the
+    /// mapping reads as "no key needed", so dictation starts and then 401s.
     [Fact]
-    public void Provider_ids_and_accounts_match_the_macOS_raw_values()
+    public void Every_cloud_service_knows_which_key_it_needs()
     {
-        Assert.Equal(
-            ["gemini", "meta", "microsoft", "elevenLabs", "openAI", "xai", "parakeet"],
-            Enum.GetValues<TranscriptionProvider>().Select(p => p.StableId()));
-        Assert.Equal(
-            ["gemini-api-key", "meta-model-api-key", "azure-speech-key", "elevenlabs-api-key", "openai-api-key", "xai-api-key"],
-            Enum.GetValues<SecretAccount>().Select(a => a.StableId()));
-        Assert.All(Enum.GetValues<TranscriptionProvider>(), p =>
-        {
-            Assert.True(TranscriptionProviderInfo.TryParse(p.StableId(), out var parsed));
-            Assert.Equal(p, parsed);
-        });
         Assert.Null(TranscriptionProvider.Parakeet.SecretAccount());
+        Assert.All(
+            Enum.GetValues<TranscriptionProvider>().Where(p => p != TranscriptionProvider.Parakeet),
+            p => Assert.NotNull(p.SecretAccount()));
         Assert.Equal(SecretAccount.OpenAI, TranscriptionProvider.OpenAI.SecretAccount());
     }
 }

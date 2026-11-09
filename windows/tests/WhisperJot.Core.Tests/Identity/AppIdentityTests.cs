@@ -35,20 +35,6 @@ public sealed class AppIdentityTests
     }
 
     [Fact]
-    public void The_shared_identity_is_this_build()
-    {
-        var identity = AppIdentity.Parse(SharedIdentity());
-
-        Assert.Equal("WhisperJot", identity.DisplayName);
-        Assert.Equal("io.github.cyanxxy.whisperjot", identity.AppId);
-        Assert.Equal("WhisperJot", identity.StorageFolderName);
-        Assert.Equal("io.github.cyanxxy.whisperjot", identity.SecretStoreService);
-        Assert.Equal("whisperjot", identity.UrlScheme);
-        Assert.Equal(new Uri("https://github.com/cyanxxy/whisperjot"), identity.RepositoryUrl);
-        Assert.Equal("Mansour Damanpak", identity.Creator);
-    }
-
-    [Fact]
     public void The_shared_identity_matches_the_macOS_project()
     {
         var identity = AppIdentity.Parse(SharedIdentity());

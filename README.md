@@ -101,12 +101,24 @@ a Gemini key.
 | **ElevenLabs Scribe v2** | ✓ | ✗ | Cloud, your key |
 | **OpenAI GPT-Transcribe** | ✗ | ✗ | Cloud, your key |
 | **Meta Muse Voice Transcribe** | ✗ | ✗ | Cloud, your key |
-| **NVIDIA Parakeet** (v3 · Ultra) | ✗ | ✗ | 🖥️ **On your Mac** |
+| **NVIDIA Parakeet** (v3 · Ultra) | ✗ | ✓ | 🖥️ **On your Mac** |
+| **Apple Speech** | ✗ | ✗ | 🖥️ **On your Mac** |
+| **Local GGUF models** (Whisper · Qwen3-ASR · SenseVoice · GigaAM) | ✗ | ✗ | 🖥️ **On your Mac** |
 
 > [!TIP]
 > Parakeet needs a one-time download (about 480 MB for v3, 630 MB for Ultra).
 > The very first load compiles the model for the Neural Engine, which takes a
 > minute or two. Let it finish; afterwards it loads from cache almost instantly.
+> It is the only on-device service that streams while you hold the key.
+
+The other two on-device services ask nothing of you up front. **Apple Speech**
+uses the language models macOS already has, shared with system Dictation, so
+there is no WhisperJot download at all — Settings asks macOS for a language you
+don't have yet. The **GGUF models** cover languages and trade-offs Parakeet
+doesn't, each a single pinned file checked against the publisher's SHA-256 as it
+downloads; they need the transcribe.cpp runtime, which is an optional local
+build (`macos/scripts/build-transcribe.sh`), and the service is hidden entirely
+in a build without it.
 
 <a id="history"></a>
 

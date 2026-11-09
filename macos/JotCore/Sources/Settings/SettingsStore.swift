@@ -369,6 +369,23 @@ public struct SettingsStore: Sendable {
             }
         }
 
+        /// Transcribes on this Mac: no key to enter, and the dictation itself
+        /// reaches no network. Having a Keychain item and being a cloud
+        /// service are the same question, so this is that question named.
+        public var isOnDevice: Bool { keychainAccount == nil }
+
+        /// The services this build can actually offer, which is what every
+        /// picker must iterate — never `allCases`.
+        ///
+        /// GGUF models need the transcribe.cpp runtime, an optional local
+        /// build (`macos/scripts/build-transcribe.sh`) that a clean clone has
+        /// never produced. Without it every model in the catalog would
+        /// download and then refuse to load, so the card is not shown at all
+        /// rather than offered as a dead end.
+        public static var offered: [TranscriptionProvider] {
+            allCases.filter { $0 != .gguf || TranscribeNative.isAvailable }
+        }
+
         /// The company, for status lines ("Couldn't reach …").
         public var displayName: String {
             switch self {

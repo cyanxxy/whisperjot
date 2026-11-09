@@ -394,6 +394,7 @@ struct DictationPane: View {
     @State private var cleanupPass = SettingsStore().smartCleanupPassEnabled
     @State private var showIdleDot = SettingsStore().showIdleIndicator
     @State private var noiseHandling = SettingsStore().experimentalNoiseHandling
+    @State private var speechGate = SettingsStore().speechGate
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var useScreenContext = SettingsStore().useScreenContext
@@ -417,6 +418,17 @@ struct DictationPane: View {
                     .onChange(of: showIdleDot) { _, show in settings.setShowIdleIndicator(show) }
             } footer: {
                 Text("The resting dot grows into a Dictate button on hover; click it for hands-free. Off = the pill appears only while dictating.")
+            }
+
+            // The one switch that can decide a recording holds nothing worth
+            // sending, so it is a plain switch in plain sight rather than an
+            // Advanced one: if it ever drops something you said, this is the
+            // control you need to find in a hurry.
+            Section {
+                Toggle("Skip recordings with no speech", isOn: $speechGate)
+                    .onChange(of: speechGate) { _, enabled in settings.setSpeechGate(enabled) }
+            } footer: {
+                Text("Listens to the finished recording on this Mac — nothing is sent — and drops one with no speech in it. Every transcription model writes something for silence: a \"Thank you.\", a subtitle credit, a repeated phrase. Turn it off if a dictation of yours is ever dropped as silent; everything else works the same either way.")
             }
 
             Section {
@@ -1006,13 +1018,22 @@ struct TranscriptionServiceSection: View {
     /// and the one chosen (nil = follow the Mac's language). Read from the
     /// framework when the pane appears, so an empty list means "not asked
     /// yet", never "none".
+    ///
+    /// The choice is held as a BCP-47 tag, not a `Locale`, because every
+    /// comparison here is between a locale the framework handed us and one
+    /// rebuilt from what we stored — and those are never equal. `Locale`
+    /// equality is identifier equality, the framework's identifiers use
+    /// underscores (`en_IE`) and what we save is BCP-47 (`en-IE`), so a
+    /// `Locale`-tagged picker came back with nothing selected after every
+    /// reopen. The tag is what the engine already compares on.
     @State private var appleLocales: [Locale] = []
     @State private var appleInstalled: Set<String> = []
-    @State private var appleChoice: Locale?
+    @State private var appleLanguageTag: String?
     @State private var appleInstalling = false
     @State private var appleInstallProgress: Double?
     @State private var appleInstallFailed: String?
     @State private var unloadWhenIdle = SettingsStore().unloadLocalModelWhenIdle
+    @State private var idleMinutes = SettingsStore().localModelIdleMinutes
     @State private var ggufModelID = SettingsStore().ggufModel?.id
     @State private var ggufProgress: Double?
     @State private var ggufFailed: String?
@@ -1040,10 +1061,11 @@ struct TranscriptionServiceSection: View {
                     columns: [GridItem(.flexible(), spacing: JotUI.Spacing.s), GridItem(.flexible(), spacing: JotUI.Spacing.s)],
                     spacing: JotUI.Spacing.s
                 ) {
-                    ForEach(Self.offeredProviders, id: \.self) { option in
+                    ForEach(Provider.offered, id: \.self) { option in
                         ServiceCard(
                             provider: option, selected: option == provider, ready: readiness[option] ?? false,
-                            preparing: option == .parakeet && parakeetPreparing
+                            preparing: (option == .parakeet && parakeetPreparing)
+                                || (option == .appleSpeech && appleInstalling)
                         ) {
                             withAnimation(JotMotion.fastEffects) { provider = option }
                         }
@@ -1069,8 +1091,7 @@ struct TranscriptionServiceSection: View {
                         keyRows(account)
                     }
                 } header: {
-                    Text(provider == .parakeet || provider == .appleSpeech
-                         ? "On-device model" : "\(provider.displayName) setup")
+                    Text(provider.isOnDevice ? "On-device model" : "\(provider.displayName) setup")
                 }
             }
         }
@@ -1107,21 +1128,9 @@ struct TranscriptionServiceSection: View {
         }
     }
 
-    /// The services this build can actually offer.
-    ///
-    /// GGUF models need the transcribe.cpp runtime, which is an optional
-    /// local build (`macos/scripts/build-transcribe.sh`) that a clean clone
-    /// has never produced. Without it every model in the catalog would
-    /// download and then refuse to load, so the card is not shown at all
-    /// rather than offered as a dead end. Everything else is always
-    /// available.
-    static var offeredProviders: [Provider] {
-        Provider.allCases.filter { $0 != .gguf || TranscribeNative.isAvailable }
-    }
-
     private func refreshReadiness() {
         installedVariants = Set(ParakeetVariant.allCases.filter { ParakeetModel.isInstalled($0) })
-        readiness = Dictionary(uniqueKeysWithValues: Self.offeredProviders.map { option in
+        readiness = Dictionary(uniqueKeysWithValues: Provider.offered.map { option in
             let ready: Bool
             switch option {
             case .parakeet:
@@ -1379,12 +1388,39 @@ struct TranscriptionServiceSection: View {
             .onChange(of: unloadWhenIdle) { _, on in
                 settings.setUnloadLocalModelWhenIdle(on)
             }
+        if unloadWhenIdle {
+            // The wait is the whole trade-off — memory back sooner against a
+            // reload in front of the next dictation — so it is the user's to
+            // make. The store clamps to 5 minutes at the low end; these are
+            // the choices worth offering inside that.
+            Picker("After", selection: $idleMinutes) {
+                // The stored value joins the list if it isn't already one of
+                // them, so a wait set by hand shows as itself instead of
+                // leaving the picker blank — and picking a row still writes
+                // one of the offered ones.
+                ForEach(Self.idleChoices(including: idleMinutes), id: \.self) { minutes in
+                    Text(Duration.seconds(minutes * 60)
+                        .formatted(.units(allowed: [.hours, .minutes], width: .wide)))
+                        .tag(minutes)
+                }
+            }
+            .onChange(of: idleMinutes) { _, minutes in
+                settings.setLocalModelIdleMinutes(minutes)
+            }
+        }
         Text(unloadWhenIdle
-             ? "Frees a few hundred megabytes after \(settings.localModelIdleMinutes) minutes unused. The next dictation reloads it, which takes a few seconds."
+             ? "Frees a few hundred megabytes once the model has gone unused that long. The next dictation reloads it, which takes a few seconds."
              : "The model stays loaded, so every dictation starts immediately.")
             .font(JotUI.TypeScale.labelSmall())
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The idle waits on offer, with `current` folded in if it is not one of
+    /// them.
+    private static func idleChoices(including current: Int) -> [Int] {
+        let offered = [5, 15, 30, 60, 120]
+        return offered.contains(current) ? offered : (offered + [current]).sorted()
     }
 
     /// A GGUF model: which one, and whether it is downloaded.
@@ -1489,23 +1525,24 @@ struct TranscriptionServiceSection: View {
             Label("This Mac has no on-device Apple speech model", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(JotUI.Colors.error)
         } else {
-            Picker("Language", selection: $appleChoice) {
-                Text("Follow the Mac's language").tag(Locale?.none)
+            Picker("Language", selection: $appleLanguageTag) {
+                Text("Follow the Mac's language").tag(String?.none)
                 ForEach(appleLocales, id: \.identifier) { locale in
                     let tag = locale.identifier(.bcp47)
                     Text(appleInstalled.contains(tag)
                          ? (locale.localizedString(forIdentifier: locale.identifier) ?? tag)
                          : "\((locale.localizedString(forIdentifier: locale.identifier) ?? tag)) — not downloaded")
-                        .tag(Locale?.some(locale))
+                        .tag(String?.some(tag))
                 }
             }
             .disabled(appleInstalling)
-            .onChange(of: appleChoice) { _, chosen in
+            .onChange(of: appleLanguageTag) { _, chosen in
                 appleInstallFailed = nil
-                guard chosen?.identifier != settings.appleSpeechLocale?.identifier else { return }
-                settings.setAppleSpeechLocale(chosen)
+                guard chosen != settings.appleSpeechLocale?.identifier(.bcp47) else { return }
+                settings.setAppleSpeechLocale(chosen.map(Locale.init(identifier:)))
+                refreshReadiness()
             }
-            Text("Apple's model runs entirely on this Mac. macOS owns the language files, so they are shared with Dictation and cost Jot no download of its own.")
+            Text("Apple's model runs entirely on this Mac. macOS owns the language files, so they are shared with Dictation and cost \(AppIdentity.displayName) no download of its own.")
                 .font(JotUI.TypeScale.labelSmall())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1541,12 +1578,12 @@ struct TranscriptionServiceSection: View {
 
     /// Whether the language this provider would actually use is installed.
     private var appleSpeechReady: Bool {
-        guard let chosen = appleChoice else {
+        guard let chosen = appleLanguageTag else {
             // Following the Mac's language: any installed locale means the
             // resolver has something to land on.
             return !appleInstalled.isEmpty
         }
-        return appleInstalled.contains(chosen.identifier(.bcp47))
+        return appleInstalled.contains(chosen)
     }
 
     private func refreshAppleSpeech() {
@@ -1560,7 +1597,7 @@ struct TranscriptionServiceSection: View {
                         < ($1.localizedString(forIdentifier: $1.identifier) ?? $1.identifier)
                 }
                 appleInstalled = Set(installed.map { $0.identifier(.bcp47) })
-                appleChoice = settings.appleSpeechLocale
+                appleLanguageTag = settings.appleSpeechLocale?.identifier(.bcp47)
                 refreshReadiness()
             }
         }
@@ -1573,7 +1610,8 @@ struct TranscriptionServiceSection: View {
         Task {
             // Nothing chosen means "follow the Mac", so install what the
             // resolver would pick rather than guessing English.
-            guard let target = await AppleSpeech.resolvedLocale(for: appleChoice ?? .current) else {
+            let requested = appleLanguageTag.map(Locale.init(identifier:)) ?? .current
+            guard let target = await AppleSpeech.resolvedLocale(for: requested) else {
                 await MainActor.run {
                     appleInstalling = false
                     appleInstallFailed = "Apple Speech has no model for this language."
@@ -1648,12 +1686,12 @@ struct TranscriptionServiceSection: View {
     private var footer: String {
         switch provider {
         case .gemini:
-            return "Gemini transcribes your recordings. Every other service uses your own key with that company, or for Parakeet, no key and no network at all."
+            return "Gemini transcribes your recordings. Every other service uses your own key with that company — or runs on this Mac, with no key and no network at all."
         case .parakeet:
             return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with vocabulary boosting on it also guides the model while it transcribes."
                 + Self.sharedNote(provider)
         case .appleSpeech:
-            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for Jot to download. It is the one service that uses your Dictionary while transcribing, as a hint to the model rather than a correction afterwards."
+            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. It is the one service that uses your Dictionary while transcribing, as a hint to the model rather than a correction afterwards."
                 + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes."

@@ -8,7 +8,8 @@ Cursor and others). Humans are welcome to read it too.
 WhisperJot is a dictation app: hold the dictation key, speak, let go, and
 clean text is inserted at the cursor. It transcribes with the service the user
 picks (Gemini, Microsoft MAI-Transcribe-2, ElevenLabs, OpenAI, xAI Grok, Meta
-Muse, using the user's own key) or with NVIDIA Parakeet on-device. It began as a
+Muse, using the user's own key) or on-device: NVIDIA Parakeet, Apple Speech, or
+a GGUF model on transcribe.cpp. It began as a
 fork of Jot by Ammaar Reshi (Apache 2.0); keep that credit intact. The macOS app
 ships; the Windows app is being built (see `windows/README.md` for its status).
 
@@ -150,7 +151,9 @@ changing code that talks to an external API, framework or dependency:
   discarded. See `docs/design/product-reliability.md`.
 - **Privacy.** No telemetry, analytics or phone-home. The only network hosts
   are the transcription service the user picked, Gemini for optional tone
-  matching, and `huggingface.co` for a user-started Parakeet download. A new
+  matching, and `huggingface.co` for a user-started on-device model download
+  (Parakeet, its word-spotting model, or a GGUF model). Apple Speech downloads
+  nothing: macOS fetches its own language assets. A new
   host must be added to `docs/PRIVACY.md` and `ProviderServices`. No secrets in
   code, fixtures or CI.
 - **Secrets.** Keys live only in the OS secret store: the Keychain via

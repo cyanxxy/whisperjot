@@ -426,13 +426,15 @@ private struct ServiceSetupScreen: View {
     var body: some View {
         ScreenScaffold(
             "Choose how you transcribe.",
-            "Your own key with a cloud service — or Parakeet, entirely on this Mac."
+            "Your own key with a cloud service — or a model that runs entirely on this Mac."
         ) {
             VStack(spacing: JotUI.Spacing.s) {
                 serviceGrid
                 Group {
                     if provider == .parakeet {
                         parakeetSetup
+                    } else if provider.isOnDevice {
+                        onDeviceSetup
                     } else {
                         keySetup
                     }
@@ -467,11 +469,41 @@ private struct ServiceSetupScreen: View {
             columns: [GridItem(.flexible(), spacing: JotUI.Spacing.xs), GridItem(.flexible(), spacing: JotUI.Spacing.xs)],
             spacing: JotUI.Spacing.xs
         ) {
-            ForEach(Provider.allCases, id: \.self) { option in
+            ForEach(Provider.offered, id: \.self) { option in
                 ServiceChoice(provider: option, selected: option == provider) {
                     guard !validating, downloadProgress == nil else { return }
                     withAnimation(JotMotion.fastEffects) { provider = option }
                 }
+            }
+        }
+    }
+
+    // MARK: On-device, with nothing to enter here
+
+    /// Apple Speech and the GGUF models are set up in Settings →
+    /// Transcription: one asks macOS for a language, the other needs a model
+    /// chosen and downloaded. Neither takes a key, so the key form would be a
+    /// dead end — this screen used to show it, and Continue did nothing
+    /// because it is guarded on having a Keychain account. Neither is worth a
+    /// second copy of the Settings UI here: the menu bar keeps nudging toward
+    /// Transcription until the service is ready, exactly as it does for a
+    /// cloud key nobody has entered yet.
+    @ViewBuilder
+    private var onDeviceSetup: some View {
+        VStack(spacing: JotUI.Spacing.xs) {
+            Label("Runs on this Mac — no key to enter", systemImage: "checkmark.circle.fill")
+                .font(JotUI.TypeScale.body())
+                .foregroundStyle(JotUI.Colors.success)
+            Text(provider == .appleSpeech
+                 ? "macOS supplies the model. If your language isn't on this Mac yet, Settings → Transcription asks macOS for it."
+                 : "Choose which model to use, and download it, in Settings → Transcription.")
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            PrimaryButton(title: "Continue") {
+                choose()
+                onNext()
             }
         }
     }
@@ -729,7 +761,7 @@ private struct ServiceChoice: View {
                     .foregroundStyle(JotUI.Colors.onSurface)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if provider == .parakeet {
+                if provider.isOnDevice {
                     Text("On this Mac")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.success)
@@ -755,7 +787,7 @@ private struct ServiceChoice: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(JotMotion.fastEffects, value: hovering)
-        .accessibilityLabel("\(provider.displayName), \(provider == .parakeet ? "on this Mac" : "cloud")")
+        .accessibilityLabel("\(provider.displayName), \(provider.isOnDevice ? "on this Mac" : "cloud")")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

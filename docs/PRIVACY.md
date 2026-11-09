@@ -23,10 +23,17 @@ Everything else stays on your Mac. The code is open — verify all of this.
    | ElevenLabs Scribe v2 | `api.elevenlabs.io` |
    | OpenAI GPT-Transcribe | `api.openai.com` |
    | xAI Grok Voice Transcribe 2.0 | `api.x.ai` |
-   | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra build) | none — it runs on this Mac. The one-time model download (480–630 MB, by model) comes from `huggingface.co`, when you click Download. |
+   | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra build) | none — it runs on this Mac. The one-time model download (480–630 MB, by model) comes from `huggingface.co`, when you click Download. Letting the Dictionary guide the model fetches one more file from there, also only when you ask. |
+   | Apple Speech | none — it runs on this Mac, on models macOS owns. WhisperJot downloads nothing: asking for a language hands the request to macOS, which fetches it the same way system Dictation does. |
+   | A local GGUF model (Whisper, Qwen3-ASR, SenseVoice, GigaAM) | none — it runs on this Mac. The one-time model download comes from `huggingface.co` and its download CDN, when you click Download. |
 
    Live transcription streams to the chosen service's own streaming API
-   (Gemini, Microsoft or xAI) and is off for the others.
+   (Gemini, Microsoft or xAI) and is off for the others. Parakeet streams too,
+   but entirely on this Mac — nothing leaves it either way.
+
+   The speech check that decides whether a recording holds any speech at all
+   runs on this Mac, before anything is sent, on a model that ships inside the
+   app. A recording it judges silent reaches no service at all.
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct

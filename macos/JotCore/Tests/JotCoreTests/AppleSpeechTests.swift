@@ -28,6 +28,32 @@ final class AppleSpeechTests: XCTestCase {
         }
     }
 
+    /// A saved language must still name the same language after a round trip
+    /// through settings — by its BCP-47 tag, which is the only thing that
+    /// survives.
+    ///
+    /// `Locale` equality is identifier equality, and the two identifiers
+    /// differ: the framework hands out `en_IE` while what we store and read
+    /// back is `en-IE`. Settings' language picker tagged its rows with whole
+    /// `Locale` values, so it came back with nothing selected after every
+    /// reopen while the engine — which compares tags — went on working. Any
+    /// comparison of a stored language against a framework one has to go
+    /// through `identifier(.bcp47)`, and this is what says so.
+    func testASavedLanguageSurvivesByItsTagNotByLocaleEquality() async throws {
+        guard AppleSpeech.isAvailable else { throw XCTSkip("no on-device speech model on this Mac") }
+        let supported = await AppleSpeech.supportedLocales()
+        guard let offered = supported.first else { throw XCTSkip("no supported locales here") }
+
+        SettingsStore().setAppleSpeechLocale(offered)
+        let restored = try XCTUnwrap(SettingsStore().appleSpeechLocale)
+
+        XCTAssertEqual(restored.identifier(.bcp47), offered.identifier(.bcp47))
+        XCTAssertNotEqual(
+            restored, offered,
+            "If these are equal now, Locale stopped normalizing identifiers and the comment above is stale"
+        )
+    }
+
     /// A locale Apple supports but has not downloaded must say
     /// `.modelUnavailable`, which the coordinator KEEPS — the recording waits
     /// in History for the download — rather than failing. That is the same

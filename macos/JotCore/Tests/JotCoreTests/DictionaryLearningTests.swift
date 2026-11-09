@@ -28,6 +28,7 @@ final class DictionaryLearningTests: XCTestCase {
 
     override func tearDown() {
         UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+        UserDefaults.standard.removeObject(forKey: DictionaryStore.unreadableKey)
         UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
@@ -43,6 +44,47 @@ final class DictionaryLearningTests: XCTestCase {
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.source, .manual)
         XCTAssertEqual(entries.first?.misspelling, "cooper netties")
+    }
+
+    /// One entry that will not decode costs that entry. Answering "empty"
+    /// instead let the next write save a one-word Dictionary over the rest.
+    func testOneUnreadableEntryDoesNotEraseTheOthers() throws {
+        let stored = """
+        [{"id":"\(UUID().uuidString)","term":"Kubernetes","starred":false,"createdAt":700000000},
+         {"id":"not-a-uuid","term":"Broken","starred":false,"createdAt":700000000},
+         {"id":"\(UUID().uuidString)","term":"gRPC","starred":true,"createdAt":700000000}]
+        """
+        UserDefaults.standard.set(Data(stored.utf8), forKey: "dictionaryEntries")
+
+        XCTAssertTrue(store.add(term: "Ammaar"))
+
+        XCTAssertEqual(store.entries().map(\.term), ["Kubernetes", "gRPC", "Ammaar"])
+        XCTAssertEqual(
+            UserDefaults.standard.data(forKey: DictionaryStore.unreadableKey), Data(stored.utf8),
+            "the bytes that would not decode are kept, so the dropped entry is recoverable"
+        )
+    }
+
+    /// Nothing salvageable at all: the next write still starts from empty,
+    /// but what was there is not gone.
+    func testAnUnreadableDictionaryIsKeptBeforeAnythingOverwritesIt() {
+        let stored = Data("{\"entries\": \"from a newer build\"}".utf8)
+        UserDefaults.standard.set(stored, forKey: "dictionaryEntries")
+
+        store.add(term: "Ammaar")
+
+        XCTAssertEqual(UserDefaults.standard.data(forKey: DictionaryStore.unreadableKey), stored)
+    }
+
+    /// 200 learned words against a 100-term request: the user's own must
+    /// still be in it, though every learned word is newer.
+    func testLearnedWordsNeverPushTheUsersOwnOutOfTheRequest() {
+        store.add(term: "Ammaar")
+        for index in 0..<150 { store.addLearned(term: "learned\(index)") }
+
+        let vocabulary = store.vocabulary()
+        XCTAssertEqual(vocabulary.count, 100)
+        XCTAssertEqual(vocabulary.first, "Ammaar")
     }
 
     func testSourcesAreRecorded() {

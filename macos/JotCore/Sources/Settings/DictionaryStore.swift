@@ -75,12 +75,34 @@ public struct DictionaryStore: Sendable {
 
     public init() {}
 
+    /// Where a stored Dictionary that would not decode is kept, byte for byte.
+    static let unreadableKey = "dictionaryEntries.unreadable"
+
     public func entries() -> [DictionaryEntry] {
-        guard let data = Self.defaults.data(forKey: Self.key),
-              let entries = try? JSONDecoder().decode([DictionaryEntry].self, from: data) else {
-            return []
+        guard let data = Self.defaults.data(forKey: Self.key) else { return [] }
+        if let entries = try? JSONDecoder().decode([DictionaryEntry].self, from: data) {
+            return entries
         }
-        return entries
+        // Every write is load-change-save, so answering "empty" here meant the
+        // next added or learned word saved a one-entry Dictionary over the
+        // user's whole list. Two things stop that: the bytes are kept aside
+        // before anything can overwrite them, and each entry is decoded on its
+        // own, so one bad entry costs that entry rather than all of them.
+        if Self.defaults.data(forKey: Self.unreadableKey) != data {
+            Self.defaults.set(data, forKey: Self.unreadableKey)
+        }
+        let salvaged = (try? JSONDecoder().decode([Salvaged].self, from: data))?.compactMap(\.entry) ?? []
+        Log.learning.error("stored Dictionary did not decode — kept a copy, salvaged \(salvaged.count, privacy: .public) entries")
+        return salvaged
+    }
+
+    /// An array element that decodes to nil instead of failing the array.
+    private struct Salvaged: Decodable {
+        let entry: DictionaryEntry?
+
+        init(from decoder: Decoder) throws {
+            entry = try? DictionaryEntry(from: decoder)
+        }
     }
 
     public func save(_ entries: [DictionaryEntry]) {
@@ -107,9 +129,9 @@ public struct DictionaryStore: Sendable {
 
     // MARK: - Learned from edits (§4.3)
 
-    /// Auto entries are capped so a long-lived install can't drown the terms
-    /// the user typed — vocabulary() caps at 100, newest first, and learned
-    /// words would otherwise crowd them out of the request.
+    /// Auto entries are capped so a long-lived install's Dictionary stays one
+    /// the user can read through. The cap does not protect the request —
+    /// it is larger than vocabulary()'s 100 — `prioritized()` does that.
     public static let maxLearnedEntries = 200
 
     /// Adds a word learned from the user's edit. Returns nil — and adds nothing
@@ -157,13 +179,26 @@ public struct DictionaryStore: Sendable {
 
     // MARK: - Pipeline inputs
 
-    /// Vocabulary for the cleanup prompt: starred first, then newest. Cap 100.
-    public func vocabulary() -> [String] {
-        let sorted = entries().sorted {
+    /// The order every capped pipeline input is cut in: starred, then the
+    /// words the user typed or imported, then learned ones; newest first
+    /// within each.
+    ///
+    /// Learned words are always the newest entries, and there can be 200 of
+    /// them against a 100-term request, so ranking by date alone let a
+    /// long-lived install's guesses push every unstarred word the user wrote
+    /// out of the request. A guess never outranks the user's own entry.
+    private func prioritized() -> [DictionaryEntry] {
+        entries().sorted {
             if $0.starred != $1.starred { return $0.starred }
+            let learned = ($0.source == .auto, $1.source == .auto)
+            if learned.0 != learned.1 { return learned.1 }
             return $0.createdAt > $1.createdAt
         }
-        return sorted.prefix(100).map(\.term)
+    }
+
+    /// Vocabulary for the cleanup prompt, in `prioritized()` order. Cap 100.
+    public func vocabulary() -> [String] {
+        prioritized().prefix(100).map(\.term)
     }
 
     /// Vocabulary as it goes over the wire — the SHARED sanitizer for both the
@@ -199,15 +234,11 @@ public struct DictionaryStore: Sendable {
         return out
     }
 
-    /// Spelling hints for the prompt (top 10 with misspellings) — starred first,
-    /// matching vocabulary(): "Starred words are prioritized" must be true for
+    /// Spelling hints for the prompt (top 10 with misspellings) — in the same
+    /// order as vocabulary(): "Starred words are prioritized" must be true for
     /// both prompt inputs, not just one.
     public func spellings() -> [(wrong: String, right: String)] {
-        entries()
-            .sorted {
-                if $0.starred != $1.starred { return $0.starred }
-                return $0.createdAt > $1.createdAt
-            }
+        prioritized()
             .compactMap { entry in
                 entry.misspelling.flatMap { $0.isEmpty ? nil : (wrong: $0, right: entry.term) }
             }

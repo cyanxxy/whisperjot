@@ -97,8 +97,9 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     public const int MaxTermLength = 60;
 
     /// <summary>
-    /// Learned entries are capped so a long-lived install can't drown the terms
-    /// the user typed out of the 100-term vocabulary.
+    /// Learned entries are capped so a long-lived install's Dictionary stays
+    /// readable. The cap is larger than the 100-term vocabulary, so it is
+    /// <see cref="Prioritized"/> that keeps the user's own terms in the request.
     /// </summary>
     public const int MaxLearnedEntries = 200;
 
@@ -226,7 +227,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
 
     // MARK: - Pipeline inputs
 
-    /// <summary>Vocabulary for the cleanup prompt: starred first, then newest. At most 100.</summary>
+    /// <summary>Vocabulary for the cleanup prompt: starred, then the user's own, then learned. At most 100.</summary>
     public IReadOnlyList<string> Vocabulary() => Prioritized().Take(MaxVocabularyTerms).Select(e => e.Term).ToList();
 
     /// <inheritdoc/>
@@ -347,8 +348,15 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
 
     // MARK: - Helpers
 
+    /// <summary>
+    /// The order every capped pipeline input is cut in: starred, then the words
+    /// the user typed or imported, then learned ones; newest first within each.
+    /// Learned words are always the newest and can outnumber the 100-term
+    /// request, so by date alone they pushed the user's own words out of it.
+    /// </summary>
     private IEnumerable<DictionaryEntry> Prioritized() => Entries
         .OrderByDescending(e => e.Starred)
+        .ThenBy(e => e.Source == DictionarySource.Auto)
         .ThenByDescending(e => e.CreatedAt);
 
     private DictionaryEntry NewEntry(string term, string? misspelling, DictionarySource source) =>

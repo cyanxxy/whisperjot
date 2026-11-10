@@ -132,6 +132,7 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
     WriteIndented = true)]
 [JsonSerializable(typeof(SettingsSnapshot))]
 [JsonSerializable(typeof(DictionaryDocument))]
+[JsonSerializable(typeof(Learning.LearningDocument))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext;
 
 /// <summary>The settings changed.</summary>

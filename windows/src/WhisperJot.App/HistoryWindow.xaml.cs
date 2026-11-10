@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using WhisperJot.Core.History;
+using WhisperJot.Core.Learning;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -64,13 +65,15 @@ public sealed partial class HistoryRow
     public bool CanRetry { get; }
 }
 
-/// <summary>Past dictations, searchable, with Copy, Retry and Delete.</summary>
+/// <summary>Past dictations, searchable, with Fix, Copy, Retry and Delete.</summary>
 public sealed partial class HistoryWindow : Window
 {
     private readonly WhisperJotServices _services;
     private readonly DispatcherQueueTimer _searchDebounce;
     private List<HistoryRow> _rows = [];
     private int _refreshGeneration;
+    /// <summary>What the open "Learned" bar would undo.</summary>
+    private LearnedWords? _shownLearned;
 
     public HistoryWindow(WhisperJotServices services)
     {
@@ -123,6 +126,100 @@ public sealed partial class HistoryWindow : Window
 
     private HistoryRow? RowFor(object sender) =>
         (sender as FrameworkElement)?.Tag is string id ? _rows.FirstOrDefault(row => row.Id == id) : null;
+
+    /// <summary>
+    /// Opens the transcript for correcting. A saved fix replaces the text in
+    /// History and, with Learn words from my fixes on, teaches the Dictionary
+    /// the names and terms it corrected.
+    /// </summary>
+    private async void OnFix(object sender, RoutedEventArgs e)
+    {
+        if (RowFor(sender) is not { HasText: true } row)
+        {
+            return;
+        }
+        var original = row.Record.DisplayText;
+        var editor = new TextBox
+        {
+            Text = original,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = (double)Application.Current.Resources["JotFixEditorHeight"],
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Fix this dictation",
+            Content = new StackPanel
+            {
+                Spacing = (double)Application.Current.Resources["JotSpacingS"],
+                Children =
+                {
+                    editor,
+                    new TextBlock
+                    {
+                        Text = "Fix the words it got wrong. Names and terms you correct are added to your Dictionary.",
+                        TextWrapping = TextWrapping.Wrap,
+                        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    },
+                },
+            },
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+        var fixedText = editor.Text.Trim();
+        if (fixedText.Length == 0 || fixedText == original)
+        {
+            return;
+        }
+        var (saved, learned) = await Task.Run(() =>
+        {
+            if (!_services.History.UpdateTranscript(row.Record, fixedText))
+            {
+                return (false, (LearnedWords?)null);
+            }
+            return (true, _services.Learning.LearnFromFix(original, fixedText));
+        });
+        if (!saved)
+        {
+            StatusLine.Text = "Couldn't save that fix; the original text is unchanged.";
+            return;
+        }
+        StatusLine.Text = "Saved.";
+        if (learned is not null)
+        {
+            ShowLearned(learned);
+        }
+        Refresh();
+    }
+
+    private void ShowLearned(LearnedWords learned)
+    {
+        _shownLearned = learned;
+        var more = learned.Entries.Count - 1;
+        LearnedBar.Title = more > 0 ? $"Learned \u2018{learned.Headline}\u2019 and {more} more" : $"Learned \u2018{learned.Headline}\u2019";
+        LearnedBar.Message = "Added to your Dictionary.";
+        LearnedBar.IsOpen = true;
+    }
+
+    private void OnUndoLearned(object sender, RoutedEventArgs e)
+    {
+        if (_shownLearned is { } learned)
+        {
+            _shownLearned = null;
+            _services.Learning.Undo(learned);
+            StatusLine.Text = $"Removed \u2018{learned.Headline}\u2019; it won't be learned again.";
+        }
+        LearnedBar.IsOpen = false;
+    }
+
+    private void OnLearnedBarClosed(InfoBar sender, InfoBarClosedEventArgs args) => _shownLearned = null;
 
     private void OnCopy(object sender, RoutedEventArgs e)
     {

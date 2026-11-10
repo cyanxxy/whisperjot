@@ -18,6 +18,7 @@ using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Identity;
 using WhisperJot.Core.Insertion;
+using WhisperJot.Core.Learning;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
@@ -44,6 +45,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly NetworkReachability _network;
     private readonly RetentionPolicy _retention;
     private readonly TimeProvider _time;
+    private readonly LearningStore _learningEvidence;
     private ITimer? _retentionTimer;
     private int _retentionDays;
     private int _disposed;
@@ -58,6 +60,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Settings = new SettingsStore(Layout, time, loggers.CreateLogger<SettingsStore>());
         Dictionary = new DictionaryStore(Layout, time, loggers.CreateLogger<DictionaryStore>());
         History = new HistoryStore(Layout, loggers.CreateLogger<HistoryStore>(), time);
+        _learningEvidence = new LearningStore(Layout, time, loggers.CreateLogger<LearningStore>());
+        // No system lexicon yet: stopwords alone decide what is ordinary.
+        Learning = new EditLearningCoordinator(
+            Dictionary, _learningEvidence, () => Settings.Current.LearnFromEdits,
+            logger: loggers.CreateLogger<EditLearningCoordinator>());
         Secrets = new CredentialManagerSecretStore(Identity.SecretStoreService);
         _network = new NetworkReachability();
 
@@ -124,6 +131,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <summary>The History index.</summary>
     public HistoryStore History { get; }
 
+    /// <summary>Dictionary words learned from the user's fixes in History, and their undo.</summary>
+    public EditLearningCoordinator Learning { get; }
+
     /// <summary>API keys, in Credential Manager.</summary>
     public ISecretStore Secrets { get; }
 
@@ -171,6 +181,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // Wiping History also forgets the paste-last buffer, which is holding the
         // text of a dictation the user just asked to have removed from this PC.
         Coordinator.ClearLastResult();
+        // The evidence is made of words from those dictations; the undo list goes with it, as on macOS.
+        _learningEvidence.Reset();
     }
 
     /// <summary>Removes every saved API key from Credential Manager.</summary>
@@ -246,6 +258,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _http.Dispose();
         Settings.Dispose();
         Dictionary.Dispose();
+        _learningEvidence.Dispose();
     }
 
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time)

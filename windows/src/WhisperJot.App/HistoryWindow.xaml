@@ -15,6 +15,7 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
     <TextBlock Text="History" Style="{StaticResource TitleTextBlockStyle}" />
@@ -38,6 +39,8 @@
                          TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" VerticalAlignment="Top">
+              <Button Content="Fix" Tag="{x:Bind Id}" Click="OnFix" IsEnabled="{x:Bind HasText}"
+                      ToolTipService.ToolTip="Correct a word, and names you fix are added to your Dictionary" />
               <Button Content="Copy" Tag="{x:Bind Id}" Click="OnCopy" IsEnabled="{x:Bind HasText}" />
               <Button Content="Retry" Tag="{x:Bind Id}" Click="OnRetry" IsEnabled="{x:Bind CanRetry}" />
               <Button Content="Delete" Tag="{x:Bind Id}" Click="OnDelete" />
@@ -48,5 +51,12 @@
     </ListView>
 
     <TextBlock x:Name="StatusLine" Grid.Row="3" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+
+    <!-- "Learned 'X'" after a fix, with the only Undo for that word. -->
+    <InfoBar x:Name="LearnedBar" Grid.Row="4" Severity="Success" IsOpen="False" Closed="OnLearnedBarClosed">
+      <InfoBar.ActionButton>
+        <Button Content="Undo" Click="OnUndoLearned" />
+      </InfoBar.ActionButton>
+    </InfoBar>
   </Grid>
 </Window>

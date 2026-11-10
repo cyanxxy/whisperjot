@@ -274,6 +274,37 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         return added;
     }
 
+    /// <summary>Sets whether an entry's casing is enforced, storing the answer explicitly.</summary>
+    public void SetCasing(Guid id, bool enforced) => Mutate(entries => entries.Any(e => e.Id == id && e.EnforceCasing != enforced)
+        ? [.. entries.Select(e => e.Id == id ? e with { EnforceCasing = enforced } : e)]
+        : entries);
+
+    /// <summary>
+    /// A casing fix the learner saw for a term the Dictionary already has,
+    /// spelled exactly as the user fixed it: turns that entry's casing on.
+    /// Returns it when this changed anything. <see cref="AddLearned"/> adds
+    /// nothing for a term already here, so without this correcting "kubernetes"
+    /// to the user's own "Kubernetes" taught nothing. An entry cased differently
+    /// from the fix is left alone: the user's own spelling wins.
+    /// </summary>
+    public DictionaryEntry? EnforceLearnedCasing(string term)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        DictionaryEntry? changed = null;
+        Mutate(entries =>
+        {
+            changed = null;
+            var match = entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal));
+            if (match is null || match.EnforcesCasing)
+            {
+                return entries;
+            }
+            changed = match with { EnforceCasing = true };
+            return [.. entries.Select(e => e.Id == match.Id ? changed : e)];
+        });
+        return changed;
+    }
+
     /// <summary>
     /// Undo for a learned word. Returns the removed entry so the caller can
     /// tell the learner never to learn it again (or the next identical edit

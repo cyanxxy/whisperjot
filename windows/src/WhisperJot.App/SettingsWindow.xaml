@@ -44,6 +44,9 @@
                         OnContent="Tap the key twice to keep recording without holding it" OffContent="Off" Toggled="OnDoubleTapToggled" />
           <ToggleSwitch x:Name="NoiseToggle" Header="Better hearing in loud rooms"
                         OnContent="Learns the room's noise and ignores it" OffContent="Off" Toggled="OnNoiseToggled" />
+          <ToggleSwitch x:Name="LearnToggle" Header="Learn words from my fixes"
+                        OnContent="Names you correct in History are added to your Dictionary, on this PC only" OffContent="Off"
+                        Toggled="OnLearnToggled" />
           <StackPanel Spacing="{StaticResource JotSpacingXs}">
             <TextBlock Text="Dictionary" Style="{StaticResource SubtitleTextBlockStyle}" />
             <TextBlock Text="Names, jargon and product terms, spelled right in every dictation."

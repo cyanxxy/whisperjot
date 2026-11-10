@@ -1,0 +1,170 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using WhisperJot.Core.Settings;
+
+namespace WhisperJot.Core.Learning;
+
+/// <summary>What one fix added to the Dictionary, usually a single word.</summary>
+/// <param name="Entries">The entries added, or whose casing was turned on.</param>
+/// <param name="CasingTurnedOn">
+/// Entries that were already in the Dictionary and only had their casing turned
+/// on. Undo turns it off again rather than removing them.
+/// </param>
+public sealed record LearnedWords(IReadOnlyList<DictionaryEntry> Entries, IReadOnlySet<Guid> CasingTurnedOn)
+{
+    /// <summary>The word the notice names.</summary>
+    public string Headline => Entries.Count > 0 ? Entries[0].Term : "";
+}
+
+/// <summary>
+/// Turns the user's fixes into Dictionary words, and undoes them. The port of
+/// the macOS <c>EditLearningCoordinator</c>'s History route; the macOS field
+/// re-read after an insertion (Accessibility) has no Windows counterpart yet.
+/// </summary>
+public sealed class EditLearningCoordinator
+{
+    private readonly DictionaryStore _dictionary;
+    private readonly LearningStore _evidence;
+    private readonly EditLearner _learner;
+    private readonly Func<bool> _isEnabled;
+    private readonly ILogger _logger;
+
+    /// <summary>Learns into <paramref name="dictionary"/> while <paramref name="isEnabled"/> says so.</summary>
+    public EditLearningCoordinator(
+        DictionaryStore dictionary,
+        LearningStore evidence,
+        Func<bool> isEnabled,
+        EditLearner? learner = null,
+        ILogger<EditLearningCoordinator>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(dictionary);
+        ArgumentNullException.ThrowIfNull(evidence);
+        ArgumentNullException.ThrowIfNull(isEnabled);
+        _dictionary = dictionary;
+        _evidence = evidence;
+        _isEnabled = isEnabled;
+        _learner = learner ?? new EditLearner();
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
+    }
+
+    /// <summary>
+    /// The user corrected a transcript in History. The same diff and word
+    /// filters as a field re-read apply; only the two-sightings rule does not,
+    /// because a fix made there is deliberate. Null when nothing was learned.
+    /// </summary>
+    public LearnedWords? LearnFromFix(string original, string corrected)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(corrected);
+        if (!_isEnabled())
+        {
+            return null;
+        }
+        var found = _learner.Corrections(original, contextBefore: "", window: corrected, windowIsClipped: false);
+        var learned = Store(_evidence.RecordExplicit([.. found]));
+        _logger.HistoryFix(found.Count, learned.Entries.Count);
+        return learned.Entries.Count == 0 ? null : learned;
+    }
+
+    /// <summary>
+    /// Undo from the notice: removes the words (or, for a word that was already
+    /// there, turns its casing back off) and never learns them again.
+    /// </summary>
+    public void Undo(LearnedWords learned)
+    {
+        ArgumentNullException.ThrowIfNull(learned);
+        foreach (var entry in learned.Entries)
+        {
+            if (learned.CasingTurnedOn.Contains(entry.Id))
+            {
+                _dictionary.SetCasing(entry.Id, enforced: false);
+                _evidence.Decline(entry.Term);
+            }
+            else
+            {
+                Forget(entry.Id);
+            }
+        }
+        _logger.Undid(learned.Entries.Count);
+    }
+
+    /// <summary>
+    /// Removes a learned entry and keeps it from being learned again, or the
+    /// next identical fix would bring it straight back. False for an entry the
+    /// user typed or imported, which is not touched.
+    /// </summary>
+    public bool Forget(Guid id)
+    {
+        if (_dictionary.RemoveLearned(id) is not { } removed)
+        {
+            return false;
+        }
+        _evidence.Decline(removed.Term);
+        return true;
+    }
+
+    /// <summary>
+    /// Writes accepted corrections into the Dictionary: a new entry each, or,
+    /// for a casing fix of a term already there, that entry's casing turned on.
+    /// </summary>
+    private LearnedWords Store(IReadOnlyList<LearnedCorrection> corrections)
+    {
+        var entries = new List<DictionaryEntry>();
+        var casingTurnedOn = new HashSet<Guid>();
+        foreach (var correction in corrections)
+        {
+            var isCasing = correction.Kind == LearnedCorrectionKind.Casing;
+            if (_dictionary.AddLearned(correction.Right, RuleForm(correction), isCasing ? true : null) is { } added)
+            {
+                entries.Add(added);
+            }
+            else if (isCasing && _dictionary.EnforceLearnedCasing(correction.Right) is { } existing)
+            {
+                entries.Add(existing);
+                casingTurnedOn.Add(existing.Id);
+            }
+        }
+        return new LearnedWords(entries, casingTurnedOn);
+    }
+
+    /// <summary>
+    /// The wrong→right rule to store, if any. A casing fix needs none. A single
+    /// ORDINARY word is never made a rule either: the replacement engine
+    /// enforces rules on every future dictation, and "clod" → "Claude" would
+    /// rewrite every real clod. The term still lands as vocabulary.
+    /// </summary>
+    private string? RuleForm(LearnedCorrection correction)
+    {
+        if (correction.Kind != LearnedCorrectionKind.Spelling)
+        {
+            return null;
+        }
+        var singleWord = !correction.Wrong.Contains(' ', StringComparison.Ordinal);
+        return singleWord && _learner.IsOrdinary(correction.Wrong) ? null : correction.Wrong;
+    }
+}
+
+/// <summary>The Learning category's log lines. Counts only, never the words.</summary>
+internal static partial class LearningLog
+{
+    [LoggerMessage(Level = LogLevel.Information, Message = "History fix: {Found} correction(s), learned {Learned}")]
+    public static partial void HistoryFix(this ILogger logger, int found, int learned);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Undid {Count} learned word(s)")]
+    public static partial void Undid(this ILogger logger, int count);
+}

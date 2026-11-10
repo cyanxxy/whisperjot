@@ -80,6 +80,15 @@ internal static class TextElements
         _ => false,
     };
 
+    /// <summary>
+    /// Lowercase, as Swift's <c>String.lowercased()</c>. Folding to upper case
+    /// instead (CA1308) would not do: the folded word is compared with
+    /// lowercase lists shared with macOS and handed to a lexicon that expects it.
+    /// </summary>
+#pragma warning disable CA1308 // see above
+    public static string Lowercased(string text) => text.ToLowerInvariant();
+#pragma warning restore CA1308
+
     /// <summary>How many grapheme clusters <paramref name="text"/> has.</summary>
     public static int Length(string text) => new StringInfo(text).LengthInTextElements;
 

@@ -1,0 +1,101 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using WhisperJot.Core.Learning;
+using WhisperJot.Core.Settings;
+using WhisperJot.Core.Tests.History;
+
+namespace WhisperJot.Core.Tests.Learning;
+
+/// <summary>What the shared vector can't pin: storage across launches, and the Windows-only wiring.</summary>
+public sealed class EditLearningCoordinatorTests : IDisposable
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
+    private static readonly LearnedCorrection Swap = new("amar", "Ammaar", LearnedCorrectionKind.Spelling);
+
+    private readonly TempLayout _temp = new();
+    private readonly DictionaryStore _dictionary;
+    private readonly LearningStore _evidence;
+    private bool _enabled = true;
+
+    public EditLearningCoordinatorTests()
+    {
+        _dictionary = new DictionaryStore(_temp.Layout);
+        _evidence = new LearningStore(_temp.Layout);
+    }
+
+    public void Dispose()
+    {
+        _evidence.Dispose();
+        _dictionary.Dispose();
+        _temp.Dispose();
+    }
+
+    private EditLearningCoordinator Coordinator() => new(_dictionary, _evidence, () => _enabled);
+
+    [Fact]
+    public void PendingEvidenceSurvivesARelaunch()
+    {
+        Assert.Empty(_evidence.Record([Swap], Now));
+        using var reopened = new LearningStore(_temp.Layout);
+        Assert.Equal([Swap], reopened.Record([Swap], Now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void AnUndoSurvivesARelaunch()
+    {
+        _evidence.Decline("Ammaar");
+        using var reopened = new LearningStore(_temp.Layout);
+        Assert.Empty(reopened.RecordExplicit([Swap]));
+    }
+
+    [Fact]
+    public void ResetForgetsPendingAndDeclined()
+    {
+        _evidence.Record([Swap], Now);
+        _evidence.Decline("Kubernetes");
+        _evidence.Reset();
+        using var reopened = new LearningStore(_temp.Layout);
+        var evidence = reopened.Load();
+        Assert.Empty(evidence.Pending);
+        Assert.Empty(evidence.Declined);
+    }
+
+    [Fact]
+    public void NothingIsLearnedWhileTheSettingIsOff()
+    {
+        _enabled = false;
+        Assert.Null(Coordinator().LearnFromFix("ask Mansur today", "ask Mansour today"));
+        Assert.Empty(_dictionary.Entries);
+    }
+
+    /// <summary>Removing a learned word in the Dictionary is an undo too.</summary>
+    [Fact]
+    public void ForgettingALearnedWordKeepsItFromComingBack()
+    {
+        var coordinator = Coordinator();
+        var learned = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+        Assert.True(coordinator.Forget(learned.Entries[0].Id));
+        Assert.Empty(_dictionary.Entries);
+        Assert.Null(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+    }
+
+    [Fact]
+    public void ForgetLeavesTheUsersOwnWords()
+    {
+        _dictionary.Add("Mansour");
+        Assert.False(Coordinator().Forget(_dictionary.Entries[0].Id));
+        Assert.Single(_dictionary.Entries);
+    }
+}

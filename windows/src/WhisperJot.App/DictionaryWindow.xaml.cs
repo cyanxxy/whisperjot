@@ -19,6 +19,7 @@ using Windows.Graphics;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
+using WhisperJot.Core.Learning;
 using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
 
@@ -76,12 +77,14 @@ public sealed partial class DictionaryRow
 public sealed partial class DictionaryWindow : Window
 {
     private readonly DictionaryStore _dictionary;
+    private readonly EditLearningCoordinator _learning;
     private List<DictionaryRow> _rows = [];
 
     public DictionaryWindow(WhisperJotServices services)
     {
         InitializeComponent();
         _dictionary = services.Dictionary;
+        _learning = services.Learning;
         var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
         AppWindow.Resize(new SizeInt32(
             (int)((double)Application.Current.Resources["JotDictionaryWidth"] * scale),
@@ -168,7 +171,7 @@ public sealed partial class DictionaryWindow : Window
         }
         if (row.Entry.Source == DictionarySource.Auto)
         {
-            _dictionary.RemoveLearned(row.Entry.Id); // also keeps it from being learned again
+            _learning.Forget(row.Entry.Id); // also keeps it from being learned again
         }
         else
         {

@@ -1,0 +1,1101 @@
+{
+  "corrections" : [
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Kubernetes",
+          "wrong" : "kubernetes"
+        }
+      ],
+      "inserted" : "we should move to kubernetes soon",
+      "name" : "casing fix",
+      "window" : "notes from standup: we should move to Kubernetes soon"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Ammaar",
+          "wrong" : "Amar"
+        }
+      ],
+      "inserted" : "ping Amar about it",
+      "name" : "spelling swap",
+      "window" : "notes from standup: ping Ammaar about it"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Kubernetes",
+          "wrong" : "Kubernetse"
+        }
+      ],
+      "inserted" : "the Kubernetse cluster",
+      "name" : "transposition",
+      "window" : "notes from standup: the Kubernetes cluster"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "gRPC",
+          "wrong" : "grpc"
+        }
+      ],
+      "inserted" : "it runs on grpc.",
+      "name" : "punctuation is not the word",
+      "window" : "notes from standup: it runs on gRPC."
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Kubernetes",
+          "wrong" : "kubernetes"
+        }
+      ],
+      "inserted" : "kubernetes",
+      "name" : "one word, no anchors",
+      "window" : "notes from standup: Kubernetes and then some"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "GitHub",
+          "wrong" : "git hub"
+        }
+      ],
+      "inserted" : "push it to git hub today",
+      "name" : "split word joined",
+      "window" : "notes from standup: push it to GitHub today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        }
+      ],
+      "inserted" : "deploy the cooper netties cluster",
+      "name" : "mishearing anchored both sides",
+      "window" : "notes from standup: deploy the Kubernetes cluster"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "deploy the cooper netties",
+      "name" : "mishearing anchored one side",
+      "window" : "notes from standup: deploy the Kubernetes"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "deploy the big red cluster",
+      "name" : "unrelated words swapped",
+      "window" : "notes from standup: deploy the Kubernetes cluster"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "teh plan is fine",
+      "name" : "stopword",
+      "window" : "notes from standup: the plan is fine"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "I will recieve it",
+      "name" : "ordinary word",
+      "window" : "notes from standup: I will receive it"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "meeting at noon",
+      "name" : "ordinary word capitalised",
+      "window" : "notes from standup: Meeting at noon"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "meet at 1030 tomorrow",
+      "name" : "number",
+      "window" : "notes from standup: meet at 1045 tomorrow"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "turn on 2fa now",
+      "name" : "starts with a digit",
+      "window" : "notes from standup: turn on 2FA now"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "use the ui kit",
+      "name" : "too short",
+      "window" : "notes from standup: use the UI kit"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "feed the cat later",
+      "name" : "whole word swap",
+      "window" : "notes from standup: feed the dog later"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "please send the deck to the team before friday",
+      "name" : "rewritten sentence",
+      "window" : "notes from standup: deck is postponed, I will tell everyone on Monday"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "move to kubernetes",
+      "name" : "context moved",
+      "window" : "NOTES FROM STANDUP: move to Kubernetes"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "kubernetes",
+      "name" : "text deleted",
+      "window" : "notes from standup: "
+    },
+    {
+      "clipped" : true,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "ask amar",
+      "name" : "clipped fragment",
+      "window" : "notes from standup: ask Kubern"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "deploy to Kubernetes",
+      "name" : "unchanged",
+      "window" : "notes from standup: deploy to Kubernetes and more"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Zürich",
+          "wrong" : "zurich"
+        }
+      ],
+      "inserted" : "flying to zurich soon",
+      "name" : "accents",
+      "window" : "notes from standup: flying to Zürich soon"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Émilie",
+          "wrong" : "émilie"
+        }
+      ],
+      "inserted" : "thanks émilie",
+      "name" : "accented casing",
+      "window" : "notes from standup: thanks Émilie"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "done 🎉🎉 next: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Kubernetes",
+          "wrong" : "kubernetes"
+        }
+      ],
+      "inserted" : "ship kubernetes",
+      "name" : "emoji in context",
+      "window" : "done 🎉🎉 next: ship Kubernetes"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Node.js",
+          "wrong" : "node.js"
+        },
+        {
+          "kind" : "casing",
+          "right" : "E-mail",
+          "wrong" : "e-mail"
+        }
+      ],
+      "inserted" : "we use node.js and e-mail",
+      "name" : "inner connectors",
+      "window" : "notes from standup: we use Node.js and E-mail"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "inserted" : "alpha bravo charlie delta",
+      "name" : "too many fixes",
+      "window" : "notes from standup: Alpha Bravo Charlie Delta"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Mansour",
+          "wrong" : "Mansur"
+        }
+      ],
+      "inserted" : "ask Mansur about the release",
+      "name" : "history fix, no context",
+      "window" : "ask Mansour about the release"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Claude",
+          "wrong" : "clod"
+        }
+      ],
+      "inserted" : "thanks to clod for the build",
+      "name" : "ordinary wrong form",
+      "window" : "thanks to Claude for the build"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+
+      ],
+      "inserted" : "kubernetes and kubernetes",
+      "name" : "same fix twice",
+      "window" : "Kubernetes and Kubernetes"
+    }
+  ],
+  "editDistance" : [
+    {
+      "distance" : 3,
+      "lhs" : "",
+      "rhs" : "abc"
+    },
+    {
+      "distance" : 3,
+      "lhs" : "abc",
+      "rhs" : ""
+    },
+    {
+      "distance" : 1,
+      "lhs" : "kubernetes",
+      "rhs" : "kubernetse"
+    },
+    {
+      "distance" : 2,
+      "lhs" : "amar",
+      "rhs" : "ammaar"
+    },
+    {
+      "distance" : 3,
+      "lhs" : "cat",
+      "rhs" : "dog"
+    },
+    {
+      "distance" : 1,
+      "lhs" : "zurich",
+      "rhs" : "zürich"
+    },
+    {
+      "distance" : 1,
+      "lhs" : "githubb",
+      "rhs" : "github"
+    },
+    {
+      "distance" : 1,
+      "lhs" : "ab",
+      "rhs" : "ba"
+    }
+  ],
+  "evidence" : [
+    {
+      "name" : "casing learns at once",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "casing",
+              "right" : "Kubernetes",
+              "wrong" : "kubernetes"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "casing",
+              "right" : "Kubernetes",
+              "wrong" : "kubernetes"
+            }
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "spelling needs two sightings",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "record",
+          "at" : 60,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "wrong form matched case-insensitively",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "Amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "record",
+          "at" : 60,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "declined is never learned",
+      "steps" : [
+        {
+          "action" : "decline",
+          "at" : 0,
+          "corrections" : [
+
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 0,
+          "term" : "kubernetes"
+        },
+        {
+          "action" : "record",
+          "at" : 10,
+          "corrections" : [
+            {
+              "kind" : "casing",
+              "right" : "Kubernetes",
+              "wrong" : "kubernetes"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 0
+        },
+        {
+          "action" : "explicit",
+          "at" : 20,
+          "corrections" : [
+            {
+              "kind" : "casing",
+              "right" : "Kubernetes",
+              "wrong" : "kubernetes"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "decline clears pending",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "decline",
+          "at" : 10,
+          "corrections" : [
+
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 0,
+          "term" : "AMMAAR"
+        },
+        {
+          "action" : "record",
+          "at" : 20,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "stale evidence expires",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "record",
+          "at" : 2592060,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        }
+      ]
+    },
+    {
+      "name" : "evidence just inside the window",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "record",
+          "at" : 2592000,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "explicit learns at once and clears pending",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "explicit",
+          "at" : 10,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        },
+        {
+          "action" : "record",
+          "at" : 20,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        }
+      ]
+    }
+  ],
+  "fixes" : [
+    {
+      "existing" : [
+
+      ],
+      "name" : "spelling fix learns with its rule",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour about the release",
+          "expectDictionary" : [
+            {
+              "misspelling" : "Mansur",
+              "source" : "auto",
+              "term" : "Mansour"
+            }
+          ],
+          "expectHeadline" : "Mansour",
+          "original" : "ask Mansur about the release"
+        }
+      ]
+    },
+    {
+      "existing" : [
+
+      ],
+      "name" : "undo declines",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour today",
+          "expectDictionary" : [
+            {
+              "misspelling" : "Mansur",
+              "source" : "auto",
+              "term" : "Mansour"
+            }
+          ],
+          "expectHeadline" : "Mansour",
+          "original" : "ask Mansur today"
+        },
+        {
+          "action" : "undo",
+          "expectDictionary" : [
+
+          ]
+        },
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour today",
+          "expectDictionary" : [
+
+          ],
+          "original" : "ask Mansur today"
+        }
+      ]
+    },
+    {
+      "existing" : [
+        "Kubernetes"
+      ],
+      "name" : "casing fix turns on an existing entry",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "deploy to Kubernetes",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : true,
+              "source" : "manual",
+              "term" : "Kubernetes"
+            }
+          ],
+          "expectHeadline" : "Kubernetes",
+          "original" : "deploy to kubernetes"
+        },
+        {
+          "action" : "undo",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "Kubernetes"
+            }
+          ]
+        },
+        {
+          "action" : "fix",
+          "corrected" : "deploy to Kubernetes",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "Kubernetes"
+            }
+          ],
+          "original" : "deploy to kubernetes"
+        }
+      ]
+    },
+    {
+      "existing" : [
+
+      ],
+      "name" : "casing fix of a new term",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "we use gRPC daily",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : true,
+              "source" : "auto",
+              "term" : "gRPC"
+            }
+          ],
+          "expectHeadline" : "gRPC",
+          "original" : "we use grpc daily"
+        }
+      ]
+    },
+    {
+      "existing" : [
+
+      ],
+      "name" : "ordinary wrong form keeps no rule",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "thanks to Claude for the build",
+          "expectDictionary" : [
+            {
+              "source" : "auto",
+              "term" : "Claude"
+            }
+          ],
+          "expectHeadline" : "Claude",
+          "original" : "thanks to clod for the build"
+        }
+      ]
+    },
+    {
+      "existing" : [
+
+      ],
+      "name" : "joined words keep their rule",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "push it to GitHub today",
+          "expectDictionary" : [
+            {
+              "misspelling" : "git hub",
+              "source" : "auto",
+              "term" : "GitHub"
+            }
+          ],
+          "expectHeadline" : "GitHub",
+          "original" : "push it to git hub today"
+        }
+      ]
+    },
+    {
+      "existing" : [
+
+      ],
+      "name" : "rewrite learns nothing",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "Deployment is postponed until further notice",
+          "expectDictionary" : [
+
+          ],
+          "original" : "we should ship the new build on Friday"
+        }
+      ]
+    },
+    {
+      "existing" : [
+        "KUBERNETES"
+      ],
+      "name" : "existing term differently cased is left alone",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "deploy to Kubernetes",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "KUBERNETES"
+            }
+          ],
+          "original" : "deploy to kubernetes"
+        }
+      ]
+    }
+  ],
+  "ordinaryWords" : [
+    "build",
+    "clod",
+    "cluster",
+    "deploy",
+    "great",
+    "meeting",
+    "receive",
+    "release"
+  ],
+  "stopwords" : [
+    "a",
+    "about",
+    "above",
+    "after",
+    "again",
+    "against",
+    "all",
+    "also",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "but",
+    "by",
+    "can",
+    "can't",
+    "could",
+    "did",
+    "do",
+    "does",
+    "doing",
+    "don't",
+    "done",
+    "down",
+    "during",
+    "each",
+    "even",
+    "few",
+    "for",
+    "from",
+    "further",
+    "get",
+    "got",
+    "had",
+    "has",
+    "have",
+    "having",
+    "he",
+    "her",
+    "here",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "i",
+    "i'll",
+    "i'm",
+    "i've",
+    "if",
+    "in",
+    "into",
+    "is",
+    "isn't",
+    "it",
+    "it's",
+    "its",
+    "itself",
+    "just",
+    "let",
+    "like",
+    "made",
+    "make",
+    "many",
+    "may",
+    "me",
+    "might",
+    "more",
+    "most",
+    "much",
+    "must",
+    "my",
+    "myself",
+    "need",
+    "new",
+    "no",
+    "nor",
+    "not",
+    "now",
+    "of",
+    "off",
+    "ok",
+    "okay",
+    "on",
+    "once",
+    "one",
+    "only",
+    "or",
+    "other",
+    "our",
+    "ours",
+    "ourselves",
+    "out",
+    "over",
+    "own",
+    "please",
+    "said",
+    "same",
+    "say",
+    "see",
+    "she",
+    "should",
+    "so",
+    "some",
+    "such",
+    "than",
+    "thank",
+    "thanks",
+    "that",
+    "that's",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "there's",
+    "these",
+    "they",
+    "thing",
+    "things",
+    "think",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "us",
+    "very",
+    "want",
+    "was",
+    "way",
+    "we",
+    "well",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "why",
+    "will",
+    "with",
+    "won't",
+    "would",
+    "yeah",
+    "yes",
+    "yet",
+    "you",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves"
+  ]
+}

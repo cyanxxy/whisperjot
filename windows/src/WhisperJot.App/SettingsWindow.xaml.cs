@@ -119,6 +119,7 @@ public sealed partial class SettingsWindow : Window
         HotkeyHelp.Text = settings.HotkeyKey.HowToUse();
         DoubleTapToggle.IsOn = settings.DoubleTapLock;
         NoiseToggle.IsOn = settings.ExperimentalNoiseHandling;
+        LearnToggle.IsOn = settings.LearnFromEdits;
 
         foreach (var service in _providers)
         {
@@ -251,6 +252,8 @@ public sealed partial class SettingsWindow : Window
     private void OnDoubleTapToggled(object sender, RoutedEventArgs e) => Update(s => s with { DoubleTapLock = DoubleTapToggle.IsOn });
 
     private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(s => s with { ExperimentalNoiseHandling = NoiseToggle.IsOn });
+
+    private void OnLearnToggled(object sender, RoutedEventArgs e) => Update(s => s with { LearnFromEdits = LearnToggle.IsOn });
 
     // Transcription
 

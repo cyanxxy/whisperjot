@@ -47,6 +47,10 @@ public sealed partial class DictionaryRow
         };
         DetailVisibility = Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RemoveHelp = learned ? "Learned from your edits; remove it to undo" : "Remove this word";
+        CasingLabel = entry.EnforcesCasing ? "Casing on" : "Casing off";
+        CasingHelp = entry.EnforcesCasing
+            ? $"Always written \"{entry.Term}\", whatever casing the model heard"
+            : $"Casing not enforced; turn on to always write \"{entry.Term}\" exactly";
     }
 
     internal DictionaryEntry Entry { get; }
@@ -62,6 +66,10 @@ public sealed partial class DictionaryRow
     public Visibility DetailVisibility { get; }
 
     public string RemoveHelp { get; }
+
+    public string CasingLabel { get; }
+
+    public string CasingHelp { get; }
 }
 
 /// <summary>Add, star, remove, import and export the words every dictation spells right.</summary>
@@ -141,6 +149,14 @@ public sealed partial class DictionaryWindow : Window
         if (RowFor(sender) is { } row)
         {
             _dictionary.ToggleStar(row.Entry.Id);
+        }
+    }
+
+    private void OnCasing(object sender, RoutedEventArgs e)
+    {
+        if (RowFor(sender) is { } row)
+        {
+            _dictionary.ToggleCasing(row.Entry.Id);
         }
     }
 

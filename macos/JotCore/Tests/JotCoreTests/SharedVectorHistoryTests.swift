@@ -216,6 +216,7 @@ final class SharedVectorHistoryTests: XCTestCase {
             /// Seconds after a fixed epoch; larger is newer.
             var createdAt: Double
             var source: String
+            var enforceCasing: Bool?
         }
         struct Pair: Codable, Equatable {
             var wrong: String
@@ -232,6 +233,7 @@ final class SharedVectorHistoryTests: XCTestCase {
             var csv: String
             var expectImported: Int
             var expectEntries: [Pair]
+            var expectCasing: [Bool?]
         }
         var entries: [Entry]
         var vocabulary: [String]
@@ -240,6 +242,15 @@ final class SharedVectorHistoryTests: XCTestCase {
         var replacementRules: [Pair]
         var exportCSV: String
         var imports: [Import]
+        /// `DictionaryEntry.casingByShape`: the default when an entry says nothing.
+        var casingByShape: [Shape]
+        struct Shape: Codable, Equatable {
+            var term: String
+            /// `casingByShape`: an entry that never said.
+            var enforced: Bool
+            /// `defaultEnforcesCasing` with no lexicon: a term added now.
+            var atAdd: Bool
+        }
     }
 
     private static let dictionaryEpoch = Date(timeIntervalSince1970: 1_780_000_000)
@@ -253,6 +264,15 @@ final class SharedVectorHistoryTests: XCTestCase {
         .init(term: "naïve café 🚀", misspelling: "", starred: true, createdAt: 25, source: "manual"),
         .init(term: "   ", starred: false, createdAt: 1, source: "manual"),
         .init(term: "Ammaar", misspelling: "Amar", starred: false, createdAt: 40, source: "manual"),
+        .init(term: "iPhone", starred: false, createdAt: 45, source: "manual"),
+        .init(term: "Apple", starred: false, createdAt: 46, source: "manual"),
+        .init(term: "npm", starred: false, createdAt: 47, source: "csv", enforceCasing: true),
+        .init(term: "Meta Muse", starred: false, createdAt: 48, source: "manual", enforceCasing: false),
+    ]
+
+    private static let shapeInputs = [
+        "gRPC", "iPhone", "GitHub", "OpenAI", "macOS", "Meta Muse", "Hugging Face", "AWS Lambda", "IT Support", "McDonald's",
+        "AWS", "IT", "Mansour", "Apple", "npm", "C++", "Node.js", "new york", "naïve café 🚀", "ÉCOLE",
     ]
 
     private static let importInputs: [(name: String, existing: [String], csv: String)] = [
@@ -262,6 +282,7 @@ final class SharedVectorHistoryTests: XCTestCase {
         ("quoted newline and escaped quotes", [], "\"Multi\nline\",\"x\"\n\"Say \"\"hi\"\"\",hi"),
         ("dedupes against existing and itself", ["Kubernetes"], "kubernetes,k8s\nDocker,\nDOCKER,\nPodman, pod man "),
         ("over-long and empty terms are skipped", [], "\(String(repeating: "y", count: 61)),\n,empty\n  ok  ,fine"),
+        ("casing column overrides the default", [], "term,misspelling,casing\nMeta Muse,,off\nMansour,,on\niPhone,,\nAWS,,maybe"),
     ]
 
     private func withDictionary<T>(_ entries: [DictionaryVector.Entry], _ body: (DictionaryStore) throws -> T) rethrows -> T {
@@ -274,7 +295,8 @@ final class SharedVectorHistoryTests: XCTestCase {
         store.save(entries.map { input in
             var entry = DictionaryEntry(
                 term: input.term, misspelling: input.misspelling, starred: input.starred,
-                source: DictionaryEntry.Source(rawValue: input.source) ?? .manual
+                source: DictionaryEntry.Source(rawValue: input.source) ?? .manual,
+                enforceCasing: input.enforceCasing
             )
             entry.createdAt = Self.dictionaryEpoch.addingTimeInterval(input.createdAt)
             return entry
@@ -302,7 +324,10 @@ final class SharedVectorHistoryTests: XCTestCase {
                 spellings: store.spellings().map { .init(wrong: $0.wrong, right: $0.right) },
                 replacementRules: store.replacementRules().map { .init(wrong: $0.wrong, right: $0.right) },
                 exportCSV: store.exportCSV(),
-                imports: []
+                imports: [],
+                casingByShape: Self.shapeInputs.map {
+                    .init(term: $0, enforced: DictionaryEntry.casingByShape($0), atAdd: DictionaryEntry.defaultEnforcesCasing($0))
+                }
             )
         }
         var vector = generated
@@ -314,7 +339,8 @@ final class SharedVectorHistoryTests: XCTestCase {
                 let imported = store.importCSV(input.csv)
                 return DictionaryVector.Import(
                     name: input.name, existing: input.existing, csv: input.csv, expectImported: imported,
-                    expectEntries: store.entries().map { DictionaryVector.Pair(wrong: $0.misspelling ?? "", right: $0.term) }
+                    expectEntries: store.entries().map { DictionaryVector.Pair(wrong: $0.misspelling ?? "", right: $0.term) },
+                    expectCasing: store.entries().map(\.enforceCasing)
                 )
             }
         }

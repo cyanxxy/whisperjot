@@ -123,6 +123,14 @@ final class SharedVectorFormattingTests: XCTestCase {
         ("accented replacement", [("cafe", "café")], "Cafe time at the cafe"),
         ("empty wrong side is skipped", [("", "x")], "nothing changes"),
         ("regex metacharacters are literal", [("a.b", "ab"), ("(x)", "y")], "a.b axb (x) x"),
+        // Single pass: what a rule writes is never matched again.
+        ("a replacement is never rewritten", [("jim", "Jem"), ("jem", "James")], "ask jim and jem"),
+        ("a longer rule's output is not re-matched by a shorter one", [("gem nigh", "Gemini"), ("gemini", "Gemini API")], "the gem nigh model"),
+        ("the first of two rules with one wrong form wins", [("amar", "Ammaar"), ("Amar", "Amaar")], "amar said"),
+        ("leftmost match wins an overlap", [("open ai", "OpenAI"), ("ai studio", "AI Studio")], "open ai studio"),
+        ("a longer wrong form that fails the boundary falls back to a shorter one", [("gemini", "Gemini"), ("gemini ap", "Gemini AP")], "gemini api"),
+        ("accented wrong side", [("café", "Café Nero")], "meet at café now"),
+        ("possessive keeps its apostrophe", [("iphone", "iPhone")], "my iphone's case, two iphones"),
     ]
 
     static let casingInputs: [(String, String, String)] = [

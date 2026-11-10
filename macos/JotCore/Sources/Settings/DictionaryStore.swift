@@ -35,25 +35,66 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     /// Where the entry came from (§4.1). Auto entries carry the sparkle badge
     /// and are the only ones undo may remove.
     public var source: Source
+    /// Whether the term's own casing is written over any casing the model
+    /// produced ("iphone" → "iPhone"). Set when an entry is added or imported
+    /// (`defaultEnforcesCasing`) and by the toggle. nil — entries saved before
+    /// this existed, words learned from a spelling fix — falls back to the
+    /// narrow `casingByShape`, so an update never starts rewriting text an
+    /// entry left alone before.
+    public var enforceCasing: Bool?
 
     public enum Source: String, Codable, Sendable {
         case manual, csv, auto
     }
 
-    public init(term: String, misspelling: String? = nil, starred: Bool = false, source: Source = .manual) {
+    public init(
+        term: String, misspelling: String? = nil, starred: Bool = false,
+        source: Source = .manual, enforceCasing: Bool? = nil
+    ) {
         self.id = UUID()
         self.term = term
         self.misspelling = misspelling
         self.starred = starred
         self.createdAt = Date()
         self.source = source
+        self.enforceCasing = enforceCasing
+    }
+
+    public var enforcesCasing: Bool { enforceCasing ?? Self.casingByShape(term) }
+
+    /// The casing an entry gets when it says nothing: on only for mixed case
+    /// inside a word ("gRPC", "iPhone", "GitHub", "macOS"), whose lowercase
+    /// form is never the word meant. Deliberately narrow, because entries
+    /// saved before the flag existed read it: widening it would start
+    /// rewriting text on update. Pinned by shared/vectors/dictionary.json.
+    public static func casingByShape(_ term: String) -> Bool {
+        term.split(whereSeparator: \.isWhitespace).contains { word in
+            word.contains(where: \.isLowercase) && word.dropFirst().contains(where: \.isUppercase)
+        }
+    }
+
+    /// The casing stored for a term added or imported now, which the user can
+    /// see and flip on the row: `casingByShape`, plus a capitalised name of
+    /// several words ("Meta Muse"), plus — when a lexicon is at hand (the
+    /// Mac's spelling dictionary) — one capitalised or all-caps word whose
+    /// lowercase form is not an ordinary word: "Mansour" and "AWS", not
+    /// "Apple" or "IT". Without a lexicon every single word counts as
+    /// ordinary, which is the Windows rule. `isOrdinaryWord` gets the
+    /// lowercased word, as `EditLearner`'s does.
+    public static func defaultEnforcesCasing(
+        _ term: String, isOrdinaryWord: (String) -> Bool = { _ in true }
+    ) -> Bool {
+        if casingByShape(term) { return true }
+        guard term.contains(where: \.isUppercase) else { return false }
+        if term.contains(where: \.isWhitespace) { return true }
+        return !isOrdinaryWord(term.lowercased())
     }
 
     // Stores written before `source` existed decode as manual — every entry
     // back then was typed or imported by hand, and a decode failure here would
     // read as an EMPTY dictionary (entries() swallows the error).
     private enum CodingKeys: String, CodingKey {
-        case id, term, misspelling, starred, createdAt, source
+        case id, term, misspelling, starred, createdAt, source, enforceCasing
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +105,7 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
         starred = try container.decode(Bool.self, forKey: .starred)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         source = (try? container.decodeIfPresent(Source.self, forKey: .source)) ?? .manual
+        enforceCasing = try? container.decodeIfPresent(Bool.self, forKey: .enforceCasing)
     }
 }
 
@@ -113,12 +155,15 @@ public struct DictionaryStore: Sendable {
     }
 
     @discardableResult
-    public func add(term: String, misspelling: String? = nil) -> Bool {
+    public func add(term: String, misspelling: String? = nil, enforceCasing: Bool? = nil) -> Bool {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(trimmed.count) else { return false }
         var current = entries()
         guard !current.contains(where: { $0.term.lowercased() == trimmed.lowercased() }) else { return false }
-        current.append(DictionaryEntry(term: trimmed, misspelling: misspelling?.trimmingCharacters(in: .whitespacesAndNewlines)))
+        current.append(DictionaryEntry(
+            term: trimmed, misspelling: misspelling?.trimmingCharacters(in: .whitespacesAndNewlines),
+            enforceCasing: enforceCasing ?? DictionaryEntry.defaultEnforcesCasing(trimmed)
+        ))
         save(current)
         return true
     }
@@ -138,7 +183,7 @@ public struct DictionaryStore: Sendable {
     /// — when the term (or that wrong form) is already known, or at the cap:
     /// the user's own entries always win over a guess.
     @discardableResult
-    public func addLearned(term: String, wrongForm: String? = nil) -> DictionaryEntry? {
+    public func addLearned(term: String, wrongForm: String? = nil, enforceCasing: Bool? = nil) -> DictionaryEntry? {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(trimmed.count), !trimmed.contains(where: \.isNewline) else { return nil }
         let rule = wrongForm
@@ -150,7 +195,7 @@ public struct DictionaryStore: Sendable {
             return nil // that wrong form already maps somewhere the user chose
         }
         guard current.filter({ $0.source == .auto }).count < Self.maxLearnedEntries else { return nil }
-        let entry = DictionaryEntry(term: trimmed, misspelling: rule, source: .auto)
+        let entry = DictionaryEntry(term: trimmed, misspelling: rule, source: .auto, enforceCasing: enforceCasing)
         current.append(entry)
         save(current)
         return entry
@@ -175,6 +220,38 @@ public struct DictionaryStore: Sendable {
             current[index].starred.toggle()
             save(current)
         }
+    }
+
+    /// Flips whether this term's casing is enforced. Stores the answer
+    /// explicitly, so the shape default never decides for it again.
+    public func toggleCasing(id: UUID) {
+        guard let entry = entries().first(where: { $0.id == id }) else { return }
+        setCasing(id: id, enforced: !entry.enforcesCasing)
+    }
+
+    public func setCasing(id: UUID, enforced: Bool) {
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.id == id }) else { return }
+        current[index].enforceCasing = enforced
+        save(current)
+    }
+
+    /// A casing fix the learner saw for a term the Dictionary already has,
+    /// spelled exactly as the user fixed it: turns that entry's casing on.
+    /// Returns it when this changed anything.
+    ///
+    /// `addLearned` adds nothing for a term already here, so without this a
+    /// user correcting "kubernetes" to their own entry "Kubernetes" taught
+    /// nothing, however often they did it. An entry whose term is cased
+    /// differently from the fix is left alone: the user's own spelling wins.
+    @discardableResult
+    public func enforceLearnedCasing(term: String) -> DictionaryEntry? {
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.term == term }),
+              !current[index].enforcesCasing else { return nil }
+        current[index].enforceCasing = true
+        save(current)
+        return current[index]
     }
 
     // MARK: - Pipeline inputs
@@ -246,23 +323,49 @@ public struct DictionaryStore: Sendable {
             .map { $0 }
     }
 
-    /// Deterministic rules for the ReplacementEngine (ALL entries with misspellings).
+    /// Every rule the ReplacementEngine applies after the model, in the order
+    /// it should prefer them: each entry's explicit wrong→right rule, then a
+    /// casing rule (the term, in any case, → the term) for each entry that
+    /// enforces casing. Both in `prioritized()` order, so when two entries
+    /// claim the same wrong form the user's starred or own entry wins.
+    ///
+    /// This is the one place the post-model correction is decided, and every
+    /// path — every engine, batch and live, the tone pass, the retry queue —
+    /// applies what it returns. The bias each service gets before the model
+    /// is only a bias (the vendors' own word); this is what makes a term come
+    /// out the same whichever service heard it.
     public func replacementRules() -> [ReplacementEngine.Rule] {
-        entries().compactMap { entry in
+        let ranked = prioritized()
+        let explicit = ranked.compactMap { entry in
             entry.misspelling.flatMap { $0.isEmpty ? nil : ReplacementEngine.Rule(wrong: $0, right: entry.term) }
         }
+        let casing = ranked.filter(\.enforcesCasing).map { ReplacementEngine.Rule(wrong: $0.term, right: $0.term) }
+        return explicit + casing
     }
 
     // MARK: - CSV (data portability)
 
+    /// `casing` is "on", "off", or empty for an entry that never said —
+    /// so a toggle survives an export and re-import, and an older file with
+    /// two columns still imports.
     public func exportCSV() -> String {
-        var lines = ["term,misspelling"]
+        var lines = ["term,misspelling,casing"]
         for entry in entries() {
             let term = entry.term.replacingOccurrences(of: "\"", with: "\"\"")
             let misspelling = (entry.misspelling ?? "").replacingOccurrences(of: "\"", with: "\"\"")
-            lines.append("\"\(term)\",\"\(misspelling)\"")
+            let casing = entry.enforceCasing.map { $0 ? "on" : "off" } ?? ""
+            lines.append("\"\(term)\",\"\(misspelling)\",\(casing)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// The `casing` column: on/off (true/false accepted), anything else unset.
+    static func parseCasing(_ cell: String) -> Bool? {
+        switch cell.lowercased() {
+        case "on", "true": return true
+        case "off", "false": return false
+        default: return nil
+        }
     }
 
     /// Quote-aware record splitter: CRLF endings and RFC-4180 quoted newlines
@@ -287,8 +390,11 @@ public struct DictionaryStore: Sendable {
         return records
     }
 
+    /// A `casing` column, when the file has one, decides each new term's
+    /// casing; otherwise `isOrdinaryWord` is the lexicon for its default
+    /// (`DictionaryEntry.defaultEnforcesCasing`).
     @discardableResult
-    public func importCSV(_ csv: String) -> Int {
+    public func importCSV(_ csv: String, isOrdinaryWord: ((String) -> Bool)? = nil) -> Int {
         var lines = splitRecords(csv)
         // Only drop the first line when its first CELL is exactly a header word —
         // hasPrefix("term") would eat a real first entry like "terminal" from a
@@ -310,7 +416,9 @@ public struct DictionaryStore: Sendable {
             let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...60).contains(term.count), !seen.contains(term.lowercased()) else { continue }
             let misspelling = columns.count > 1 && !columns[1].isEmpty ? columns[1] : nil
-            current.append(DictionaryEntry(term: term, misspelling: misspelling, source: .csv))
+            let casing = (columns.count > 2 ? Self.parseCasing(columns[2]) : nil)
+                ?? DictionaryEntry.defaultEnforcesCasing(term, isOrdinaryWord: isOrdinaryWord ?? { _ in true })
+            current.append(DictionaryEntry(term: term, misspelling: misspelling, source: .csv, enforceCasing: casing))
             seen.insert(term.lowercased())
             imported += 1
         }

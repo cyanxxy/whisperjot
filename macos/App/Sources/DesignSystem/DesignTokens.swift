@@ -96,6 +96,8 @@ enum JotUI {
         static let focus: Double = 0.10
         static let pressed: Double = 0.10
         static let dragged: Double = 0.16
+        /// A row's icon toggle while it is off (the Dictionary's star and casing).
+        static let inactiveIcon: Double = 0.5
     }
 
     // MARK: - Shape

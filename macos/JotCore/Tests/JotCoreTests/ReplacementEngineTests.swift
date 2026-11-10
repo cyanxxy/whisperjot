@@ -61,4 +61,18 @@ final class ReplacementEngineTests: XCTestCase {
         let out = ReplacementEngine.apply([rule("amar", "Ammaar")], to: "amar told amar's team")
         XCTAssertEqual(out, "Ammaar told Ammaar's team")
     }
+
+    /// The prefilter may keep a rule that does not match, never drop one that
+    /// would: any casing, a wrong form opening with punctuation, a word that
+    /// only appears inside another one is kept out.
+    func testPrefilterKeepsEveryRuleThatCouldMatch() {
+        let rules = [
+            ReplacementEngine.Rule(wrong: "kubernetes", right: "Kubernetes"),
+            ReplacementEngine.Rule(wrong: "(x)", right: "y"),
+            ReplacementEngine.Rule(wrong: "gem nigh", right: "Gemini"),
+            ReplacementEngine.Rule(wrong: "cat", right: "dog"),
+        ]
+        let kept = ReplacementEngine.possibleMatches(rules, in: "Deploy KUBERNETES to the category, GEM NIGH")
+        XCTAssertEqual(kept.map(\.wrong), ["kubernetes", "(x)", "gem nigh"])
+    }
 }

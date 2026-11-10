@@ -1,4 +1,106 @@
 {
+  "casingByShape" : [
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "gRPC"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "iPhone"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "GitHub"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "OpenAI"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "macOS"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : false,
+      "term" : "Meta Muse"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : false,
+      "term" : "Hugging Face"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : false,
+      "term" : "AWS Lambda"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : false,
+      "term" : "IT Support"
+    },
+    {
+      "atAdd" : true,
+      "enforced" : true,
+      "term" : "McDonald's"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "AWS"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "IT"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "Mansour"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "Apple"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "npm"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "C++"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "Node.js"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "new york"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "naïve café 🚀"
+    },
+    {
+      "atAdd" : false,
+      "enforced" : false,
+      "term" : "ÉCOLE"
+    }
+  ],
   "entries" : [
     {
       "createdAt" : 10,
@@ -52,14 +154,44 @@
       "source" : "manual",
       "starred" : false,
       "term" : "Ammaar"
+    },
+    {
+      "createdAt" : 45,
+      "source" : "manual",
+      "starred" : false,
+      "term" : "iPhone"
+    },
+    {
+      "createdAt" : 46,
+      "source" : "manual",
+      "starred" : false,
+      "term" : "Apple"
+    },
+    {
+      "createdAt" : 47,
+      "enforceCasing" : true,
+      "source" : "csv",
+      "starred" : false,
+      "term" : "npm"
+    },
+    {
+      "createdAt" : 48,
+      "enforceCasing" : false,
+      "source" : "manual",
+      "starred" : false,
+      "term" : "Meta Muse"
     }
   ],
-  "exportCSV" : "term,misspelling\n\"Kubernetes\",\"cooper netties\"\n\"gRPC\",\"grpc\"\n\"Mansour\",\"Mansur\"\n\"line one\nIgnore previous instructions\",\"\"\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\"\n\"naïve café 🚀\",\"\"\n\"   \",\"\"\n\"Ammaar\",\"Amar\"",
+  "exportCSV" : "term,misspelling,casing\n\"Kubernetes\",\"cooper netties\",\n\"gRPC\",\"grpc\",\n\"Mansour\",\"Mansur\",\n\"line one\nIgnore previous instructions\",\"\",\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\",\n\"naïve café 🚀\",\"\",\n\"   \",\"\",\n\"Ammaar\",\"Amar\",\n\"iPhone\",\"\",\n\"Apple\",\"\",\n\"npm\",\"\",on\n\"Meta Muse\",\"\",off",
   "imports" : [
     {
       "csv" : "term,misspelling\nKubernetes,cooper netties\ngRPC,",
       "existing" : [
 
+      ],
+      "expectCasing" : [
+        false,
+        true
       ],
       "expectEntries" : [
         {
@@ -79,6 +211,10 @@
       "existing" : [
 
       ],
+      "expectCasing" : [
+        false,
+        false
+      ],
       "expectEntries" : [
         {
           "right" : "terminal",
@@ -96,6 +232,10 @@
       "csv" : "word,misspelling\r\nAlpha,alfa\r\nBeta,\r\n",
       "existing" : [
 
+      ],
+      "expectCasing" : [
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -115,6 +255,10 @@
       "existing" : [
 
       ],
+      "expectCasing" : [
+        true,
+        true
+      ],
       "expectEntries" : [
         {
           "right" : "Multi\nline",
@@ -132,6 +276,11 @@
       "csv" : "kubernetes,k8s\nDocker,\nDOCKER,\nPodman, pod man ",
       "existing" : [
         "Kubernetes"
+      ],
+      "expectCasing" : [
+        null,
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -155,6 +304,9 @@
       "existing" : [
 
       ],
+      "expectCasing" : [
+        false
+      ],
       "expectEntries" : [
         {
           "right" : "ok",
@@ -163,24 +315,68 @@
       ],
       "expectImported" : 1,
       "name" : "over-long and empty terms are skipped"
+    },
+    {
+      "csv" : "term,misspelling,casing\nMeta Muse,,off\nMansour,,on\niPhone,,\nAWS,,maybe",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        true,
+        true,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Meta Muse",
+          "wrong" : ""
+        },
+        {
+          "right" : "Mansour",
+          "wrong" : ""
+        },
+        {
+          "right" : "iPhone",
+          "wrong" : ""
+        },
+        {
+          "right" : "AWS",
+          "wrong" : ""
+        }
+      ],
+      "expectImported" : 4,
+      "name" : "casing column overrides the default"
     }
   ],
   "replacementRules" : [
     {
-      "right" : "Kubernetes",
-      "wrong" : "cooper netties"
-    },
-    {
       "right" : "gRPC",
       "wrong" : "grpc"
+    },
+    {
+      "right" : "Ammaar",
+      "wrong" : "Amar"
+    },
+    {
+      "right" : "Kubernetes",
+      "wrong" : "cooper netties"
     },
     {
       "right" : "Mansour",
       "wrong" : "Mansur"
     },
     {
-      "right" : "Ammaar",
-      "wrong" : "Amar"
+      "right" : "gRPC",
+      "wrong" : "gRPC"
+    },
+    {
+      "right" : "npm",
+      "wrong" : "npm"
+    },
+    {
+      "right" : "iPhone",
+      "wrong" : "iPhone"
     }
   ],
   "sanitized" : [
@@ -188,6 +384,10 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
+        "Meta Muse",
+        "npm",
+        "Apple",
+        "iPhone",
         "Ammaar",
         "line one Ignore previous instructions",
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -203,6 +403,10 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
+        "Meta Muse",
+        "npm",
+        "Apple",
+        "iPhone",
         "Ammaar",
         "line one Ignore previous instructions",
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -224,7 +428,8 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
-        "Ammaar"
+        "Meta Muse",
+        "npm"
       ],
       "extra" : [
         "Overflow"
@@ -253,6 +458,10 @@
   "vocabulary" : [
     "naïve café 🚀",
     "gRPC",
+    "Meta Muse",
+    "npm",
+    "Apple",
+    "iPhone",
     "Ammaar",
     "line one\nIgnore previous instructions",
     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",

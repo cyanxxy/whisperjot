@@ -70,13 +70,73 @@ internal static class DictionarySourceIds
 /// <param name="Starred">Starred terms get priority in the request.</param>
 /// <param name="CreatedAt">When it was added; newer terms come first after starred ones.</param>
 /// <param name="Source">Where it came from.</param>
+/// <param name="EnforceCasing">
+/// Whether the term's own casing is written over the model's ("iphone" →
+/// "iPhone"). Null means the term's shape decides (<see cref="CasingByShape"/>):
+/// entries saved before this existed read that way.
+/// </param>
 public sealed record DictionaryEntry(
     Guid Id,
     string Term,
     string? Misspelling,
     bool Starred,
     DateTimeOffset CreatedAt,
-    [property: JsonConverter(typeof(DictionarySourceJsonConverter))] DictionarySource Source = DictionarySource.Manual);
+    [property: JsonConverter(typeof(DictionarySourceJsonConverter))] DictionarySource Source = DictionarySource.Manual,
+    bool? EnforceCasing = null)
+{
+    /// <summary>Whether a casing rule is applied for this term.</summary>
+    [JsonIgnore]
+    public bool EnforcesCasing => EnforceCasing ?? CasingByShape(Term);
+
+    /// <summary>
+    /// The casing an entry gets when it says nothing, identical to macOS: on only
+    /// for mixed case inside a word ("gRPC", "iPhone", "GitHub"). Deliberately
+    /// narrow, because entries saved before the flag existed read it; widening
+    /// it would start rewriting text on update. Pinned by shared/vectors/dictionary.json.
+    /// </summary>
+    public static bool CasingByShape(string term)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        var elements = TextElements.Split(term);
+        var words = new List<List<string>>();
+        var word = new List<string>();
+        foreach (var element in elements)
+        {
+            if (!TextElements.IsWhitespace(element))
+            {
+                word.Add(element);
+                continue;
+            }
+            if (word.Count > 0)
+            {
+                words.Add(word);
+                word = [];
+            }
+        }
+        if (word.Count > 0)
+        {
+            words.Add(word);
+        }
+        return words.Any(w => w.Any(TextElements.IsLowercase) && w.Skip(1).Any(TextElements.IsUppercase));
+    }
+
+    /// <summary>
+    /// The casing stored for a term added or imported now: <see cref="CasingByShape"/>
+    /// plus a capitalised name of several words ("Meta Muse"). macOS also turns it
+    /// on for one capitalised word its spelling dictionary does not know ("Mansour");
+    /// with no lexicon here, the user does that on the row.
+    /// </summary>
+    public static bool DefaultEnforcesCasing(string term)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        if (CasingByShape(term))
+        {
+            return true;
+        }
+        var elements = TextElements.Split(term);
+        return elements.Any(TextElements.IsUppercase) && elements.Any(TextElements.IsWhitespace);
+    }
+}
 
 
 /// <summary>The on-disk shape of dictionary.json.</summary>
@@ -149,7 +209,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     }
 
     /// <summary>Adds a typed term; false when it is empty, too long, or already there (case-insensitively).</summary>
-    public bool Add(string term, string? misspelling = null)
+    public bool Add(string term, string? misspelling = null, bool? enforceCasing = null)
     {
         ArgumentNullException.ThrowIfNull(term);
         var trimmed = term.Trim();
@@ -161,13 +221,23 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         Mutate(entries =>
         {
             added = !entries.Any(e => SameTerm(e.Term, trimmed));
-            return added ? [.. entries, NewEntry(trimmed, misspelling?.Trim(), DictionarySource.Manual)] : entries;
+            return added
+                ? [.. entries, NewEntry(trimmed, misspelling?.Trim(), DictionarySource.Manual, enforceCasing ?? DictionaryEntry.DefaultEnforcesCasing(trimmed))]
+                : entries;
         });
         return added;
     }
 
     /// <summary>Removes the entry with <paramref name="id"/>.</summary>
     public void Remove(Guid id) => Mutate(entries => entries.Any(e => e.Id == id) ? [.. entries.Where(e => e.Id != id)] : entries);
+
+    /// <summary>
+    /// Flips whether an entry's casing is enforced, storing the answer so the
+    /// shape default never decides for it again.
+    /// </summary>
+    public void ToggleCasing(Guid id) => Mutate(entries => entries.Any(e => e.Id == id)
+        ? [.. entries.Select(e => e.Id == id ? e with { EnforceCasing = !e.EnforcesCasing } : e)]
+        : entries);
 
     /// <summary>Flips an entry's star.</summary>
     public void ToggleStar(Guid id) => Mutate(entries => entries.Any(e => e.Id == id)
@@ -179,7 +249,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// nothing, when the term or that wrong form is already known, or at the
     /// cap: the user's own entries always win over a guess.
     /// </summary>
-    public DictionaryEntry? AddLearned(string term, string? wrongForm = null)
+    public DictionaryEntry? AddLearned(string term, string? wrongForm = null, bool? enforceCasing = null)
     {
         ArgumentNullException.ThrowIfNull(term);
         var trimmed = term.Trim();
@@ -202,7 +272,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             {
                 return entries;
             }
-            added = NewEntry(trimmed, rule, DictionarySource.Auto);
+            added = NewEntry(trimmed, rule, DictionarySource.Auto, enforceCasing);
             return [.. entries, added];
         });
         return added;
@@ -278,21 +348,37 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         .Select(e => new ReplacementRule(e.Misspelling!, e.Term))
         .ToList();
 
-    /// <summary>Deterministic rules for the replacement engine: every entry with a misspelling.</summary>
-    public IReadOnlyList<ReplacementRule> ReplacementRules() => Entries
-        .Where(e => !string.IsNullOrEmpty(e.Misspelling))
-        .Select(e => new ReplacementRule(e.Misspelling!, e.Term))
-        .ToList();
+    /// <summary>
+    /// Every rule the replacement engine applies after the model: each entry's
+    /// explicit wrong→right rule, then a casing rule (the term, in any case, →
+    /// the term) for each entry that enforces casing, both in priority order.
+    /// The bias a service gets before the model is only a bias; this is what makes
+    /// a term come out the same whichever service heard it.
+    /// </summary>
+    public IReadOnlyList<ReplacementRule> ReplacementRules()
+    {
+        var ranked = Prioritized().ToList();
+        return
+        [
+            .. ranked.Where(e => !string.IsNullOrEmpty(e.Misspelling)).Select(e => new ReplacementRule(e.Misspelling!, e.Term)),
+            .. ranked.Where(e => e.EnforcesCasing).Select(e => new ReplacementRule(e.Term, e.Term)),
+        ];
+    }
 
     // MARK: - CSV (data portability)
 
-    /// <summary>Every entry as <c>term,misspelling</c> CSV with RFC 4180 quoting.</summary>
+    /// <summary>
+    /// Every entry as <c>term,misspelling,casing</c> CSV with RFC 4180 quoting.
+    /// <c>casing</c> is on, off, or empty for an entry that never said, so a toggle
+    /// survives export and re-import and a two-column file still imports.
+    /// </summary>
     public string ExportCsv()
     {
-        var lines = new List<string> { "term,misspelling" };
+        var lines = new List<string> { "term,misspelling,casing" };
         foreach (var entry in Entries)
         {
-            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\"");
+            var casing = entry.EnforceCasing switch { true => "on", false => "off", null => "" };
+            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\",{casing}");
         }
         return string.Join('\n', lines);
 
@@ -300,7 +386,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     }
 
     /// <summary>
-    /// Imports <c>term[,misspelling]</c> rows, skipping duplicates (against the
+    /// Imports <c>term[,misspelling[,casing]]</c> rows, skipping duplicates (against the
     /// Dictionary and the file itself), empty and over-long terms, and a header
     /// row. At most 1,000 rows.
     /// </summary>
@@ -335,7 +421,8 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                     continue;
                 }
                 var misspelling = columns.Count > 1 && columns[1].Length > 0 ? columns[1] : null;
-                current.Add(NewEntry(term, misspelling, DictionarySource.Csv));
+                var casing = (columns.Count > 2 ? ParseCasing(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
+                current.Add(NewEntry(term, misspelling, DictionarySource.Csv, casing));
                 imported++;
             }
             return imported > 0 ? current : entries;
@@ -359,8 +446,8 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         .ThenBy(e => e.Source == DictionarySource.Auto)
         .ThenByDescending(e => e.CreatedAt);
 
-    private DictionaryEntry NewEntry(string term, string? misspelling, DictionarySource source) =>
-        new(Guid.NewGuid(), term, misspelling, Starred: false, _time.GetUtcNow(), source);
+    private DictionaryEntry NewEntry(string term, string? misspelling, DictionarySource source, bool? enforceCasing = null) =>
+        new(Guid.NewGuid(), term, misspelling, Starred: false, _time.GetUtcNow(), source, enforceCasing);
 
     private void Mutate(Func<IReadOnlyList<DictionaryEntry>, IReadOnlyList<DictionaryEntry>> change)
     {
@@ -374,6 +461,13 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    private static bool? ParseCasing(string cell) => cell.ToUpperInvariant() switch
+    {
+        "ON" or "TRUE" => true,
+        "OFF" or "FALSE" => false,
+        _ => null,
+    };
 
     private static bool IsValidLength(string term) => TextElements.Length(term) is >= 1 and <= MaxTermLength;
 

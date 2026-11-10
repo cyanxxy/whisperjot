@@ -63,6 +63,10 @@ internal static class TextElements
     public static bool IsUppercase(string element) =>
         element.Length > 0 && Rune.IsUpper(Rune.GetRuneAt(element, 0));
 
+    /// <summary>Whether a grapheme cluster is a lowercase letter (as Swift's <c>Character.isLowercase</c>).</summary>
+    public static bool IsLowercase(string element) =>
+        element.Length > 0 && Rune.IsLower(Rune.GetRuneAt(element, 0));
+
     /// <summary>
     /// Whether a rune is in Foundation's <c>CharacterSet.alphanumerics</c>:
     /// letters, marks and numbers of every script.

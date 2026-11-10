@@ -17,8 +17,9 @@ import SwiftUI
 import JotCore
 
 /// The dictionary manager: teach it your words once, they're spelled right forever.
-/// Terms ride in the cleanup prompt; explicit misspelling rules are enforced
-/// deterministically after every dictation.
+/// Terms bias the transcription service and ride in the cleanup prompt;
+/// misspelling rules, and the casing of terms that enforce it, are applied
+/// deterministically after every dictation, whichever service heard it.
 struct DictionaryView: View {
     private let store = DictionaryStore()
 
@@ -100,7 +101,7 @@ struct DictionaryView: View {
                     reload()
                 } label: {
                     Image(systemName: entry.starred ? "star.fill" : "star")
-                        .foregroundStyle(entry.starred ? JotUI.Colors.gYellow : JotUI.Colors.onSurfaceVariant.opacity(0.5))
+                        .foregroundStyle(entry.starred ? JotUI.Colors.gYellow : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
                 }
                 .buttonStyle(.plain)
                 .help("Starred words are prioritized")
@@ -127,6 +128,19 @@ struct DictionaryView: View {
                     }
                 }
                 Spacer()
+                Button {
+                    store.toggleCasing(id: entry.id)
+                    reload()
+                } label: {
+                    Image(systemName: "textformat")
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .foregroundStyle(entry.enforcesCasing ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
+                }
+                .buttonStyle(.plain)
+                .help(entry.enforcesCasing
+                      ? "Always written \"\(entry.term)\", whatever casing the model heard — click to stop"
+                      : "Casing not enforced — click to always write \"\(entry.term)\" exactly")
+                .accessibilityLabel(entry.enforcesCasing ? "Casing enforced" : "Casing not enforced")
                 Button {
                     // Removing a learned word IS the undo: it also stops the
                     // same edit from teaching it straight back.
@@ -187,7 +201,15 @@ struct DictionaryView: View {
     // MARK: - Actions
 
     private func add() {
-        guard store.add(term: newTerm, misspelling: newMisspelling.isEmpty ? nil : newMisspelling) else {
+        // The spelling dictionary decides whether one capitalised word is a
+        // name ("Mansour") or an ordinary word ("Apple"); the shape alone
+        // cannot, and the user can flip it on the row either way.
+        let casing = DictionaryEntry.defaultEnforcesCasing(
+            newTerm.trimmingCharacters(in: .whitespacesAndNewlines), isOrdinaryWord: SystemLexicon.isOrdinaryWord
+        )
+        guard store.add(
+            term: newTerm, misspelling: newMisspelling.isEmpty ? nil : newMisspelling, enforceCasing: casing
+        ) else {
             let trimmed = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
             showFeedback(trimmed.count > 60 ? "Keep terms under 60 characters" : "Already in your dictionary")
             return
@@ -215,7 +237,7 @@ struct DictionaryView: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url,
               let csv = try? String(contentsOf: url, encoding: .utf8) else { return }
-        let count = store.importCSV(csv)
+        let count = store.importCSV(csv, isOrdinaryWord: SystemLexicon.isOrdinaryWord)
         Log.ui.info("Dictionary: imported \(count) entries")
         reload()
         showFeedback(count == 0 ? "Nothing new to import" : "Imported \(count) \(count == 1 ? "word" : "words")")

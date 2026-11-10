@@ -279,6 +279,26 @@ final class EditLearningCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today"))
     }
 
+    /// A casing fix for a word the Dictionary already has turns that entry's
+    /// casing on — adding a second entry is refused, so this was the fix that
+    /// taught nothing. Undo turns it back off and keeps the entry.
+    func testHistoryCasingFixTurnsOnAnExistingEntry() throws {
+        DictionaryStore().add(term: "Kubernetes")
+        XCTAssertEqual(DictionaryStore().entries().first?.enforcesCasing, false)
+        let coordinator = makeCoordinator()
+        let learned = try XCTUnwrap(coordinator.learnFromFix(
+            original: "deploy to kubernetes", corrected: "deploy to Kubernetes"
+        ))
+        XCTAssertEqual(learned.headline, "Kubernetes")
+        XCTAssertEqual(DictionaryStore().entries().first?.enforcesCasing, true)
+
+        coordinator.undo(learned)
+        let entry = try XCTUnwrap(DictionaryStore().entries().first)
+        XCTAssertEqual(entry.source, .manual, "undo must not remove the user's own entry")
+        XCTAssertEqual(entry.enforcesCasing, false)
+        XCTAssertNil(coordinator.learnFromFix(original: "deploy to kubernetes", corrected: "deploy to Kubernetes"))
+    }
+
     /// A rewrite in History is not a spelling lesson.
     func testHistoryRewriteLearnsNothing() {
         let coordinator = makeCoordinator()

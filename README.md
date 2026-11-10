@@ -133,7 +133,7 @@ Three things keep names and jargon coming out right:
 
 | Switch | What it does |
 |---|---|
-| **Dictionary** | Add a name or a term and it's spelled right *as you speak*, not corrected afterwards. |
+| **Dictionary** | Add a name or a term and the service is told about it *as you speak*; afterwards its spelling, and the casing of terms like "gRPC" or "iPhone", is enforced the same way whichever service transcribed — cloud or on this Mac. |
 | **Learning from your edits** *(on)* | Fix "mansur" to "Mansour" just after it types, and the correction becomes a Dictionary entry — marked ✨, with an Undo. Settings → Dictation. |
 | **Words on screen** *(off)* | Borrows up to 30 names from the window you're dictating into, for when there's nothing learned yet — a terminal full of file names, say. Settings → Dictation. |
 

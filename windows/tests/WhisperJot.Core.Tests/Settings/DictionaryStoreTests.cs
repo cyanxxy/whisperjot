@@ -35,15 +35,20 @@ public sealed class DictionaryStoreTests : IDisposable
         IReadOnlyList<Pair> Spellings,
         IReadOnlyList<Pair> ReplacementRules,
         string ExportCsv,
-        IReadOnlyList<Import> Imports);
+        IReadOnlyList<Import> Imports,
+        IReadOnlyList<Shape> CasingByShape);
 
-    private sealed record VectorEntry(string Term, string? Misspelling, bool Starred, double CreatedAt, string Source);
+    private sealed record VectorEntry(string Term, string? Misspelling, bool Starred, double CreatedAt, string Source, bool? EnforceCasing = null);
+
+    private sealed record Shape(string Term, bool Enforced, bool AtAdd);
 
     private sealed record Sanitized(IReadOnlyList<string> Extra, int MaxBytes, IReadOnlyList<string> Expect);
 
     private sealed record Pair(string Wrong, string Right);
 
-    public sealed record Import(string Name, IReadOnlyList<string> Existing, string Csv, int ExpectImported, IReadOnlyList<ImportedPair> ExpectEntries)
+    public sealed record Import(
+        string Name, IReadOnlyList<string> Existing, string Csv, int ExpectImported,
+        IReadOnlyList<ImportedPair> ExpectEntries, IReadOnlyList<bool?> ExpectCasing)
     {
         public override string ToString() => Name;
     }
@@ -59,7 +64,7 @@ public sealed class DictionaryStoreTests : IDisposable
         var store = Open();
         store.Save(entries.Select(e => new DictionaryEntry(
             Guid.NewGuid(), e.Term, e.Misspelling, e.Starred, Epoch.AddSeconds(e.CreatedAt),
-            Enum.Parse<DictionarySource>(e.Source, ignoreCase: true))));
+            Enum.Parse<DictionarySource>(e.Source, ignoreCase: true), e.EnforceCasing)));
         return store;
     }
 
@@ -76,6 +81,11 @@ public sealed class DictionaryStoreTests : IDisposable
         Assert.Equal(Vector.Spellings, store.Spellings().Select(r => new Pair(r.Wrong, r.Right)));
         Assert.Equal(Vector.ReplacementRules, store.ReplacementRules().Select(r => new Pair(r.Wrong, r.Right)));
         Assert.Equal(Vector.ExportCsv, store.ExportCsv());
+        Assert.All(Vector.CasingByShape, s =>
+        {
+            Assert.Equal(s.Enforced, DictionaryEntry.CasingByShape(s.Term));
+            Assert.Equal(s.AtAdd, DictionaryEntry.DefaultEnforcesCasing(s.Term));
+        });
     }
 
     [Theory]
@@ -86,6 +96,7 @@ public sealed class DictionaryStoreTests : IDisposable
 
         Assert.Equal(vector.ExpectImported, store.ImportCsv(vector.Csv));
         Assert.Equal(vector.ExpectEntries, store.Entries.Select(e => new ImportedPair(e.Misspelling ?? "", e.Term)));
+        Assert.Equal(vector.ExpectCasing, store.Entries.Select(e => e.EnforceCasing));
     }
 
     [Fact]
@@ -99,6 +110,37 @@ public sealed class DictionaryStoreTests : IDisposable
         var entry = Assert.Single(reopened.Entries);
         Assert.Equal("Kubernetes", entry.Term);
         Assert.Equal(DictionarySource.Manual, entry.Source);
+    }
+
+    [Fact]
+    public void A_casing_toggle_survives_a_relaunch()
+    {
+        Guid id;
+        using (var store = Open())
+        {
+            Assert.True(store.Add("iPhone"));
+            id = store.Entries[0].Id;
+            Assert.True(store.Entries[0].EnforcesCasing);
+            store.ToggleCasing(id);
+        }
+        using var reopened = Open();
+        var entry = Assert.Single(reopened.Entries);
+        Assert.False(entry.EnforceCasing);
+        Assert.False(entry.EnforcesCasing);
+        Assert.DoesNotContain(reopened.ReplacementRules(), r => r.Wrong == "iPhone");
+    }
+
+    [Fact]
+    public void Entries_saved_before_the_casing_flag_read_the_narrow_default()
+    {
+        Directory.CreateDirectory(_temp.Layout.Root);
+        File.WriteAllText(Path.Combine(_temp.Layout.Root, "dictionary.json"),
+            """{"entries":[{"id":"6f1a1e0c-6d1b-4b6e-9e0a-1b2c3d4e5f60","term":"GitHub","starred":false,"createdAt":"2026-08-01T10:00:00Z"},{"id":"0b9e5c3a-1111-4c2d-8e7f-222233334444","term":"Machine Learning","starred":false,"createdAt":"2026-08-01T10:00:00Z"}]}""");
+
+        using var store = Open();
+
+        Assert.All(store.Entries, e => Assert.Null(e.EnforceCasing));
+        Assert.Equal([true, false], store.Entries.Select(e => e.EnforcesCasing));
     }
 
     [Fact]

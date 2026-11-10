@@ -162,6 +162,103 @@
           "wrong" : "(x)"
         }
       ]
+    },
+    {
+      "input" : "ask jim and jem",
+      "name" : "a replacement is never rewritten",
+      "output" : "ask Jem and James",
+      "rules" : [
+        {
+          "right" : "Jem",
+          "wrong" : "jim"
+        },
+        {
+          "right" : "James",
+          "wrong" : "jem"
+        }
+      ]
+    },
+    {
+      "input" : "the gem nigh model",
+      "name" : "a longer rule's output is not re-matched by a shorter one",
+      "output" : "the Gemini model",
+      "rules" : [
+        {
+          "right" : "Gemini",
+          "wrong" : "gem nigh"
+        },
+        {
+          "right" : "Gemini API",
+          "wrong" : "gemini"
+        }
+      ]
+    },
+    {
+      "input" : "amar said",
+      "name" : "the first of two rules with one wrong form wins",
+      "output" : "Ammaar said",
+      "rules" : [
+        {
+          "right" : "Ammaar",
+          "wrong" : "amar"
+        },
+        {
+          "right" : "Amaar",
+          "wrong" : "Amar"
+        }
+      ]
+    },
+    {
+      "input" : "open ai studio",
+      "name" : "leftmost match wins an overlap",
+      "output" : "OpenAI studio",
+      "rules" : [
+        {
+          "right" : "OpenAI",
+          "wrong" : "open ai"
+        },
+        {
+          "right" : "AI Studio",
+          "wrong" : "ai studio"
+        }
+      ]
+    },
+    {
+      "input" : "gemini api",
+      "name" : "a longer wrong form that fails the boundary falls back to a shorter one",
+      "output" : "Gemini api",
+      "rules" : [
+        {
+          "right" : "Gemini",
+          "wrong" : "gemini"
+        },
+        {
+          "right" : "Gemini AP",
+          "wrong" : "gemini ap"
+        }
+      ]
+    },
+    {
+      "input" : "meet at café now",
+      "name" : "accented wrong side",
+      "output" : "meet at Café Nero now",
+      "rules" : [
+        {
+          "right" : "Café Nero",
+          "wrong" : "café"
+        }
+      ]
+    },
+    {
+      "input" : "my iphone's case, two iphones",
+      "name" : "possessive keeps its apostrophe",
+      "output" : "my iPhone's case, two iphones",
+      "rules" : [
+        {
+          "right" : "iPhone",
+          "wrong" : "iphone"
+        }
+      ]
     }
   ],
   "propagateCase" : [

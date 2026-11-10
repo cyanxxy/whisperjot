@@ -50,7 +50,15 @@ public final class EditLearningCoordinator {
     /// What one check added — usually a single word.
     public struct Learned: Equatable, Sendable {
         public let entries: [DictionaryEntry]
+        /// Entries that were already in the Dictionary and only had their
+        /// casing turned on. Undo turns it off again rather than removing them.
+        public var casingTurnedOn: Set<UUID> = []
         public var headline: String { entries.first?.term ?? "" }
+
+        public init(entries: [DictionaryEntry], casingTurnedOn: Set<UUID> = []) {
+            self.entries = entries
+            self.casingTurnedOn = casingTurnedOn
+        }
     }
 
     public var onLearned: ((Learned) -> Void)?
@@ -150,17 +158,21 @@ public final class EditLearningCoordinator {
     public func learnFromFix(original: String, corrected: String) -> Learned? {
         guard isEnabled() else { return nil }
         let found = learner.corrections(inserted: original, contextBefore: "", window: corrected, windowIsClipped: false)
-        let entries = evidence.recordExplicit(found).compactMap { correction in
-            dictionary.addLearned(term: correction.right, wrongForm: ruleForm(of: correction))
-        }
-        Log.learning.info("history fix: \(found.count) correction(s), learned \(entries.count)")
-        return entries.isEmpty ? nil : Learned(entries: entries)
+        let learned = store(evidence.recordExplicit(found))
+        Log.learning.info("history fix: \(found.count) correction(s), learned \(learned.entries.count)")
+        return learned.entries.isEmpty ? nil : learned
     }
 
-    /// Undo from the toast: remove the words and never learn them again.
+    /// Undo from the toast: remove the words — or, for a word that was
+    /// already there, turn its casing back off — and never learn them again.
     public func undo(_ learned: Learned) {
         for entry in learned.entries {
-            dictionary.undoLearned(id: entry.id, evidence: evidence)
+            if learned.casingTurnedOn.contains(entry.id) {
+                dictionary.setCasing(id: entry.id, enforced: false)
+                evidence.decline(term: entry.term)
+            } else {
+                dictionary.undoLearned(id: entry.id, evidence: evidence)
+            }
         }
         Log.learning.info("undid \(learned.entries.count) learned word(s)")
     }
@@ -213,17 +225,34 @@ public final class EditLearningCoordinator {
         if pending?.observation.id == id {
             pending?.credited.formUnion(fresh)
         }
-        let learned = evidence.record(fresh)
-        let entries = learned.compactMap { correction in
-            dictionary.addLearned(term: correction.right, wrongForm: ruleForm(of: correction))
-        }
-        Log.learning.info("edit check: \(found.count) correction(s), learned \(entries.count)")
-        for entry in entries {
+        let learned = store(evidence.record(fresh))
+        Log.learning.info("edit check: \(found.count) correction(s), learned \(learned.entries.count)")
+        for entry in learned.entries {
             Log.learning.info("learned \(entry.term, privacy: .private)")
         }
-        if !entries.isEmpty {
-            onLearned?(Learned(entries: entries))
+        if !learned.entries.isEmpty {
+            onLearned?(learned)
         }
+    }
+
+    /// Writes corrections that crossed their threshold into the Dictionary:
+    /// a new entry each, or — for a casing fix of a term already there —
+    /// that entry's casing turned on.
+    private func store(_ corrections: [LearnedCorrection]) -> Learned {
+        var entries: [DictionaryEntry] = []
+        var casingTurnedOn: Set<UUID> = []
+        for correction in corrections {
+            let isCasing = correction.kind == .casing
+            if let added = dictionary.addLearned(
+                term: correction.right, wrongForm: ruleForm(of: correction), enforceCasing: isCasing ? true : nil
+            ) {
+                entries.append(added)
+            } else if isCasing, let existing = dictionary.enforceLearnedCasing(term: correction.right) {
+                entries.append(existing)
+                casingTurnedOn.insert(existing.id)
+            }
+        }
+        return Learned(entries: entries, casingTurnedOn: casingTurnedOn)
     }
 
     /// The wrong→right rule to store, if any. A casing fix needs none. A

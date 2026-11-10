@@ -222,7 +222,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             added = !entries.Any(e => SameTerm(e.Term, trimmed));
             return added
-                ? [.. entries, NewEntry(trimmed, misspelling?.Trim(), DictionarySource.Manual, enforceCasing ?? DictionaryEntry.DefaultEnforcesCasing(trimmed))]
+                ? [.. entries, NewEntry(trimmed, UsableMisspelling(misspelling, trimmed), DictionarySource.Manual, enforceCasing ?? DictionaryEntry.DefaultEnforcesCasing(trimmed))]
                 : entries;
         });
         return added;
@@ -257,11 +257,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             return null;
         }
-        var rule = wrongForm?.Trim();
-        if (rule is not null && (!IsValidLength(rule) || SameTerm(rule, trimmed)))
-        {
-            rule = null;
-        }
+        var rule = UsableMisspelling(wrongForm, trimmed);
         DictionaryEntry? added = null;
         Mutate(entries =>
         {
@@ -472,6 +468,17 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     private static bool IsValidLength(string term) => TextElements.Length(term) is >= 1 and <= MaxTermLength;
 
     private static bool SameTerm(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A "heard as" form worth keeping as a rule: within the term limit and not
+    /// the term itself, which would only rewrite text for nothing. As the
+    /// macOS <c>DictionaryStore.usableMisspelling</c>.
+    /// </summary>
+    private static string? UsableMisspelling(string? misspelling, string term)
+    {
+        var trimmed = misspelling?.Trim();
+        return trimmed is not null && IsValidLength(trimmed) && !SameTerm(trimmed, term) ? trimmed : null;
+    }
 
     private static bool ContainsLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\u0085\u2028\u2029") >= 0;
 

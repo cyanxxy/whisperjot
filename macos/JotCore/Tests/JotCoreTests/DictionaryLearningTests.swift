@@ -104,6 +104,18 @@ final class DictionaryLearningTests: XCTestCase {
 
     /// A casing fix needs no rule; "kubernetes" → "Kubernetes" as a wrong form
     /// would just be noise in the Dictionary view.
+    /// A typed "heard as" that is the word itself, or too long to be one, is
+    /// not kept as a rule — the row would show a correction that does nothing.
+    func testManualHeardAsThatIsTheTermIsDropped() {
+        XCTAssertTrue(store.add(term: "Kubernetes", misspelling: "kubernetes"))
+        XCTAssertTrue(store.add(term: "Mansour", misspelling: String(repeating: "x", count: 61)))
+        XCTAssertTrue(store.add(term: "gRPC", misspelling: "  g rpc  "))
+        let rules = Dictionary(uniqueKeysWithValues: store.entries().map { ($0.term, $0.misspelling) })
+        XCTAssertEqual(rules["Kubernetes"], .some(nil))
+        XCTAssertEqual(rules["Mansour"], .some(nil))
+        XCTAssertEqual(rules["gRPC"], "g rpc")
+    }
+
     func testCasingOnlyWrongFormIsDropped() {
         XCTAssertNil(store.addLearned(term: "Kubernetes", wrongForm: "kubernetes")?.misspelling)
     }

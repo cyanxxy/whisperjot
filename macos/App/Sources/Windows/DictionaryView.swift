@@ -31,6 +31,7 @@ struct DictionaryView: View {
     /// dictionary", "Imported 12 words") — silence on a failed action reads as
     /// a broken button.
     @State private var feedback: String?
+    @State private var feedbackClear: Task<Void, Never>?
     @Environment(\.colorScheme) private var scheme
     private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
@@ -44,7 +45,10 @@ struct DictionaryView: View {
             }
             footer
         }
-        .onAppear(perform: reload)
+        .onAppear {
+            reload()
+            focusedField = .term
+        }
         // A word learned (or undone from the pill) while this is open must
         // show up without a relaunch.
         .onReceive(NotificationCenter.default.publisher(for: .jotDictionaryDidChange).receive(on: RunLoop.main)) { _ in
@@ -52,24 +56,37 @@ struct DictionaryView: View {
         }
     }
 
+    private enum AddField { case term, misspelling }
+    @FocusState private var focusedField: AddField?
+
+    private var hasTerm: Bool { !newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     private var addRow: some View {
-        HStack(spacing: JotUI.Spacing.xs) {
+        HStack(spacing: JotUI.Spacing.s) {
             TextField("Add a word or phrase…", text: $newTerm)
                 .textFieldStyle(.plain)
                 .font(JotUI.TypeScale.body(grad: grad))
+                .focused($focusedField, equals: .term)
                 .onSubmit(add)
+            // Two plain fields in one strip read as one box: a click in the
+            // middle landed in the optional one, and + stayed grey with no
+            // word to add. The divider makes them two.
+            Divider()
             TextField("Usually heard as… (optional)", text: $newMisspelling)
                 .textFieldStyle(.plain)
                 .font(JotUI.TypeScale.body(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                .focused($focusedField, equals: .misspelling)
                 .onSubmit(add)
             Button(action: add) {
                 Image(systemName: "plus.circle.fill")
-                    .foregroundStyle(newTerm.isEmpty ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.primary)
+                    .foregroundStyle(hasTerm ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant)
             }
             .buttonStyle(.plain)
-            .disabled(newTerm.isEmpty)
+            .help("Add to your dictionary")
+            .disabled(!hasTerm && newMisspelling.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(JotUI.Spacing.s)
         .background(RoundedRectangle(cornerRadius: JotUI.Radius.medium).fill(JotUI.Colors.surfaceContainer))
         .padding(JotUI.Spacing.m)
@@ -201,6 +218,13 @@ struct DictionaryView: View {
     // MARK: - Actions
 
     private func add() {
+        guard hasTerm else {
+            // Only the "heard as" side is filled: say which box the word goes
+            // in and put the cursor there, rather than doing nothing.
+            showFeedback("Type the correct spelling in the first box")
+            focusedField = .term
+            return
+        }
         // The spelling dictionary decides whether one capitalised word is a
         // name ("Mansour") or an ordinary word ("Apple"); the shape alone
         // cannot, and the user can flip it on the row either way.
@@ -216,6 +240,7 @@ struct DictionaryView: View {
         }
         newTerm = ""
         newMisspelling = ""
+        focusedField = .term
         reload()
     }
 
@@ -225,8 +250,12 @@ struct DictionaryView: View {
 
     private func showFeedback(_ message: String) {
         feedback = message
-        Task {
+        // Only the latest message's timer may clear it: an earlier one would
+        // cut a newer message short.
+        feedbackClear?.cancel()
+        feedbackClear = Task {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
             feedback = nil
         }
     }

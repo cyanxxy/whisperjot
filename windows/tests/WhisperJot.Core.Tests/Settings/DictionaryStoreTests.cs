@@ -176,6 +176,20 @@ public sealed class DictionaryStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_typed_heard_as_that_is_the_term_is_dropped()
+    {
+        using var store = Open();
+        Assert.True(store.Add("Kubernetes", "kubernetes"));
+        Assert.True(store.Add("Mansour", new string('x', 61)));
+        Assert.True(store.Add("gRPC", "  g rpc  "));
+
+        var rules = store.Entries.ToDictionary(e => e.Term, e => e.Misspelling);
+        Assert.Null(rules["Kubernetes"]);
+        Assert.Null(rules["Mansour"]);
+        Assert.Equal("g rpc", rules["gRPC"]);
+    }
+
+    [Fact]
     public void Learned_words_never_override_the_users_own()
     {
         using var store = Open();

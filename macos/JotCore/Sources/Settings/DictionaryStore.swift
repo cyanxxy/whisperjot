@@ -161,11 +161,23 @@ public struct DictionaryStore: Sendable {
         var current = entries()
         guard !current.contains(where: { $0.term.lowercased() == trimmed.lowercased() }) else { return false }
         current.append(DictionaryEntry(
-            term: trimmed, misspelling: misspelling?.trimmingCharacters(in: .whitespacesAndNewlines),
+            term: trimmed, misspelling: Self.usableMisspelling(misspelling, for: trimmed),
             enforceCasing: enforceCasing ?? DictionaryEntry.defaultEnforcesCasing(trimmed)
         ))
         save(current)
         return true
+    }
+
+    /// A "heard as" form worth keeping as a rule: within the term limit and
+    /// not the term itself. A rule from a word to the same word (or to its own
+    /// casing, which the casing flag handles) only rewrites text for nothing,
+    /// and the row would show it as a correction. The same rule `addLearned`
+    /// applies to a learned wrong form.
+    static func usableMisspelling(_ misspelling: String?, for term: String) -> String? {
+        guard let trimmed = misspelling?.trimmingCharacters(in: .whitespacesAndNewlines),
+              (1...60).contains(trimmed.count),
+              trimmed.lowercased() != term.lowercased() else { return nil }
+        return trimmed
     }
 
     public func remove(id: UUID) {
@@ -186,9 +198,7 @@ public struct DictionaryStore: Sendable {
     public func addLearned(term: String, wrongForm: String? = nil, enforceCasing: Bool? = nil) -> DictionaryEntry? {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(trimmed.count), !trimmed.contains(where: \.isNewline) else { return nil }
-        let rule = wrongForm
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { (1...60).contains($0.count) && $0.lowercased() != trimmed.lowercased() ? $0 : nil }
+        let rule = Self.usableMisspelling(wrongForm, for: trimmed)
         var current = entries()
         guard !current.contains(where: { $0.term.lowercased() == trimmed.lowercased() }) else { return nil }
         if let rule, current.contains(where: { $0.misspelling?.lowercased() == rule.lowercased() }) {

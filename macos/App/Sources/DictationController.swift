@@ -565,6 +565,7 @@ final class DictationController {
             // Parakeet loads as soon as it is chosen (or released when it no
             // longer is), so the first dictation is not the slow one.
             ParakeetModel.prewarmIfSelected()
+            TranscribeNative.prewarmIfSelected()
             if SettingsStore().hasTranscriptionKey {
                 // A new key is the fix an auth / model-access icon asked for.
                 // If it is no better, the next dictation raises it again.
@@ -954,6 +955,7 @@ final class DictationController {
             // returns at once for a model that ran in the last minute, and
             // does nothing at all for a cloud service.
             ParakeetModel.prewarmIfSelected()
+            TranscribeNative.prewarmIfSelected()
             earcons.play(.start)
             hud.repositionToActiveScreen() // follow the dictation display (audit L14)
             setPill(.listening(locked: false))
@@ -1272,6 +1274,7 @@ final class DictationController {
     private static func copy(for failure: DictationFailure) -> String {
         switch failure {
         case .network: return "Couldn't reach \(SettingsStore().transcriptionProvider.displayName) — saved to History"
+        case .localModel: return "\(SettingsStore().transcriptionProvider.displayName) couldn't transcribe that — saved to History"
         case .auth:
             return !SettingsStore().hasTranscriptionKey
                 ? "Add your \(SettingsStore().transcriptionProvider.displayName) API key in Settings — recording saved to History"

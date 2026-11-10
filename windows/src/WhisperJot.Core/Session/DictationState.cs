@@ -41,6 +41,8 @@ public enum DictationFailure
     QuotaExhausted,
     /// <summary>Deadline exceeded per <c>TimeoutPolicy</c> (F7).</summary>
     Timeout,
+    /// <summary>The on-device model failed or never answered; the service was never "unreachable".</summary>
+    LocalModel,
     /// <summary>The validation gate failed even after the verbatim retry (F9a/F10).</summary>
     Validation,
     /// <summary>The API refused via a safety block (F12).</summary>

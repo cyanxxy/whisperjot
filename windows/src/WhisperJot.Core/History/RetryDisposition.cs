@@ -67,6 +67,8 @@ public abstract record RetryDisposition
                 TranscriptionErrorKind.Offline => new Offline(),
                 TranscriptionErrorKind.Network => online ? new Transient("network") : new Offline(),
                 TranscriptionErrorKind.Timeout => online ? new Transient("timeout") : new Offline(),
+                // The row's own failure whatever the path is doing.
+                TranscriptionErrorKind.LocalModel => new Transient("local_model"),
                 TranscriptionErrorKind.RateLimitedTransient => new Throttled(),
                 TranscriptionErrorKind.Auth => new AccountWall(e, "auth"),
                 TranscriptionErrorKind.RateLimitedDaily => new AccountWall(e, "quota"),

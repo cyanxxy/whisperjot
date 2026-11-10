@@ -37,6 +37,9 @@ public enum DictationFailure: Equatable, Sendable {
     case quotaExhausted
     /// Deadline exceeded per TimeoutPolicy (F7).
     case timeout
+    /// The on-device model failed or never answered. The service was never
+    /// "unreachable", so it does not share `.network`'s wording.
+    case localModel
     /// Validation gate failed even after the verbatim retry (F9a/F10).
     case validation
     /// API refused via safety block after verbatim retry (F12).

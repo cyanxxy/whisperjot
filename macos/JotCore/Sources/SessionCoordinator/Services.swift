@@ -47,6 +47,11 @@ public enum TranscriptionError: Error, Equatable, Sendable {
     /// 429 per-minute throttle — clears on its own; retryable.
     case rateLimitedTransient
     case timeout
+    /// The model on this Mac failed — a load, the compute device, a run that
+    /// never answered. Not `.network` or `.timeout`: those mean "the path may
+    /// be down", and with the Mac offline they park a recording to wait for a
+    /// network this model never uses.
+    case localModel(String)
     case emptyTranscript
     /// The speech detector heard no speech, so nothing was sent (F9b). Not a
     /// failure: a quiet discard, decided before the request rather than after

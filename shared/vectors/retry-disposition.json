@@ -188,6 +188,28 @@
     },
     {
       "error" : {
+        "detail" : "model failed to load",
+        "kind" : "localModel"
+      },
+      "expect" : {
+        "code" : "local_model",
+        "disposition" : "transient"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "detail" : "model failed to load",
+        "kind" : "localModel"
+      },
+      "expect" : {
+        "code" : "local_model",
+        "disposition" : "transient"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
         "kind" : "emptyTranscript"
       },
       "expect" : {

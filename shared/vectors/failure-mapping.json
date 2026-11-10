@@ -73,6 +73,15 @@
     },
     {
       "error" : {
+        "detail" : "model failed to load",
+        "kind" : "localModel"
+      },
+      "errorCode" : "local_model",
+      "errorMessage" : "model failed to load",
+      "state" : "failed:localModel"
+    },
+    {
+      "error" : {
         "kind" : "emptyTranscript"
       },
       "errorCode" : "empty",

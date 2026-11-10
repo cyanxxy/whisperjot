@@ -105,13 +105,15 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// (.offline, .timeout, .auth, a 429) is reported as exactly that: folding it
     /// into "empty" sent an offline dictation down the silence path — failed and
     /// not retryable, or discarded outright — instead of the retry queue.
+    ///
+    /// `resend` is nil for a model that would only repeat itself.
     static func transcriptWithSecondChance(
         durationSeconds: Double,
         primary: () async throws -> String,
-        resend: () async throws -> String
+        resend: (() async throws -> String)?
     ) async throws -> String {
         var trimmed = try await primary().trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty, durationSeconds >= 0.6 {
+        if trimmed.isEmpty, durationSeconds >= 0.6, let resend {
             // An empty result on real audio is sometimes model nondeterminism —
             // one re-send before surfacing anything (audit L25).
             Log.transcription.info("empty transcript on \(String(format: "%.1f", durationSeconds))s audio — one re-send")

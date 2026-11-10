@@ -243,8 +243,19 @@ actor ParakeetLive {
 
     private var manager: SlidingWindowAsrManager?
     private var configuredTerms: [String]?
+    /// Between `start` and `finish`/`cancel`: audio is being fed in.
+    private var streaming = false
 
     private init() {}
+
+    /// Drops the session and with it this actor's hold on the model, unless a
+    /// dictation is streaming into it — that one finishes first, and the next
+    /// idle check lets go.
+    func releaseUnlessStreaming() {
+        guard !streaming else { return }
+        manager = nil
+        configuredTerms = nil
+    }
 
     /// Prepares the session and returns its update stream. Throws when the
     /// model is not loaded yet — the caller falls back to the batch path,
@@ -255,6 +266,25 @@ actor ParakeetLive {
         guard let models = await ParakeetRuntime.shared.models(for: variant) else {
             throw LiveError.notReady
         }
+        // Claimed before the first suspension below, not once streaming has
+        // begun: a release that slipped in between would nil the manager this
+        // call is about to stream into, and every buffer would be dropped.
+        streaming = true
+        do {
+            return try await begin(models: models, biasTerms: biasTerms)
+        } catch {
+            streaming = false
+            throw error
+        }
+    }
+
+    private func begin(
+        models: AsrModels, biasTerms: [String]
+    ) async throws -> AsyncStream<SlidingWindowTranscriptionUpdate> {
+        // A dictation that only ever streams runs nothing on the runtime, so
+        // it has to say the model is in use — or the idle sweeper takes it
+        // back between two presses of someone dictating all along.
+        await ParakeetRuntime.shared.noteUse()
         // Live and boosting compose: a held key gets the user's vocabulary
         // too, when they have switched it on.
         let terms = ParakeetVocabulary.shouldBoost(keywords: biasTerms)
@@ -298,11 +328,14 @@ actor ParakeetLive {
 
     func finish() async throws -> String {
         guard let manager else { throw LiveError.notReady }
+        defer { streaming = false }
+        await ParakeetRuntime.shared.noteUse()
         return try await manager.finish()
     }
 
     func cancel() async {
         await manager?.cancel()
+        streaming = false
     }
 
     enum LiveError: Error {

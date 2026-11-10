@@ -32,8 +32,8 @@ public sealed class DictationStateMachineTests
     {
         Assert.All(Vector.States, name => ParseState(name));
         Assert.All(Vector.Events, name => ParseEvent(name));
-        Assert.Equal(27, Vector.States.Count);
-        Assert.Equal(41, Vector.Events.Count);
+        Assert.Equal(28, Vector.States.Count);
+        Assert.Equal(43, Vector.Events.Count);
     }
 
     [Fact]

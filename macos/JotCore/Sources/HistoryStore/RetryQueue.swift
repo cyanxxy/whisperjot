@@ -55,6 +55,10 @@ enum RetryDisposition: Equatable {
             return online ? .transient(code: "network") : .offline
         case .timeout:
             return online ? .transient(code: "timeout") : .offline
+        case .localModel:
+            // The row's own failure whatever the path is doing: it spends an
+            // attempt and the drain carries on.
+            return .transient(code: "local_model")
         case .rateLimitedTransient:
             return .throttled
         case .auth:

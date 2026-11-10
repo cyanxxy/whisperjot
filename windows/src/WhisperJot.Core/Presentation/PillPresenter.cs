@@ -144,6 +144,7 @@ public sealed class PillPresenter
         DictationFailure.NoMicrophone => "No microphone found — connect one to dictate",
         DictationFailure.QuotaExhausted => $"Out of quota or credit on your {_serviceName()} key — saved to History",
         DictationFailure.Timeout => "Timed out — saved to History",
+        DictationFailure.LocalModel => $"{_serviceName()} couldn't transcribe that — saved to History",
         DictationFailure.Validation => "Couldn't transcribe — saved to History",
         DictationFailure.SafetyBlocked => "The API declined this one — saved to History",
         DictationFailure.NoAudio => "Mic didn't start in time — try again",

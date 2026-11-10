@@ -158,6 +158,21 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertNil(meta(first).retryAttempts)
     }
 
+    /// An on-device model's failure is its own, whatever the network is
+    /// doing: it must spend that row's attempt and let the drain go on, not
+    /// park every row "waiting for network" for a model that uses none.
+    func testOnDeviceFailureWhilePathIsDownIsNotOffline() async throws {
+        online = false
+        let first = try makeRow(.failed, code: "local_model", age: 900)
+        _ = try makeRow(.queuedForRetry, age: 60)
+        stub.answerAll { _ in throw TranscriptionError.localModel("parakeet: model failed") }
+
+        await makeQueue().drain()
+
+        XCTAssertEqual(stub.callCount, 2, "the drain carries on to the next row")
+        XCTAssertEqual(meta(first).retryAttempts, 1)
+    }
+
     func testGivesUpAfterMaxAttemptsAndStaysManuallyRetryable() async throws {
         let stuck = try makeRow(.queuedForRetry, code: "offline")
         stub.answer(stuck) { _ in throw TranscriptionError.timeout }

@@ -27,6 +27,15 @@ public protocol TranscriptionEngine: Sendable {
     /// Each engine encodes the audio into the format its API takes; a
     /// retry re-encodes from the CAF, which costs milliseconds.
     func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String
+
+    /// Whether the same audio always comes back as the same text: true for a
+    /// model run on this Mac. Asking such a model again about an empty answer
+    /// is a second full inference to hear the same nothing.
+    var answersTheSameTwice: Bool { get }
+}
+
+public extension TranscriptionEngine {
+    var answersTheSameTwice: Bool { false }
 }
 
 /// The pipeline for every service that is not Gemini.
@@ -60,7 +69,11 @@ public struct EngineTranscriptionService: TranscriptionServicing {
         let raw = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
             primary: { try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline) },
-            resend: { try await send(audioURL, keywords: keywords, deadline: deadline) }
+            // The re-send exists for a cloud model's nondeterminism. A local
+            // one would only make the user wait twice for "no speech".
+            resend: engine.answersTheSameTwice
+                ? nil
+                : { try await send(audioURL, keywords: keywords, deadline: deadline) }
         )
 
         let geminiConfig = settings.geminiConfig
@@ -94,7 +107,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             return try await send(audioURL, keywords: keywords, deadline: deadline)
         } catch let error as TranscriptionError {
             switch error {
-            case .network, .timeout:
+            case .network, .timeout, .localModel:
                 // One silent retry for transient classes (audio is safe on disk).
                 Log.transcription.info("\(engine.modelID, privacy: .public) retrying after \(String(describing: error), privacy: .public)")
                 try await Task.sleep(nanoseconds: 500_000_000)

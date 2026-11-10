@@ -974,6 +974,8 @@ public final class DictationCoordinator: ObservableObject {
         case .rateLimitedDaily: failure = .quotaExhausted; code = "quota"
         case .rateLimitedTransient: failure = .rateLimited; code = "rate_limit"
         case .timeout: failure = .timeout; code = "timeout"
+        case .localModel(let message):
+            failure = .localModel; code = "local_model"; detail = message
         case .emptyTranscript: failure = .validation; code = "empty"
         case .safetyBlocked: failure = .safetyBlocked; code = "safety"
         // Handled above as a quiet discard; never reaches the failure matrix.

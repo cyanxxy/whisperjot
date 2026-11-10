@@ -36,7 +36,7 @@ final class SharedVectorSessionTests: XCTestCase {
         (.audio, "audio"), (.noMicrophone, "noMicrophone"), (.noAudio, "noAudio"),
         (.network, "network"), (.auth, "auth"), (.modelAccess, "modelAccess"),
         (.badRequest, "badRequest"), (.rateLimited, "rateLimited"),
-        (.quotaExhausted, "quotaExhausted"), (.timeout, "timeout"),
+        (.quotaExhausted, "quotaExhausted"), (.timeout, "timeout"), (.localModel, "localModel"),
         (.validation, "validation"), (.safetyBlocked, "safetyBlocked"), (.storage, "storage"),
     ]
 

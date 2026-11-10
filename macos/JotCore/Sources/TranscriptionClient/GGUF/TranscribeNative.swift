@@ -107,6 +107,28 @@ public enum TranscribeNative {
     }
     #endif
 
+    /// The GGUF half of `ParakeetModel.prewarmIfSelected`, called at the same
+    /// moments: loads the chosen model when GGUF is the transcription service
+    /// — at key-down that is while the user is still speaking, which is what
+    /// makes giving the model back when idle affordable — and releases it
+    /// when another service is chosen.
+    public static func prewarmIfSelected() {
+        guard isAvailable else { return }
+        let settings = SettingsStore()
+        guard settings.transcriptionProvider == .gguf else {
+            Task.detached(priority: .utility) { await GGUFRuntime.shared.unload() }
+            return
+        }
+        guard let artifact = settings.ggufModel, GGUFCatalog.isInstalled(artifact) else { return }
+        Task.detached(priority: .userInitiated) {
+            do {
+                try await GGUFRuntime.shared.prewarm(artifact)
+            } catch {
+                Log.transcription.error("\(artifact.id, privacy: .public) prewarm failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
     /// Lets go of whatever GGUF model is loaded, freeing its Metal buffers.
     ///
     /// The app calls this while quitting: ggml's Metal teardown asserts its

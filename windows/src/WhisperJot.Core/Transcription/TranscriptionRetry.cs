@@ -41,7 +41,7 @@ internal static class TranscriptionRetry
         {
             return await send(cancellationToken).ConfigureAwait(false);
         }
-        catch (TranscriptionException e) when (e.Kind is TranscriptionErrorKind.Network or TranscriptionErrorKind.Timeout)
+        catch (TranscriptionException e) when (e.Kind is TranscriptionErrorKind.Network or TranscriptionErrorKind.Timeout or TranscriptionErrorKind.LocalModel)
         {
             TranscriptionLog.RetryingAfter(logger, label, e.Kind);
             await Task.Delay(SilentRetryDelay, time, cancellationToken).ConfigureAwait(false);

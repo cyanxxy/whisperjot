@@ -40,6 +40,13 @@ public enum TranscriptionErrorKind
     RateLimitedTransient,
     /// <summary>The overall deadline passed.</summary>
     Timeout,
+    /// <summary>
+    /// An on-device model failed: a load, the compute device, a run that never
+    /// answered. Not <see cref="Network"/> or <see cref="Timeout"/>: with the
+    /// machine offline those park a recording to wait for a network this
+    /// model never uses.
+    /// </summary>
+    LocalModel,
     /// <summary>The service answered with no text.</summary>
     EmptyTranscript,
     /// <summary>The service refused on safety grounds.</summary>
@@ -119,6 +126,7 @@ public sealed record FailureMapping(DictationFailure Failure, string ErrorCode, 
             TranscriptionErrorKind.RateLimitedDaily => new(DictationFailure.QuotaExhausted, "quota", null),
             TranscriptionErrorKind.RateLimitedTransient => new(DictationFailure.RateLimited, "rate_limit", null),
             TranscriptionErrorKind.Timeout => new(DictationFailure.Timeout, "timeout", null),
+            TranscriptionErrorKind.LocalModel => new(DictationFailure.LocalModel, "local_model", e.Detail),
             TranscriptionErrorKind.EmptyTranscript => new(DictationFailure.Validation, "empty", null),
             TranscriptionErrorKind.SafetyBlocked => new(DictationFailure.SafetyBlocked, "safety", null),
             _ => new(DictationFailure.Network, "unknown", null),

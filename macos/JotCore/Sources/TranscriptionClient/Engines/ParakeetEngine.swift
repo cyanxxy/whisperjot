@@ -139,7 +139,10 @@ public enum ParakeetModel {
     public static func remove(_ variant: ParakeetVariant = selected) {
         try? FileManager.default.removeItem(at: directory(variant))
         LocalModelReceipt.forget(variant: variant.rawValue)
-        Task { await ParakeetRuntime.shared.unload(variant) }
+        Task {
+            await ParakeetRuntime.shared.unload(variant)
+            await releaseSessionsIfUnloaded()
+        }
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
     }
 
@@ -171,8 +174,27 @@ public enum ParakeetModel {
                 if await ParakeetRuntime.shared.unloadIfIdle(after: idle) {
                     announce(.idle)
                 }
+                // Every tick, not only the one that unloads: a session that
+                // was mid-stream then is let go on the next one.
+                await releaseSessionsIfUnloaded()
+                // "Local model" is the setting's word, and a GGUF model is
+                // one: hundreds of megabytes of Metal buffers, held the same way.
+                await GGUFRuntime.shared.unloadIfIdle(after: idle)
             }
         }
+    }
+
+    /// Lets go of the boosting and streaming sessions once the model itself
+    /// is unloaded.
+    ///
+    /// Both hold the same compiled bundles `ParakeetRuntime` does, and the
+    /// boosting one a second model besides, so dropping the runtime's
+    /// reference alone gave back nothing for anyone who had used either:
+    /// the memory stayed resident behind a status that said "idle".
+    static func releaseSessionsIfUnloaded() async {
+        guard await !ParakeetRuntime.shared.holdsModel else { return }
+        await ParakeetVocabulary.shared.forget()
+        await ParakeetLive.shared.releaseUnlessStreaming()
     }
 
     @MainActor
@@ -198,7 +220,10 @@ public enum ParakeetModel {
     public static func prewarmIfSelected() {
         let settings = SettingsStore()
         guard settings.transcriptionProvider == .parakeet else {
-            Task.detached(priority: .utility) { await ParakeetRuntime.shared.unload(nil) }
+            Task.detached(priority: .utility) {
+                await ParakeetRuntime.shared.unload(nil)
+                await releaseSessionsIfUnloaded()
+            }
             return
         }
         let variant = settings.parakeetVariant
@@ -265,11 +290,21 @@ actor ParakeetRuntime {
 
     var isLoading: Bool { loading != nil }
 
+    /// Whether the compiled bundles are resident, or about to be.
+    var holdsModel: Bool { manager != nil || loading != nil }
+
     /// Whether an inference ran recently enough that a refresher would be
     /// wasted work.
     func ranRecently() -> Bool {
         guard let lastRunAt else { return false }
         return ContinuousClock.now - lastRunAt < Self.warmWindow
+    }
+
+    /// The model was used without an inference running here: the streaming
+    /// session decodes on its own manager over these same bundles.
+    func noteUse() {
+        guard manager != nil else { return }
+        lastRunAt = ContinuousClock.now
     }
 
     func isReady(_ variant: ParakeetVariant) -> Bool {
@@ -464,6 +499,14 @@ public struct ParakeetEngine: TranscriptionEngine {
 
     public var modelID: String { ParakeetModel.modelID }
 
+    /// The plain decoder starts from a fresh state every clip, so it repeats
+    /// itself. The boosted one runs through a session that is kept between
+    /// dictations; an empty answer from it gets the second look a cloud
+    /// model's would.
+    public var answersTheSameTwice: Bool {
+        !ParakeetVocabulary.shouldBoost(keywords: Self.biasTerms)
+    }
+
     /// The terms worth biasing the decoder towards: the user's own Dictionary,
     /// without the screen terms `keywords` also carries.
     ///
@@ -521,11 +564,11 @@ public struct ParakeetEngine: TranscriptionEngine {
         } catch let error as TranscriptionError {
             throw error
         } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.timeout
+            throw TranscriptionError.localModel("parakeet: no answer within the deadline")
         } catch {
             // Retryable once, then queued: a local failure says nothing
             // permanent about this audio.
-            throw TranscriptionError.network("parakeet: \(error.localizedDescription)")
+            throw TranscriptionError.localModel("parakeet: \(error.localizedDescription)")
         }
     }
 }

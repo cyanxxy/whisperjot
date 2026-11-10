@@ -554,10 +554,10 @@ public sealed class RetryQueueTests : RetryFixture
     [Fact]
     public void Drain_triggers_open_the_right_walls()
     {
-        Assert.Equal(["auth", "network", "quota", "rate_limit", "timeout"], DrainTrigger.Launch.FailedCodes().Order());
-        Assert.Equal(["network", "rate_limit", "timeout"], DrainTrigger.NetworkRestored.FailedCodes().Order());
-        Assert.Equal(["auth", "model", "network", "quota", "rate_limit", "timeout"], DrainTrigger.ApiKeyChanged.FailedCodes().Order());
-        Assert.Equal(["model", "network", "rate_limit", "timeout"], DrainTrigger.TranscriptionConfigChanged.FailedCodes().Order());
+        Assert.Equal(["auth", "local_model", "network", "quota", "rate_limit", "timeout"], DrainTrigger.Launch.FailedCodes().Order());
+        Assert.Equal(["local_model", "network", "rate_limit", "timeout"], DrainTrigger.NetworkRestored.FailedCodes().Order());
+        Assert.Equal(["auth", "local_model", "model", "network", "quota", "rate_limit", "timeout"], DrainTrigger.ApiKeyChanged.FailedCodes().Order());
+        Assert.Equal(["local_model", "model", "network", "rate_limit", "timeout"], DrainTrigger.TranscriptionConfigChanged.FailedCodes().Order());
         Assert.True(DrainTrigger.Launch.MayLiftQuota());
         Assert.True(DrainTrigger.ApiKeyChanged.MayLiftQuota());
         Assert.False(DrainTrigger.NetworkRestored.MayLiftQuota());

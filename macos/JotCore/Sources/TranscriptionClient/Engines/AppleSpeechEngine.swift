@@ -155,6 +155,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
     }
 
     public var modelID: String { AppleSpeech.modelID }
+    public var answersTheSameTwice: Bool { true }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         guard AppleSpeech.isAvailable else {
@@ -188,7 +189,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
             }
             return text
         } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.timeout
+            throw TranscriptionError.localModel("apple-speech: no answer within the deadline")
         }
     }
 
@@ -215,7 +216,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
         } catch {
             collected.cancel()
             await analyzer.cancelAndFinishNow()
-            throw TranscriptionError.network("apple-speech: \(error.localizedDescription)")
+            throw TranscriptionError.localModel("apple-speech: \(error.localizedDescription)")
         }
         let text = try await collected.value
         Log.transcription.info(

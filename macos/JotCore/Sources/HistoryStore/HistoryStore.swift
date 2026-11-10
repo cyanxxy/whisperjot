@@ -344,7 +344,7 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     /// Failure codes that clear on their own — every automatic drain retries them.
-    public static let transientErrorCodes = ["network", "timeout", "rate_limit"]
+    public static let transientErrorCodes = ["network", "timeout", "rate_limit", "local_model"]
 
     /// Sessions the RetryQueue should drain: offline-queued rows plus failed
     /// rows whose errorCode is in `failedCodes` (the drain's trigger decides

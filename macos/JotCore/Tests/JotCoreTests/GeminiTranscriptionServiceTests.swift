@@ -93,3 +93,51 @@ final class EmptyTranscriptSecondChanceTests: XCTestCase {
         XCTAssertEqual(calls.value, 0)
     }
 }
+
+/// The empty-answer re-send is for a cloud model's nondeterminism. A model on
+/// this Mac gives the same answer to the same audio, so asking again only
+/// doubles the wait before "no speech".
+final class EngineSecondChanceTests: XCTestCase {
+
+    private actor Calls {
+        private(set) var count = 0
+        func add() { count += 1 }
+    }
+
+    private struct SilentEngine: TranscriptionEngine {
+        let modelID = "silent"
+        let answersTheSameTwice: Bool
+        let calls = Calls()
+
+        func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+            await calls.add()
+            return ""
+        }
+    }
+
+    private func calls(answersTheSameTwice: Bool) async -> Int {
+        let engine = SilentEngine(answersTheSameTwice: answersTheSameTwice)
+        let service = EngineTranscriptionService(
+            engine: engine, gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
+        )
+        do {
+            _ = try await service.transcribe(
+                audioURL: URL(fileURLWithPath: "/dev/null"), durationSeconds: 3, context: DictationContext()
+            )
+            XCTFail("an empty answer is .emptyTranscript")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .emptyTranscript)
+        }
+        return await engine.calls.count
+    }
+
+    func testACloudEngineIsAskedAgainAboutAnEmptyAnswer() async {
+        let count = await calls(answersTheSameTwice: false)
+        XCTAssertEqual(count, 2)
+    }
+
+    func testAnOnDeviceEngineIsNotRunTwiceForTheSameNothing() async {
+        let count = await calls(answersTheSameTwice: true)
+        XCTAssertEqual(count, 1)
+    }
+}

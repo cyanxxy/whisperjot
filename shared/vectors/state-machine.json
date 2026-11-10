@@ -25,6 +25,7 @@
     "engineFailed:rateLimited",
     "engineFailed:quotaExhausted",
     "engineFailed:timeout",
+    "engineFailed:localModel",
     "engineFailed:validation",
     "engineFailed:safetyBlocked",
     "engineFailed:storage",
@@ -38,6 +39,7 @@
     "transcriptFailed:rateLimited",
     "transcriptFailed:quotaExhausted",
     "transcriptFailed:timeout",
+    "transcriptFailed:localModel",
     "transcriptFailed:validation",
     "transcriptFailed:safetyBlocked",
     "transcriptFailed:storage"
@@ -67,6 +69,7 @@
     "failed:rateLimited",
     "failed:quotaExhausted",
     "failed:timeout",
+    "failed:localModel",
     "failed:validation",
     "failed:safetyBlocked",
     "failed:storage"
@@ -146,6 +149,11 @@
       "from" : "warming",
       "on" : "engineFailed:timeout",
       "to" : "failed:timeout"
+    },
+    {
+      "from" : "warming",
+      "on" : "engineFailed:localModel",
+      "to" : "failed:localModel"
     },
     {
       "from" : "warming",
@@ -234,6 +242,11 @@
     },
     {
       "from" : "recording",
+      "on" : "engineFailed:localModel",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording",
       "on" : "engineFailed:validation",
       "to" : "finalizing"
     },
@@ -310,6 +323,11 @@
     {
       "from" : "recording:locked",
       "on" : "engineFailed:timeout",
+      "to" : "finalizing"
+    },
+    {
+      "from" : "recording:locked",
+      "on" : "engineFailed:localModel",
       "to" : "finalizing"
     },
     {
@@ -416,6 +434,11 @@
       "from" : "transcribing",
       "on" : "transcriptFailed:timeout",
       "to" : "failed:timeout"
+    },
+    {
+      "from" : "transcribing",
+      "on" : "transcriptFailed:localModel",
+      "to" : "failed:localModel"
     },
     {
       "from" : "transcribing",
@@ -534,6 +557,11 @@
     },
     {
       "from" : "failed:timeout",
+      "on" : "hotkeyBegin",
+      "to" : "warming"
+    },
+    {
+      "from" : "failed:localModel",
       "on" : "hotkeyBegin",
       "to" : "warming"
     },

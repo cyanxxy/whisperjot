@@ -39,7 +39,7 @@ public sealed record HistoryStats(int TotalWords, int TotalDictations, int Avera
 public sealed class HistoryStore
 {
     /// <summary>Failure codes that clear on their own; every automatic drain retries them.</summary>
-    public static readonly IReadOnlyList<string> TransientErrorCodes = ["network", "timeout", "rate_limit"];
+    public static readonly IReadOnlyList<string> TransientErrorCodes = ["network", "timeout", "rate_limit", "local_model"];
 
     // History is a library of words plus things needing attention, never an
     // event log. Visible: anything with a transcript; retryable failures and

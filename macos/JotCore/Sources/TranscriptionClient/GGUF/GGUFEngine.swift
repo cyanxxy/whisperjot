@@ -41,6 +41,7 @@ public struct GGUFEngine: TranscriptionEngine {
     }
 
     public var modelID: String { artifact()?.id ?? "gguf" }
+    public var answersTheSameTwice: Bool { true }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         guard TranscribeNative.isAvailable else {
@@ -79,9 +80,9 @@ public struct GGUFEngine: TranscriptionEngine {
         } catch let error as TranscriptionError {
             throw error
         } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.timeout
+            throw TranscriptionError.localModel("gguf: no answer within the deadline")
         } catch {
-            throw TranscriptionError.network("gguf: \(error.localizedDescription)")
+            throw TranscriptionError.localModel("gguf: \(error.localizedDescription)")
         }
     }
 
@@ -130,6 +131,8 @@ actor GGUFRuntime {
     /// Whether the load fell back to the CPU, so a reload does not try the GPU
     /// again for this model in this process.
     private var onCPU = false
+    /// When this model last ran, for the idle sweeper.
+    private var lastRunAt: ContinuousClock.Instant?
 
     // No deinit. This is a process-lifetime singleton, so one would never
     // run — and leaving the session alive at exit is the safer end anyway:
@@ -142,6 +145,10 @@ actor GGUFRuntime {
         samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String]
     ) async throws -> String {
         _ = try loaded(artifact)
+        // Stamped on the way out as well as in: a long clip must not look
+        // idle the moment it finishes.
+        lastRunAt = ContinuousClock.now
+        defer { lastRunAt = ContinuousClock.now }
         // The Dictionary, handed to the model rather than applied to its
         // output. The library routes it per family — a bias on the decoder
         // where that exists, a context prompt where it does not — so this one
@@ -250,6 +257,16 @@ actor GGUFRuntime {
         return String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Loads the model without running it, so a dictation that follows an
+    /// idle unload pays for the load while the user is still speaking.
+    /// Returns at once when it is already loaded.
+    func prewarm(_ artifact: GGUFCatalog.Artifact) throws {
+        _ = try loaded(artifact)
+        // Stamped, so a model that was loaded and then never used is still
+        // given back by the idle sweeper.
+        lastRunAt = ContinuousClock.now
+    }
+
     /// Whether a chunk holds anything at all. Digital silence only: a room's
     /// own floor sits far above this, so no voice is ever skipped by it.
     static func holdsSignal(_ samples: [Float]) -> Bool {
@@ -307,6 +324,17 @@ actor GGUFRuntime {
         session = nil
         loadedID = nil
         maxSamplesPerRun = nil
+        lastRunAt = nil
+    }
+
+    /// Frees the model if nothing has run for `idle`. The actor serializes
+    /// this against a run, so it never frees a session mid-transcription.
+    func unloadIfIdle(after idle: Duration) {
+        guard session != nil, let lastRunAt, ContinuousClock.now - lastRunAt >= idle else { return }
+        Log.transcription.info(
+            "unloaded \(self.loadedID ?? "GGUF model", privacy: .public) after \(idle.components.seconds, privacy: .public)s idle"
+        )
+        unload()
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
@@ -321,6 +349,10 @@ actor GGUFRuntime {
     }
 
     func unload() {}
+
+    func unloadIfIdle(after idle: Duration) {}
+
+    func prewarm(_ artifact: GGUFCatalog.Artifact) throws {}
     #endif
 
     enum Failure: Error {

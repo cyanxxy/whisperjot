@@ -56,6 +56,7 @@ final class SharedVectorHistoryTests: XCTestCase {
         (.init(kind: "rateLimitedDaily"), TranscriptionError.rateLimitedDaily),
         (.init(kind: "rateLimitedTransient"), TranscriptionError.rateLimitedTransient),
         (.init(kind: "timeout"), TranscriptionError.timeout),
+        (.init(kind: "localModel", detail: "model failed to load"), TranscriptionError.localModel("model failed to load")),
         (.init(kind: "emptyTranscript"), TranscriptionError.emptyTranscript),
         (.init(kind: "safetyBlocked"), TranscriptionError.safetyBlocked),
         (.init(kind: "audioUnreadable", detail: "empty"), FLACEncoder.EncodeError.readFailed("empty")),

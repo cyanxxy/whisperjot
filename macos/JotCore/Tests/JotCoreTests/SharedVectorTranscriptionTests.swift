@@ -43,6 +43,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             case .rateLimitedDaily: kind = "rateLimitedDaily"
             case .rateLimitedTransient: kind = "rateLimitedTransient"
             case .timeout: kind = "timeout"
+            case .localModel(let d): kind = "localModel"; detail = d
             case .emptyTranscript: kind = "emptyTranscript"
             case .safetyBlocked: kind = "safetyBlocked"
             // The speech detector's verdict, never a response's: no parser
@@ -143,7 +144,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         .offline, .network("connection reset"), .badRequest("malformed request"), .auth,
         .modelUnavailable(model: "gemini-x", detail: "models/gemini-x is not found"),
         .modelUnavailable(model: "gemini-x", detail: nil), .rateLimitedDaily, .rateLimitedTransient,
-        .timeout, .emptyTranscript, .safetyBlocked,
+        .timeout, .localModel("model failed to load"), .emptyTranscript, .safetyBlocked,
     ]
 
     /// Drives each error through `DictationCoordinator.failTranscription`, so the

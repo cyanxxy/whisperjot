@@ -243,6 +243,9 @@ public sealed class DictationCoordinatorTests
 
         Assert.False(Directory.Exists(folder));
         Assert.Empty(store.AllIdsForTesting());
+        // Pooled connections keep history.sqlite open, and Windows will not
+        // delete an open file when the harness removes the sandbox.
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     }
 
     [Fact]

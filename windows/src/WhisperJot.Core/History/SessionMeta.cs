@@ -179,25 +179,21 @@ public abstract record MetaReadFailure
 public static class SessionMetaFile
 {
     /// <summary>
-    /// Writes <paramref name="meta"/> into <paramref name="folder"/> via a temp
-    /// file and a rename, so a crash leaves the old or the new file, never half
-    /// of one. Throws <see cref="IOException"/> or
+    /// Writes <paramref name="meta"/> into <paramref name="folder"/> through
+    /// <see cref="AtomicFile"/>, so a crash leaves the old or the new file. Throws <see cref="IOException"/> or
     /// <see cref="UnauthorizedAccessException"/> when the disk refuses.
     /// </summary>
     public static void Write(SessionMeta meta, string folder)
     {
         ArgumentNullException.ThrowIfNull(meta);
-        var destination = FileLayout.MetaJson(folder);
-        var temp = destination + ".tmp";
         // Stamped on the way out rather than defaulted on the record, so a file
         // written before the field existed still reads back with no version —
         // which is how a pre-v1 file is told apart from one this build wrote.
         var stamped = meta.SchemaVersion is null
             ? meta with { SchemaVersion = SessionMeta.CurrentSchemaVersion }
             : meta;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(stamped, CoreJsonContext.Default.SessionMeta);
-        File.WriteAllBytes(temp, bytes);
-        File.Move(temp, destination, overwrite: true);
+        AtomicFile.Write(
+            FileLayout.MetaJson(folder), JsonSerializer.SerializeToUtf8Bytes(stamped, CoreJsonContext.Default.SessionMeta));
     }
 
     /// <summary>The meta in <paramref name="folder"/>, or null if it is missing or unreadable.</summary>
@@ -256,14 +252,16 @@ public static class SessionMetaFile
     /// </summary>
     /// <param name="folder">The session folder.</param>
     /// <param name="audioPath">The recording inside it.</param>
-    public static SessionMeta Salvaged(string folder, string audioPath)
+    /// <param name="time">The clock, for the last-resort start time.</param>
+    public static SessionMeta Salvaged(string folder, string audioPath, TimeProvider time)
     {
+        ArgumentNullException.ThrowIfNull(time);
         var name = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         return new SessionMeta
         {
             SchemaVersion = SessionMeta.CurrentSchemaVersion,
             Id = DerivedId(name),
-            StartedAt = StartDate(name) ?? CreationDate(audioPath) ?? DateTimeOffset.UtcNow,
+            StartedAt = StartDate(name) ?? CreationDate(audioPath) ?? time.GetUtcNow(),
             // Permanent until the user acts, and deliberately not a code the
             // automatic drain picks up: nothing is known about this recording, so
             // uploading it unasked is exactly the surprise crash recovery avoids

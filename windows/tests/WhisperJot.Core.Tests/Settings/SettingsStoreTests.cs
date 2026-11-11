@@ -108,6 +108,51 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_file_that_cannot_be_read_is_never_written_over()
+    {
+        using (var first = Open())
+        {
+            first.Update(s => s with { SoundsEnabled = false, AudioRetentionDays = 30 });
+        }
+        var saved = File.ReadAllText(SettingsPath);
+
+        using (Unreadable.Hold(SettingsPath))
+        {
+            using var store = Open();
+            Assert.True(store.Current.SoundsEnabled, "defaults stand in while the file is held");
+
+            store.Update(s => s with { ShowIdleIndicator = false });
+
+            Assert.False(store.Current.ShowIdleIndicator, "the change still applies to this run");
+        }
+        Assert.Equal(saved, File.ReadAllText(SettingsPath));
+    }
+
+    [Fact]
+    public void A_file_readable_again_by_the_next_change_gets_the_change_on_top_of_it()
+    {
+        using (var first = Open())
+        {
+            first.Update(s => s with { SoundsEnabled = false });
+        }
+        SettingsStore store;
+        using (Unreadable.Hold(SettingsPath))
+        {
+            store = Open();
+        }
+        using (store)
+        {
+            store.Update(s => s with { ShowIdleIndicator = false });
+
+            Assert.False(store.Current.SoundsEnabled, "the saved value came back");
+            Assert.False(store.Current.ShowIdleIndicator);
+        }
+        using var reopened = Open();
+        Assert.False(reopened.Current.SoundsEnabled);
+        Assert.False(reopened.Current.ShowIdleIndicator);
+    }
+
+    [Fact]
     public void Gate_trips_count_within_24_hours_and_re_enabling_clears_them()
     {
         using var store = Open();

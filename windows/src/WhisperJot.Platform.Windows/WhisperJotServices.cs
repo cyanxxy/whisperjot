@@ -362,7 +362,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private void OnSessionUpdated(object? sender, SessionUpdatedEventArgs e)
     {
         History.Upsert(e.Meta, e.Folder);
-        RetentionPolicy.PurgeAudioIfNeverKeep(e.Meta, e.Folder, Settings.Current.AudioRetentionDays);
+        RetentionPolicy.PurgeAudioIfNeverKeep(e.Meta, e.Folder, Settings.Current.AudioRetentionDays, _log);
     }
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)

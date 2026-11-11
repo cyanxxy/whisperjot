@@ -50,12 +50,16 @@ public sealed class RetentionPolicy
     /// retry drain, crash recovery), or rows finished in the background would
     /// keep their audio until the next sweep, which is not "never".
     /// </summary>
-    public static void PurgeAudioIfNeverKeep(SessionMeta meta, string folder, int audioRetentionDays)
+    /// <param name="meta">The session as it now stands.</param>
+    /// <param name="folder">Its folder.</param>
+    /// <param name="audioRetentionDays">The setting.</param>
+    /// <param name="logger">Where a file that would not delete is reported.</param>
+    public static void PurgeAudioIfNeverKeep(SessionMeta meta, string folder, int audioRetentionDays, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(meta);
         if (audioRetentionDays < 0 && IsPurgeEligible(meta))
         {
-            DeleteAudio(folder);
+            DeleteAudio(folder, logger);
         }
     }
 
@@ -82,7 +86,7 @@ public sealed class RetentionPolicy
             // Retry works), and History advertises "audio kept".
             if (SessionMetaFile.TryRead(folder) is { } meta && meta.StartedAt < cutoff && IsPurgeEligible(meta))
             {
-                purged += DeleteAudio(folder);
+                purged += DeleteAudio(folder, _logger);
             }
         }
         if (purged > 0)
@@ -96,7 +100,7 @@ public sealed class RetentionPolicy
         meta.RawTranscript is not null || meta.Status == SessionStatus.Silent;
 
     /// <summary>The master and any derived upload copy (audio.wav, audio.flac).</summary>
-    private static int DeleteAudio(string folder)
+    private static int DeleteAudio(string folder, ILogger logger)
     {
         if (!Directory.Exists(folder))
         {
@@ -112,7 +116,10 @@ public sealed class RetentionPolicy
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // The next sweep tries again; a locked file is not a failure of the session.
+                // The next sweep tries again; a locked file is not a failure of
+                // the session, but under "never keep audio" it is audio the user
+                // believes is gone, so it is said.
+                logger.RemoveFailed(Path.GetFileName(audio), e);
             }
         }
         return deleted;

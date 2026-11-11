@@ -60,6 +60,8 @@ public enum RetryOutcome
     Busy,
     /// <summary>The row is still being dictated or transcribed; nothing was sent.</summary>
     InFlight,
+    /// <summary>The row's details could not be opened just now (another program has them); the audio is still there.</summary>
+    TryAgainLater,
 }
 
 /// <summary>Per-trigger rules.</summary>
@@ -428,7 +430,7 @@ public sealed class RetryQueue : IDisposable
             {
                 return QueuedResult.Skipped;
             }
-            RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays());
+            RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
             return QueuedResult.Recovered;
         }
         if (!File.Exists(FileLayout.AudioPcm(folder)))
@@ -496,12 +498,18 @@ public sealed class RetryQueue : IDisposable
     private async Task<RetryOutcome> ProcessManualAsync(DictationRecord record, CancellationToken cancellationToken)
     {
         var folder = record.Folder;
-        var meta = SessionMetaFile.TryRead(folder);
+        var (meta, failure) = SessionMetaFile.Read(folder);
         if (meta is null)
         {
             if (!Directory.Exists(folder))
             {
                 return RetryOutcome.Deleted;
+            }
+            if (failure is MetaReadFailure.Unreadable && File.Exists(FileLayout.AudioPcm(folder)))
+            {
+                // Held by a scanner or backup agent for now; the recording is
+                // still here, so "gone" would be untrue.
+                return RetryOutcome.TryAgainLater;
             }
             return record.DisplayText.Length > 0 ? RetryOutcome.AudioGoneKeptText : RetryOutcome.AudioGone;
         }
@@ -624,7 +632,7 @@ public sealed class RetryQueue : IDisposable
         {
             return false;
         }
-        RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, _audioRetentionDays());
+        RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, _audioRetentionDays(), _logger);
         return true;
     }
 

@@ -17,6 +17,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Logging;
+using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.Settings;
 
@@ -31,23 +32,41 @@ internal sealed class JsonDocumentFile<T> : IDisposable
 {
     private readonly string _path;
     private readonly JsonTypeInfo<T> _typeInfo;
+    private readonly Func<T> _defaults;
     private readonly ILogger _logger;
+    private readonly TimeProvider _time;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private T _current;
+
+    // The file exists but could not be read (a scanner or backup agent held it,
+    // a permission, a cloud file not yet hydrated). Its contents are unknown,
+    // so nothing may be written over it until a read succeeds: the defaults in
+    // memory are a stand-in, not the user's document.
+    private volatile bool _diskUnread;
 
     public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time)
     {
         _path = Path.GetFullPath(path);
         _typeInfo = typeInfo;
+        _defaults = defaults;
         _logger = logger;
-        _current = Load(defaults, time);
+        _time = time;
+        _current = Load();
     }
 
     public T Current => Volatile.Read(ref _current);
 
     /// <summary>Applies <paramref name="change"/> and persists; returns the value before and after.</summary>
+    /// <remarks>
+    /// If the file could not be read at launch, it is read again first, so the
+    /// change lands on the user's document rather than on the defaults.
+    /// </remarks>
     public (T Before, T After) Update(Func<T, T> change)
     {
+        if (_diskUnread)
+        {
+            RetryLoad();
+        }
         T before, after;
         do
         {
@@ -65,20 +84,44 @@ internal sealed class JsonDocumentFile<T> : IDisposable
 
     public void Dispose() => _writeGate.Dispose();
 
+    private void RetryLoad()
+    {
+        _writeGate.Wait();
+        try
+        {
+            if (!_diskUnread)
+            {
+                return;
+            }
+            var loaded = Load();
+            if (!_diskUnread)
+            {
+                Volatile.Write(ref _current, loaded);
+            }
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
     private void Persist()
     {
         _writeGate.Wait();
         try
         {
+            if (_diskUnread)
+            {
+                _logger.DocumentWriteWithheld(Path.GetFileName(_path));
+                return;
+            }
             var latest = Volatile.Read(ref _current);
             var directory = Path.GetDirectoryName(_path);
             if (directory is not null)
             {
                 Directory.CreateDirectory(directory);
             }
-            var temp = _path + ".tmp";
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(latest, _typeInfo));
-            File.Move(temp, _path, overwrite: true);
+            AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(latest, _typeInfo));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -91,42 +134,48 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         }
     }
 
-    private T Load(Func<T> defaults, TimeProvider time)
+    private T Load()
     {
         byte[] bytes;
         try
         {
             if (!File.Exists(_path))
             {
-                return defaults();
+                _diskUnread = false;
+                return _defaults();
             }
             bytes = File.ReadAllBytes(_path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            _diskUnread = true;
             _logger.DocumentReadFailed(Path.GetFileName(_path), e);
-            return defaults();
+            return _defaults();
         }
+        _diskUnread = false;
         try
         {
-            return JsonSerializer.Deserialize(bytes, _typeInfo) ?? defaults();
+            return JsonSerializer.Deserialize(bytes, _typeInfo) ?? _defaults();
         }
         catch (JsonException e)
         {
-            // Keep the unreadable file for the user (or a newer build) rather
+            // Keep the undecodable file for the user (or a newer build) rather
             // than overwriting it with defaults on the next change.
             var quarantine = Path.ChangeExtension(_path,
-                $"corrupt-{time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}{Path.GetExtension(_path)}");
+                $"corrupt-{_time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}{Path.GetExtension(_path)}");
             try
             {
                 File.Move(_path, quarantine, overwrite: true);
             }
             catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
             {
+                // Not moved aside, so not ours to overwrite either.
+                _diskUnread = true;
                 _logger.DocumentReadFailed(Path.GetFileName(_path), moveError);
+                return _defaults();
             }
             _logger.DocumentQuarantined(Path.GetFileName(_path), Path.GetFileName(quarantine), e);
-            return defaults();
+            return _defaults();
         }
     }
 }
@@ -203,8 +252,11 @@ internal static partial class SettingsLog
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not write {File}; the change applies to this run only")]
     public static partial void DocumentWriteFailed(this ILogger logger, string file, Exception error);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Could not read {File}; using defaults")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Could not read {File}; using defaults for now and leaving the file as it is")]
     public static partial void DocumentReadFailed(this ILogger logger, string file, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{File} is still unreadable; not writing over it, so the change applies to this run only")]
+    public static partial void DocumentWriteWithheld(this ILogger logger, string file);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{File} was unreadable; kept it as {Quarantine} and started from defaults")]
     public static partial void DocumentQuarantined(this ILogger logger, string file, string quarantine, Exception error);

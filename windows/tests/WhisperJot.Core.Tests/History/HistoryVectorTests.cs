@@ -177,7 +177,7 @@ public sealed class HistoryVectorTests
         }
         else
         {
-            RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, vector.AudioRetentionDays);
+            RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, vector.AudioRetentionDays, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         }
         return !File.Exists(audio);
     }

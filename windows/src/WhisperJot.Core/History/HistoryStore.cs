@@ -83,6 +83,7 @@ public sealed class HistoryStore
 
     private readonly string _connectionString;
     private readonly ILogger _logger;
+    private readonly TimeProvider _time;
 
     /// <summary>
     /// Opens (creating if needed) the index at <see cref="FileLayout.HistoryDatabase"/>.
@@ -101,7 +102,8 @@ public sealed class HistoryStore
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = true,
         }.ToString();
-        OpenOrRecreate(time ?? TimeProvider.System);
+        _time = time ?? TimeProvider.System;
+        OpenOrRecreate(_time);
         Migrate();
     }
 
@@ -316,7 +318,7 @@ public sealed class HistoryStore
             }
             return null;
         }
-        var meta = SessionMetaFile.Salvaged(folder, audio);
+        var meta = SessionMetaFile.Salvaged(folder, audio, _time);
         _logger.SalvagingSession(Path.GetFileName(folder), meta.Id);
         // Written back so the next reindex reads a real meta rather than
         // salvaging again; the id is derived from the folder name, so even if this

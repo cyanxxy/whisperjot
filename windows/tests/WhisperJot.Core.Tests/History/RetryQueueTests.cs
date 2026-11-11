@@ -308,6 +308,24 @@ public sealed class RetryQueueTests : RetryFixture
     }
 
     [Fact]
+    public async Task Manual_retry_of_a_row_whose_details_are_held_open_does_not_call_the_audio_gone()
+    {
+        var row = MakeRow(SessionStatus.Failed, transcript: null);
+        using var queue = MakeQueue();
+        var record = Record(row);
+
+        RetryOutcome outcome;
+        using (WhisperJot.Core.Tests.Settings.Unreadable.Hold(Storage.FileLayout.MetaJson(row)))
+        {
+            outcome = await queue.RetrySingleAsync(record, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(RetryOutcome.TryAgainLater, outcome);
+        Assert.Equal(0, Stub.CallCount);
+        Assert.True(File.Exists(Storage.FileLayout.AudioPcm(row)));
+    }
+
+    [Fact]
     public async Task A_failed_manual_retry_never_costs_the_original_text()
     {
         var row = MakeRow(SessionStatus.Inserted, transcript: "keep me");

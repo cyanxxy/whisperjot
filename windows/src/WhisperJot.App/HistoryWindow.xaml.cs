@@ -262,6 +262,7 @@ public sealed partial class HistoryWindow : Window
             RetryOutcome.Failed or RetryOutcome.FailedKeptText => "That didn't work; the details are on the row.",
             RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText => "The recording is no longer kept, so it can't be retried.",
             RetryOutcome.Busy or RetryOutcome.InFlight => "Busy with another retry; try again in a moment.",
+            RetryOutcome.TryAgainLater => "Another program has this dictation open; the recording is safe, try again in a moment.",
             _ => "",
         };
         Refresh();

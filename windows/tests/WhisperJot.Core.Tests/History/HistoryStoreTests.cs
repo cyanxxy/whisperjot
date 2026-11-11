@@ -325,6 +325,110 @@ public sealed class HistoryStoreTests : RetryFixture
     }
 
     [Fact]
+    public void An_index_that_cannot_be_opened_is_left_where_it_is_and_History_starts_empty()
+    {
+        using var temp = new TempLayout();
+        Directory.CreateDirectory(temp.Layout.HistoryDatabase); // SQLite cannot open a directory: not damage, just unusable
+
+        var store = new HistoryStore(temp.Layout);
+
+        Assert.Empty(store.Records());
+        Assert.True(Directory.Exists(temp.Layout.HistoryDatabase));
+        Assert.Empty(Directory.GetFiles(temp.Layout.Root, "history.corrupt-*"));
+    }
+
+    [Fact]
+    public void An_index_from_a_newer_build_is_set_aside_and_rebuilt_from_the_folders()
+    {
+        var meta = MakeSession(SessionStatus.Inserted, "kept", onDisk: true);
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Layout.HistoryDatabase}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA user_version = 99";
+            command.ExecuteNonQuery();
+        }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        var reopened = new HistoryStore(Layout);
+        Assert.Empty(reopened.Records());
+        reopened.Reindex();
+
+        Assert.Equal([Id(meta)], reopened.Records().Select(r => r.Id));
+        Assert.Single(Directory.GetFiles(Layout.Root, "history.newer-*.sqlite"));
+    }
+
+    [Fact]
+    public void Reindex_never_takes_words_out_of_the_index_when_meta_json_lost_them()
+    {
+        var meta = MakeSession(SessionStatus.Transcribing, null, onDisk: true);
+        // The final write was refused: the index has the words, the file does not.
+        Store.Upsert(meta with { Status = SessionStatus.Inserted, RawTranscript = "only here" }, FolderOf(meta));
+
+        Store.Reindex();
+
+        var row = Assert.Single(Store.Records());
+        Assert.Equal("only here", row.RawTranscript);
+        Assert.Equal(SessionStatus.Inserted, row.Status);
+    }
+
+    [Fact]
+    public void Never_keep_audio_keeps_it_while_meta_json_has_no_words()
+    {
+        var meta = MakeSession(SessionStatus.Transcribing, null, onDisk: true);
+        var audio = FileLayout.AudioPcm(FolderOf(meta));
+        File.WriteAllBytes(audio, new byte[3200]);
+
+        RetentionPolicy.PurgeAudioIfNeverKeep(
+            meta with { Status = SessionStatus.Inserted, RawTranscript = "in memory only" }, FolderOf(meta),
+            RetentionPolicy.NeverKeep, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+        Assert.True(File.Exists(audio));
+    }
+
+    [Fact]
+    public void A_row_whose_folder_will_not_go_is_kept()
+    {
+        var meta = MakeSession(SessionStatus.Inserted, "keep me", onDisk: true);
+
+        bool deleted;
+        using (Unmovable.Hold(FolderOf(meta)))
+        {
+            deleted = Store.Delete(Id(meta), removeFolder: true);
+        }
+
+        Assert.False(deleted);
+        Assert.Equal([Id(meta)], Store.AllIdsForTesting());
+        Assert.True(File.Exists(FileLayout.MetaJson(FolderOf(meta))));
+    }
+
+    [Fact]
+    public void Delete_all_keeps_the_rows_whose_folders_stayed()
+    {
+        var stuck = MakeSession(SessionStatus.Inserted, "stuck", onDisk: true);
+
+        int stayed;
+        using (Unmovable.Hold(FolderOf(stuck)))
+        {
+            stayed = Store.DeleteAll(removeFolders: true);
+        }
+
+        Assert.Equal(1, stayed);
+        Assert.Equal([Id(stuck)], Store.AllIdsForTesting());
+    }
+
+    [Fact]
+    public void A_removed_folder_leaves_nothing_among_the_recordings()
+    {
+        var meta = MakeSession(SessionStatus.Inserted, "gone", onDisk: true);
+
+        Assert.True(Store.Delete(Id(meta), removeFolder: true));
+
+        Assert.False(Directory.Exists(FolderOf(meta)));
+        Assert.Empty(Directory.Exists(Layout.RemovedRoot) ? Directory.GetDirectories(Layout.RemovedRoot) : []);
+    }
+
+    [Fact]
     public void Reopening_keeps_rows_and_does_not_re_run_migrations()
     {
         var meta = MakeSession(SessionStatus.Inserted, "kept", onDisk: true);

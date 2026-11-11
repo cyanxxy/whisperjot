@@ -48,6 +48,13 @@ public sealed class FileLayout
     /// <summary>One sub-folder per session.</summary>
     public string RecordingsRoot => Path.Combine(Root, "recordings");
 
+    /// <summary>
+    /// Session folders on their way out: moved here in one step, then deleted,
+    /// so a delete that stops half-way never leaves a partial session among the
+    /// recordings.
+    /// </summary>
+    public string RemovedRoot => Path.Combine(Root, "removed");
+
     /// <summary>The History index, rebuildable from the session folders.</summary>
     public string HistoryDatabase => Path.Combine(Root, "history.sqlite");
 

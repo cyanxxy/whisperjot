@@ -22,8 +22,17 @@ namespace WhisperJot.Core.History;
 /// </summary>
 internal static partial class HistoryLog
 {
-    [LoggerMessage(Level = LogLevel.Error, Message = "History index failed to open; quarantined it as {Quarantine} and rebuilt")]
-    public static partial void IndexQuarantined(this ILogger logger, string quarantine, Exception error);
+    [LoggerMessage(Level = LogLevel.Error, Message = "History index set aside as {Quarantine} and rebuilt")]
+    public static partial void IndexQuarantined(this ILogger logger, string quarantine, Exception? error);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "History index is unavailable for this run; the file was left as it is")]
+    public static partial void IndexUnavailable(this ILogger logger, Exception error);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History index was written by a newer build (this one knows schema {Known}); rebuilding it from the session folders")]
+    public static partial void IndexFromNewerBuild(this ILogger logger, int known);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reindex: meta.json for {RecordId} has lost its words; keeping the index row, which still has them")]
+    public static partial void MetaBehindIndex(this ILogger logger, string recordId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "History index operation {Operation} failed")]
     public static partial void IndexOperationFailed(this ILogger logger, string operation, Exception error);

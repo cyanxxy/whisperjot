@@ -177,25 +177,29 @@ public sealed class HistoryStore
     }
 
     /// <summary>Removes a row, and its folder when <paramref name="removeFolder"/>.</summary>
-    public void Delete(string id, bool removeFolder)
+    /// <returns>
+    /// False when the folder would not go (a file in it is open): the row is
+    /// then kept, because a row removed over a folder that stayed comes back at
+    /// the next launch with the recording the user asked to have removed.
+    /// </returns>
+    public bool Delete(string id, bool removeFolder)
     {
-        DictationRecord? removed = null;
+        if (removeFolder && Find(id) is { } record && !RemoveFolder(record.Folder))
+        {
+            return false;
+        }
         var ok = Execute(nameof(Delete), connection =>
         {
-            removed = FindRow(connection, id);
             using var command = connection.CreateCommand();
             command.CommandText = "DELETE FROM dictation WHERE id = $id";
             command.Parameters.AddWithValue("$id", id);
             command.ExecuteNonQuery();
         });
-        if (removeFolder && removed is not null)
-        {
-            TryDeleteDirectory(removed.Folder);
-        }
         if (ok)
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
+        return ok;
     }
 
     /// <summary>
@@ -204,29 +208,42 @@ public sealed class HistoryStore
     /// hides cancelled sessions whose audio would otherwise survive. The live
     /// session's folder is spared.
     /// </summary>
-    public void DeleteAll(bool removeFolders, string? sparingFolder = null)
+    /// <returns>How many folders would not go; their rows are kept (see <see cref="Delete"/>).</returns>
+    public int DeleteAll(bool removeFolders, string? sparingFolder = null)
     {
+        var stayed = 0;
+        if (removeFolders)
+        {
+            foreach (var folder in SessionFolders())
+            {
+                if (sparingFolder is not null && PathKey.Same(folder, sparingFolder))
+                {
+                    continue;
+                }
+                if (!RemoveFolder(folder))
+                {
+                    stayed++;
+                }
+            }
+        }
         if (Execute(nameof(DeleteAll), connection =>
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM dictation";
-            command.ExecuteNonQuery();
+            using var transaction = connection.BeginTransaction();
+            foreach (var record in ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation", []))
+            {
+                if (removeFolders && Directory.Exists(record.Folder)
+                    && (sparingFolder is null || !PathKey.Same(record.Folder, sparingFolder)))
+                {
+                    continue;
+                }
+                DeleteRow(connection, transaction, record.Id);
+            }
+            transaction.Commit();
         }))
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
-        if (!removeFolders)
-        {
-            return;
-        }
-        foreach (var folder in SessionFolders())
-        {
-            if (sparingFolder is not null && PathKey.Same(folder, sparingFolder))
-            {
-                continue;
-            }
-            TryDeleteDirectory(folder);
-        }
+        return stayed;
     }
 
     /// <summary>
@@ -235,24 +252,37 @@ public sealed class HistoryStore
     /// shown as ghosts: hidden rows (silent, short cancels) would otherwise
     /// linger forever after an external cleanup.
     /// </summary>
+    /// <remarks>
+    /// Each folder is read and written inside one write transaction (SQLite's
+    /// BEGIN IMMEDIATE), so a session that finishes during the scan waits for it
+    /// and lands after it: the scan cannot write back what it read before the
+    /// session finished. A meta.json that lost its words (the final write was
+    /// refused) never takes them out of the index, which then holds the only
+    /// copy.
+    /// </remarks>
     public void Reindex()
     {
-        var onDisk = new List<DictationRecord>();
-        foreach (var folder in SessionFolders())
-        {
-            var (meta, failure) = SessionMetaFile.Read(folder);
-            meta ??= Salvage(folder, failure);
-            if (meta is not null)
-            {
-                onDisk.Add(DictationRecord.From(meta, folder));
-            }
-        }
+        SweepRemovedFolders();
         var pruned = 0;
         var ok = Execute(nameof(Reindex), connection =>
         {
             using var transaction = connection.BeginTransaction();
-            foreach (var record in onDisk)
+            foreach (var folder in SessionFolders())
             {
+                var (meta, failure) = SessionMetaFile.Read(folder);
+                meta ??= Salvage(folder, failure);
+                if (meta is null)
+                {
+                    continue;
+                }
+                var record = DictationRecord.From(meta, folder);
+                var indexed = ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", record.Id)])
+                    .FirstOrDefault();
+                if (indexed is { RawTranscript: not null } && record.RawTranscript is null)
+                {
+                    _logger.MetaBehindIndex(record.Id);
+                    continue;
+                }
                 UpsertRow(connection, transaction, record);
             }
             foreach (var record in ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation", []))
@@ -261,11 +291,7 @@ public sealed class HistoryStore
                 {
                     continue;
                 }
-                using var delete = connection.CreateCommand();
-                delete.Transaction = transaction;
-                delete.CommandText = "DELETE FROM dictation WHERE id = $id";
-                delete.Parameters.AddWithValue("$id", record.Id);
-                delete.ExecuteNonQuery();
+                DeleteRow(connection, transaction, record.Id);
                 pruned++;
             }
             transaction.Commit();
@@ -454,19 +480,66 @@ public sealed class HistoryStore
         }
     }
 
+    /// <summary>
+    /// Takes a session folder out of the recordings in one step, then deletes it.
+    /// A recursive delete that fails half-way leaves a folder with some files
+    /// gone (the audio but not meta.json, or the reverse) that the next reindex
+    /// would show again; a rename either happens or does not. What the delete
+    /// leaves behind is outside the recordings and swept at the next reindex.
+    /// </summary>
+    /// <returns>False when the folder is still among the recordings.</returns>
+    private bool RemoveFolder(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return true;
+        }
+        var removed = Path.Combine(Layout.RemovedRoot, $"{Path.GetFileName(folder)}-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(Layout.RemovedRoot);
+            Directory.Move(folder, removed);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.RemoveFailed(Path.GetFileName(folder), e);
+            return false;
+        }
+        TryDeleteDirectory(removed);
+        return true;
+    }
+
+    private void SweepRemovedFolders()
+    {
+        if (!Directory.Exists(Layout.RemovedRoot))
+        {
+            return;
+        }
+        foreach (var folder in Directory.GetDirectories(Layout.RemovedRoot))
+        {
+            TryDeleteDirectory(folder);
+        }
+    }
+
     private void TryDeleteDirectory(string folder)
     {
         try
         {
-            if (Directory.Exists(folder))
-            {
-                Directory.Delete(folder, recursive: true);
-            }
+            Directory.Delete(folder, recursive: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            _logger.RemoveFailed(folder, e);
+            _logger.RemoveFailed(Path.GetFileName(folder), e);
         }
+    }
+
+    private static void DeleteRow(SqliteConnection connection, SqliteTransaction transaction, string id)
+    {
+        using var delete = connection.CreateCommand();
+        delete.Transaction = transaction;
+        delete.CommandText = "DELETE FROM dictation WHERE id = $id";
+        delete.Parameters.AddWithValue("$id", id);
+        delete.ExecuteNonQuery();
     }
 
     private SqliteConnection Open()
@@ -491,25 +564,73 @@ public sealed class HistoryStore
         }
     }
 
+    /// <summary>
+    /// Opens the index, setting aside only a file SQLite says is damaged.
+    /// Busy, read-only, full-disk and I/O errors say nothing about the file, so
+    /// it is left where it is: every operation then fails and logs, and History
+    /// is empty for this run rather than the app failing to start.
+    /// </summary>
     private void OpenOrRecreate(TimeProvider time)
     {
         try
         {
             Probe();
+            return;
+        }
+        catch (SqliteException e) when (IsDamaged(e))
+        {
+            SetAside("corrupt", time, e);
         }
         catch (SqliteException e)
         {
-            SqliteConnection.ClearAllPools();
-            var database = Layout.HistoryDatabase;
-            var quarantine = Path.ChangeExtension(database,
-                $"corrupt-{time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}.sqlite");
-            File.Move(database, quarantine, overwrite: true);
+            _logger.IndexUnavailable(e);
+        }
+    }
+
+    /// <summary>
+    /// Brings the schema up to this build's. A file from a newer build has a
+    /// schema this one cannot read, and the index is only a cache of the
+    /// session folders, so it is set aside and rebuilt by the next reindex.
+    /// </summary>
+    private void Migrate()
+    {
+        try
+        {
+            if (SchemaVersion() > Migrations.Length)
+            {
+                _logger.IndexFromNewerBuild(Migrations.Length);
+                SetAside("newer", _time, null);
+            }
+            ApplyMigrations();
+        }
+        catch (SqliteException e)
+        {
+            _logger.IndexUnavailable(e);
+        }
+    }
+
+    // SQLITE_CORRUPT and SQLITE_NOTADB; the low byte is the primary code.
+    private static bool IsDamaged(SqliteException e) => (e.SqliteErrorCode & 0xFF) is 11 or 26;
+
+    private void SetAside(string reason, TimeProvider time, SqliteException? cause)
+    {
+        SqliteConnection.ClearAllPools();
+        var database = Layout.HistoryDatabase;
+        var aside = Path.ChangeExtension(database,
+            $"{reason}-{time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}.sqlite");
+        try
+        {
+            File.Move(database, aside, overwrite: true);
             foreach (var sidecar in new[] { database + "-wal", database + "-shm" })
             {
                 File.Delete(sidecar);
             }
-            _logger.IndexQuarantined(Path.GetFileName(quarantine), e);
+            _logger.IndexQuarantined(Path.GetFileName(aside), cause);
             Probe();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
+        {
+            _logger.IndexUnavailable(e);
         }
     }
 
@@ -522,15 +643,20 @@ public sealed class HistoryStore
         command.ExecuteScalar();
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
-        Justification = "Migrations are constants; the version is an int this method computes.")]
-    private void Migrate()
+    private int SchemaVersion()
     {
         using var connection = Open();
         using var read = connection.CreateCommand();
         read.CommandText = "PRAGMA user_version";
-        var version = Convert.ToInt32(read.ExecuteScalar(), CultureInfo.InvariantCulture);
-        for (var step = version; step < Migrations.Length; step++)
+        return Convert.ToInt32(read.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
+        Justification = "Migrations are constants; the version is an int this method computes.")]
+    private void ApplyMigrations()
+    {
+        using var connection = Open();
+        for (var step = SchemaVersion(); step < Migrations.Length; step++)
         {
             using var transaction = connection.BeginTransaction();
             using var migrate = connection.CreateCommand();

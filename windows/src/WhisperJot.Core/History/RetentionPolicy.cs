@@ -57,7 +57,11 @@ public sealed class RetentionPolicy
     public static void PurgeAudioIfNeverKeep(SessionMeta meta, string folder, int audioRetentionDays, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(meta);
-        if (audioRetentionDays < 0 && IsPurgeEligible(meta))
+        // The meta on disk must hold the words too, not only the one in memory:
+        // if its final write was refused, the index has the only copy of the
+        // transcript, and a later Retry needs the audio to make one again.
+        if (audioRetentionDays < 0 && IsPurgeEligible(meta)
+            && SessionMetaFile.TryRead(folder) is { } onDisk && IsPurgeEligible(onDisk))
         {
             DeleteAudio(folder, logger);
         }

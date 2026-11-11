@@ -272,7 +272,10 @@ public sealed partial class HistoryWindow : Window
     {
         if (RowFor(sender) is { } row)
         {
-            _services.History.Delete(row.Id, removeFolder: true);
+            if (!_services.History.Delete(row.Id, removeFolder: true))
+            {
+                StatusLine.Text = "Another program has this recording open, so it wasn't deleted. Try again in a moment.";
+            }
             Refresh();
         }
     }

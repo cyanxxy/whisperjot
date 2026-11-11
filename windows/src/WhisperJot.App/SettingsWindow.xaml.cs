@@ -406,8 +406,10 @@ public sealed partial class SettingsWindow : Window
                 "Audio and transcripts are removed from this PC. This can't be undone.",
                 "Delete everything"))
         {
-            _services.DeleteAllHistory();
-            PrivacyStatus.Text = "History deleted.";
+            var stayed = _services.DeleteAllHistory();
+            PrivacyStatus.Text = stayed == 0
+                ? "History deleted."
+                : $"History deleted, except {stayed} recording(s) another program has open. Try again in a moment.";
         }
     }
 

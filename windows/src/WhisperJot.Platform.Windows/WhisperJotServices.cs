@@ -175,14 +175,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// Deletes every History row and recording. The session in flight keeps its
     /// folder, so its words are not lost under it. Owner thread.
     /// </summary>
-    public void DeleteAllHistory()
+    /// <returns>How many recordings would not go because another program has them open.</returns>
+    public int DeleteAllHistory()
     {
-        History.DeleteAll(removeFolders: true, sparingFolder: Coordinator.ActiveSessionFolder);
+        var stayed = History.DeleteAll(removeFolders: true, sparingFolder: Coordinator.ActiveSessionFolder);
         // Wiping History also forgets the paste-last buffer, which is holding the
         // text of a dictation the user just asked to have removed from this PC.
         Coordinator.ClearLastResult();
         // The evidence is made of words from those dictations; the undo list goes with it, as on macOS.
         _learningEvidence.Reset();
+        return stayed;
     }
 
     /// <summary>Removes every saved API key from Credential Manager.</summary>

@@ -14,6 +14,7 @@
 // limitations under the License.
 
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Storage;
 
@@ -157,14 +158,34 @@ public sealed class HistoryStoreTests : RetryFixture
         Assert.True(Directory.Exists(FileLayout.MetaJson(folder)), "and nothing was written over it");
     }
 
+    /// <summary>As on the Mac: a newer file that still decodes is read as far as this build's fields go.</summary>
+    [Fact]
+    public void A_newer_meta_that_still_decodes_stays_visible()
+    {
+        var folder = Path.Combine(Layout.RecordingsRoot, "20261105-140000-22222222");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(FileLayout.MetaJson(folder), """
+            {"schemaVersion":99,"id":"8b1c2f8e-1111-4c4c-9a9a-000000000003","startedAt":"2026-11-05T10:15:00Z",
+             "status":"inserted","gapMarkers":[],"cleanedTranscript":"from the future","somethingNobodyHasHeardOf":{"a":1}}
+            """);
+
+        Store.Reindex();
+
+        var row = Assert.Single(Store.Records());
+        Assert.Equal(SessionStatus.Inserted, row.Status);
+        Assert.Equal("from the future", row.CleanedTranscript);
+    }
+
+    /// <summary>Hand-authored newer-build files from shared/vectors/meta, which the Swift suite reads too.</summary>
     [Theory]
-    [InlineData("""{"schemaVersion":2,"id":"8b1c2f8e-1111-4c4c-9a9a-000000000001","startedAt":"2026-11-05T14:13:20Z","status":"inserted","rawTranscript":"words"}""")]
-    [InlineData("""{"schemaVersion":1,"id":"8b1c2f8e-1111-4c4c-9a9a-000000000001","startedAt":"2026-11-05T14:13:20Z","status":"summarized","rawTranscript":"words"}""")]
-    public void A_meta_from_a_newer_build_is_never_salvaged_over(string newer)
+    [InlineData("newer-schema-undecodable.json")]
+    [InlineData("unknown-status.json")]
+    public void A_meta_from_a_newer_build_is_never_salvaged_over(string vector)
     {
         var folder = Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF");
         Directory.CreateDirectory(folder);
         File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[32_000]);
+        var newer = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "vectors", "meta", vector));
         File.WriteAllText(FileLayout.MetaJson(folder), newer);
 
         var (_, failure) = SessionMetaFile.Read(folder);
@@ -377,7 +398,7 @@ public sealed class HistoryStoreTests : RetryFixture
     }
 
     [Fact]
-    public void Reindex_never_takes_words_out_of_the_index_when_meta_json_lost_them()
+    public void Reindex_writes_words_the_index_kept_back_into_meta_json()
     {
         var meta = MakeSession(SessionStatus.Transcribing, null, onDisk: true);
         // The final write was refused: the index has the words, the file does not.
@@ -388,6 +409,41 @@ public sealed class HistoryStoreTests : RetryFixture
         var row = Assert.Single(Store.Records());
         Assert.Equal("only here", row.RawTranscript);
         Assert.Equal(SessionStatus.Inserted, row.Status);
+        var onDisk = SessionMetaFile.TryRead(FolderOf(meta));
+        Assert.NotNull(onDisk);
+        Assert.Equal("only here", onDisk.RawTranscript);
+        Assert.Equal(SessionStatus.Inserted, onDisk.Status);
+    }
+
+    [Fact]
+    public void Words_written_back_survive_a_rebuilt_index()
+    {
+        var meta = MakeSession(SessionStatus.Transcribing, null, onDisk: true);
+        Store.Upsert(meta with { Status = SessionStatus.Inserted, RawTranscript = "only here" }, FolderOf(meta));
+        Store.Reindex();
+
+        SqliteConnection.ClearAllPools();
+        File.Delete(Layout.HistoryDatabase);
+        var rebuilt = new HistoryStore(Layout);
+        rebuilt.Reindex();
+
+        Assert.Equal("only here", Assert.Single(rebuilt.Records()).RawTranscript);
+    }
+
+    [Fact]
+    public void A_write_transaction_holds_the_write_lock_from_its_start()
+    {
+        // Reindex reads meta.json inside the transaction and relies on no other
+        // writer landing between that read and its commit. A deferred BEGIN
+        // takes no lock until the first write, so this would quietly succeed.
+        using var first = new SqliteConnection($"Data Source={Layout.HistoryDatabase}");
+        first.Open();
+        using var held = HistoryStore.BeginWrite(first);
+        using var second = new SqliteConnection($"Data Source={Layout.HistoryDatabase};Default Timeout=1");
+        second.Open();
+
+        var refused = Assert.Throws<SqliteException>(() => HistoryStore.BeginWrite(second).Dispose());
+        Assert.Equal(5, refused.SqliteErrorCode & 0xFF); // SQLITE_BUSY
     }
 
     [Fact]
@@ -409,13 +465,13 @@ public sealed class HistoryStoreTests : RetryFixture
     {
         var meta = MakeSession(SessionStatus.Inserted, "keep me", onDisk: true);
 
-        bool deleted;
+        HistoryDeletion deleted;
         using (Unmovable.Hold(FolderOf(meta)))
         {
             deleted = Store.Delete(Id(meta), removeFolder: true);
         }
 
-        Assert.False(deleted);
+        Assert.Equal(HistoryDeletion.InUse, deleted);
         Assert.Equal([Id(meta)], Store.AllIdsForTesting());
         Assert.True(File.Exists(FileLayout.MetaJson(FolderOf(meta))));
     }
@@ -440,7 +496,7 @@ public sealed class HistoryStoreTests : RetryFixture
     {
         var meta = MakeSession(SessionStatus.Inserted, "gone", onDisk: true);
 
-        Assert.True(Store.Delete(Id(meta), removeFolder: true));
+        Assert.Equal(HistoryDeletion.Deleted, Store.Delete(Id(meta), removeFolder: true));
 
         Assert.False(Directory.Exists(FolderOf(meta)));
         Assert.Empty(Directory.Exists(Layout.RemovedRoot) ? Directory.GetDirectories(Layout.RemovedRoot) : []);

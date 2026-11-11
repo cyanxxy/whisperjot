@@ -31,8 +31,8 @@ internal static partial class HistoryLog
     [LoggerMessage(Level = LogLevel.Warning, Message = "History index was written by a newer build (this one knows schema {Known}); rebuilding it from the session folders")]
     public static partial void IndexFromNewerBuild(this ILogger logger, int known);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Reindex: meta.json for {RecordId} has lost its words; keeping the index row, which still has them")]
-    public static partial void MetaBehindIndex(this ILogger logger, string recordId);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Reindex: meta.json for {RecordId} had lost its words; wrote them back from the index")]
+    public static partial void MetaRepairedFromIndex(this ILogger logger, string recordId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "History index operation {Operation} failed")]
     public static partial void IndexOperationFailed(this ILogger logger, string operation, Exception error);

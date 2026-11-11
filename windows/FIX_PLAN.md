@@ -35,11 +35,15 @@ when the fix and its test are committed.
 - [x] 1.2 `JsonDocumentFile` tells unreadable from corrupt: a failed read keeps
       the store read-only for that file and never overwrites it. [2]
 - [x] 1.3 After a refused final `meta.json` write, Reindex does not take the
-      words out of the index and never-keep does not delete the audio (the next
-      write of that session repairs the file). Windows done; **Mac still to do.** [48]
-- [x] 1.4 `SessionMeta.Read` reports a newer schema version or an unknown
-      status as Unrecognized, and Salvage never overwrites it. Windows done;
-      **Mac still to do.** [50] [21]
+      words out of the index, writes them back into `meta.json`, and never-keep
+      does not delete the audio until the file has them. Windows done; **Mac
+      still to do.** [48]
+- [x] 1.4 `SessionMeta.Read` reports a newer-build file it cannot decode (a
+      higher schema version, or an unknown status) as Unrecognized, and Salvage
+      never overwrites it; a newer file that still decodes is read, as the Mac
+      does. Done on both,
+      pinned by `shared/vectors/meta/newer-schema-undecodable.json` and
+      `unknown-status.json`. [50] [21]
 - [x] 1.5 Reindex upserts per folder as it reads and skips sessions started
       after launch. [51]
 - [x] 1.6 Delete removes the folder first, then the row; a failed delete keeps
@@ -58,8 +62,8 @@ when the fix and its test are committed.
       root, honoured by the headless harness (whose `key` command now uses only
       the secret store, so it works while the app runs). [52]
 
-Mac follow-ups from phase 1: 1.3 and 1.4 have the same defect in the Swift
-code and are not fixed there yet.
+Mac follow-up from phase 1: 1.3 has the same defect in the Swift code and is
+not fixed there yet.
 
 ## Phase 2: the words land where they should
 

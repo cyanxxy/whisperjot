@@ -153,6 +153,31 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_change_made_while_the_file_was_unreadable_is_kept_once_it_reads()
+    {
+        using (var first = Open())
+        {
+            first.Update(s => s with { SoundsEnabled = false });
+        }
+        SettingsStore store;
+        using (Unreadable.Hold(SettingsPath))
+        {
+            store = Open();
+            store.Update(s => s with { AudioRetentionDays = 7 });
+        }
+        using (store)
+        {
+            store.Update(s => s with { ShowIdleIndicator = false });
+
+            Assert.Equal(7, store.Current.AudioRetentionDays);
+        }
+        using var reopened = Open();
+        Assert.False(reopened.Current.SoundsEnabled, "the file's own value");
+        Assert.Equal(7, reopened.Current.AudioRetentionDays); // the change made while it was held
+        Assert.False(reopened.Current.ShowIdleIndicator, "the change that found it readable");
+    }
+
+    [Fact]
     public void Gate_trips_count_within_24_hours_and_re_enabling_clears_them()
     {
         using var store = Open();

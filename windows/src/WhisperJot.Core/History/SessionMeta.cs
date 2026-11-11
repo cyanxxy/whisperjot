@@ -245,10 +245,9 @@ public static class SessionMetaFile
             return JsonSerializer.Deserialize(bytes, CoreJsonContext.Default.SessionMeta) switch
             {
                 null => (null, new MetaReadFailure.Corrupt("null")),
-                // It decodes, but whatever the newer build added would be lost
-                // the first time this one wrote the file back.
-                { SchemaVersion: > SessionMeta.CurrentSchemaVersion } newer =>
-                    (null, new MetaReadFailure.Unrecognized($"schema version {newer.SchemaVersion}")),
+                // A newer file that still decodes is read as far as this
+                // build's fields go, as the Swift reader does, so its session
+                // stays visible.
                 var meta => (meta, null),
             };
         }

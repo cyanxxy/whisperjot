@@ -117,6 +117,12 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         /// A meta.json is there and could not be READ. Its bytes may be
         /// perfectly good, so nothing may replace it on the strength of this.
         case unreadable(String)
+        /// A meta.json a newer build wrote that this one cannot decode: a
+        /// schema version above this build's, or a status it has no name for.
+        /// It is not damage, and
+        /// replacing it with a salvaged row would throw away what that build
+        /// saved, the words included.
+        case unrecognized(String)
 
         /// Whether salvage may write over what is on disk. A file that is
         /// absent, or that nothing can decode, loses nothing by being replaced
@@ -126,7 +132,7 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         public var mayReplaceFile: Bool {
             switch self {
             case .missing, .corrupt: return true
-            case .unreadable: return false
+            case .unreadable, .unrecognized: return false
             }
         }
     }
@@ -163,13 +169,39 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {
+            // A newer file that still decodes is read as far as this build's
+            // fields go, so its session stays visible.
             return .success(try decoder.decode(SessionMeta.self, from: data))
         } catch {
+            if let reason = newerShape(data) {
+                return .failure(unrecognized(reason, in: folder))
+            }
             Log.history.error(
                 "SessionMeta: meta.json at \(folder.lastPathComponent, privacy: .public) will not decode (\(String(describing: error), privacy: .public)) — \(data.count) bytes"
             )
             return .failure(.corrupt(String(describing: error)))
         }
+    }
+
+    private static func unrecognized(_ reason: String, in folder: URL) -> ReadFailure {
+        Log.history.error(
+            "SessionMeta: meta.json at \(folder.lastPathComponent, privacy: .public) is from a newer build (\(reason, privacy: .public)) — left as it is"
+        )
+        return .unrecognized(reason)
+    }
+
+    /// Why bytes that will not decode are a file from a newer build rather
+    /// than damage, or nil when they are damage: a JSON object with a schema
+    /// version above this build's, or a status this build has no name for.
+    static func newerShape(_ data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let version = object["schemaVersion"] as? Int, version > currentSchemaVersion {
+            return "schema version \(version)"
+        }
+        if let status = object["status"] as? String, Status(rawValue: status) == nil {
+            return "unknown status"
+        }
+        return nil
     }
 
     /// A minimal meta for a session folder whose own meta.json is gone or

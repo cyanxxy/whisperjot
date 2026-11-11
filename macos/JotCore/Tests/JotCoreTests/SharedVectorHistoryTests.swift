@@ -503,4 +503,23 @@ final class SharedVectorHistoryTests: XCTestCase {
         XCTAssertEqual(meta.status, .inserted)
         XCTAssertEqual(meta.cleanedTranscript, "written before schemaVersion existed")
     }
+
+    /// Hand-authored meta.json files a newer build could write. Both platforms
+    /// must report them as unrecognized, never as corrupt: corrupt lets salvage
+    /// write a fresh row over the file, and with it the words.
+    func testMetaFromANewerBuildIsUnrecognizedNotCorrupt() throws {
+        for name in ["meta/newer-schema-undecodable.json", "meta/unknown-status.json"] {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SharedVectorMetaNewer-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data(contentsOf: SharedVectors.url(name)).write(to: FileLayout.metaJSON(in: root))
+
+            guard case .failure(let failure) = SessionMeta.readOrFail(from: root),
+                  case .unrecognized = failure else {
+                return XCTFail("\(name) must read as unrecognized")
+            }
+            XCTAssertFalse(failure.mayReplaceFile, name)
+        }
+    }
 }

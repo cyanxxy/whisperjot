@@ -41,8 +41,13 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     // The file exists but could not be read (a scanner or backup agent held it,
     // a permission, a cloud file not yet hydrated). Its contents are unknown,
     // so nothing may be written over it until a read succeeds: the defaults in
-    // memory are a stand-in, not the user's document.
+    // memory are a stand-in, not the user's document. Only set by the
+    // constructor's load; once a read succeeds it stays false.
     private volatile bool _diskUnread;
+
+    // The changes made while the file was unread, in order, to replay onto the
+    // file's document once it reads. Guarded by _writeGate.
+    private readonly List<Func<T, T>> _unwrittenChanges = [];
 
     public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time)
     {
@@ -51,21 +56,17 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         _defaults = defaults;
         _logger = logger;
         _time = time;
-        _current = Load();
+        (_current, _diskUnread) = Load();
     }
 
     public T Current => Volatile.Read(ref _current);
 
     /// <summary>Applies <paramref name="change"/> and persists; returns the value before and after.</summary>
-    /// <remarks>
-    /// If the file could not be read at launch, it is read again first, so the
-    /// change lands on the user's document rather than on the defaults.
-    /// </remarks>
     public (T Before, T After) Update(Func<T, T> change)
     {
-        if (_diskUnread)
+        if (_diskUnread && UpdateWhileUnread(change) is { } held)
         {
-            RetryLoad();
+            return held;
         }
         T before, after;
         do
@@ -84,20 +85,44 @@ internal sealed class JsonDocumentFile<T> : IDisposable
 
     public void Dispose() => _writeGate.Dispose();
 
-    private void RetryLoad()
+    /// <summary>
+    /// Reads the file again first. Still unreadable, the change applies in
+    /// memory and is kept; readable now, every kept change is replayed onto
+    /// what the file holds and the caller carries on as usual (null), so
+    /// neither the user's document nor the changes made meanwhile are lost.
+    /// </summary>
+    private (T Before, T After)? UpdateWhileUnread(Func<T, T> change)
     {
         _writeGate.Wait();
         try
         {
             if (!_diskUnread)
             {
-                return;
+                return null;
             }
-            var loaded = Load();
-            if (!_diskUnread)
+            var (loaded, unread) = Load();
+            if (unread)
             {
-                Volatile.Write(ref _current, loaded);
+                var before = Volatile.Read(ref _current);
+                var after = change(before);
+                if (!ReferenceEquals(before, after))
+                {
+                    _unwrittenChanges.Add(change);
+                    Volatile.Write(ref _current, after);
+                    _logger.DocumentWriteWithheld(Path.GetFileName(_path));
+                }
+                return (before, after);
             }
+            foreach (var kept in _unwrittenChanges)
+            {
+                loaded = kept(loaded);
+            }
+            _unwrittenChanges.Clear();
+            // The value goes in before the flag clears, so an update that sees
+            // the flag clear works on the replayed document, never the stand-in.
+            Volatile.Write(ref _current, loaded);
+            _diskUnread = false;
+            return null;
         }
         finally
         {
@@ -110,11 +135,6 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         _writeGate.Wait();
         try
         {
-            if (_diskUnread)
-            {
-                _logger.DocumentWriteWithheld(Path.GetFileName(_path));
-                return;
-            }
             var latest = Volatile.Read(ref _current);
             var directory = Path.GetDirectoryName(_path);
             if (directory is not null)
@@ -134,28 +154,26 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         }
     }
 
-    private T Load()
+    /// <summary>The document on disk, or the defaults; Unread when the file is there but could not be read.</summary>
+    private (T Value, bool Unread) Load()
     {
         byte[] bytes;
         try
         {
             if (!File.Exists(_path))
             {
-                _diskUnread = false;
-                return _defaults();
+                return (_defaults(), false);
             }
             bytes = File.ReadAllBytes(_path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            _diskUnread = true;
             _logger.DocumentReadFailed(Path.GetFileName(_path), e);
-            return _defaults();
+            return (_defaults(), true);
         }
-        _diskUnread = false;
         try
         {
-            return JsonSerializer.Deserialize(bytes, _typeInfo) ?? _defaults();
+            return (JsonSerializer.Deserialize(bytes, _typeInfo) ?? _defaults(), false);
         }
         catch (JsonException e)
         {
@@ -170,12 +188,11 @@ internal sealed class JsonDocumentFile<T> : IDisposable
             catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
             {
                 // Not moved aside, so not ours to overwrite either.
-                _diskUnread = true;
                 _logger.DocumentReadFailed(Path.GetFileName(_path), moveError);
-                return _defaults();
+                return (_defaults(), true);
             }
             _logger.DocumentQuarantined(Path.GetFileName(_path), Path.GetFileName(quarantine), e);
-            return _defaults();
+            return (_defaults(), false);
         }
     }
 }

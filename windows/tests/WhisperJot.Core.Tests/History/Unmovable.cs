@@ -16,13 +16,19 @@ namespace WhisperJot.Core.Tests.History;
 
 /// <summary>
 /// Keeps a session folder from being moved or deleted until disposed: on
-/// Windows by holding its meta.json open, the way a scanner does; elsewhere
+/// Windows by holding a file in it open, the way a scanner does; elsewhere
 /// by making the folder's parent read-only (Unix allows renaming a folder
 /// whose files are open).
 /// </summary>
+/// <remarks>
+/// The held file is one of its own, not meta.json: Windows also refuses to
+/// replace an open file, and the code under test writes meta.json while the
+/// folder is stuck.
+/// </remarks>
 internal sealed class Unmovable : IDisposable
 {
     private readonly FileStream? _held;
+    private readonly string? _heldPath;
     private readonly string? _parent;
     private readonly UnixFileMode _mode;
 
@@ -30,7 +36,8 @@ internal sealed class Unmovable : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            _held = new FileStream(Path.Combine(folder, "meta.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            _heldPath = Path.Combine(folder, "held-by-scanner");
+            _held = new FileStream(_heldPath, FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
         }
         else
         {
@@ -45,6 +52,10 @@ internal sealed class Unmovable : IDisposable
     public void Dispose()
     {
         _held?.Dispose();
+        if (_heldPath is not null)
+        {
+            File.Delete(_heldPath);
+        }
         if (_parent is not null && !OperatingSystem.IsWindows())
         {
             File.SetUnixFileMode(_parent, _mode);

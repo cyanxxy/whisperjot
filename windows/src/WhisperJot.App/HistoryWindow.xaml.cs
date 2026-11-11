@@ -263,6 +263,7 @@ public sealed partial class HistoryWindow : Window
             RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText => "The recording is no longer kept, so it can't be retried.",
             RetryOutcome.Busy or RetryOutcome.InFlight => "Busy with another retry; try again in a moment.",
             RetryOutcome.TryAgainLater => "Another program has this dictation open; the recording is safe, try again in a moment.",
+            RetryOutcome.FromNewerVersion => "A newer version of the app saved this dictation; retry it there.",
             _ => "",
         };
         Refresh();
@@ -272,10 +273,12 @@ public sealed partial class HistoryWindow : Window
     {
         if (RowFor(sender) is { } row)
         {
-            if (!_services.History.Delete(row.Id, removeFolder: true))
+            StatusLine.Text = _services.History.Delete(row.Id, removeFolder: true) switch
             {
-                StatusLine.Text = "Another program has this recording open, so it wasn't deleted. Try again in a moment.";
-            }
+                HistoryDeletion.InUse => "Another program has this recording open, so it wasn't deleted. Try again in a moment.",
+                HistoryDeletion.RowLeft => "The recording is deleted; its row goes away the next time the app starts.",
+                _ => "",
+            };
             Refresh();
         }
     }

@@ -21,6 +21,17 @@ using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.History;
 
+/// <summary>What <see cref="HistoryStore.Delete"/> did.</summary>
+public enum HistoryDeletion
+{
+    /// <summary>The row is gone, and its folder when asked.</summary>
+    Deleted,
+    /// <summary>A file in the folder is open elsewhere; the row and the recording are both kept.</summary>
+    InUse,
+    /// <summary>The index refused the delete; the row shows until the next launch's reindex prunes it.</summary>
+    RowLeft,
+}
+
 /// <summary>Totals for the History header.</summary>
 /// <param name="TotalWords">Words across every transcript.</param>
 /// <param name="TotalDictations">Sessions with a transcript.</param>
@@ -178,15 +189,16 @@ public sealed class HistoryStore
 
     /// <summary>Removes a row, and its folder when <paramref name="removeFolder"/>.</summary>
     /// <returns>
-    /// False when the folder would not go (a file in it is open): the row is
-    /// then kept, because a row removed over a folder that stayed comes back at
-    /// the next launch with the recording the user asked to have removed.
+    /// <see cref="HistoryDeletion.InUse"/> when the folder would not go (a file
+    /// in it is open): the row is then kept, because a row removed over a
+    /// folder that stayed comes back at the next launch with the recording the
+    /// user asked to have removed.
     /// </returns>
-    public bool Delete(string id, bool removeFolder)
+    public HistoryDeletion Delete(string id, bool removeFolder)
     {
         if (removeFolder && Find(id) is { } record && !RemoveFolder(record.Folder))
         {
-            return false;
+            return HistoryDeletion.InUse;
         }
         var ok = Execute(nameof(Delete), connection =>
         {
@@ -195,11 +207,12 @@ public sealed class HistoryStore
             command.Parameters.AddWithValue("$id", id);
             command.ExecuteNonQuery();
         });
-        if (ok)
+        if (!ok)
         {
-            Changed?.Invoke(this, EventArgs.Empty);
+            return HistoryDeletion.RowLeft;
         }
-        return ok;
+        Changed?.Invoke(this, EventArgs.Empty);
+        return HistoryDeletion.Deleted;
     }
 
     /// <summary>
@@ -208,7 +221,7 @@ public sealed class HistoryStore
     /// hides cancelled sessions whose audio would otherwise survive. The live
     /// session's folder is spared.
     /// </summary>
-    /// <returns>How many folders would not go; their rows are kept (see <see cref="Delete"/>).</returns>
+    /// <returns>How many folders would not go; their rows are kept (see <see cref="HistoryDeletion.InUse"/>).</returns>
     public int DeleteAll(bool removeFolders, string? sparingFolder = null)
     {
         var stayed = 0;
@@ -228,7 +241,7 @@ public sealed class HistoryStore
         }
         if (Execute(nameof(DeleteAll), connection =>
         {
-            using var transaction = connection.BeginTransaction();
+            using var transaction = BeginWrite(connection);
             foreach (var record in ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation", []))
             {
                 if (removeFolders && Directory.Exists(record.Folder)
@@ -253,47 +266,29 @@ public sealed class HistoryStore
     /// linger forever after an external cleanup.
     /// </summary>
     /// <remarks>
-    /// Each folder is read and written inside one write transaction (SQLite's
-    /// BEGIN IMMEDIATE), so a session that finishes during the scan waits for it
-    /// and lands after it: the scan cannot write back what it read before the
-    /// session finished. A meta.json that lost its words (the final write was
-    /// refused) never takes them out of the index, which then holds the only
-    /// copy.
+    /// Each folder is read and written inside its own write transaction, taken
+    /// before meta.json is read, so a session that finishes during the scan
+    /// waits for that one folder and lands after it: the scan cannot write back
+    /// what it read before the session finished. One transaction per folder
+    /// keeps that wait to a single file read, not the whole launch scan.
     /// </remarks>
     public void Reindex()
     {
         SweepRemovedFolders();
-        var pruned = 0;
-        var ok = Execute(nameof(Reindex), connection =>
+        var ok = true;
+        foreach (var folder in SessionFolders())
         {
-            using var transaction = connection.BeginTransaction();
-            foreach (var folder in SessionFolders())
+            ok &= Execute(nameof(Reindex), connection =>
             {
-                var (meta, failure) = SessionMetaFile.Read(folder);
-                meta ??= Salvage(folder, failure);
-                if (meta is null)
-                {
-                    continue;
-                }
-                if (meta is { Status: SessionStatus.Cancelled, ErrorCode: SessionMetaFile.DiscardedCode })
-                {
-                    // A discard that could not finish at the time.
-                    if (RemoveFolder(folder))
-                    {
-                        DeleteRow(connection, transaction, DictationRecord.RecordId(meta.Id));
-                    }
-                    continue;
-                }
-                var record = DictationRecord.From(meta, folder);
-                var indexed = ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", record.Id)])
-                    .FirstOrDefault();
-                if (indexed is { RawTranscript: not null } && record.RawTranscript is null)
-                {
-                    _logger.MetaBehindIndex(record.Id);
-                    continue;
-                }
-                UpsertRow(connection, transaction, record);
-            }
+                using var transaction = BeginWrite(connection);
+                ReindexFolder(connection, transaction, folder);
+                transaction.Commit();
+            });
+        }
+        var pruned = 0;
+        ok &= Execute(nameof(Reindex), connection =>
+        {
+            using var transaction = BeginWrite(connection);
             foreach (var record in ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation", []))
             {
                 if (Directory.Exists(record.Folder))
@@ -314,6 +309,76 @@ public sealed class HistoryStore
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    private void ReindexFolder(SqliteConnection connection, SqliteTransaction transaction, string folder)
+    {
+        var (meta, failure) = SessionMetaFile.Read(folder);
+        meta ??= Salvage(folder, failure);
+        if (meta is null)
+        {
+            return;
+        }
+        if (meta is { Status: SessionStatus.Cancelled, ErrorCode: SessionMetaFile.DiscardedCode })
+        {
+            // A discard that could not finish at the time.
+            if (RemoveFolder(folder))
+            {
+                DeleteRow(connection, transaction, DictationRecord.RecordId(meta.Id));
+            }
+            return;
+        }
+        var record = DictationRecord.From(meta, folder);
+        var indexed = ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", record.Id)])
+            .FirstOrDefault();
+        if (indexed is { RawTranscript: not null } && record.RawTranscript is null)
+        {
+            RepairMeta(meta, indexed, folder);
+            return;
+        }
+        UpsertRow(connection, transaction, record);
+    }
+
+    /// <summary>
+    /// The session's final meta.json write was refused but its index write
+    /// landed, so the index holds the only copy of the words. They go back into
+    /// meta.json, the source of truth: until they do, a rebuilt index would
+    /// lose them and "never keep audio" could never purge the recording.
+    /// </summary>
+    private void RepairMeta(SessionMeta meta, DictationRecord indexed, string folder)
+    {
+        var repaired = meta with
+        {
+            Status = indexed.Status,
+            RawTranscript = indexed.RawTranscript,
+            CleanedTranscript = indexed.CleanedTranscript,
+            ErrorCode = indexed.ErrorCode,
+            ErrorMessage = indexed.ErrorMessage,
+            PipelineSeconds = indexed.PipelineSeconds,
+        };
+        try
+        {
+            SessionMetaFile.Write(repaired, folder);
+            _logger.MetaRepairedFromIndex(indexed.Id);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The index row is left as it is, so the next reindex tries again.
+            _logger.MetaWriteFailed(meta.Id, e);
+        }
+    }
+
+    /// <summary>
+    /// A write transaction that takes SQLite's write lock at BEGIN (BEGIN
+    /// IMMEDIATE), so reads inside it see nothing another writer can change
+    /// before the commit.
+    /// </summary>
+    /// <remarks>
+    /// Microsoft.Data.Sqlite 10.0.13's API docs (checked 2026-11-11):
+    /// <c>BeginTransaction(deferred)</c>, where <c>deferred: true</c> defers the
+    /// lock until a command needs it. Pinned by a test, since a deferred
+    /// transaction would reopen the reindex race without failing anything.
+    /// </remarks>
+    internal static SqliteTransaction BeginWrite(SqliteConnection connection) => connection.BeginTransaction(deferred: false);
 
     /// <summary>
     /// A session folder whose meta.json is missing or will not decode, but which
@@ -525,11 +590,18 @@ public sealed class HistoryStore
 
     private void SweepRemovedFolders()
     {
-        if (!Directory.Exists(Layout.RemovedRoot))
+        string[] leftovers;
+        try
         {
+            leftovers = Directory.Exists(Layout.RemovedRoot) ? Directory.GetDirectories(Layout.RemovedRoot) : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Only already-removed folders live here; the next launch tries again.
+            _logger.IndexOperationFailed(nameof(SweepRemovedFolders), e);
             return;
         }
-        foreach (var folder in Directory.GetDirectories(Layout.RemovedRoot))
+        foreach (var folder in leftovers)
         {
             TryDeleteDirectory(folder);
         }

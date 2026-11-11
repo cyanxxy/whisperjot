@@ -326,6 +326,24 @@ public sealed class RetryQueueTests : RetryFixture
     }
 
     [Fact]
+    public async Task Manual_retry_of_a_row_a_newer_version_wrote_leaves_it_alone()
+    {
+        var row = MakeRow(SessionStatus.Failed, transcript: null);
+        using var queue = MakeQueue();
+        var record = Record(row);
+        var metaPath = WhisperJot.Core.Storage.FileLayout.MetaJson(row);
+        var newer = (await File.ReadAllTextAsync(metaPath, TestContext.Current.CancellationToken)).Replace("\"failed\"", "\"summarized\"", StringComparison.Ordinal);
+        Assert.Contains("\"summarized\"", newer, StringComparison.Ordinal); // a status only a newer build knows
+        await File.WriteAllTextAsync(metaPath, newer, TestContext.Current.CancellationToken);
+
+        var outcome = await queue.RetrySingleAsync(record, TestContext.Current.CancellationToken);
+
+        Assert.Equal(RetryOutcome.FromNewerVersion, outcome);
+        Assert.Equal(0, Stub.CallCount);
+        Assert.Equal(newer, await File.ReadAllTextAsync(metaPath, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task A_failed_manual_retry_never_costs_the_original_text()
     {
         var row = MakeRow(SessionStatus.Inserted, transcript: "keep me");

@@ -62,6 +62,8 @@ public enum RetryOutcome
     InFlight,
     /// <summary>The row's details could not be opened just now (another program has them); the audio is still there.</summary>
     TryAgainLater,
+    /// <summary>A newer version of the app wrote the row's details; this one leaves them, and the audio, alone.</summary>
+    FromNewerVersion,
 }
 
 /// <summary>Per-trigger rules.</summary>
@@ -510,6 +512,12 @@ public sealed class RetryQueue : IDisposable
                 // Held by a scanner or backup agent for now; the recording is
                 // still here, so "gone" would be untrue.
                 return RetryOutcome.TryAgainLater;
+            }
+            if (failure is MetaReadFailure.Unrecognized)
+            {
+                // Retrying would rewrite the file in this build's shape and
+                // drop whatever the newer one added.
+                return RetryOutcome.FromNewerVersion;
             }
             return record.DisplayText.Length > 0 ? RetryOutcome.AudioGoneKeptText : RetryOutcome.AudioGone;
         }

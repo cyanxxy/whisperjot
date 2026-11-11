@@ -275,6 +275,15 @@ public sealed class HistoryStore
                 {
                     continue;
                 }
+                if (meta is { Status: SessionStatus.Cancelled, ErrorCode: SessionMetaFile.DiscardedCode })
+                {
+                    // A discard that could not finish at the time.
+                    if (RemoveFolder(folder))
+                    {
+                        DeleteRow(connection, transaction, DictationRecord.RecordId(meta.Id));
+                    }
+                    continue;
+                }
                 var record = DictationRecord.From(meta, folder);
                 var indexed = ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation WHERE id = $id", [("$id", record.Id)])
                     .FirstOrDefault();
@@ -330,7 +339,12 @@ public sealed class HistoryStore
             // for one recording once the file reads again. So: leave it
             // entirely, and say so, because the session stays invisible until a
             // later reindex finds it readable.
-            _logger.MetaLeftUntouched(Path.GetFileName(folder), ((MetaReadFailure.Unreadable)failure).Reason);
+            _logger.MetaLeftUntouched(Path.GetFileName(folder), failure switch
+            {
+                MetaReadFailure.Unreadable unreadable => unreadable.Reason,
+                MetaReadFailure.Unrecognized unrecognized => unrecognized.Reason,
+                _ => failure.ToString(),
+            });
             return null;
         }
         var audio = FileLayout.AudioPcm(folder);

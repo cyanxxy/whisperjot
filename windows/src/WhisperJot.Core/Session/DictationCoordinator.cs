@@ -1220,7 +1220,16 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            // Windows will not delete a file that is still open. What is left
+            // must not read as "recording" (the next launch would take it for
+            // an interruption and upload it) or have no meta at all (reindex
+            // would salvage it as a lost dictation): it is marked as a discard
+            // the next reindex finishes.
             Log.DiscardFailed(_log, e);
+            WriteMeta(session with
+            {
+                Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = SessionMetaFile.DiscardedCode },
+            });
         }
         SessionDiscarded?.Invoke(this, new SessionDiscardedEventArgs(session.Id));
     }

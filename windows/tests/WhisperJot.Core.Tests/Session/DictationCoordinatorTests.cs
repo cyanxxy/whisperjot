@@ -219,6 +219,33 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void A_discard_the_disk_refuses_leaves_a_marked_folder_that_reindex_finishes()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        var folder = h.Coordinator.ActiveSessionFolder!;
+        h.Capture.Result = Seconds(1);
+
+        using (WhisperJot.Core.Tests.History.Unmovable.Hold(folder))
+        {
+            h.Handle(HotkeyIntent.Cancel);
+            h.Pump();
+        }
+
+        Assert.Single(h.Discarded);
+        var left = SessionMetaFile.TryRead(folder);
+        Assert.NotNull(left);
+        Assert.Equal(SessionStatus.Cancelled, left.Status);
+        Assert.Equal(SessionMetaFile.DiscardedCode, left.ErrorCode);
+
+        var store = new HistoryStore(new WhisperJot.Core.Storage.FileLayout(h.Sandbox));
+        store.Reindex();
+
+        Assert.False(Directory.Exists(folder));
+        Assert.Empty(store.AllIdsForTesting());
+    }
+
+    [Fact]
     public void A_short_cancel_discards_but_a_long_cancel_keeps()
     {
         using var h = new CoordinatorHarness();

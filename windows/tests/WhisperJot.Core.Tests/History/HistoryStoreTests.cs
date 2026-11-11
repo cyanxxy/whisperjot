@@ -157,6 +157,24 @@ public sealed class HistoryStoreTests : RetryFixture
         Assert.True(Directory.Exists(FileLayout.MetaJson(folder)), "and nothing was written over it");
     }
 
+    [Theory]
+    [InlineData("""{"schemaVersion":2,"id":"8b1c2f8e-1111-4c4c-9a9a-000000000001","startedAt":"2026-11-05T14:13:20Z","status":"inserted","rawTranscript":"words"}""")]
+    [InlineData("""{"schemaVersion":1,"id":"8b1c2f8e-1111-4c4c-9a9a-000000000001","startedAt":"2026-11-05T14:13:20Z","status":"summarized","rawTranscript":"words"}""")]
+    public void A_meta_from_a_newer_build_is_never_salvaged_over(string newer)
+    {
+        var folder = Path.Combine(Layout.RecordingsRoot, "20261105-141320-DEADBEEF");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[32_000]);
+        File.WriteAllText(FileLayout.MetaJson(folder), newer);
+
+        var (_, failure) = SessionMetaFile.Read(folder);
+        Store.Reindex();
+
+        Assert.IsType<MetaReadFailure.Unrecognized>(failure);
+        Assert.Empty(Store.AllIdsForTesting());
+        Assert.Equal(newer, File.ReadAllText(FileLayout.MetaJson(folder)));
+    }
+
     /// <summary>
     /// An empty folder from an interrupted key-down is not a lost dictation, so
     /// it must not become a Failed row the user has to dismiss.

@@ -315,14 +315,14 @@ public sealed class RetryQueueTests : RetryFixture
         var record = Record(row);
 
         RetryOutcome outcome;
-        using (WhisperJot.Core.Tests.Settings.Unreadable.Hold(Storage.FileLayout.MetaJson(row)))
+        using (WhisperJot.Core.Tests.Settings.Unreadable.Hold(WhisperJot.Core.Storage.FileLayout.MetaJson(row)))
         {
             outcome = await queue.RetrySingleAsync(record, TestContext.Current.CancellationToken);
         }
 
         Assert.Equal(RetryOutcome.TryAgainLater, outcome);
         Assert.Equal(0, Stub.CallCount);
-        Assert.True(File.Exists(Storage.FileLayout.AudioPcm(row)));
+        Assert.True(File.Exists(WhisperJot.Core.Storage.FileLayout.AudioPcm(row)));
     }
 
     [Fact]

@@ -37,8 +37,9 @@ when the fix and its test are committed.
 - [x] 1.3 After a refused final `meta.json` write, Reindex does not take the
       words out of the index and never-keep does not delete the audio (the next
       write of that session repairs the file). Windows done; **Mac still to do.** [48]
-- [ ] 1.4 `SessionMeta.Read` checks `SchemaVersion` and tolerates an unknown
-      status; Salvage never overwrites a meta from a newer build. **(Mac too)** [50] [21]
+- [x] 1.4 `SessionMeta.Read` reports a newer schema version or an unknown
+      status as Unrecognized, and Salvage never overwrites it. Windows done;
+      **Mac still to do.** [50] [21]
 - [x] 1.5 Reindex upserts per folder as it reads and skips sessions started
       after launch. [51]
 - [x] 1.6 Delete removes the folder first, then the row; a failed delete keeps
@@ -46,15 +47,19 @@ when the fix and its test are committed.
 - [x] 1.7 Only real corruption quarantines the index; busy, read-only and
       disk-full degrade without moving the file. [55]
 - [x] 1.8 A `user_version` newer than this build drops and rebuilds the index. [56] [21]
-- [ ] 1.9 A failed discard writes a terminal status instead of leaving
+- [x] 1.9 A failed discard writes a terminal status instead of leaving
       `recording`. [31]
 - [x] 1.10 Audio deletion failures are logged; `RetentionPolicy` takes a logger. [59]
 - [x] 1.11 Manual Retry tells "meta unreadable" from "audio gone". [60]
 - [x] 1.12 Salvage takes the injected clock. (The folder name is local time
       and is already read with that date's offset, so DST is handled; only a
       change of time zone is unknowable from the name.) [61]
-- [ ] 1.13 One process per data folder: a lock file taken by the composition
-      root, honoured by the headless harness. [52]
+- [x] 1.13 One process per data folder: a lock file taken by the composition
+      root, honoured by the headless harness (whose `key` command now uses only
+      the secret store, so it works while the app runs). [52]
+
+Mac follow-ups from phase 1: 1.3 and 1.4 have the same defect in the Swift
+code and are not fixed there yet.
 
 ## Phase 2: the words land where they should
 

@@ -46,6 +46,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly RetentionPolicy _retention;
     private readonly TimeProvider _time;
     private readonly LearningStore _learningEvidence;
+    private readonly DataFolderLock _folderLock;
     private ITimer? _retentionTimer;
     private int _retentionDays;
     private int _disposed;
@@ -57,6 +58,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _log = loggers.CreateLogger<WhisperJotServices>();
         Identity = LoadIdentity();
         Layout = new FileLayout(AppFolders.DataRoot(Identity));
+        // Taken before anything reads or writes the folder.
+        _folderLock = DataFolderLock.TryAcquire(Layout) ?? throw new DataFolderInUseException(Layout.Root);
         Settings = new SettingsStore(Layout, time, loggers.CreateLogger<SettingsStore>());
         Dictionary = new DictionaryStore(Layout, time, loggers.CreateLogger<DictionaryStore>());
         History = new HistoryStore(Layout, loggers.CreateLogger<HistoryStore>(), time);
@@ -261,6 +264,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Settings.Dispose();
         Dictionary.Dispose();
         _learningEvidence.Dispose();
+        _folderLock.Dispose();
     }
 
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time)

@@ -55,6 +55,9 @@ public sealed class FileLayout
     /// </summary>
     public string RemovedRoot => Path.Combine(Root, "removed");
 
+    /// <summary>Held open by the process that owns this folder (see <see cref="DataFolderLock"/>).</summary>
+    public string LockFile => Path.Combine(Root, "in-use.lock");
+
     /// <summary>The History index, rebuildable from the session folders.</summary>
     public string HistoryDatabase => Path.Combine(Root, "history.sqlite");
 

@@ -104,13 +104,8 @@ static int SaveKey(string name)
         Console.Error.WriteLine("Nothing entered; no change.");
         return 1;
     }
-    using var loggers = new StderrLoggerFactory(LogLevel.Warning);
-    using var owner = new SerialSynchronizationContext();
-    owner.Run(async () =>
-    {
-        await using var services = WhisperJotServices.Create(owner, loggers);
-        services.Secrets.Save(chosen, secret);
-    });
+    // Only the secret store: saving a key must work while the app is running.
+    new CredentialManagerSecretStore(WhisperJotServices.LoadIdentity().SecretStoreService).Save(chosen, secret);
     Console.WriteLine("Saved in Windows Credential Manager.");
     return 0;
 }

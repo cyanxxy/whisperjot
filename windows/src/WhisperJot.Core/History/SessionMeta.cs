@@ -167,17 +167,31 @@ public abstract record MetaReadFailure
     public sealed record Unreadable(string Reason) : MetaReadFailure;
 
     /// <summary>
+    /// A meta.json that is well-formed JSON this build cannot map: a newer
+    /// schema version, or a status a newer build added. A newer build reads it
+    /// fine, so it is not this build's to replace either.
+    /// </summary>
+    /// <param name="Reason">What could not be mapped, for the log.</param>
+    public sealed record Unrecognized(string Reason) : MetaReadFailure;
+
+    /// <summary>
     /// Whether salvage may write over what is on disk. A file that is absent,
     /// or that nothing can decode, loses nothing by being replaced — but a file
     /// we merely failed to READ may hold the user's transcript, and replacing it
     /// on a transient error would destroy the very words salvage exists to save.
     /// </summary>
-    public bool MayReplaceFile => this is not Unreadable;
+    public bool MayReplaceFile => this is not (Unreadable or Unrecognized);
 }
 
 /// <summary>Reads and writes meta.json atomically.</summary>
 public static class SessionMetaFile
 {
+    /// <summary>
+    /// The error code of a session the user discarded whose folder Windows would
+    /// not delete at the time: not a dictation, and removed by the next reindex.
+    /// </summary>
+    public const string DiscardedCode = "discarded";
+
     /// <summary>
     /// Writes <paramref name="meta"/> into <paramref name="folder"/> through
     /// <see cref="AtomicFile"/>, so a crash leaves the old or the new file. Throws <see cref="IOException"/> or
@@ -228,13 +242,52 @@ public static class SessionMetaFile
         }
         try
         {
-            return JsonSerializer.Deserialize(bytes, CoreJsonContext.Default.SessionMeta) is { } meta
-                ? (meta, null)
-                : (null, new MetaReadFailure.Corrupt("null"));
+            return JsonSerializer.Deserialize(bytes, CoreJsonContext.Default.SessionMeta) switch
+            {
+                null => (null, new MetaReadFailure.Corrupt("null")),
+                // It decodes, but whatever the newer build added would be lost
+                // the first time this one wrote the file back.
+                { SchemaVersion: > SessionMeta.CurrentSchemaVersion } newer =>
+                    (null, new MetaReadFailure.Unrecognized($"schema version {newer.SchemaVersion}")),
+                var meta => (meta, null),
+            };
         }
         catch (JsonException e)
         {
-            return (null, new MetaReadFailure.Corrupt(e.Message));
+            return (null, NewerShape(bytes) is { } newer ? newer : new MetaReadFailure.Corrupt(e.Message));
+        }
+    }
+
+    /// <summary>
+    /// Whether bytes that would not decode are a file from a newer build rather
+    /// than damage: a JSON object with a schema version above this build's, or
+    /// a status this build has no name for.
+    /// </summary>
+    private static MetaReadFailure.Unrecognized? NewerShape(byte[] bytes)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+            if (root.TryGetProperty("schemaVersion", out var version) && version.TryGetInt32(out var number)
+                && number > SessionMeta.CurrentSchemaVersion)
+            {
+                return new MetaReadFailure.Unrecognized($"schema version {number}");
+            }
+            if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                && !SessionStatusIds.TryParse(status.GetString(), out _))
+            {
+                return new MetaReadFailure.Unrecognized("unknown status");
+            }
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

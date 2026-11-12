@@ -44,6 +44,8 @@ public struct HotkeyProcessor {
 
     public struct Effects: Equatable, Sendable {
         public var intents: [HotkeyIntent] = []
+        /// The press these intents belong to (see `HotkeyProcessor.press`).
+        public var press = 0
         /// Arm the double-tap timer to fire after this many seconds (nil = leave as-is).
         public var armTimer: TimeInterval?
         public var disarmTimer = false
@@ -61,35 +63,51 @@ public struct HotkeyProcessor {
 
     public private(set) var phase: Phase = .idle
 
+    /// Counts presses that start a session (an idle key-down). The grammar and
+    /// the coordinator run on different threads and speak by posted messages,
+    /// so a reset or a session-ended notice can arrive after the user has
+    /// already pressed again; each one names the press it is about, and one
+    /// about an earlier press is ignored. Otherwise a late reset lands on the
+    /// live press and leaves a recording that only Esc ends.
+    public private(set) var press = 0
+
     /// Snap back to idle after the coordinator REFUSES a begin (secure field,
     /// busy) — otherwise a Space-lock on the phantom session strands the grammar
-    /// in .locked and silently eats the next dictation attempt.
-    public mutating func reset() {
+    /// in .locked and silently eats the next dictation attempt. Ignored when
+    /// `press` is not the current press.
+    public mutating func reset(press: Int) {
+        guard press == self.press else { return }
         phase = .idle
         swallowNextUp = false
     }
 
-    /// The coordinator ended the session by other means — pill stop, the
+    /// The coordinator ended `press`'s session by other means — pill stop, the
     /// recording cap, engine death, a disk failure, sleep. A grammar left in
     /// `.locked` would keep claiming every Esc system-wide and read the next
     /// press as a stop (`.finalize`) instead of a start, so the next dictation
-    /// records nothing. Drop whatever the grammar still holds — except a press
-    /// whose key is physically down: its release is still coming and must be
-    /// classified (it may belong to a session the coordinator is about to start).
-    public mutating func sessionEnded(keyHeld: Bool) -> Effects {
+    /// records nothing. Drop whatever the grammar still holds. A key still
+    /// down goes inert: its session is over, so its release does nothing and a
+    /// Space tapped meanwhile is just a Space, not a lock on no session that
+    /// eats the next press. A notice about an earlier press changes nothing.
+    public mutating func sessionEnded(press: Int) -> Effects {
         var fx = Effects()
+        fx.press = self.press
+        guard press == self.press else { return fx }
         switch phase {
         case .idle:
             break
         case .pressed:
-            if !keyHeld { reset() }
+            phase = .idle
+            swallowNextUp = true
         case .pendingSecondTap:
-            reset()
+            phase = .idle
+            swallowNextUp = false
             fx.disarmTimer = true
         case .locked:
             // A Space-lock whose key is still down: its release lands on .idle
             // and is inert there, which is exactly what it should be.
-            reset()
+            phase = .idle
+            swallowNextUp = false
         }
         return fx
     }
@@ -121,6 +139,7 @@ public struct HotkeyProcessor {
 
         // MARK: idle
         case (.idle, .hotkeyDown):
+            press += 1
             phase = .pressed(downAt: now, sessionStartAt: now)
             swallowNextUp = false
             fx.intents = [.begin]
@@ -228,6 +247,7 @@ public struct HotkeyProcessor {
         case (.locked, .otherKeyDown), (.locked, .doubleTapTimeout), (.locked, .spaceLock):
             break
         }
+        fx.press = press
         return fx
     }
 }

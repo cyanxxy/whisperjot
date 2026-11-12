@@ -105,11 +105,13 @@ final class SharedVectorSessionTests: XCTestCase {
             var steps: [Step]
         }
         struct Step: Codable, Equatable {
-            /// An event fed at `at` seconds, or nil when the step is `sessionEnded`.
+            /// An event fed at `at` seconds, or nil when the step is a notice.
             var event: String?
             var at: Double?
-            /// `processor.sessionEnded(keyHeld:)`.
-            var sessionEndedKeyHeld: Bool?
+            /// `processor.sessionEnded(press:)`, naming that many-th press.
+            var sessionEndedPress: Int?
+            /// `processor.reset(press:)`, naming that many-th press.
+            var resetPress: Int?
             var expect: Expectation
         }
         struct Expectation: Codable, Equatable {
@@ -118,13 +120,16 @@ final class SharedVectorSessionTests: XCTestCase {
             var disarmTimer: Bool
             var isSessionActive: Bool
             var isKeyHeld: Bool
+            /// The press the step's effects belong to (none for a reset).
+            var press: Int
         }
         var scenarios: [Scenario]
     }
 
     private enum Input {
         case event(HotkeyProcessor.Event, Double)
-        case sessionEnded(keyHeld: Bool)
+        case sessionEnded(press: Int)
+        case reset(press: Int)
     }
 
     private struct ScenarioInput {
@@ -189,17 +194,26 @@ final class SharedVectorSessionTests: XCTestCase {
               steps: [.event(.hotkeyUp, 0), .event(.escDown, 1), .event(.otherKeyDown, 2), .event(.doubleTapTimeout, 3)]),
         .init(name: "lock released when the session ends elsewhere",
               steps: [.event(.hotkeyDown, 0), .event(.spaceLock, 0.5), .event(.hotkeyUp, 0.8),
-                      .sessionEnded(keyHeld: false), .event(.hotkeyDown, 5)]),
+                      .sessionEnded(press: 1), .event(.hotkeyDown, 5)]),
         .init(name: "lock released while the key is held leaves its release inert",
-              steps: [.event(.hotkeyDown, 0), .event(.spaceLock, 0.5), .sessionEnded(keyHeld: true),
+              steps: [.event(.hotkeyDown, 0), .event(.spaceLock, 0.5), .sessionEnded(press: 1),
                       .event(.hotkeyUp, 0.8), .event(.hotkeyDown, 2)]),
         .init(name: "pending second tap is dropped and its timer disarmed", doubleTap: true,
-              steps: [.event(.hotkeyDown, 0), .event(.hotkeyUp, 0.1), .sessionEnded(keyHeld: false),
+              steps: [.event(.hotkeyDown, 0), .event(.hotkeyUp, 0.1), .sessionEnded(press: 1),
                       .event(.doubleTapTimeout, 0.6)]),
-        .init(name: "a held press survives the session ending",
-              steps: [.event(.hotkeyDown, 0), .sessionEnded(keyHeld: true), .event(.hotkeyUp, 1)]),
-        .init(name: "a press whose key is no longer down is dropped",
-              steps: [.event(.hotkeyDown, 0), .sessionEnded(keyHeld: false)]),
+        .init(name: "a held press goes inert when its session ends, and a space is just a space",
+              steps: [.event(.hotkeyDown, 0), .sessionEnded(press: 1), .event(.spaceLock, 0.5),
+                      .event(.hotkeyUp, 1), .event(.hotkeyDown, 2)]),
+        .init(name: "a session-ended notice for an earlier press is ignored",
+              steps: [.event(.hotkeyDown, 0), .event(.spaceLock, 0.5), .event(.hotkeyUp, 0.8),
+                      .event(.hotkeyDown, 2), .event(.hotkeyUp, 2.1), .event(.hotkeyDown, 3),
+                      .sessionEnded(press: 1), .event(.hotkeyUp, 5)]),
+        .init(name: "a reset for an earlier press is ignored",
+              steps: [.event(.hotkeyDown, 0), .event(.hotkeyUp, 0.1), .event(.hotkeyDown, 1),
+                      .reset(press: 1), .event(.hotkeyUp, 3)]),
+        .init(name: "a reset for the live press drops it",
+              steps: [.event(.hotkeyDown, 0), .reset(press: 1), .event(.spaceLock, 0.5),
+                      .event(.hotkeyUp, 1), .event(.hotkeyDown, 2)]),
         .init(name: "a repeated down while pressed is ignored",
               steps: [.event(.hotkeyDown, 0), .event(.hotkeyDown, 0.1), .event(.hotkeyUp, 1)]),
     ]
@@ -234,16 +248,22 @@ final class SharedVectorSessionTests: XCTestCase {
             let steps = input.steps.map { step -> HotkeyVector.Step in
                 let effects: HotkeyProcessor.Effects
                 var vectorStep = HotkeyVector.Step(
-                    expect: .init(disarmTimer: false, isSessionActive: false, isKeyHeld: false)
+                    expect: .init(disarmTimer: false, isSessionActive: false, isKeyHeld: false, press: 0)
                 )
                 switch step {
                 case let .event(event, at):
                     effects = processor.handle(event, at: at)
                     vectorStep.event = Self.name(of: event)
                     vectorStep.at = at
-                case let .sessionEnded(keyHeld):
-                    effects = processor.sessionEnded(keyHeld: keyHeld)
-                    vectorStep.sessionEndedKeyHeld = keyHeld
+                case let .sessionEnded(press):
+                    effects = processor.sessionEnded(press: press)
+                    vectorStep.sessionEndedPress = press
+                case let .reset(press):
+                    processor.reset(press: press)
+                    var none = HotkeyProcessor.Effects()
+                    none.press = processor.press
+                    effects = none
+                    vectorStep.resetPress = press
                 }
                 precondition(effects.intents.count <= 1, "the vector format carries at most one intent per step")
                 vectorStep.expect = .init(
@@ -251,7 +271,8 @@ final class SharedVectorSessionTests: XCTestCase {
                     armTimer: effects.armTimer,
                     disarmTimer: effects.disarmTimer,
                     isSessionActive: processor.isSessionActive,
-                    isKeyHeld: processor.isKeyHeld
+                    isKeyHeld: processor.isKeyHeld,
+                    press: effects.press
                 )
                 return vectorStep
             }

@@ -118,11 +118,11 @@ public sealed class HotkeyRouter
         return wasDown || Processor.IsKeyHeld ? Processor.Handle(HotkeyEvent.HotkeyUp, now) : HotkeyEffects.None;
     }
 
-    /// <summary>The coordinator refused the begin: the grammar's session is phantom.</summary>
-    public void ResetGrammar() => Processor.Reset();
+    /// <summary>The coordinator refused <paramref name="press"/>'s begin: the grammar's session is phantom.</summary>
+    public void ResetGrammar(int press) => Processor.Reset(press);
 
-    /// <summary>The coordinator stopped capturing by other means (see <see cref="HotkeyProcessor.SessionEnded"/>).</summary>
-    public HotkeyEffects SessionEnded() => Processor.SessionEnded(KeyIsDown);
+    /// <summary>The coordinator stopped capturing <paramref name="press"/>'s session by other means (see <see cref="HotkeyProcessor.SessionEnded"/>).</summary>
+    public HotkeyEffects SessionEnded(int press) => Processor.SessionEnded(press);
 
     /// <summary>
     /// The hook was off (Windows removes a hook that answers too slowly, silently)
@@ -229,7 +229,7 @@ public sealed class HotkeyRouter
         // Esc cancels grammar sessions and externally tracked ones alike.
         if (stroke.Class == KeyClass.Escape && ExternalSessionActive && !Processor.IsSessionActive)
         {
-            return new RouteDecision(true, new HotkeyEffects(HotkeyIntent.Cancel));
+            return new RouteDecision(true, new HotkeyEffects(HotkeyIntent.Cancel) { Press = Processor.Press });
         }
         if (!Processor.IsSessionActive || stroke.Class == KeyClass.Modifier)
         {

@@ -12,7 +12,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -22,7 +23,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -39,7 +41,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -49,7 +52,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -66,7 +70,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -76,7 +81,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -85,7 +91,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -95,7 +102,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -112,7 +120,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -122,7 +131,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         }
       ]
@@ -138,7 +148,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 0
           }
         },
         {
@@ -148,7 +159,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -158,7 +170,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -167,7 +180,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         }
       ]
@@ -184,7 +198,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -194,7 +209,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -204,7 +220,8 @@
             "disarmTimer" : false,
             "intent" : "cancel",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -221,7 +238,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -231,7 +249,8 @@
             "disarmTimer" : false,
             "intent" : "abortAccidental",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -240,7 +259,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -257,7 +277,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -267,7 +288,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         }
       ]
@@ -284,7 +306,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -294,7 +317,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         }
       ]
@@ -311,7 +335,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -321,7 +346,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -331,7 +357,8 @@
             "disarmTimer" : false,
             "intent" : "shortTapHint",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -348,7 +375,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -358,7 +386,8 @@
             "disarmTimer" : false,
             "intent" : "shortTapHint",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -375,7 +404,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -385,7 +415,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -395,7 +426,8 @@
             "disarmTimer" : true,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -404,7 +436,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -414,7 +447,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -423,7 +457,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -440,7 +475,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -450,7 +486,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -460,7 +497,8 @@
             "disarmTimer" : true,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -469,7 +507,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -478,7 +517,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -487,7 +527,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         }
       ]
@@ -504,7 +545,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -514,7 +556,8 @@
             "disarmTimer" : false,
             "intent" : "cancel",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -523,7 +566,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -540,7 +584,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -550,7 +595,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -560,7 +606,8 @@
             "disarmTimer" : true,
             "intent" : "cancel",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -577,7 +624,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -587,7 +635,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -597,7 +646,8 @@
             "disarmTimer" : true,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -606,7 +656,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -616,7 +667,8 @@
             "disarmTimer" : false,
             "intent" : "cancel",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -633,7 +685,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -643,7 +696,8 @@
             "disarmTimer" : false,
             "intent" : "abortAccidental",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -652,7 +706,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -669,7 +724,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -678,7 +734,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -688,7 +745,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -705,7 +763,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -715,7 +774,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -725,7 +785,8 @@
             "disarmTimer" : true,
             "intent" : "abortAccidental",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -742,7 +803,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -752,7 +814,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -761,7 +824,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
@@ -778,7 +842,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -788,7 +853,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -798,7 +864,8 @@
             "disarmTimer" : false,
             "intent" : "shortTapHint",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -808,7 +875,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 2
           }
         }
       ]
@@ -825,7 +893,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -835,7 +904,8 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -845,7 +915,8 @@
             "disarmTimer" : false,
             "intent" : "shortTapHint",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -855,7 +926,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 2
           }
         }
       ]
@@ -871,7 +943,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 0
           }
         },
         {
@@ -880,7 +953,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 0
           }
         },
         {
@@ -889,7 +963,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 0
           }
         },
         {
@@ -898,7 +973,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 0
           }
         }
       ]
@@ -915,7 +991,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -925,7 +1002,8 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -934,16 +1012,18 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           },
-          "sessionEndedKeyHeld" : false
+          "sessionEndedPress" : 1
         },
         {
           "at" : 5,
@@ -952,7 +1032,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 2
           }
         }
       ]
@@ -969,7 +1050,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -979,16 +1061,18 @@
             "disarmTimer" : false,
             "intent" : "lockIn",
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           },
-          "sessionEndedKeyHeld" : true
+          "sessionEndedPress" : 1
         },
         {
           "at" : 0.8,
@@ -996,7 +1080,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         },
         {
@@ -1006,7 +1091,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 2
           }
         }
       ]
@@ -1023,7 +1109,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -1033,16 +1120,18 @@
             "armTimer" : 0.5,
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
           "expect" : {
             "disarmTimer" : true,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           },
-          "sessionEndedKeyHeld" : false
+          "sessionEndedPress" : 1
         },
         {
           "at" : 0.6,
@@ -1050,14 +1139,15 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]
     },
     {
       "doubleTapLockEnabled" : false,
-      "name" : "a held press survives the session ending",
+      "name" : "a held press goes inert when its session ends, and a space is just a space",
       "spaceLockMinimumHold" : 0,
       "steps" : [
         {
@@ -1067,32 +1157,55 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
           "expect" : {
             "disarmTimer" : false,
-            "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
           },
-          "sessionEndedKeyHeld" : true
+          "sessionEndedPress" : 1
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
         },
         {
           "at" : 1,
           "event" : "hotkeyUp",
           "expect" : {
             "disarmTimer" : false,
-            "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
           }
         }
       ]
     },
     {
       "doubleTapLockEnabled" : false,
-      "name" : "a press whose key is no longer down is dropped",
+      "name" : "a session-ended notice for an earlier press is ignored",
       "spaceLockMinimumHold" : 0,
       "steps" : [
         {
@@ -1102,16 +1215,200 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "lockIn",
+            "isKeyHeld" : false,
+            "isSessionActive" : true,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 0.8,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : true,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 2.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 3,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
+          },
+          "sessionEndedPress" : 1
+        },
+        {
+          "at" : 5,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 2
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "a reset for an earlier press is ignored",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 0.1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "shortTapHint",
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
+          }
+        },
+        {
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
+          },
+          "resetPress" : 1
+        },
+        {
+          "at" : 3,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "finalize",
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 2
+          }
+        }
+      ]
+    },
+    {
+      "doubleTapLockEnabled" : false,
+      "name" : "a reset for the live press drops it",
+      "spaceLockMinimumHold" : 0,
+      "steps" : [
+        {
+          "at" : 0,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           },
-          "sessionEndedKeyHeld" : false
+          "resetPress" : 1
+        },
+        {
+          "at" : 0.5,
+          "event" : "spaceLock",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 1,
+          "event" : "hotkeyUp",
+          "expect" : {
+            "disarmTimer" : false,
+            "isKeyHeld" : false,
+            "isSessionActive" : false,
+            "press" : 1
+          }
+        },
+        {
+          "at" : 2,
+          "event" : "hotkeyDown",
+          "expect" : {
+            "disarmTimer" : false,
+            "intent" : "begin",
+            "isKeyHeld" : true,
+            "isSessionActive" : true,
+            "press" : 2
+          }
         }
       ]
     },
@@ -1127,7 +1424,8 @@
             "disarmTimer" : false,
             "intent" : "begin",
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -1136,7 +1434,8 @@
           "expect" : {
             "disarmTimer" : false,
             "isKeyHeld" : true,
-            "isSessionActive" : true
+            "isSessionActive" : true,
+            "press" : 1
           }
         },
         {
@@ -1146,7 +1445,8 @@
             "disarmTimer" : false,
             "intent" : "finalize",
             "isKeyHeld" : false,
-            "isSessionActive" : false
+            "isSessionActive" : false,
+            "press" : 1
           }
         }
       ]

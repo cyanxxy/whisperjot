@@ -26,6 +26,9 @@ final class DictationController {
     /// Idle-time capture-graph prewarming — the key press pays only start().
     private let warmEngines = WarmEnginePool()
     private let engine = EventTapEngine(key: .fn)
+    /// The newest hotkey press whose intent has reached the coordinator; the
+    /// grammar ignores a session-ended notice about any earlier one.
+    private var latestPress = 0
     private let hud = PillHUDController()
     private let earcons = EarconPlayer()
     /// Auto-learn from the user's fixes (§4.3) — re-reads only what was just
@@ -197,13 +200,15 @@ final class DictationController {
         applyHotkeySettings()
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
-        let (intentStream, continuation) = AsyncStream.makeStream(of: HotkeyIntent.self)
-        engine.onIntent = { intent in
-            continuation.yield(intent)
+        let (intentStream, continuation) = AsyncStream.makeStream(of: (HotkeyIntent, Int).self)
+        engine.onIntent = { intent, press in
+            continuation.yield((intent, press))
         }
         Task { @MainActor [weak self] in
-            for await intent in intentStream {
+            for await (intent, press) in intentStream {
                 guard let self else { break }
+                // The newest press heard of: what a session-ended notice names.
+                self.latestPress = max(self.latestPress, press)
                 let accepted = self.coordinator.handle(intent)
                 if !accepted, intent == .begin {
                     // A refused begin is a dictation that did not happen, so it
@@ -221,7 +226,7 @@ final class DictationController {
                     // phantom session — snap it back or a Space-lock on it
                     // strands .locked and eats the next dictation. (Not during
                     // UI-started hands-free: there the press is the stop.)
-                    self.engine.resetGrammar()
+                    self.engine.resetGrammar(press: press)
                 }
             }
         }
@@ -916,7 +921,7 @@ final class DictationController {
         // death, disk, sleep): a grammar still .locked would eat every Esc and
         // turn the next press into a stop that records nothing.
         if HotkeySessionSync.shouldEndGrammarSession(from: previousState, to: state, live: coordinator.state) {
-            engine.sessionEnded()
+            engine.sessionEnded(press: latestPress)
         }
 
         // Background notices deferred during a live session flush once it ends.

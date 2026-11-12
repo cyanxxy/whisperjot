@@ -58,7 +58,7 @@ public sealed partial class KeyboardHook : IDisposable
 
     private readonly ConcurrentQueue<Action> _commands = new();
     private readonly TaskCompletionSource _installed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Action<HotkeyIntent> _onIntent;
+    private readonly Action<HotkeyIntent, int> _onIntent;
     private readonly TimeProvider _time;
     private readonly ILogger _log;
     private readonly long _epoch;
@@ -80,12 +80,13 @@ public sealed partial class KeyboardHook : IDisposable
     /// <summary>Creates a hook for <paramref name="key"/>; call <see cref="StartAsync"/> to install it.</summary>
     /// <param name="key">The dictation key.</param>
     /// <param name="onIntent">
-    /// Receives each intent on the hook thread. It must return at once: post the
-    /// intent to the coordinator's thread and come back.
+    /// Receives each intent and the press it belongs to, on the hook thread. It
+    /// must return at once: post the intent to the coordinator's thread and come
+    /// back. The press goes back with <see cref="ResetGrammar"/> and <see cref="SessionEnded"/>.
     /// </param>
     /// <param name="time">Monotonic time for the grammar and its timers.</param>
     /// <param name="logger">Diagnostics.</param>
-    public KeyboardHook(HotkeyKey key, Action<HotkeyIntent> onIntent, TimeProvider time, ILogger logger)
+    public KeyboardHook(HotkeyKey key, Action<HotkeyIntent, int> onIntent, TimeProvider time, ILogger logger)
     {
         _keyboard = new HotkeyKeyboard(key, IsDown);
         _onIntent = onIntent;
@@ -115,11 +116,14 @@ public sealed partial class KeyboardHook : IDisposable
     /// <summary>Tells the hook a session it cannot see is in flight, so Esc still cancels it.</summary>
     public void SetExternalSessionActive(bool active) => Post(() => _keyboard.Router.ExternalSessionActive = active);
 
-    /// <summary>The coordinator refused the begin (see <see cref="HotkeySessionSync.ShouldResetGrammar"/>).</summary>
-    public void ResetGrammar() => Post(_keyboard.Router.ResetGrammar);
+    /// <summary>The coordinator refused <paramref name="press"/>'s begin (see <see cref="HotkeySessionSync.ShouldResetGrammar"/>).</summary>
+    public void ResetGrammar(int press) => Post(() => _keyboard.Router.ResetGrammar(press));
 
-    /// <summary>The coordinator stopped capturing by other means (see <see cref="HotkeySessionSync.ShouldEndGrammarSession"/>).</summary>
-    public void SessionEnded() => Post(() => Emit(_keyboard.Router.SessionEnded()));
+    /// <summary>
+    /// The coordinator stopped capturing <paramref name="press"/>'s session by
+    /// other means (see <see cref="HotkeySessionSync.ShouldEndGrammarSession"/>).
+    /// </summary>
+    public void SessionEnded(int press) => Post(() => Emit(_keyboard.Router.SessionEnded(press)));
 
     /// <summary>Reinstalls the hook now: call after resume from sleep or a session unlock.</summary>
     public void Refresh()
@@ -340,7 +344,7 @@ public sealed partial class KeyboardHook : IDisposable
         }
         if (effects.Intent is HotkeyIntent intent)
         {
-            _onIntent(intent);
+            _onIntent(intent, effects.Press);
         }
     }
 

@@ -76,15 +76,15 @@ public struct HotkeyRouter {
         return processor.handle(.hotkeyUp, at: now)
     }
 
-    /// The coordinator refused our .begin — the grammar's session is phantom.
-    public mutating func resetGrammar() {
-        processor.reset()
+    /// The coordinator refused `press`'s .begin — the grammar's session is phantom.
+    public mutating func resetGrammar(press: Int) {
+        processor.reset(press: press)
     }
 
-    /// The coordinator stopped capturing by other means (see
-    /// `HotkeyProcessor.sessionEnded`); `keyIsDown` says whether a press is live.
-    public mutating func sessionEnded() -> HotkeyProcessor.Effects {
-        processor.sessionEnded(keyHeld: keyIsDown)
+    /// The coordinator stopped capturing `press`'s session by other means (see
+    /// `HotkeyProcessor.sessionEnded`).
+    public mutating func sessionEnded(press: Int) -> HotkeyProcessor.Effects {
+        processor.sessionEnded(press: press)
     }
 
     /// The tap was off (disabled by timeout / user input) and has just been
@@ -158,6 +158,7 @@ public struct HotkeyRouter {
         if keyCode == Self.escKeyCode, externalSessionActive, !processor.isSessionActive {
             var fx = HotkeyProcessor.Effects()
             fx.intents = [.cancel]
+            fx.press = processor.press
             return Decision(consume: true, effects: fx)
         }
         guard processor.isSessionActive else { return .pass }

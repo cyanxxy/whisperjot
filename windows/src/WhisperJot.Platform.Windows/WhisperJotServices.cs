@@ -48,6 +48,12 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly LearningStore _learningEvidence;
     private readonly DataFolderLock _folderLock;
     private readonly WorkstationEvents _workstation;
+
+    /// <summary>
+    /// The newest hotkey press whose intent has reached the coordinator; the
+    /// grammar ignores a session-ended notice about any earlier one. Owner thread.
+    /// </summary>
+    private int _latestPress;
     private ITimer? _retentionTimer;
     private int _retentionDays;
     private int _disposed;
@@ -346,13 +352,15 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public void StopDictation() => Coordinator.Handle(HotkeyIntent.Finalize);
 
     /// <summary>The hook thread's intents, delivered on the owner thread.</summary>
-    private void OnHotkeyIntent(HotkeyIntent intent) => _owner.Post(_ =>
+    private void OnHotkeyIntent(HotkeyIntent intent, int press) => _owner.Post(_ =>
     {
+        // The newest press heard of: what a session-ended notice names.
+        _latestPress = Math.Max(_latestPress, press);
         var accepted = Coordinator.Handle(intent);
         if (intent == HotkeyIntent.Begin && !accepted
             && HotkeySessionSync.ShouldResetGrammar(Coordinator.State, Coordinator.IsHandsFreePending))
         {
-            Hook.ResetGrammar();
+            Hook.ResetGrammar(press);
         }
     }, null);
 
@@ -381,7 +389,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // Changed is raised synchronously on the owner, so the state seen here is live.
         if (HotkeySessionSync.ShouldEndGrammarSession(_lastState, state, live: state))
         {
-            Hook.SessionEnded();
+            Hook.SessionEnded(_latestPress);
         }
         // Esc must still cancel work the grammar never saw (a recording started
         // from the pill) or no longer sees (transcribing), and only that work.

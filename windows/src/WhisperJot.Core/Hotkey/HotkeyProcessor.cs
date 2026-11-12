@@ -43,6 +43,9 @@ public readonly record struct HotkeyEffects(HotkeyIntent? Intent = null, TimeSpa
 {
     /// <summary>Nothing to do.</summary>
     public static HotkeyEffects None => default;
+
+    /// <summary>The press these effects belong to (see <see cref="HotkeyProcessor.Press"/>).</summary>
+    public int Press { get; init; }
 }
 
 /// <summary>Where the grammar is between key events.</summary>
@@ -117,58 +120,84 @@ public sealed class HotkeyProcessor
     public bool IsSessionActive => Phase is not HotkeyPhase.Idle;
 
     /// <summary>
-    /// Snap back to idle after the coordinator refuses a begin (secure field,
-    /// busy). Otherwise a Space-lock on the phantom session strands the grammar
-    /// in <see cref="HotkeyPhase.Locked"/> and eats the next dictation.
+    /// Counts presses that start a session (an idle key-down). The grammar runs
+    /// on the hook thread and the coordinator on the owner, speaking by posted
+    /// messages, so a reset or a session-ended notice can arrive after the user
+    /// has pressed again; each one names the press it is about, and one about
+    /// an earlier press is ignored. Otherwise a late reset lands on the live
+    /// press and leaves a recording that only Esc ends.
     /// </summary>
-    public void Reset()
+    public int Press { get; private set; }
+
+    /// <summary>
+    /// Snap back to idle after the coordinator refuses <paramref name="press"/>'s
+    /// begin (secure field, busy). Otherwise a Space-lock on the phantom session
+    /// strands the grammar in <see cref="HotkeyPhase.Locked"/> and eats the next
+    /// dictation. Ignored when it is not the current press.
+    /// </summary>
+    public void Reset(int press)
     {
+        if (press != Press)
+        {
+            return;
+        }
         Phase = new HotkeyPhase.Idle();
         _swallowNextUp = false;
     }
 
     /// <summary>
-    /// The coordinator ended the session by other means (pill stop, recording
-    /// cap, engine death, disk failure, sleep). A grammar left locked would keep
-    /// claiming Esc system-wide and read the next press as a stop, so drop
-    /// whatever it holds, except a press whose key is physically down: its
-    /// release is still coming and must be classified.
+    /// The coordinator ended <paramref name="press"/>'s session by other means
+    /// (pill stop, recording cap, engine death, disk failure, sleep). A grammar
+    /// left locked would keep claiming Esc system-wide and read the next press
+    /// as a stop, so drop whatever it holds. A key still down goes inert: its
+    /// session is over, so its release does nothing and a Space tapped meanwhile
+    /// is just a Space, not a lock on no session that eats the next press. A
+    /// notice about an earlier press changes nothing.
     /// </summary>
-    public HotkeyEffects SessionEnded(bool keyHeld)
+    public HotkeyEffects SessionEnded(int press)
     {
+        var none = new HotkeyEffects { Press = Press };
+        if (press != Press)
+        {
+            return none;
+        }
         switch (Phase)
         {
-            case HotkeyPhase.Pressed when !keyHeld:
-                Reset();
-                return HotkeyEffects.None;
+            case HotkeyPhase.Pressed:
+                Phase = new HotkeyPhase.Idle();
+                _swallowNextUp = true;
+                return none;
             case HotkeyPhase.PendingSecondTap:
-                Reset();
-                return new HotkeyEffects(DisarmTimer: true);
+                Phase = new HotkeyPhase.Idle();
+                _swallowNextUp = false;
+                return none with { DisarmTimer = true };
             case HotkeyPhase.Locked:
                 // A Space-lock whose key is still down: its release lands on Idle
                 // and is inert there, which is exactly right.
-                Reset();
-                return HotkeyEffects.None;
+                Phase = new HotkeyPhase.Idle();
+                _swallowNextUp = false;
+                return none;
             default:
-                return HotkeyEffects.None;
+                return none;
         }
     }
 
     /// <summary>Feeds one event at monotonic time <paramref name="now"/>.</summary>
-    public HotkeyEffects Handle(HotkeyEvent @event, TimeSpan now) => Phase switch
+    public HotkeyEffects Handle(HotkeyEvent @event, TimeSpan now) => (Phase switch
     {
         HotkeyPhase.Idle => HandleIdle(@event, now),
         HotkeyPhase.Pressed pressed => HandlePressed(pressed, @event, now),
         HotkeyPhase.PendingSecondTap pending => HandlePendingSecondTap(pending, @event, now),
         HotkeyPhase.Locked => HandleLocked(@event),
         _ => throw new InvalidOperationException($"Unknown hotkey phase {Phase}."),
-    };
+    }) with { Press = Press };
 
     private HotkeyEffects HandleIdle(HotkeyEvent @event, TimeSpan now)
     {
         switch (@event)
         {
             case HotkeyEvent.HotkeyDown:
+                Press++;
                 Phase = new HotkeyPhase.Pressed(DownAt: now, SessionStartAt: now);
                 _swallowNextUp = false;
                 return new HotkeyEffects(HotkeyIntent.Begin);

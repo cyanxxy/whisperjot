@@ -66,7 +66,7 @@ final class HotkeySessionSyncTests: XCTestCase {
                    afterRefusedBeginIn: coordinator.state,
                    handsFreePending: coordinator.isHandsFreePending
                ) {
-                router.resetGrammar()
+                router.resetGrammar(press: decision.effects.press)
             }
         }
     }
@@ -166,7 +166,7 @@ final class HotkeySessionSyncTests: XCTestCase {
         let before = coordinator.state
         coordinator.handle(.finalize)
         if HotkeySessionSync.shouldEndGrammarSession(from: before, to: coordinator.state, live: coordinator.state) {
-            _ = router.sessionEnded()
+            _ = router.sessionEnded(press: router.processor.press)
         }
         XCTAssertFalse(router.processor.isSessionActive)
         XCTAssertFalse(

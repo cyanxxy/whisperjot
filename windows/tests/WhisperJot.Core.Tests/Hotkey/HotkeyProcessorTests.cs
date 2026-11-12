@@ -25,9 +25,9 @@ public sealed class HotkeyProcessorTests
         public override string ToString() => Name;
     }
 
-    public sealed record ScriptStep(string? Event, double? At, bool? SessionEndedKeyHeld, Expectation Expect);
+    public sealed record ScriptStep(string? Event, double? At, int? SessionEndedPress, int? ResetPress, Expectation Expect);
 
-    public sealed record Expectation(string? Intent, double? ArmTimer, bool DisarmTimer, bool IsSessionActive, bool IsKeyHeld);
+    public sealed record Expectation(string? Intent, double? ArmTimer, bool DisarmTimer, bool IsSessionActive, bool IsKeyHeld, int Press);
 
     public static TheoryData<Scenario> Scenarios() =>
         [.. SharedVectors.Load<HotkeyVector>("hotkey-grammar.json").Scenarios];
@@ -45,23 +45,35 @@ public sealed class HotkeyProcessorTests
         for (var i = 0; i < scenario.Steps.Count; i++)
         {
             var step = scenario.Steps[i];
-            var effects = step.SessionEndedKeyHeld is bool keyHeld
-                ? processor.SessionEnded(keyHeld)
-                : processor.Handle(ParseEvent(step.Event), TimeSpan.FromSeconds(step.At ?? 0));
-            var where = $"step {i} ({step.Event ?? "sessionEnded"})";
+            HotkeyEffects effects;
+            if (step.SessionEndedPress is int ended)
+            {
+                effects = processor.SessionEnded(ended);
+            }
+            else if (step.ResetPress is int reset)
+            {
+                processor.Reset(reset);
+                effects = new HotkeyEffects { Press = processor.Press };
+            }
+            else
+            {
+                effects = processor.Handle(ParseEvent(step.Event), TimeSpan.FromSeconds(step.At ?? 0));
+            }
+            var where = $"step {i} ({step.Event ?? (step.ResetPress is null ? "sessionEnded" : "reset")})";
 
             Assert.True(ParseIntent(step.Expect.Intent) == effects.Intent, $"{where}: intent {effects.Intent}, expected {step.Expect.Intent}");
             Assert.True(ToTimeSpan(step.Expect.ArmTimer) == effects.ArmTimer, $"{where}: armTimer {effects.ArmTimer}");
             Assert.True(step.Expect.DisarmTimer == effects.DisarmTimer, $"{where}: disarmTimer {effects.DisarmTimer}");
             Assert.True(step.Expect.IsSessionActive == processor.IsSessionActive, $"{where}: isSessionActive {processor.IsSessionActive}");
             Assert.True(step.Expect.IsKeyHeld == processor.IsKeyHeld, $"{where}: isKeyHeld {processor.IsKeyHeld}");
+            Assert.True(step.Expect.Press == effects.Press, $"{where}: press {effects.Press}");
         }
     }
 
     [Fact]
     public void Vector_covers_every_scenario_of_the_macOS_suite()
     {
-        Assert.Equal(29, Scenarios().Count);
+        Assert.Equal(31, Scenarios().Count);
     }
 
     [Fact]
@@ -70,7 +82,7 @@ public sealed class HotkeyProcessorTests
         var processor = new HotkeyProcessor();
         processor.Handle(HotkeyEvent.HotkeyDown, TimeSpan.Zero);
         processor.Handle(HotkeyEvent.SpaceLock, TimeSpan.FromSeconds(0.5));
-        processor.Reset();
+        processor.Reset(processor.Press);
 
         Assert.IsType<HotkeyPhase.Idle>(processor.Phase);
         Assert.Equal(HotkeyIntent.Begin, processor.Handle(HotkeyEvent.HotkeyDown, TimeSpan.FromSeconds(1)).Intent);

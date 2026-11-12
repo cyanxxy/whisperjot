@@ -235,7 +235,7 @@ final class HotkeyProcessorTests: XCTestCase {
         send(.hotkeyDown, at: 0)
         send(.spaceLock, at: 0.5)
         send(.hotkeyUp, at: 0.8)
-        XCTAssertEqual(processor.sessionEnded(keyHeld: false).intents, [])
+        XCTAssertEqual(processor.sessionEnded(press: processor.press).intents, [])
         XCTAssertFalse(processor.isSessionActive, "a stale lock would keep eating Esc system-wide")
         XCTAssertEqual(send(.hotkeyDown, at: 5).intents, [.begin], "next press starts, not stops")
     }
@@ -243,7 +243,7 @@ final class HotkeyProcessorTests: XCTestCase {
     func testLockReleasedWhileKeyStillHeldLeavesReleaseInert() {
         send(.hotkeyDown, at: 0)
         send(.spaceLock, at: 0.5)
-        processor.sessionEnded(keyHeld: true)
+        processor.sessionEnded(press: processor.press)
         XCTAssertEqual(send(.hotkeyUp, at: 0.8).intents, [], "the Space-lock's own release")
         XCTAssertEqual(send(.hotkeyDown, at: 2).intents, [.begin])
     }
@@ -252,22 +252,49 @@ final class HotkeyProcessorTests: XCTestCase {
         processor.doubleTapLockEnabled = true
         send(.hotkeyDown, at: 0)
         send(.hotkeyUp, at: 0.1)
-        let fx = processor.sessionEnded(keyHeld: false)
+        let fx = processor.sessionEnded(press: processor.press)
         XCTAssertTrue(fx.disarmTimer)
         XCTAssertFalse(processor.isSessionActive)
         XCTAssertEqual(send(.doubleTapTimeout, at: 0.6).intents, [], "no hint for a session that's gone")
     }
 
-    func testHeldPressSurvivesSessionEnd() {
+    func testHeldPressGoesInertWhenItsSessionEnds() {
         send(.hotkeyDown, at: 0)
-        processor.sessionEnded(keyHeld: true)
-        XCTAssertTrue(processor.isKeyHeld, "a physically held key is never broken")
-        XCTAssertEqual(send(.hotkeyUp, at: 1).intents, [.finalize])
+        processor.sessionEnded(press: processor.press)
+        XCTAssertFalse(processor.isSessionActive)
+        // A Space tapped while still holding used to lock a session that no
+        // longer existed, and the next press was eaten as its stop.
+        XCTAssertEqual(send(.spaceLock, at: 0.5).intents, [])
+        XCTAssertEqual(send(.hotkeyUp, at: 1).intents, [])
+        XCTAssertEqual(send(.hotkeyDown, at: 2).intents, [.begin])
+    }
+
+    func testAResetForAnEarlierPressLeavesTheLivePressAlone() {
+        send(.hotkeyDown, at: 0)
+        let refused = processor.press
+        send(.hotkeyUp, at: 0.1)
+        send(.hotkeyDown, at: 1) // the next press, before the refusal arrives
+        processor.reset(press: refused)
+        XCTAssertTrue(processor.isKeyHeld)
+        XCTAssertEqual(send(.hotkeyUp, at: 3).intents, [.finalize])
+    }
+
+    func testASessionEndedNoticeForAnEarlierPressLeavesTheLivePressAlone() {
+        send(.hotkeyDown, at: 0)
+        send(.spaceLock, at: 0.5)
+        send(.hotkeyUp, at: 0.8)
+        let ended = processor.press
+        send(.hotkeyDown, at: 2) // stops the lock
+        send(.hotkeyUp, at: 2.1)
+        send(.hotkeyDown, at: 3) // a new press, before the late notice arrives
+        XCTAssertEqual(processor.sessionEnded(press: ended).intents, [])
+        XCTAssertTrue(processor.isKeyHeld)
+        XCTAssertEqual(send(.hotkeyUp, at: 5).intents, [.finalize])
     }
 
     func testPressWithKeyNoLongerDownIsDropped() {
         send(.hotkeyDown, at: 0)
-        processor.sessionEnded(keyHeld: false)
+        processor.sessionEnded(press: processor.press)
         XCTAssertFalse(processor.isSessionActive)
     }
 

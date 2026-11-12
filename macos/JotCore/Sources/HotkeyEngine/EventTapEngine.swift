@@ -52,9 +52,10 @@ public final class EventTapEngine: @unchecked Sendable {
     public var state: State { lock.withLock { _state } }
     private var _state: State = .stopped
 
-    /// Called with each intent, on an arbitrary internal thread — the owner hops
-    /// to the main actor.
-    public var onIntent: ((HotkeyIntent) -> Void)?
+    /// Called with each intent and the press it belongs to, on an arbitrary
+    /// internal thread — the owner hops to the main actor, and hands the press
+    /// back with `resetGrammar` and `sessionEnded`.
+    public var onIntent: ((HotkeyIntent, Int) -> Void)?
     /// Called when the tap had to be revived (telemetry for the #1 field failure).
     public var onTapRevived: (() -> Void)?
 
@@ -93,18 +94,19 @@ public final class EventTapEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// The coordinator refused our .begin — the grammar's session is phantom.
-    public func resetGrammar() {
+    /// The coordinator refused `press`'s .begin — the grammar's session is phantom.
+    public func resetGrammar(press: Int) {
         lock.lock()
-        router.resetGrammar()
+        router.resetGrammar(press: press)
         lock.unlock()
     }
 
-    /// The coordinator stopped capturing without the grammar's say-so (pill
-    /// stop, cap, engine death, sleep) — release any lock the grammar still holds.
-    public func sessionEnded() {
+    /// The coordinator stopped capturing `press`'s session without the
+    /// grammar's say-so (pill stop, cap, engine death, sleep) — release any
+    /// lock the grammar still holds.
+    public func sessionEnded(press: Int) {
         lock.lock()
-        let fx = router.sessionEnded()
+        let fx = router.sessionEnded(press: press)
         lock.unlock()
         apply(fx)
     }
@@ -286,7 +288,7 @@ public final class EventTapEngine: @unchecked Sendable {
             }
         }
         for intent in fx.intents {
-            onIntent?(intent)
+            onIntent?(intent, fx.press)
         }
     }
 

@@ -111,6 +111,14 @@ internal sealed class FakeKeyboard : IKeyboardOutput
     }
 }
 
+internal sealed class FakeKeyboardState : IKeyboardState
+{
+    /// <summary>How many more reads report a modifier held.</summary>
+    public int HeldForReads { get; set; }
+
+    public bool ModifierHeld => HeldForReads-- > 0;
+}
+
 internal sealed class FakeFocus(FocusVerdict verdict) : IFocusInspector
 {
     public FocusVerdict Verdict { get; set; } = verdict;
@@ -156,6 +164,7 @@ public sealed class InsertionCoordinatorTests : IDisposable
     private readonly FakeKeyboard _keyboard = new();
     private readonly FakeFocus _focus = new(FocusVerdict.InTarget);
     private readonly FakeForeground _foreground = new();
+    private readonly FakeKeyboardState _keys = new();
     private readonly FakeTimeProvider _time = new();
     private readonly ClipboardPaster _paster;
     private readonly InsertionCoordinator _ladder;
@@ -163,7 +172,7 @@ public sealed class InsertionCoordinatorTests : IDisposable
     public InsertionCoordinatorTests()
     {
         _paster = new ClipboardPaster(_clipboard, _keyboard, _time);
-        _ladder = new InsertionCoordinator(_paster, _keyboard, _focus, _foreground, time: _time);
+        _ladder = new InsertionCoordinator(_paster, _keyboard, _focus, _foreground, _keys, time: _time);
     }
 
     public void Dispose() => _paster.Dispose();
@@ -193,6 +202,24 @@ public sealed class InsertionCoordinatorTests : IDisposable
     {
         Assert.Equal(InsertionOutcome.Inserted, await Insert(new string('a', InsertionCoordinator.MaxTypedLength + 1)));
         Assert.Equal(1, _keyboard.Pastes);
+    }
+
+    [Fact]
+    public async Task The_text_waits_for_a_held_modifier_to_be_let_go()
+    {
+        _keys.HeldForReads = 10; // a quarter of a second
+        Assert.Equal(InsertionOutcome.Inserted, await Clock.DriveAsync(Insert("hello"), _time));
+        Assert.Equal("hello", _keyboard.Typed);
+    }
+
+    [Fact]
+    public async Task A_modifier_held_too_long_sends_the_text_to_the_clipboard_not_into_a_shortcut()
+    {
+        _keys.HeldForReads = int.MaxValue;
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Clock.DriveAsync(Insert("hello"), _time));
+        Assert.Null(_keyboard.Typed);
+        Assert.Equal(0, _keyboard.Pastes);
+        Assert.Equal("hello", _clipboard.CurrentText);
     }
 
     [Fact]

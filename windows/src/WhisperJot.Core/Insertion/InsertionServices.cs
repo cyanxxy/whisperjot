@@ -39,6 +39,17 @@ public interface IFocusInspector
     Task<FocusVerdict> InspectAsync(DictationContext context, CancellationToken cancellationToken);
 }
 
+/// <summary>The keyboard as the user's hands hold it.</summary>
+public interface IKeyboardState
+{
+    /// <summary>
+    /// Whether Ctrl, Alt, Shift or Win is physically down now. Synthesized
+    /// keys combine with them: typed text with Alt down drives the menu bar,
+    /// with Ctrl down it becomes shortcuts, and a paste becomes another chord.
+    /// </summary>
+    bool ModifierHeld { get; }
+}
+
 /// <summary>The foreground window, as the window manager reports it.</summary>
 public interface IForegroundWindow
 {

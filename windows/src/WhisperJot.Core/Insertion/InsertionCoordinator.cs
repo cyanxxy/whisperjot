@@ -50,6 +50,11 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
     private static readonly TimeSpan MenuPoll = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>How long a held modifier may keep the text waiting before it goes to the clipboard.</summary>
+    public static readonly TimeSpan ModifierWait = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan ModifierPoll = TimeSpan.FromMilliseconds(25);
+
     /// <summary>The app in front can change while focus is checked; past this many changes, insert anyway.</summary>
     private const int MaxRetargets = 3;
 
@@ -57,6 +62,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
     private readonly IKeyboardOutput _keyboard;
     private readonly IFocusInspector _focus;
     private readonly IForegroundWindow _foreground;
+    private readonly IKeyboardState _keyboardState;
     private readonly TimeProvider _time;
     private readonly ILogger _log;
 
@@ -66,6 +72,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         IKeyboardOutput keyboard,
         IFocusInspector focus,
         IForegroundWindow foreground,
+        IKeyboardState keyboardState,
         ILogger? logger = null,
         TimeProvider? time = null)
     {
@@ -73,6 +80,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         _keyboard = keyboard;
         _focus = focus;
         _foreground = foreground;
+        _keyboardState = keyboardState;
         _log = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
     }
@@ -136,6 +144,13 @@ public sealed partial class InsertionCoordinator : ITextInserter
             Log.InputBlocked(_log);
             return await CopyAsync(text);
         }
+        if (!await ModifiersReleasedAsync(cancellationToken))
+        {
+            // Still held: whatever went out would combine with it, and be
+            // reported as inserted. The clipboard is honest.
+            Log.ModifierHeld(_log);
+            return await CopyAsync(text);
+        }
         if (ShouldType(text, target))
         {
             var typed = await _keyboard.TypeTextAsync(text, cancellationToken);
@@ -196,6 +211,26 @@ public sealed partial class InsertionCoordinator : ITextInserter
         return verdict;
     }
 
+    /// <summary>
+    /// Waits, bounded, for the user to let go of Ctrl, Alt, Shift and Win: a
+    /// dictation key released a beat late, or a shortcut begun as the words
+    /// arrived, would otherwise combine with every key sent.
+    /// </summary>
+    private async Task<bool> ModifiersReleasedAsync(CancellationToken cancellationToken)
+    {
+        var waited = TimeSpan.Zero;
+        while (_keyboardState.ModifierHeld)
+        {
+            if (waited >= ModifierWait)
+            {
+                return false;
+            }
+            await Task.Delay(ModifierPoll, _time, cancellationToken);
+            waited += ModifierPoll;
+        }
+        return true;
+    }
+
     private async Task<InsertionOutcome> CopyAsync(string text)
     {
         await _paster.CopyOnlyAsync(text, CancellationToken.None);
@@ -227,6 +262,9 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Keyboard focus stayed outside the window in front (a menu that did not close): clipboard")]
         public static partial void FocusUnavailable(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "A modifier key stayed held; the text goes to the clipboard rather than combine with it")]
+        public static partial void ModifierHeld(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Inserted by typing")]
         public static partial void Typed(ILogger logger);

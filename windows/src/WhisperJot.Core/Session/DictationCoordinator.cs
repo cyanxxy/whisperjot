@@ -337,6 +337,24 @@ public sealed partial class DictationCoordinator : IDisposable
         }
     }
 
+    /// <summary>
+    /// The PC locked or is going to sleep. A recording still running would
+    /// carry on behind the lock screen until the ten-minute cap (hands-free),
+    /// or until a key-up the hook can no longer see (held), then insert into
+    /// whatever is in front after unlock. It is finalized now: what was said
+    /// is kept and transcribed, and the ladder finds no window to type into
+    /// while locked, so the words wait on the clipboard and in History.
+    /// </summary>
+    public void WorkstationLocked()
+    {
+        AssertOnOwner();
+        if (_state is Warming or Recording)
+        {
+            Log.LockedMidSession(_log);
+            FinalizeSession();
+        }
+    }
+
     // Accidental chords and short taps are context-sensitive: a stray key must
     // never destroy someone else's session.
     //  - hands-free recording (or hands-free still warming): it is a stop gesture, finalize
@@ -1367,6 +1385,9 @@ public sealed partial class DictationCoordinator : IDisposable
     {
         [LoggerMessage(Level = LogLevel.Information, Message = "Terminating: finalizing the active dictation")]
         public static partial void TerminatingMidSession(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "The PC locked or is going to sleep: finalizing the active dictation")]
+        public static partial void LockedMidSession(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "{What} ignored: a session is in flight")]
         public static partial void IgnoredInFlight(ILogger logger, string what);

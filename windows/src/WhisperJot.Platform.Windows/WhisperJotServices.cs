@@ -47,6 +47,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly LearningStore _learningEvidence;
     private readonly DataFolderLock _folderLock;
+    private readonly WorkstationEvents _workstation;
     private ITimer? _retentionTimer;
     private int _retentionDays;
     private int _disposed;
@@ -87,7 +88,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _paster = new ClipboardPaster(_clipboard, keyboard, time, loggers.CreateLogger<ClipboardPaster>());
         var focus = new UiaFocusInspector(loggers.CreateLogger<UiaFocusInspector>());
         var insertion = new InsertionCoordinator(
-            _paster, keyboard, focus, new ForegroundWindow(), loggers.CreateLogger<InsertionCoordinator>(), time);
+            _paster, keyboard, focus, new ForegroundWindow(), new PhysicalKeyboardState(),
+            loggers.CreateLogger<InsertionCoordinator>(), time);
 
         Coordinator = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
             () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>()), Transcription, insertion, Layout)
@@ -117,6 +119,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Hook = new KeyboardHook(settings.HotkeyKey, OnHotkeyIntent, time, loggers.CreateLogger<KeyboardHook>());
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
         Settings.Changed += OnSettingsChanged;
+        _workstation = new WorkstationEvents(loggers.CreateLogger<WorkstationEvents>());
+        _workstation.Locked += OnWorkstationLeft;
+        _workstation.Suspending += OnWorkstationLeft;
+        _workstation.Unlocked += OnWorkstationBack;
+        _workstation.Resumed += OnWorkstationBack;
     }
 
     /// <summary>Name, ids and links, from shared/identity.json.</summary>
@@ -167,6 +174,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         await Hook.StartAsync();
+        await _workstation.StartAsync();
         // Recovery reindexes History from disk first, off this thread.
         await Recovery.ScanAndRecoverAsync(cancellationToken);
         await RetryQueue.StartAsync(cancellationToken);
@@ -253,6 +261,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         }
         Settings.Changed -= OnSettingsChanged;
         _retentionTimer?.Dispose();
+        _workstation.Dispose();
         Hook.Dispose();
         await Coordinator.PrepareForTerminationAsync();
         Coordinator.Dispose();
@@ -346,6 +355,21 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             Hook.ResetGrammar();
         }
     }, null);
+
+    /// <summary>
+    /// Locked or going to sleep: the recording ends now rather than behind the
+    /// lock screen, and the hook is renewed, since the secure desktop takes
+    /// the keyboard and the dictation key's release may never reach it.
+    /// Raised on the watcher's thread.
+    /// </summary>
+    private void OnWorkstationLeft(object? sender, EventArgs e)
+    {
+        Hook.Refresh();
+        _owner.Post(_ => Coordinator.WorkstationLocked(), null);
+    }
+
+    /// <summary>Unlocked or awake: renew the hook, which feeds the grammar any release it missed.</summary>
+    private void OnWorkstationBack(object? sender, EventArgs e) => Hook.Refresh();
 
     private void OnCoordinatorChanged(object? sender, EventArgs e)
     {

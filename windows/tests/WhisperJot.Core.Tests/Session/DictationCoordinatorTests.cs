@@ -281,6 +281,38 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void Locking_the_pc_ends_a_hands_free_recording_and_keeps_its_words()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.Result = Seconds(20);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.LockIn);
+        Assert.Equal(new Recording(true), h.State);
+
+        h.Dispatcher.Run(h.Coordinator.WorkstationLocked);
+        h.Settle();
+
+        Assert.Equal(1, h.Transcription.Calls);
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+    }
+
+    [Fact]
+    public void Locking_the_pc_leaves_a_session_already_in_flight_alone()
+    {
+        using var h = new CoordinatorHarness();
+        h.Transcription.Delay = TimeSpan.FromSeconds(5);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.WaitUntil(() => h.State is Transcribing);
+
+        h.Dispatcher.Run(h.Coordinator.WorkstationLocked);
+
+        Assert.Equal(new Transcribing(), h.State);
+    }
+
+    [Fact]
     public void A_microphone_that_fails_after_an_early_release_is_named_not_called_silence()
     {
         using var h = new CoordinatorHarness();

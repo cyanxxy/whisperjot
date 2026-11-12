@@ -73,6 +73,17 @@ public sealed class TranscriptionVectorTests
 
     private sealed record FieldsCase(IReadOnlyList<string> Keywords, IReadOnlyList<FormField> Fields);
 
+    private sealed record OpenRouterVector(
+        string DefaultModel, int MaxKeyterms, IReadOnlyList<FieldsCase> FormFields, IReadOnlyList<ModelNameCase> ModelNames,
+        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<RefusalCase> KeytermRefusals, IReadOnlyList<CatalogCase> Catalog,
+        IReadOnlyList<ParseVector> ExtractText);
+
+    private sealed record CatalogCase(string Body, IReadOnlyList<OpenRouterModel> Models);
+
+    private sealed record ModelNameCase(string Name, string? Problem);
+
+    private sealed record RefusalCase(ErrorVector Error, bool RefusesKeyterms);
+
     private sealed record FormField(string Name, string Value);
 
     private sealed record EngineHttpCase(int Status, string Body, ErrorVector Error);
@@ -247,6 +258,24 @@ public sealed class TranscriptionVectorTests
         Assert.All(v.HttpErrors, c => c.Error.AssertMatches(
             OpenAIApi.HttpError(c.Status, Utf8(c.Body), OpenAIApi.DefaultModel), $"{c.Status} {c.Body}"));
         Assert.All(v.ExtractText, c => c.AssertParses(body => OpenAIApi.ExtractText(body)));
+    }
+
+    [Fact]
+    public void OpenRouter_fields_model_names_errors_and_parsing_match()
+    {
+        var v = SharedVectors.Load<OpenRouterVector>("openrouter.json");
+
+        Assert.Equal(OpenRouterApi.DefaultModel, v.DefaultModel);
+        Assert.Equal(OpenRouterApi.MaxKeyterms, v.MaxKeyterms);
+        Assert.All(v.FormFields, c => Assert.Equal(
+            c.Fields.Select(f => (f.Name, f.Value)),
+            OpenRouterApi.FormFields(OpenRouterApi.DefaultModel, c.Keywords)));
+        Assert.All(v.ModelNames, c => Assert.Equal(c.Problem, OpenRouterApi.ModelProblem(c.Name)));
+        Assert.All(v.HttpErrors, c => c.Error.AssertMatches(
+            OpenRouterApi.HttpError(c.Status, Utf8(c.Body), OpenRouterApi.DefaultModel), $"{c.Status} {c.Body}"));
+        Assert.All(v.KeytermRefusals, c => Assert.Equal(c.RefusesKeyterms, OpenRouterApi.RefusesKeyterms(new TranscriptionException(c.Error.ParsedKind, c.Error.Detail, c.Error.Model))));
+        Assert.All(v.Catalog, c => Assert.Equal(c.Models, OpenRouterApi.Catalog(Utf8(c.Body))));
+        Assert.All(v.ExtractText, c => c.AssertParses(body => OpenRouterApi.ExtractText(body)));
     }
 
     [Fact]

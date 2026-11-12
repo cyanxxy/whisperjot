@@ -1,0 +1,284 @@
+// Copyright 2026 Google LLC
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
+using WhisperJot.Core.Text;
+
+namespace WhisperJot.Core.Transcription;
+
+/// <summary>
+/// OpenRouter's speech-to-text API: request fields, the model-name rule, error
+/// mapping and response parsing, as pure functions. Shapes follow the macOS
+/// engine (from the speech-to-text guide, the create-transcription reference
+/// and the errors page as of 2026-11-12), pinned by shared/vectors/openrouter.json.
+/// </summary>
+public static class OpenRouterApi
+{
+    /// <summary>The API host.</summary>
+    public static readonly Uri Host = new("https://openrouter.ai");
+
+    /// <summary>The model used unless one is pinned in Settings → Advanced.</summary>
+    public const string DefaultModel = "google/gemini-3.5-transcribe";
+
+    /// <summary>
+    /// The reference allows 1,000 keyterms of at most 100 characters; the count
+    /// is capped as every other engine's is, since the vendors behind some
+    /// models bill or slow down per term.
+    /// </summary>
+    public const int MaxKeyterms = 100;
+
+    private const int MaxKeytermLength = 100;
+
+    /// <summary>The keyterms sent: single-line, at most 100 user-perceived characters, up to <see cref="MaxKeyterms"/>.</summary>
+    public static IReadOnlyList<string> Keyterms(IReadOnlyList<string> keywords) =>
+        [.. keywords
+            .Where(k => new StringInfo(k).LengthInTextElements <= MaxKeytermLength && !k.Any(IsNewline))
+            .Take(MaxKeyterms)];
+
+    /// <summary>
+    /// The multipart fields before the file. <c>json</c>, the format parsed
+    /// here (the multipart form rejects <c>text</c>, <c>srt</c> and <c>vtt</c>).
+    /// No language: automatic detection, as on every other path. No routing
+    /// preferences: OpenRouter merges the account's own privacy settings into
+    /// every request, and forcing one here could leave a model with no provider.
+    /// </summary>
+    public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords) =>
+        [("model", model), ("response_format", "json"), .. Keyterms(keywords).Select(k => ("keyterms[]", k))];
+
+    /// <summary>
+    /// Why a typed model cannot be pinned, or null if it can. OpenRouter names
+    /// models <c>vendor/model</c> with an optional <c>:variant</c>, so this is
+    /// Gemini's rule plus exactly one slash.
+    /// </summary>
+    public static string? ModelProblem(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+        {
+            return null;
+        }
+        var parts = trimmed.Split('/');
+        return parts.Length == 2 && parts.All(IsNamePart)
+            ? null
+            : "OpenRouter models are named vendor/model, like openai/whisper-1";
+    }
+
+    /// <summary>The model to use: the trimmed override when it is usable, otherwise <see cref="DefaultModel"/>.</summary>
+    public static string ResolveModel(string? @override)
+    {
+        var trimmed = @override?.Trim();
+        return string.IsNullOrEmpty(trimmed) || ModelProblem(trimmed) is not null ? DefaultModel : trimmed;
+    }
+
+    /// <summary>
+    /// A model that cannot use keyterms rejects the whole request with a 400.
+    /// The catalog does not say which models can, and the docs do not give the
+    /// message text, so the only signal is the message naming the parameter.
+    /// </summary>
+    public static bool RefusesKeyterms(TranscriptionException error) =>
+        error.Kind == TranscriptionErrorKind.BadRequest
+        && error.Detail?.Contains("keyterm", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// The 503 the errors page documents as "There is no available model
+    /// provider that meets your routing requirements": the account's privacy
+    /// settings exclude every provider of the model, which waiting cannot fix.
+    /// Every other 503 is an overloaded or restarting service.
+    /// </summary>
+    public static bool ExcludedByRouting(string? message) =>
+        message?.Contains("routing requirements", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Non-200 reply → failure class.</summary>
+    public static TranscriptionException HttpError(int status, ReadOnlySpan<byte> body, string model)
+    {
+        var message = Multipart.ErrorMessage(body);
+        return status switch
+        {
+            401 => new TranscriptionException(TranscriptionErrorKind.Auth),
+            400 or 413 or 415 or 422 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
+            // Out of credits: waiting a minute does not clear it.
+            402 => new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
+            // A guardrail, a moderation flag or a budget: the key is fine but the request is refused, and the
+            // message says why. Not BadRequest, which the shared service answers with a keyword-less re-upload.
+            403 or 404 => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
+            429 => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
+            503 when ExcludedByRouting(message) => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
+            408 or (>= 500 and <= 599) => new TranscriptionException(TranscriptionErrorKind.Network, $"http_{status}"),
+            _ => new TranscriptionException(TranscriptionErrorKind.Network, message ?? $"http_{status}"),
+        };
+    }
+
+    /// <summary>The <c>text</c> of a transcription response.</summary>
+    public static string ExtractText(ReadOnlySpan<byte> body) => EngineJson.RequiredString(body, "text");
+
+    /// <summary>
+    /// The transcription catalog, <c>{"data": [{"id", "name"}]}</c>, for the
+    /// model picker: entries that could not be pinned are dropped, the name
+    /// falls back to the id. Sorted as the macOS engine sorts: the name folded
+    /// to lower case, then the id, code point by code point.
+    /// </summary>
+    public static IReadOnlyList<OpenRouterModel> Catalog(ReadOnlySpan<byte> body)
+    {
+        using var document = EngineJson.Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || !root.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+        return [.. data.EnumerateArray()
+            .Select(entry => (Id: EngineJson.String(entry, "id"), Name: EngineJson.String(entry, "name")))
+            .Where(entry => !string.IsNullOrEmpty(entry.Id) && ModelProblem(entry.Id) is null)
+            .Select(entry => new OpenRouterModel(entry.Id!, entry.Name ?? entry.Id!))
+            .OrderBy(SortKey, CodePointComparer.Instance)];
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Globalization", "CA1308:Normalize strings to uppercase",
+        Justification = "Mirrors the macOS sort, which folds to lower case; upper case orders [ \\ ] ^ _ ` differently, and the order is pinned by a shared vector.")]
+    private static int[] SortKey(OpenRouterModel model) =>
+        [.. model.Name.ToLowerInvariant().EnumerateRunes().Select(r => r.Value), 0, .. model.Id.EnumerateRunes().Select(r => r.Value)];
+
+    /// <summary>Lexicographic order over code points, as Swift's <c>lexicographicallyPrecedes</c>.</summary>
+    private sealed class CodePointComparer : IComparer<int[]>
+    {
+        public static readonly CodePointComparer Instance = new();
+
+        public int Compare(int[]? x, int[]? y) =>
+            x is null || y is null ? Comparer<int[]?>.Default.Compare(x, y) : ((ReadOnlySpan<int>)x).SequenceCompareTo(y);
+    }
+
+    /// <summary>Every transcription model OpenRouter lists right now; empty when the catalog could not be read. Needs no key.</summary>
+    public static async Task<IReadOnlyList<OpenRouterModel>> TranscriptionModelsAsync(
+        HttpClient http, CancellationToken cancellationToken, TimeProvider? time = null)
+    {
+        var reply = await new EngineHttp(http, static () => new Dictionary<string, string>(StringComparer.Ordinal), time)
+            .GetAsync(new Uri(Host, "api/v1/models?output_modalities=transcription"), cancellationToken)
+            .ConfigureAwait(false);
+        return reply is { Status: 200 } ok ? Catalog(ok.Body) : [];
+    }
+
+    private static bool IsNamePart(string part) =>
+        part.Length > 0
+        && part.EnumerateRunes().All(rune => TextElements.IsAlphanumeric(rune) || rune.Value is '-' or '.' or '_' or ':');
+
+    /// <summary>Swift's <c>CharacterSet.newlines</c>: U+000A–U+000D, U+0085, U+2028 and U+2029.</summary>
+    private static bool IsNewline(char c) => c is (>= (char)0x0A and <= (char)0x0D) or (char)0x85 or (char)0x2028 or (char)0x2029;
+}
+
+/// <summary>One entry of OpenRouter's transcription catalog.</summary>
+/// <param name="Id">The slug that is pinned and sent, such as <c>openai/whisper-1</c>.</param>
+/// <param name="Name">What the picker shows.</param>
+public sealed record OpenRouterModel(string Id, string Name);
+
+/// <summary>OpenRouter's transcription models over <c>POST /api/v1/audio/transcriptions</c>.</summary>
+public sealed class OpenRouterEngine : ITranscriptionEngine
+{
+    private readonly EngineHttp _http;
+    private readonly Func<string?> _modelOverride;
+
+    /// <summary>
+    /// The models that refused keyterms this run. The resend without them is
+    /// <see cref="EngineTranscriptionService"/>'s, as for every engine; this
+    /// only spares the next dictation on such a model the rejected upload.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, bool> _refusedKeyterms = new(StringComparer.Ordinal);
+
+    /// <summary>Creates the engine.</summary>
+    /// <param name="http">A shared client with an infinite timeout.</param>
+    /// <param name="apiKey">Reads the key at request time.</param>
+    /// <param name="modelOverride">The model pinned in Settings → Advanced, read per request; blank or malformed means the default.</param>
+    /// <param name="time">The clock for deadlines.</param>
+    /// <param name="logger">Where log lines go.</param>
+    /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    public OpenRouterEngine(
+        HttpClient http,
+        Func<string?> apiKey,
+        Func<string?>? modelOverride = null,
+        TimeProvider? time = null,
+        ILogger<OpenRouterEngine>? logger = null,
+        INetworkReachability? network = null)
+    {
+        _modelOverride = modelOverride ?? (() => null);
+        _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
+    }
+
+    /// <inheritdoc />
+    public string ModelId => OpenRouterApi.ResolveModel(_modelOverride());
+
+    /// <summary>
+    /// Sends FLAC: listed by both the guide and the reference, and half the
+    /// bytes of WAV against the 25 MB multipart cap. A model that refuses
+    /// keyterms is remembered and gets none from then on; the Dictionary still
+    /// corrects spellings afterwards.
+    /// </summary>
+    public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        var model = ModelId;
+        AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.OpenRouter);
+        var terms = _refusedKeyterms.ContainsKey(model) ? [] : OpenRouterApi.Keyterms(keywords);
+        try
+        {
+            return await SendAsync(upload, model, terms, deadline, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException e) when (terms.Count > 0 && OpenRouterApi.RefusesKeyterms(e))
+        {
+            _refusedKeyterms[model] = true;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The key resource answers 401 for a bad key. Only the key is checked: a
+    /// model is picked from the catalog, and one typed in Advanced that
+    /// OpenRouter lacks fails its dictation as unavailable, with the audio
+    /// kept — Settings would otherwise refuse a good key over a model name.
+    /// </summary>
+    public async Task<KeyCheck> ValidateKeyAsync(CancellationToken cancellationToken)
+    {
+        var reply = await _http.GetAsync(new Uri(OpenRouterApi.Host, "api/v1/key"), cancellationToken).ConfigureAwait(false);
+        return reply switch
+        {
+            null => new KeyCheck.Unreachable(),
+            { Status: 200 } => new KeyCheck.Valid(),
+            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            var (body, _) => new KeyCheck.Rejected(Multipart.ErrorMessage(body)),
+        };
+    }
+
+    private async Task<string> SendAsync(
+        AudioUpload upload, string model, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        var form = new Multipart();
+        foreach (var (name, value) in OpenRouterApi.FormFields(model, keywords))
+        {
+            form.Field(name, value);
+        }
+        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+        var body = await _http.PostAsync(
+                new Uri(OpenRouterApi.Host, "api/v1/audio/transcriptions"),
+                form,
+                deadline,
+                model,
+                (status, data) => OpenRouterApi.HttpError(status, data, model),
+                cancellationToken)
+            .ConfigureAwait(false);
+        return OpenRouterApi.ExtractText(body);
+    }
+}

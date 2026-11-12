@@ -32,6 +32,8 @@ public enum TranscriptionProvider
     OpenAI,
     /// <summary>xAI Grok Voice Transcribe 2.0; streams too.</summary>
     Xai,
+    /// <summary>OpenRouter: many vendors' transcription models behind one key; the model is picked from its catalog in Transcription.</summary>
+    OpenRouter,
     /// <summary>NVIDIA Parakeet TDT 0.6B v3, on this PC. No key, no network once downloaded.</summary>
     Parakeet,
 }
@@ -47,6 +49,7 @@ public static class TranscriptionProviderInfo
         (TranscriptionProvider.ElevenLabs, "elevenLabs"),
         (TranscriptionProvider.OpenAI, "openAI"),
         (TranscriptionProvider.Xai, "xai"),
+        (TranscriptionProvider.OpenRouter, "openRouter"),
         (TranscriptionProvider.Parakeet, "parakeet"),
     ];
 
@@ -87,6 +90,7 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.ElevenLabs => Secrets.SecretAccount.ElevenLabs,
         TranscriptionProvider.OpenAI => Secrets.SecretAccount.OpenAI,
         TranscriptionProvider.Xai => Secrets.SecretAccount.Xai,
+        TranscriptionProvider.OpenRouter => Secrets.SecretAccount.OpenRouter,
         TranscriptionProvider.Parakeet => null,
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
@@ -100,6 +104,7 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.ElevenLabs => "ElevenLabs",
         TranscriptionProvider.OpenAI => "OpenAI",
         TranscriptionProvider.Xai => "Grok",
+        TranscriptionProvider.OpenRouter => "OpenRouter",
         TranscriptionProvider.Parakeet => "Parakeet",
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
@@ -113,6 +118,8 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v2",
         TranscriptionProvider.OpenAI => "OpenAI GPT-Transcribe",
         TranscriptionProvider.Xai => "xAI Grok Voice Transcribe 2.0",
+        // The slug is the only name every model in its catalog has.
+        TranscriptionProvider.OpenRouter => Transcription.OpenRouterApi.DefaultModel,
         TranscriptionProvider.Parakeet => "NVIDIA Parakeet (on this PC)",
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
@@ -125,4 +132,14 @@ public static class TranscriptionProviderInfo
     public static bool SupportsSmart(this TranscriptionProvider provider) =>
         provider is TranscriptionProvider.Gemini or TranscriptionProvider.Microsoft
             or TranscriptionProvider.ElevenLabs or TranscriptionProvider.Xai;
+
+    /// <summary>
+    /// Why a typed model cannot be pinned for this service, or null if it can.
+    /// OpenRouter's names carry a vendor (<c>openai/whisper-1</c>); every other
+    /// service's are a bare name that may be spliced into a request path.
+    /// </summary>
+    public static string? ModelOverrideProblem(this TranscriptionProvider provider, string raw) =>
+        provider == TranscriptionProvider.OpenRouter
+            ? Transcription.OpenRouterApi.ModelProblem(raw)
+            : Transcription.GeminiConfig.ModelOverrideProblem(raw);
 }

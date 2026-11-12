@@ -343,6 +343,9 @@ public struct SettingsStore: Sendable {
         case openAI
         /// xAI Grok Voice Transcribe 2.0; streams too.
         case xai
+        /// OpenRouter: many vendors' transcription models behind one key; the
+        /// model is picked from its catalog in Transcription.
+        case openRouter
         /// NVIDIA Parakeet TDT 0.6B v3, on this Mac. No key, no network once
         /// the model is downloaded.
         case parakeet
@@ -365,6 +368,7 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return .elevenLabs
             case .openAI: return .openAI
             case .xai: return .xai
+            case .openRouter: return .openRouter
             case .parakeet, .appleSpeech, .gguf: return nil
             }
         }
@@ -400,6 +404,7 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return "ElevenLabs"
             case .openAI: return "OpenAI"
             case .xai: return "Grok"
+            case .openRouter: return "OpenRouter"
             case .parakeet: return "Parakeet"
             case .appleSpeech: return "Apple Speech"
             case .gguf: return "Local model"
@@ -415,6 +420,8 @@ public struct SettingsStore: Sendable {
             case .elevenLabs: return "ElevenLabs Scribe v2"
             case .openAI: return "OpenAI GPT-Transcribe"
             case .xai: return "xAI Grok Voice Transcribe 2.0"
+            // The slug is the only name every model in the catalog has.
+            case .openRouter: return OpenRouter.model
             // What the user picked for this service, which is the only part
             // that varies: the variant for Parakeet, the language for Apple
             // Speech, the model file for GGUF. Where it runs is said by the
@@ -436,7 +443,7 @@ public struct SettingsStore: Sendable {
             case .gemini, .microsoft, .xai, .parakeet: return true
             // transcribe.cpp streams, but Jot's GGUF path is whole-clip for
             // now: the streaming surface is a separate piece of work.
-            case .meta, .elevenLabs, .openAI, .appleSpeech, .gguf: return false
+            case .meta, .elevenLabs, .openAI, .openRouter, .appleSpeech, .gguf: return false
             }
         }
 
@@ -445,7 +452,7 @@ public struct SettingsStore: Sendable {
         public var supportsSmart: Bool {
             switch self {
             case .gemini, .microsoft, .elevenLabs, .xai: return true
-            case .meta, .openAI, .parakeet, .appleSpeech, .gguf: return false
+            case .meta, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf: return false
             }
         }
     }
@@ -485,7 +492,7 @@ public struct SettingsStore: Sendable {
             return ggufModel.map(GGUFCatalog.isInstalled) ?? false
         // Listed rather than defaulted: a new service must decide what "ready"
         // means here instead of inheriting a Keychain lookup it may not use.
-        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai:
+        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:
             return transcriptionProvider.keychainAccount.map(KeychainStore.hasKey) ?? false
         }
     }
@@ -556,9 +563,16 @@ public struct SettingsStore: Sendable {
         default:
             let raw = Self.defaults.string(forKey: Self.modelOverrideKey(provider))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let raw, !raw.isEmpty, GeminiConfig.modelOverrideProblem(raw) == nil else { return nil }
+            guard let raw, !raw.isEmpty, Self.modelOverrideProblem(raw, for: provider) == nil else { return nil }
             return raw
         }
+    }
+
+    /// Why a typed model can't be pinned for this service, or nil if it can.
+    /// OpenRouter's names carry a vendor (`openai/whisper-1`); every other
+    /// service's are a bare name that may be spliced into a request path.
+    public static func modelOverrideProblem(_ raw: String, for provider: TranscriptionProvider) -> String? {
+        provider == .openRouter ? OpenRouter.modelProblem(raw) : GeminiConfig.modelOverrideProblem(raw)
     }
 
     public func setModelOverride(_ raw: String?, for provider: TranscriptionProvider) {

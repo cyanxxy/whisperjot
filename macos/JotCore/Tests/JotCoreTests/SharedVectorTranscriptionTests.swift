@@ -460,6 +460,73 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         try SharedVectors.check("openai.json", generated: vector)
     }
 
+    // MARK: - OpenRouter
+
+    struct OpenRouterVector: Codable, Equatable {
+        struct Field: Codable, Equatable { var name: String; var value: String }
+        struct FieldsCase: Codable, Equatable { var keywords: [String]; var fields: [Field] }
+        struct ModelCase: Codable, Equatable { var name: String; var problem: String? }
+        struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }
+        struct RefusalCase: Codable, Equatable { var error: ErrorVector; var refusesKeyterms: Bool }
+        struct CatalogEntry: Codable, Equatable { var id: String; var name: String }
+        struct CatalogCase: Codable, Equatable { var body: String; var models: [CatalogEntry] }
+        var defaultModel: String
+        var maxKeyterms: Int
+        var formFields: [FieldsCase]
+        var modelNames: [ModelCase]
+        var httpErrors: [HTTPCase]
+        var keytermRefusals: [RefusalCase]
+        var catalog: [CatalogCase]
+        var extractText: [ParseVector]
+    }
+
+    func testOpenRouterVectorMatchesSwift() throws {
+        let model = OpenRouter.defaultModel
+        let vector = OpenRouterVector(
+            defaultModel: model,
+            maxKeyterms: OpenRouter.maxKeyterms,
+            formFields: ([[], ["Jot", "AC-42", "two\nlines", "carriage\rreturn", "café", "👩‍👩‍👧‍👦 family"],
+                          [String(repeating: "x", count: 100), String(repeating: "x", count: 101),
+                           String(repeating: "é", count: 100), String(repeating: "👍", count: 101)],
+                          Array(repeating: "a", count: 150)]).map { keywords in
+                .init(keywords: keywords, fields: OpenRouter.formFields(model: model, keywords: keywords)
+                    .map { .init(name: $0.name, value: $0.value) })
+            },
+            modelNames: ["openai/whisper-1", "qwen/qwen3-asr-1.7b:free", " google/chirp-3 ", "", "whisper-1", "openai/",
+                         "/whisper-1", "a/b/c", "openai/whisper 1", "openai/whisper?x", "vendor/Résumé"]
+                .map { .init(name: $0, problem: OpenRouter.modelProblem($0)) },
+            httpErrors: [
+                (401, #"{"error":{"message":"User not found.","code":401}}"#), (402, #"{"error":{"message":"Insufficient credits","code":402}}"#),
+                (403, #"{"error":{"message":"Key limit exceeded","code":403}}"#), (403, ""),
+                (400, #"{"error":{"message":"cannot use keyterms","code":400}}"#), (400, ""), (413, ""), (422, ""),
+                (404, #"{"error":{"message":"Not Found","code":404}}"#), (404, ""), (408, ""), (429, ""),
+                (503, #"{"error":{"message":"There is no available model provider that meets your routing requirements","code":503}}"#),
+                (503, #"{"error":{"message":"Service temporarily unavailable","code":503}}"#),
+                (503, ""), (502, #"{"error":{"message":"bad gateway","code":502}}"#), (524, ""), (529, ""),
+                (418, #"{"error":{"message":"teapot","code":418}}"#), (418, "x"),
+            ].map { status, body in
+                .init(status: status, body: body, error: ErrorVector(OpenRouter.httpError(status: status, data: Data(body.utf8), model: model)))
+            },
+            keytermRefusals: [
+                TranscriptionError.badRequest("Model cannot use Keyterms"), .badRequest("unsupported format"),
+                .modelUnavailable(model: "keyterms/x", detail: "keyterms"), .network("keyterms"),
+            ].map { .init(error: ErrorVector($0), refusesKeyterms: OpenRouter.refusesKeyterms($0)) },
+            // The order is pinned too: both pickers list the same models in the same order.
+            catalog: [
+                #"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"},"#
+                    + #"{"id":"x/b","name":"Whisper 10"},{"id":"x/a","name":"Whisper 9"},{"id":"x/c","name":"whisper"},"#
+                    + #"{"id":"x/d","name":"Ünicode"},{"id":"x/e","name":"Zed"}]}"#,
+                #"{"data":[]}"#, #"{"data":{}}"#, "garbage",
+            ].map { body in
+                .init(body: body, models: OpenRouter.catalog(from: Data(body.utf8)).map { .init(id: $0.id, name: $0.name) })
+            },
+            extractText: [#"{"text":"Hi there.","usage":{"seconds":2}}"#, #"{"text":""}"#, #"{"nottext":1}"#, "garbage"].map {
+                ParseVector(body: $0, OpenRouter.extractText(from:))
+            }
+        )
+        try SharedVectors.check("openrouter.json", generated: vector)
+    }
+
     // MARK: - The other engines
 
     struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }

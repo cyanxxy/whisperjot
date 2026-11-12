@@ -13,7 +13,7 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Piece | State |
 |---|---|
 | Core: session state machine, coordinator, hotkey grammar and router | Done, tested, vector-checked against macOS |
-| Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI and Meta transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
+| Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
 | Core: History index, retry queue, crash recovery, retention, settings | Done, tested, vector-checked |
 | Core: insertion ladder and clipboard restore | Done, tested |
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, tested, vector-checked |
@@ -150,7 +150,7 @@ architecture.
   size; a WAV or CAF header would claim it was empty.
 - **Uploads.** Gemini gets FLAC from a small built-in encoder (lossless,
   about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
-  as on macOS. Microsoft, ElevenLabs and xAI get the same FLAC; OpenAI gets
+  as on macOS. Microsoft, ElevenLabs, xAI and OpenRouter get the same FLAC; OpenAI gets
   the WAV its guide lists, and Meta the WAV its file endpoint requires.
 - **Insertion.** The text goes where the cursor is when the words are ready,
   even if you switched apps while it transcribed (unlike macOS, which then

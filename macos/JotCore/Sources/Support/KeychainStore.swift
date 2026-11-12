@@ -63,6 +63,7 @@ public enum KeychainStore {
         case elevenLabs = "elevenlabs-api-key"
         case openAI = "openai-api-key"
         case xai = "xai-api-key"
+        case openRouter = "openrouter-api-key"
 
         var label: String {
             switch self {
@@ -72,6 +73,7 @@ public enum KeychainStore {
             case .elevenLabs: return "ElevenLabs API key"
             case .openAI: return "OpenAI API key"
             case .xai: return "xAI API key"
+            case .openRouter: return "OpenRouter API key"
             }
         }
     }

@@ -254,9 +254,14 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             TranscriptionProvider.ElevenLabs => new ElevenLabsEngine(_http, () => trimmed, () => true, Pinned).ValidateKeyAsync(cancellationToken),
             TranscriptionProvider.Xai => new GrokEngine(_http, () => trimmed, () => true, Pinned).ValidateKeyAsync(cancellationToken),
             TranscriptionProvider.Meta => new MetaEngine(_http, () => trimmed, Pinned).ValidateKeyAsync(cancellationToken),
+            TranscriptionProvider.OpenRouter => new OpenRouterEngine(_http, () => trimmed, Pinned).ValidateKeyAsync(cancellationToken),
             _ => throw new NotSupportedException($"{provider.DisplayName()} is not available on Windows yet."),
         };
     }
+
+    /// <summary>OpenRouter's transcription catalog, for the model picker; empty when it could not be read.</summary>
+    public Task<IReadOnlyList<OpenRouterModel>> OpenRouterModelsAsync(CancellationToken cancellationToken) =>
+        OpenRouterApi.TranscriptionModelsAsync(_http, cancellationToken);
 
     /// <summary>Lets an in-flight recording reach the disk, then releases everything.</summary>
     public async ValueTask DisposeAsync()
@@ -326,6 +331,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                 [TranscriptionProvider.Xai] = Service(
                     new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
                         loggers.CreateLogger<GrokEngine>(), _network),
+                    flac),
+                // FLAC: listed by OpenRouter's guide and reference, half the bytes against its 25 MB cap.
+                [TranscriptionProvider.OpenRouter] = Service(
+                    new OpenRouterEngine(_http, Key(SecretAccount.OpenRouter), Pinned(TranscriptionProvider.OpenRouter), time,
+                        loggers.CreateLogger<OpenRouterEngine>(), _network),
                     flac),
                 // WAV: the only container Meta's file endpoint takes.
                 [TranscriptionProvider.Meta] = Service(

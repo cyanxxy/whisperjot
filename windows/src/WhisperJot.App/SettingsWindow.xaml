@@ -66,6 +66,12 @@
             <TextBlock Text="The resource's name, as in https://NAME.cognitiveservices.azure.com."
                        TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
           </StackPanel>
+          <StackPanel x:Name="OpenRouterPanel" Spacing="{StaticResource JotSpacingXs}" Visibility="Collapsed">
+            <ComboBox x:Name="OpenRouterModelPicker" Header="Model" HorizontalAlignment="Stretch"
+                      PlaceholderText="Loading OpenRouter's models…" SelectionChanged="OnOpenRouterModelChanged" />
+            <TextBlock x:Name="OpenRouterModelNote" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+            <HyperlinkButton Content="Compare models" NavigateUri="https://openrouter.ai/models?output_modalities=transcription" Padding="0" />
+          </StackPanel>
           <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
           <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
             <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />

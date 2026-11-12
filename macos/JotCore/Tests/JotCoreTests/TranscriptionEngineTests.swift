@@ -239,6 +239,59 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertEqual(OpenAI.httpError(status: 400, data: json(#"{"error":{"message":"bad keyword"}}"#)), .badRequest("bad keyword"))
     }
 
+    // MARK: - OpenRouter
+
+    /// OpenRouter names every model `vendor/model`; the bare-name rule the
+    /// other services share would refuse every one of them.
+    func testOpenRouterModelsCarryTheirVendor() {
+        let settings = SettingsStore()
+        settings.setModelOverride(" openai/whisper-large-v3-turbo ", for: .openRouter)
+        XCTAssertEqual(OpenRouter.model, "openai/whisper-large-v3-turbo")
+        XCTAssertEqual(OpenRouterEngine(apiKey: { nil }).modelID, "openai/whisper-large-v3-turbo")
+
+        for bad in ["whisper-1", "openai/", "/whisper-1", "a/b/c", "openai/whisper 1", "https://x/y"] {
+            XCTAssertNotNil(OpenRouter.modelProblem(bad), bad)
+            UserDefaults.standard.set(bad, forKey: SettingsStore.modelOverrideKey(.openRouter))
+            XCTAssertEqual(OpenRouter.model, OpenRouter.defaultModel, "\(bad) must fall back, not break dictation")
+        }
+        XCTAssertNil(OpenRouter.modelProblem("qwen/qwen3-asr-1.7b:free"))
+        // The vendor rule is OpenRouter's alone.
+        XCTAssertNotNil(SettingsStore.modelOverrideProblem("openai/gpt-transcribe", for: .openAI))
+    }
+
+    /// Only a 400 that names keyterms is retried without them: any other bad
+    /// request would fail the same way twice, at the price of two uploads.
+    func testOpenRouterRetriesOnlyAKeytermRefusal() {
+        XCTAssertTrue(OpenRouter.refusesKeyterms(.badRequest("Model openai/whisper-1 cannot use keyterms")))
+        XCTAssertFalse(OpenRouter.refusesKeyterms(.badRequest("Unsupported audio format")))
+        XCTAssertFalse(OpenRouter.refusesKeyterms(.modelUnavailable(model: "keyterms/x", detail: nil)))
+    }
+
+    /// Only the documented routing 503 waits for a settings change; any other
+    /// 503 is an outage the retry queue should ride out on its own.
+    func testOpenRouterOnlyTheRoutingRefusalBlocks() {
+        let routing = json(#"{"error":{"message":"There is no available model provider that meets your routing requirements","code":503}}"#)
+        let overload = json(#"{"error":{"message":"Service temporarily unavailable","code":503}}"#)
+        XCTAssertEqual(OpenRouter.httpError(status: 503, data: routing, model: "m"),
+                       .modelUnavailable(model: "m", detail: "There is no available model provider that meets your routing requirements"))
+        XCTAssertEqual(OpenRouter.httpError(status: 503, data: overload, model: "m"), .network("http_503"))
+        // A refused 403 must not look like a bad Dictionary entry, which the
+        // shared service would answer with a second upload.
+        XCTAssertEqual(OpenRouter.httpError(status: 403, data: json(#"{"error":{"message":"Key limit exceeded"}}"#), model: "m"),
+                       .modelUnavailable(model: "m", detail: "Key limit exceeded"))
+    }
+
+    /// The catalog feeds the model picker, so an entry that could not be
+    /// pinned is never offered.
+    func testOpenRouterCatalogOffersOnlyPinnableModels() {
+        let body = json(#"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"}]}"#)
+        XCTAssertEqual(OpenRouter.catalog(from: body), [
+            .init(id: "google/chirp-3", name: "google/chirp-3"),
+            .init(id: "openai/whisper-1", name: "OpenAI: Whisper"),
+        ])
+        XCTAssertEqual(OpenRouter.catalog(from: json("garbage")), [])
+    }
+
     // MARK: - Settings
 
     func testWhatEachServiceSupports() {

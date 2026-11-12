@@ -101,6 +101,7 @@ a Gemini key.
 | **ElevenLabs Scribe v2** | ✓ | ✗ | Cloud, your key |
 | **OpenAI GPT-Transcribe** | ✗ | ✗ | Cloud, your key |
 | **Meta Muse Voice Transcribe** | ✗ | ✗ | Cloud, your key |
+| **OpenRouter** (any model in its speech-to-text catalog: Whisper, Deepgram, AssemblyAI, Voxtral, Qwen3-ASR…) | ✗ | ✗ | Cloud, your OpenRouter key |
 | **NVIDIA Parakeet** (v3 · Ultra) | ✗ | ✓ | 🖥️ **On your Mac** |
 | **Apple Speech** | ✗ | ✗ | 🖥️ **On your Mac** |
 | **Local GGUF models** (Whisper · Qwen3-ASR · SenseVoice · GigaAM) | ✗ | ✗ | 🖥️ **On your Mac** |

@@ -32,6 +32,8 @@ public enum SecretAccount
     OpenAI,
     /// <summary>xAI.</summary>
     Xai,
+    /// <summary>OpenRouter.</summary>
+    OpenRouter,
 }
 
 /// <summary>Stable names for <see cref="SecretAccount"/>.</summary>
@@ -50,6 +52,7 @@ public static class SecretAccountIds
         SecretAccount.ElevenLabs => "elevenlabs-api-key",
         SecretAccount.OpenAI => "openai-api-key",
         SecretAccount.Xai => "xai-api-key",
+        SecretAccount.OpenRouter => "openrouter-api-key",
         _ => throw new ArgumentOutOfRangeException(nameof(account), account, null),
     };
 
@@ -62,6 +65,7 @@ public static class SecretAccountIds
         SecretAccount.ElevenLabs => "ElevenLabs API key",
         SecretAccount.OpenAI => "OpenAI API key",
         SecretAccount.Xai => "xAI API key",
+        SecretAccount.OpenRouter => "OpenRouter API key",
         _ => throw new ArgumentOutOfRangeException(nameof(account), account, null),
     };
 }

@@ -41,18 +41,20 @@ import Foundation
 ///  - OpenAI: 25 MB per file; the enforced error names 26214400 bytes —
 ///    api/reference/.../transcriptions/create.
 ///  - Meta Muse: 10 minutes / 32 MB — dev.meta.ai transcribe reference.
+///  - OpenRouter: 25 MB per multipart upload, "the same cap OpenAI
+///    enforces" — the speech-to-text guide, read 2026-11-12.
 ///  - ElevenLabs, Microsoft, xAI: no byte ceiling is documented for the
 ///    operations this app calls, so only the app-wide duration cap applies.
 public enum AudioLimits {
     public enum Provider: String, Sendable, CaseIterable {
-        case gemini, openAI, elevenLabs, microsoft, grok, meta, parakeet
+        case gemini, openAI, elevenLabs, microsoft, grok, meta, openRouter, parakeet
     }
 
     /// Byte ceiling on one request body, where the vendor documents one.
     static func requestCeilingBytes(_ provider: Provider) -> Int? {
         switch provider {
         case .gemini: return 20 * 1_000_000
-        case .openAI: return 26_214_400 // 25 MiB, the figure the error names
+        case .openAI, .openRouter: return 26_214_400 // 25 MiB, the figure OpenAI's error names
         case .meta: return 32 * 1_000_000
         case .elevenLabs, .microsoft, .grok, .parakeet: return nil
         }
@@ -62,7 +64,7 @@ public enum AudioLimits {
     static func durationCeiling(_ provider: Provider) -> TimeInterval? {
         switch provider {
         case .meta: return 10 * 60
-        case .gemini, .openAI, .elevenLabs, .microsoft, .grok, .parakeet: return nil
+        case .gemini, .openAI, .elevenLabs, .microsoft, .grok, .openRouter, .parakeet: return nil
         }
     }
 
@@ -125,6 +127,7 @@ public enum AudioLimits {
         case .microsoft: return "Microsoft"
         case .grok: return "Grok"
         case .meta: return "Meta Muse"
+        case .openRouter: return "OpenRouter"
         case .parakeet: return "Parakeet"
         }
     }

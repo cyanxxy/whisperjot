@@ -68,6 +68,7 @@ enum JotUI {
             static let elevenLabs = Color(nsColor: .systemGray)
             static let openAI = Color(nsColor: .systemMint)
             static let xai = Color(nsColor: .darkGray)
+            static let openRouter = Color(nsColor: .systemCyan)
             static let parakeet = Color(nsColor: .systemGreen)
             /// The other on-device model. Deliberately not `parakeet`'s green:
             /// the two local services sit side by side in the picker and have

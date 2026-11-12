@@ -46,6 +46,8 @@ namespace WhisperJot.Core.Transcription;
 /// or after base64, so the stricter explicit figure is used).
 /// OpenAI — 25 MB per file; the enforced error names 26214400 bytes.
 /// Meta Muse — 10 minutes / 32 MB (dev.meta.ai transcribe reference).
+/// OpenRouter — 25 MB per multipart upload, "the same cap OpenAI enforces"
+/// (speech-to-text guide, read 2026-11-12).
 /// ElevenLabs, Microsoft, xAI — no byte ceiling is documented for the
 /// operations this app calls, so only the app-wide duration cap applies.
 /// </para>
@@ -64,7 +66,7 @@ public static class AudioLimits
     internal static int? RequestCeilingBytes(TranscriptionProvider provider) => provider switch
     {
         TranscriptionProvider.Gemini => 20 * 1_000_000,
-        TranscriptionProvider.OpenAI => 26_214_400, // 25 MiB, the figure the error names
+        TranscriptionProvider.OpenAI or TranscriptionProvider.OpenRouter => 26_214_400, // 25 MiB, the figure OpenAI's error names
         TranscriptionProvider.Meta => 32 * 1_000_000,
         _ => null,
     };

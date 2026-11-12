@@ -48,7 +48,7 @@ public enum SetupGap: Equatable, Sendable {
             // would read "the Local model model".
             case .gguf:
                 return "Choose a model in Settings → Transcription"
-            case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai:
+            case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:
                 return "Add your \(provider.displayName) API key in Settings → Transcription"
             }
         }

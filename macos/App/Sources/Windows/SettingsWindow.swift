@@ -564,6 +564,7 @@ struct PrivacyPane: View {
         case .elevenLabs: return "Sent to ElevenLabs (api.elevenlabs.io) with your key"
         case .openAI: return "Sent to OpenAI (api.openai.com) with your key"
         case .xai: return "Sent to xAI (api.x.ai) with your key"
+        case .openRouter: return "Sent to OpenRouter (openrouter.ai) with your key, and on to the company serving the model"
         case .parakeet, .appleSpeech, .gguf: return "Never leaves — transcribed on this Mac"
         }
     }
@@ -940,7 +941,7 @@ private struct ServiceModelSection: View {
     @State private var applied: String?
     @FocusState private var focused: Bool
 
-    private var problem: String? { GeminiConfig.modelOverrideProblem(draft) }
+    private var problem: String? { SettingsStore.modelOverrideProblem(draft, for: provider) }
     private var normalized: String? {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -976,6 +977,12 @@ private struct ServiceModelSection: View {
             applied = settings.modelOverride(for: provider)
             draft = applied ?? ""
         }
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            // The Transcription page's picker pins the same value.
+            guard note.object as? String == SettingsStore.modelOverrideKey(provider), !focused else { return }
+            applied = settings.modelOverride(for: provider)
+            draft = applied ?? ""
+        }
         .onChange(of: focused) { wasFocused, _ in
             if wasFocused { apply() }
         }
@@ -985,6 +992,9 @@ private struct ServiceModelSection: View {
         var text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Pin another model here when \(provider.displayName) renames one or ships a newer one."
         if provider == .microsoft {
             text += " Live uses the streaming deployment set in Transcription."
+        }
+        if provider == .openRouter {
+            text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Type any OpenRouter model as vendor/model — for one the picker in Transcription doesn't list yet."
         }
         return text
     }
@@ -1075,6 +1085,8 @@ struct TranscriptionServiceSection: View {
                         ggufRows
                     } else if let account = provider.keychainAccount {
                         if provider == .microsoft { microsoftRows }
+                        // Before the key: saving a key also checks the model.
+                        if provider == .openRouter { OpenRouterModelPicker() }
                         keyRows(account)
                     }
                 } header: {
@@ -1742,6 +1754,8 @@ struct TranscriptionServiceSection: View {
             return "Recordings go to OpenAI (api.openai.com) under your key." + Self.sharedNote(provider)
         case .xai:
             return "Recordings go to xAI (api.x.ai) under your key." + Self.sharedNote(provider)
+        case .openRouter:
+            return "Recordings go to OpenRouter (openrouter.ai) under your key, which passes them to the company serving the model you pick below — Google, OpenAI, ElevenLabs, Deepgram and more. Your OpenRouter privacy settings decide which of them may receive it." + Self.sharedNote(provider)
         }
     }
 
@@ -1765,6 +1779,7 @@ extension SettingsStore.TranscriptionProvider {
         case .elevenLabs: return "waveform"
         case .openAI: return "circle.hexagongrid.fill"
         case .xai: return "bolt.fill"
+        case .openRouter: return "arrow.triangle.branch"
         case .parakeet: return "cpu"
         case .appleSpeech: return "apple.logo"
         case .gguf: return "shippingbox"
@@ -1780,6 +1795,7 @@ extension SettingsStore.TranscriptionProvider {
         case .elevenLabs: return URL(string: "https://elevenlabs.io/app/settings/api-keys")
         case .openAI: return URL(string: "https://platform.openai.com/api-keys")
         case .xai: return URL(string: "https://console.x.ai")
+        case .openRouter: return URL(string: "https://openrouter.ai/settings/keys")
         case .parakeet, .appleSpeech, .gguf: return nil
         }
     }
@@ -1792,10 +1808,57 @@ extension SettingsStore.TranscriptionProvider {
         case .elevenLabs: return JotUI.Colors.Tile.elevenLabs
         case .openAI: return JotUI.Colors.Tile.openAI
         case .xai: return JotUI.Colors.Tile.xai
+        case .openRouter: return JotUI.Colors.Tile.openRouter
         case .parakeet: return JotUI.Colors.Tile.parakeet
         case .appleSpeech: return JotUI.Colors.Tile.appleSpeech
         case .gguf: return JotUI.Colors.Tile.gguf
         }
+    }
+}
+
+/// OpenRouter's model, chosen from its live speech-to-text catalog. The list
+/// changes as vendors join, so it is read when the row appears rather than
+/// baked into the app; a model pinned in Advanced that the catalog does not
+/// list stays shown as the selection.
+private struct OpenRouterModelPicker: View {
+    private let settings = SettingsStore()
+    @State private var catalog: [OpenRouter.CatalogModel] = []
+    @State private var loading = true
+    @State private var model = OpenRouter.model
+
+    var body: some View {
+        Picker("Model", selection: $model) {
+            ForEach(catalog) { entry in Text(entry.name).tag(entry.id) }
+            if !catalog.contains(where: { $0.id == model }) { Text(model).tag(model) }
+        }
+        .disabled(catalog.isEmpty)
+        .onChange(of: model) { _, chosen in
+            guard chosen != OpenRouter.model else { return }
+            settings.setModelOverride(chosen == OpenRouter.defaultModel ? nil : chosen, for: .openRouter)
+        }
+        .task {
+            catalog = await OpenRouter.transcriptionModels()
+            loading = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            if note.object as? String == SettingsStore.modelOverrideKey(.openRouter) { model = OpenRouter.model }
+        }
+        HStack {
+            Text(caption)
+                .font(JotUI.TypeScale.labelSmall())
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let browse = URL(string: "https://openrouter.ai/models?output_modalities=transcription") {
+                Link("Compare models", destination: browse)
+                    .font(JotUI.TypeScale.labelSmall())
+            }
+        }
+    }
+
+    private var caption: String {
+        if loading { return "Loading OpenRouter's speech-to-text models…" }
+        if catalog.isEmpty { return "Couldn't load OpenRouter's model list — you can type a model in Advanced." }
+        return "\(catalog.count) models. Dictionary terms are left off for a model that can't take them."
     }
 }
 

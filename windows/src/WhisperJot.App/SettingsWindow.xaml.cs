@@ -49,6 +49,10 @@ public sealed partial class SettingsWindow : Window
     private readonly Dictionary<string, StackPanel> _pages;
     private readonly Action _showDictionary;
     private CancellationTokenSource? _keyCheck;
+    private readonly CancellationTokenSource _closing = new();
+    private Task<IReadOnlyList<OpenRouterModel>>? _openRouterCatalogLoad;
+    private List<OpenRouterModel> _openRouterEntries = [];
+    private bool _fillingOpenRouterPicker;
     private bool _loading;
 
     public SettingsWindow(WhisperJotServices services, string logFile, Action showDictionary)
@@ -78,6 +82,8 @@ public sealed partial class SettingsWindow : Window
         {
             _keyCheck?.Cancel();
             _keyCheck?.Dispose();
+            _closing.Cancel();
+            _closing.Dispose();
         };
         Load();
         ShowPage("general");
@@ -274,8 +280,15 @@ public sealed partial class SettingsWindow : Window
         var service = SelectedService;
         var name = service.DisplayName();
         var hasKey = service.SecretAccount() is { } account && _services.Secrets.Has(account);
-        ServiceModel.Text = $"Model: {service.ModelName()}";
+        ServiceModel.Text = service == TranscriptionProvider.OpenRouter
+            ? $"Model: {OpenRouterApi.ResolveModel(_services.Settings.Current.ModelOverride(service))}"
+            : $"Model: {service.ModelName()}";
         AzurePanel.Visibility = service == TranscriptionProvider.Microsoft ? Visibility.Visible : Visibility.Collapsed;
+        OpenRouterPanel.Visibility = service == TranscriptionProvider.OpenRouter ? Visibility.Visible : Visibility.Collapsed;
+        if (service == TranscriptionProvider.OpenRouter)
+        {
+            ShowOpenRouterModels();
+        }
         KeyBox.Password = "";
         KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {name} API key";
         RemoveKeyButton.IsEnabled = hasKey;
@@ -286,7 +299,9 @@ public sealed partial class SettingsWindow : Window
 
         var app = _services.Identity.DisplayName;
         LeavesHeading.Text = "What leaves your PC";
-        LeavesAudio.Text = $"Sent to {name}, with your own key, to be transcribed.";
+        LeavesAudio.Text = service == TranscriptionProvider.OpenRouter
+            ? "Sent to OpenRouter, with your own key, and on to the company serving the model you pinned; your OpenRouter privacy settings decide which may receive it."
+            : $"Sent to {name}, with your own key, to be transcribed.";
         LeavesOther.Text = "Never leaves this PC.";
         LeavesFooter.Text = $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} talks only to the service you picked, with your own key.";
 
@@ -294,6 +309,75 @@ public sealed partial class SettingsWindow : Window
         ServiceModelBox.Header = $"{name} model";
         ServiceModelBox.PlaceholderText = $"{service.ModelName()} (default)";
         ServiceModelBox.Text = _services.Settings.Current.ModelOverride(service) ?? "";
+    }
+
+    /// <summary>
+    /// Fills the OpenRouter model picker. The catalog is read once per window,
+    /// since it changes as vendors join, and every refresh while it loads waits
+    /// on that one read; a read that came back empty is tried again on the next
+    /// refresh. A pinned model the catalog does not list stays shown as the
+    /// selection.
+    /// </summary>
+    private async void ShowOpenRouterModels()
+    {
+        if (_openRouterCatalogLoad is not { IsCompletedSuccessfully: true })
+        {
+            OpenRouterModelPicker.IsEnabled = false;
+            OpenRouterModelNote.Text = "";
+        }
+        _openRouterCatalogLoad ??= _services.OpenRouterModelsAsync(_closing.Token);
+        IReadOnlyList<OpenRouterModel> catalog;
+        try
+        {
+            catalog = await _openRouterCatalogLoad;
+        }
+        catch (OperationCanceledException)
+        {
+            return; // the window closed while the list loaded
+        }
+        if (catalog.Count == 0)
+        {
+            _openRouterCatalogLoad = null;
+        }
+
+        var current = OpenRouterApi.ResolveModel(_services.Settings.Current.ModelOverride(TranscriptionProvider.OpenRouter));
+        var entries = catalog.ToList();
+        if (entries.Count > 0 && !entries.Exists(m => m.Id == current))
+        {
+            entries.Add(new OpenRouterModel(current, current));
+        }
+        _openRouterEntries = entries;
+        _fillingOpenRouterPicker = true;
+        try
+        {
+            OpenRouterModelPicker.ItemsSource = entries.Select(m => m.Name).ToList();
+            OpenRouterModelPicker.SelectedIndex = entries.FindIndex(m => m.Id == current);
+        }
+        finally
+        {
+            _fillingOpenRouterPicker = false;
+        }
+        OpenRouterModelPicker.IsEnabled = entries.Count > 0;
+        OpenRouterModelPicker.PlaceholderText = entries.Count > 0 ? "Choose a model" : "Model list unavailable";
+        OpenRouterModelNote.Text = entries.Count > 0
+            ? $"{catalog.Count} speech-to-text models. Dictionary terms are left off for a model that can't take them."
+            : "Couldn't load OpenRouter's model list — you can type a model in Advanced.";
+    }
+
+    private void OnOpenRouterModelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var index = OpenRouterModelPicker.SelectedIndex;
+        if (_loading || _fillingOpenRouterPicker || index < 0 || index >= _openRouterEntries.Count)
+        {
+            return;
+        }
+        var chosen = _openRouterEntries[index].Id;
+        _services.Settings.SetModelOverride(TranscriptionProvider.OpenRouter, chosen == OpenRouterApi.DefaultModel ? null : chosen);
+        ServiceModel.Text = $"Model: {chosen}";
+        if (SelectedService == TranscriptionProvider.OpenRouter)
+        {
+            ServiceModelBox.Text = _services.Settings.Current.ModelOverride(TranscriptionProvider.OpenRouter) ?? "";
+        }
     }
 
     private void OnAzureResourceChanged(object sender, RoutedEventArgs e)
@@ -448,7 +532,7 @@ public sealed partial class SettingsWindow : Window
             (endpoint.Length > 0 ? GeminiConfig.EndpointOverrideProblem(endpoint) : null)
             ?? (transcribe.Length > 0 ? GeminiConfig.ModelOverrideProblem(transcribe) : null)
             ?? (cleanup.Length > 0 ? GeminiConfig.ModelOverrideProblem(cleanup) : null)
-            ?? (serviceModel.Length > 0 ? GeminiConfig.ModelOverrideProblem(serviceModel) : null);
+            ?? (serviceModel.Length > 0 ? SelectedService.ModelOverrideProblem(serviceModel) : null);
         if (problem is not null)
         {
             AdvancedStatus.Text = problem;
@@ -463,6 +547,10 @@ public sealed partial class SettingsWindow : Window
         if (SelectedService != TranscriptionProvider.Gemini)
         {
             _services.Settings.SetModelOverride(SelectedService, serviceModel);
+            if (SelectedService == TranscriptionProvider.OpenRouter)
+            {
+                RefreshService(); // the Transcription page's picker shows the same model
+            }
         }
         AdvancedStatus.Text = "Applied. The next dictation uses these.";
     }

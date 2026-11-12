@@ -16,6 +16,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Transcription;
@@ -131,5 +132,94 @@ public sealed class EngineHttpTests
             _ => "unreachable",
         });
         Assert.Equal(new Uri("https://api.openai.com/v1/models/gpt-transcribe"), handler.Requests[0].Uri);
+    }
+
+    [Fact]
+    public async Task OpenRouter_remembers_a_model_that_refuses_keyterms()
+    {
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Model openai/whisper-1 cannot use keyterms","code":400}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "sk-or-test", () => "openai/whisper-1", new FakeTimeProvider());
+        var token = TestContext.Current.CancellationToken;
+
+        // The refusal goes up: the resend without keywords is the shared service's, as for every engine.
+        var refused = await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        var next = await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+
+        Assert.Equal(TranscriptionErrorKind.BadRequest, refused.Kind);
+        Assert.Equal("Again.", next);
+        var requests = handler.Requests;
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, r => Assert.Equal(new Uri("https://openrouter.ai/api/v1/audio/transcriptions"), r.Uri));
+        Assert.Equal("Bearer sk-or-test", requests[0].Headers["Authorization"]);
+        Assert.Contains("name=\"keyterms[]\"", requests[0].BodyText, StringComparison.Ordinal);
+        // The next dictation does not pay a rejected upload first.
+        Assert.DoesNotContain("keyterms[]", requests[1].BodyText, StringComparison.Ordinal);
+        Assert.Contains("\r\n\r\nopenai/whisper-1\r\n", requests[1].BodyText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OpenRouter_other_bad_requests_keep_the_keyterms()
+    {
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Unsupported audio","code":400}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Hi."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", time: new FakeTimeProvider());
+        var token = TestContext.Current.CancellationToken;
+
+        await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+
+        Assert.Contains("keyterms[]", handler.Requests[1].BodyText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "valid")]
+    [InlineData(HttpStatusCode.Unauthorized, "User not found.")]
+    [InlineData(HttpStatusCode.BadGateway, "unreachable")]
+    public async Task OpenRouter_key_check_reads_the_key_alone(HttpStatusCode status, string expected)
+    {
+        var handler = new RecordingHandler().Respond(status, """{"error":{"message":"User not found.","code":401}}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "nobody/no-such-model");
+
+        var check = await engine.ValidateKeyAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, check switch
+        {
+            KeyCheck.Valid => "valid",
+            KeyCheck.Rejected rejected => rejected.Message,
+            _ => "unreachable",
+        });
+        // A model name, right or wrong, never decides whether a key is saved.
+        Assert.Equal(new Uri("https://openrouter.ai/api/v1/key"), Assert.Single(handler.Requests).Uri);
+    }
+
+    [Theory]
+    [InlineData("openai/whisper-1", "openai/whisper-1")]
+    [InlineData("whisper-1", "google/gemini-3.5-transcribe")]
+    [InlineData("", "google/gemini-3.5-transcribe")]
+    public void OpenRouter_model_override_needs_a_vendor(string pinned, string expected)
+    {
+        Assert.Equal(expected, new OpenRouterEngine(new HttpClient(new RecordingHandler()), () => "k", () => pinned).ModelId);
+        Assert.NotNull(TranscriptionProvider.OpenAI.ModelOverrideProblem("openai/whisper-1"));
+    }
+
+    [Fact]
+    public async Task OpenRouter_catalog_offers_only_models_that_can_be_pinned()
+    {
+        var handler = new RecordingHandler().Respond(HttpStatusCode.OK,
+            """{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"}]}""");
+
+        using var http = new HttpClient(handler);
+
+        var models = await OpenRouterApi.TranscriptionModelsAsync(http, TestContext.Current.CancellationToken);
+
+        Assert.Equal([new OpenRouterModel("google/chirp-3", "google/chirp-3"), new OpenRouterModel("openai/whisper-1", "OpenAI: Whisper")], models);
+        Assert.Equal(new Uri("https://openrouter.ai/api/v1/models?output_modalities=transcription"), handler.Requests[0].Uri);
+        Assert.False(handler.Requests[0].Headers.ContainsKey("Authorization"));
+        Assert.Empty(OpenRouterApi.Catalog("garbage"u8));
     }
 }

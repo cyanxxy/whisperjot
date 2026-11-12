@@ -23,6 +23,7 @@ Everything else stays on your Mac. The code is open — verify all of this.
    | ElevenLabs Scribe v2 | `api.elevenlabs.io` |
    | OpenAI GPT-Transcribe | `api.openai.com` |
    | xAI Grok Voice Transcribe 2.0 | `api.x.ai` |
+   | OpenRouter (any model in its speech-to-text catalog) | `openrouter.ai`, which forwards the audio to the company serving the model you pick (Google, OpenAI, ElevenLabs, Deepgram, AssemblyAI, Mistral and others). Your OpenRouter account's privacy settings — training, retention, zero data retention — decide which of them may receive it; WhisperJot sends no routing preferences of its own. Settings → Advanced also reads OpenRouter's public model list from `openrouter.ai`, without your key, to fill its model picker. |
    | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra build) | none — it runs on this Mac. The one-time model download (480–630 MB, by model) comes from `huggingface.co`, when you click Download. Letting the Dictionary guide the model fetches one more file from there, also only when you ask. |
    | Apple Speech | none — it runs on this Mac, on models macOS owns. WhisperJot downloads nothing: asking for a language hands the request to macOS, which fetches it the same way system Dictation does. |
    | A local GGUF model (Whisper, Qwen3-ASR, SenseVoice, GigaAM) | none — it runs on this Mac. The one-time model download comes from `huggingface.co` and its download CDN, when you click Download. |

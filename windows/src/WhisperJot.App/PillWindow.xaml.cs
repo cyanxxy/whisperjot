@@ -20,6 +20,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.Graphics;
+using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
@@ -46,6 +47,7 @@ public sealed partial class PillWindow : Window
     private readonly WhisperJotServices _services;
     private readonly DictationCoordinator _coordinator;
     private readonly PillPresenter _presenter;
+    private readonly HeldBackgroundNotice _notices = new();
     private readonly DispatcherQueueTimer _dismissTimer;
     private readonly nint _handle;
     private readonly double _meterMaxHeight;
@@ -85,13 +87,48 @@ public sealed partial class PillWindow : Window
 
         _coordinator.Changed += OnCoordinatorChanged;
         settings.Changed += OnSettingsChanged;
+        // Raised off the UI thread, by the retry drain and crash recovery.
+        services.RetryQueue.Drained += OnDrained;
+        services.RetryQueue.DrainBlocked += OnDrainBlocked;
+        services.RetryQueue.TranscriptionSucceeded += OnTranscriptionSucceeded;
+        services.Recovery.RecoveredLastDictation += OnRecovered;
         Closed += (_, _) =>
         {
             _coordinator.Changed -= OnCoordinatorChanged;
             settings.Changed -= OnSettingsChanged;
+            services.RetryQueue.Drained -= OnDrained;
+            services.RetryQueue.DrainBlocked -= OnDrainBlocked;
+            services.RetryQueue.TranscriptionSucceeded -= OnTranscriptionSucceeded;
+            services.Recovery.RecoveredLastDictation -= OnRecovered;
         };
         DispatcherQueue.TryEnqueue(Rest);
     }
+
+    private void OnDrained(object? sender, RetryDrainedEventArgs e) =>
+        Announce(BackgroundTopic.Drained, BackgroundNotices.Drained(e.Recovered));
+
+    private void OnDrainBlocked(object? sender, RetryBlockedEventArgs e) =>
+        Announce(BackgroundTopic.Blocked, BackgroundNotices.Blocked(e.Error.Kind));
+
+    private void OnRecovered(object? sender, EventArgs e) =>
+        Announce(BackgroundTopic.Recovered, BackgroundNotices.Recovered);
+
+    private void OnTranscriptionSucceeded(object? sender, EventArgs e) =>
+        DispatcherQueue.TryEnqueue(_notices.TranscriptionSucceeded);
+
+    /// <summary>
+    /// Shows a background notice now if nothing of the user's own dictation is
+    /// on the pill, or holds it for <see cref="Rest"/>.
+    /// </summary>
+    private void Announce(BackgroundTopic topic, PillContent notice) => DispatcherQueue.TryEnqueue(() =>
+    {
+        // A dictation's own result ("Copied — press Ctrl+V") keeps the pill until it is dismissed.
+        var pillIsFree = _coordinator.State.IsAtRest && (_resting || !_visible);
+        if (_notices.Offer(topic, notice, pillIsFree) is { } now)
+        {
+            Render(now);
+        }
+    });
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
@@ -108,6 +145,11 @@ public sealed partial class PillWindow : Window
     private void Rest()
     {
         _dismissTimer.Stop();
+        if (_coordinator.State.IsAtRest && _notices.TakeHeld() is { } held)
+        {
+            Render(held);
+            return;
+        }
         _shownKind = PillKind.Hidden;
         if (!_services.Settings.Current.ShowIdleIndicator)
         {

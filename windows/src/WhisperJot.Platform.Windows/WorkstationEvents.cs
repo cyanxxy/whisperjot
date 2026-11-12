@@ -50,6 +50,17 @@ public sealed unsafe partial class WorkstationEvents : IDisposable
     private const nuint PbtApmResumeAutomatic = 0x12;
     private const uint NotifyForThisSession = 0;
     private const uint DeviceNotifyWindowHandle = 0;
+    private const uint TimerMessage = 0x0113; // WM_TIMER
+
+    // WTSRegisterSessionNotification fails with RPC_S_INVALID_BINDING until
+    // Remote Desktop Services is up, which at sign-in can be after this app
+    // starts (wtsapi32 docs, checked 2026-11-12). It is retried on a timer.
+    private const int RpcInvalidBinding = 1702;
+    private const nuint RegisterRetryTimer = 1;
+    private const uint RegisterRetryMilliseconds = 5_000;
+    private const int RegisterRetryLimit = 24; // two minutes
+
+    private int _registerRetries;
 
     private static WorkstationEvents? s_current;
 
@@ -78,15 +89,19 @@ public sealed unsafe partial class WorkstationEvents : IDisposable
     /// <summary>The PC woke up.</summary>
     public event EventHandler? Resumed;
 
-    /// <summary>Starts watching. Completes once the window is registered, or with the error if it could not be.</summary>
-    public Task StartAsync()
+    /// <summary>
+    /// Starts watching. Completes once the window is up, or once it is known
+    /// it cannot be: then only the hook's periodic refresh repairs a missed
+    /// key-up, which is a slower repair, not a reason for the app not to start.
+    /// </summary>
+    public Task StartAsync(CancellationToken cancellationToken)
     {
         if (Interlocked.CompareExchange(ref s_current, this, null) is not null)
         {
             throw new InvalidOperationException("Only one workstation watcher may run per process.");
         }
         _thread.Start();
-        return _ready.Task;
+        return _ready.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>Stops watching and ends the thread.</summary>
@@ -108,16 +123,14 @@ public sealed unsafe partial class WorkstationEvents : IDisposable
         _window = CreateWindow();
         if (_window.IsNull)
         {
-            _ready.TrySetException(new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError(),
-                "The workstation event window could not be created."));
+            Log.RegistrationFailed(_log, "any workstation", Marshal.GetLastPInvokeError());
+            _ready.TrySetResult();
             return;
         }
         // Without either registration the hook's 30-second refresh still repairs
         // a missed key-up; it just takes longer, so a failure is logged, not fatal.
-        if (!PInvoke.WTSRegisterSessionNotification(_window, NotifyForThisSession))
-        {
-            Log.RegistrationFailed(_log, "session lock", Marshal.GetLastPInvokeError());
-        }
+        RegisterForSessionChanges();
+
         var power = PInvoke.RegisterSuspendResumeNotification((HANDLE)(nint)_window.Value, (REGISTER_NOTIFICATION_FLAGS)DeviceNotifyWindowHandle);
         if (power.IsNull)
         {
@@ -136,6 +149,29 @@ public sealed unsafe partial class WorkstationEvents : IDisposable
         }
         PInvoke.WTSUnRegisterSessionNotification(_window);
         PInvoke.DestroyWindow(_window);
+    }
+
+    private void RegisterForSessionChanges()
+    {
+        if (PInvoke.WTSRegisterSessionNotification(_window, NotifyForThisSession))
+        {
+            if (_registerRetries > 0)
+            {
+                PInvoke.KillTimer(_window, RegisterRetryTimer);
+            }
+            return;
+        }
+        var error = Marshal.GetLastPInvokeError();
+        if (error == RpcInvalidBinding && _registerRetries++ < RegisterRetryLimit)
+        {
+            if (_registerRetries == 1)
+            {
+                PInvoke.SetTimer(_window, RegisterRetryTimer, RegisterRetryMilliseconds, null);
+            }
+            return;
+        }
+        PInvoke.KillTimer(_window, RegisterRetryTimer);
+        Log.RegistrationFailed(_log, "session lock", error);
     }
 
     private static HWND CreateWindow()
@@ -159,15 +195,20 @@ public sealed unsafe partial class WorkstationEvents : IDisposable
         Justification = "A window procedure must never let an exception unwind into Windows.")]
     private static LRESULT WindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
     {
-        if (s_current is { } watcher && watcher._window == window && message is WtsSessionChange or PowerBroadcast)
+        if (s_current is { } watcher && watcher._window == window && message == TimerMessage && wParam.Value == RegisterRetryTimer)
+        {
+            watcher.RegisterForSessionChanges();
+            return new LRESULT(0);
+        }
+        if (s_current is { } current && current._window == window && message is WtsSessionChange or PowerBroadcast)
         {
             try
             {
-                watcher.Raise(message, wParam.Value);
+                current.Raise(message, wParam.Value);
             }
             catch (Exception e)
             {
-                Log.HandlerFailed(watcher._log, e);
+                Log.HandlerFailed(current._log, e);
             }
             // TRUE grants a PBT query; the rest ignore the result.
             return new LRESULT(1);

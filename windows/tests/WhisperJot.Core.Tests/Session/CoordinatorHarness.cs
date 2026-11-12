@@ -159,9 +159,12 @@ internal sealed class FakeInserter : ITextInserter
 
     public string? InsertedText { get; private set; }
 
+    public DictationContext? LastContext { get; private set; }
+
     public Task<InsertionOutcome> InsertAsync(string text, DictationContext context, CancellationToken cancellationToken)
     {
         InsertedText = text;
+        LastContext = context;
         return Task.FromResult(Outcome);
     }
 }

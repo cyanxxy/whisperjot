@@ -116,7 +116,22 @@ internal sealed class FakeKeyboardState : IKeyboardState
     /// <summary>How many more reads report a modifier held.</summary>
     public int HeldForReads { get; set; }
 
-    public bool ModifierHeld => HeldForReads-- > 0;
+    /// <summary>Runs on the first read that reports the modifiers let go.</summary>
+    public Action? OnRelease { get; set; }
+
+    public bool ModifierHeld
+    {
+        get
+        {
+            if (HeldForReads-- > 0)
+            {
+                return true;
+            }
+            OnRelease?.Invoke();
+            OnRelease = null;
+            return false;
+        }
+    }
 }
 
 internal sealed class FakeFocus(FocusVerdict verdict) : IFocusInspector
@@ -213,6 +228,32 @@ public sealed class InsertionCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dictation_the_lock_ended_goes_to_the_clipboard_whatever_is_in_front()
+    {
+        var locked = Target with { CopyOnly = true };
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("hello", locked));
+        Assert.Null(_keyboard.Typed);
+        Assert.Equal("hello", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task An_alt_tab_during_the_wait_sends_the_text_to_the_app_switched_to()
+    {
+        _keys.HeldForReads = 10;
+        _keys.OnRelease = () =>
+        {
+            _foreground.ProcessId = 99;
+            _foreground.ProcessName = "windowsterminal";
+        };
+
+        await Clock.DriveAsync(Insert("echo hi\nls", new DictationContext("winword", "Word", 42)), _time);
+
+        // Chosen after the wait: the terminal's own paste key, not Word's.
+        Assert.Equal(PasteChord.CtrlShiftV, _keyboard.LastChord);
+        Assert.Contains(_focus.Inspected, context => context.TargetProcessId == 99);
+    }
+
+    [Fact]
     public async Task A_modifier_held_too_long_sends_the_text_to_the_clipboard_not_into_a_shortcut()
     {
         _keys.HeldForReads = int.MaxValue;
@@ -238,12 +279,23 @@ public sealed class InsertionCoordinatorTests : IDisposable
     [InlineData("mintty", PasteChord.ShiftInsert)]
     [InlineData("alacritty", PasteChord.CtrlShiftV)]
     [InlineData("conhost", PasteChord.CtrlV)]
+    [InlineData("powershell", PasteChord.CtrlV)]
     [InlineData("winword", PasteChord.CtrlV)]
     public async Task Each_app_gets_the_keystroke_that_pastes_there(string process, PasteChord chord)
     {
         _foreground.ProcessName = process;
         await Insert(new string('a', InsertionCoordinator.MaxTypedLength + 1), new DictationContext(process, process, 42));
         Assert.Equal(chord, _keyboard.LastChord);
+    }
+
+    [Fact]
+    public async Task A_classic_console_is_pasted_into_not_typed()
+    {
+        // A typed line break there is an Enter that runs a half-dictated command.
+        _foreground.ProcessName = "cmd";
+        await Insert("dir", new DictationContext("cmd", "Command Prompt", 42));
+        Assert.Null(_keyboard.Typed);
+        Assert.Equal(1, _keyboard.Pastes);
     }
 
     [Fact]

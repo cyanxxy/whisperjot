@@ -107,6 +107,20 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
     private async Task<InsertionOutcome> RunLadderAsync(string text, DictationContext startedIn, CancellationToken cancellationToken)
     {
+        if (startedIn.CopyOnly)
+        {
+            Log.CopyOnly(_log);
+            return await CopyAsync(text);
+        }
+        // First, before the target is chosen: a held Alt is often an Alt+Tab
+        // in progress, and the app in front once it is let go is the target.
+        if (!await ModifiersReleasedAsync(cancellationToken))
+        {
+            // Still held: whatever went out would combine with it, and be
+            // reported as inserted. The clipboard is honest.
+            Log.ModifierHeld(_log);
+            return await CopyAsync(text);
+        }
         var target = _foreground.Current;
         for (var retarget = 0; ; retarget++)
         {
@@ -142,13 +156,6 @@ public sealed partial class InsertionCoordinator : ITextInserter
         {
             // An elevated window drops our input without an error.
             Log.InputBlocked(_log);
-            return await CopyAsync(text);
-        }
-        if (!await ModifiersReleasedAsync(cancellationToken))
-        {
-            // Still held: whatever went out would combine with it, and be
-            // reported as inserted. The clipboard is honest.
-            Log.ModifierHeld(_log);
             return await CopyAsync(text);
         }
         if (ShouldType(text, target))
@@ -262,6 +269,9 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Keyboard focus stayed outside the window in front (a menu that did not close): clipboard")]
         public static partial void FocusUnavailable(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "The PC locked or slept during this dictation: clipboard, never typed into whatever is in front now")]
+        public static partial void CopyOnly(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "A modifier key stayed held; the text goes to the clipboard rather than combine with it")]
         public static partial void ModifierHeld(ILogger logger);

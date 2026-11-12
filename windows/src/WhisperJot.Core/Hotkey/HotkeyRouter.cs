@@ -149,15 +149,20 @@ public sealed class HotkeyRouter
     /// would be read as an autorepeat (a Space-lock silently ignored).
     /// </summary>
     /// <remarks>
-    /// Keys the hook swallowed are kept: a swallowed event never reaches the
-    /// system's key state, so a Space held down right now reads as released,
-    /// and forgetting it made its next autorepeat a fresh press that locked
-    /// hands-free. Their own release still clears them; one whose release was
-    /// lost costs that key's next press, which is read as its echo.
+    /// Keys the hook swallowed are kept unless <paramref name="afterAbsence"/>:
+    /// a swallowed event never reaches the system's key state, so a Space held
+    /// down right now reads as released, and forgetting it made its next
+    /// autorepeat a fresh press that locked hands-free. After the user was
+    /// away (an unlock, a resume) nothing is still held, and a release lost on
+    /// the secure desktop would otherwise eat that key's next press as its echo.
     /// </remarks>
-    public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown)
+    public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown, bool afterAbsence = false)
     {
         ArgumentNullException.ThrowIfNull(isPhysicallyDown);
+        if (afterAbsence)
+        {
+            _swallowed.RemoveWhere(key => !isPhysicallyDown(key));
+        }
         _down.RemoveWhere(key => !_swallowed.Contains(key) && !isPhysicallyDown(key));
     }
 

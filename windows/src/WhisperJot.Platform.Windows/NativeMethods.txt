@@ -150,6 +150,9 @@ WTSRegisterSessionNotification
 WTSUnRegisterSessionNotification
 RegisterSuspendResumeNotification
 UnregisterSuspendResumeNotification
+SetTimer
+KillTimer
 
 // Store apps behind ApplicationFrameHost
 EnumChildWindows
+GetClassName

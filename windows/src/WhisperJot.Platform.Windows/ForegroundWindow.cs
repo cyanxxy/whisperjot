@@ -128,7 +128,7 @@ public sealed class ForegroundWindow : IForegroundWindow
     /// </summary>
     private static unsafe int AppProcessId(HWND window, int ownerPid)
     {
-        if (!IsFrameHost(ownerPid))
+        if (!IsStoreAppFrame(window))
         {
             return ownerPid;
         }
@@ -137,9 +137,21 @@ public sealed class ForegroundWindow : IForegroundWindow
         return search.Found != 0 ? (int)search.Found : ownerPid;
     }
 
-    private static bool IsFrameHost(int pid) =>
-        ImagePath(pid) is { } path
-        && string.Equals(Path.GetFileNameWithoutExtension(path), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether <paramref name="window"/> is ApplicationFrameHost's frame, told by
+    /// its window class: no process is opened, which matters because this runs
+    /// on every foreground check, menu-wait polls included.
+    /// </summary>
+    private static unsafe bool IsStoreAppFrame(HWND window)
+    {
+        const string FrameClass = "ApplicationFrameWindow";
+        Span<char> buffer = stackalloc char[FrameClass.Length + 2];
+        fixed (char* pointer = buffer)
+        {
+            var length = PInvoke.GetClassName(window, pointer, buffer.Length);
+            return buffer[..Math.Max(length, 0)].SequenceEqual(FrameClass);
+        }
+    }
 
     private struct HostedAppSearch
     {

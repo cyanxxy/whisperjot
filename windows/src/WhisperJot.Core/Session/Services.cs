@@ -38,6 +38,13 @@ public sealed record DictationContext(
 
     /// <summary>The screen hints, never null.</summary>
     public IReadOnlyList<string> Terms => ScreenTerms ?? [];
+
+    /// <summary>
+    /// The words go to the clipboard, never typed: the recording was ended by
+    /// the PC locking or sleeping, and whatever is in front once the words are
+    /// ready (after an unlock) is not where the user was dictating.
+    /// </summary>
+    public bool CopyOnly { get; init; }
 }
 
 /// <summary>A finished transcription.</summary>

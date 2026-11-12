@@ -294,7 +294,8 @@ public sealed class DictationCoordinatorTests
         h.Settle();
 
         Assert.Equal(1, h.Transcription.Calls);
-        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+        // Never typed into whatever is in front after an unlock.
+        Assert.True(h.Inserter.LastContext?.CopyOnly);
     }
 
     [Fact]

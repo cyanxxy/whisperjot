@@ -91,10 +91,16 @@ public sealed partial class WasapiCapture : IAudioCapture
     private float _peakLevel;
     private bool _metered;
 
+    /// <summary>Completed by a stop, so a reopen backoff in progress ends at once.</summary>
+    private readonly TaskCompletionSource _stopSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private readonly TimeProvider _time;
+
     /// <summary>Creates a capture for one session.</summary>
-    public WasapiCapture(ILogger logger)
+    public WasapiCapture(ILogger logger, TimeProvider time)
     {
         _log = logger;
+        _time = time;
     }
 
     /// <inheritdoc/>
@@ -142,6 +148,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         catch (TimeoutException)
         {
             _stopRequested = true;
+            _stopSignal.TrySetResult();
             throw new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start in time.");
         }
     }
@@ -154,6 +161,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             throw new InvalidOperationException("StopAsync may be called once.");
         }
         _stopRequested = true;
+        _stopSignal.TrySetResult();
         if (_captureThread is not null)
         {
             await _captureEnded.Task; // the capture thread drains the device's tail first
@@ -263,7 +271,8 @@ public sealed partial class WasapiCapture : IAudioCapture
         {
             if (wait > TimeSpan.Zero)
             {
-                Thread.Sleep(wait); // the capture thread's own: nothing else runs on it
+                // Blocking is fine on the capture thread's own; a stop ends the wait.
+                Task.WhenAny(Task.Delay(wait, _time), _stopSignal.Task).GetAwaiter().GetResult();
             }
             if (_stopRequested)
             {
@@ -286,6 +295,7 @@ public sealed partial class WasapiCapture : IAudioCapture
     /// <summary>Copies packets out of the device buffer until a stop is requested, then drains what is left.</summary>
     private unsafe void Pump(Stream stream)
     {
+        var firstPacket = true;
         while (true)
         {
             var stopping = _stopRequested;
@@ -297,13 +307,17 @@ public sealed partial class WasapiCapture : IAudioCapture
                 stream.Capture.GetBuffer(&data, out var available, out var flags, null, null);
                 var samples = ArrayPool<short>.Shared.Rent((int)available);
                 var span = samples.AsSpan(0, (int)available);
-                if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0)
+                if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0 && !firstPacket)
                 {
                     // Samples were lost between packets (the device or the
                     // system fell behind). Counted, and logged once at the end:
-                    // a crackle in the audio then has a cause in the log.
+                    // a crackle in the audio then has a cause in the log. The
+                    // flag also marks "a stream state transition"
+                    // (_AUDCLNT_BUFFERFLAGS docs, checked 2026-11-12), which the
+                    // start of a stream is, so its first packet is no gap.
                     _discontinuities++;
                 }
+                firstPacket = false;
                 if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
                 {
                     span.Clear();

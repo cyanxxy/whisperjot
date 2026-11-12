@@ -96,11 +96,16 @@ public sealed class HotkeyKeyboard
     public HotkeyEffects Resync(TimeSpan now) => Router.Resync(IsBindingHeld(), now);
 
     /// <summary>Forgets keys that are no longer down (see <see cref="HotkeyRouter.ForgetReleasedKeys"/>).</summary>
-    public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown)
+    public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown, bool afterAbsence = false)
     {
+        ArgumentNullException.ThrowIfNull(isPhysicallyDown);
         // A combo's swallowed second key is kept for the same reason the
-        // router keeps its swallowed keys.
-        Router.ForgetReleasedKeys(isPhysicallyDown);
+        // router keeps its swallowed keys, and forgotten on the same terms.
+        Router.ForgetReleasedKeys(isPhysicallyDown, afterAbsence);
+        if (afterAbsence)
+        {
+            _swallowedTriggers.RemoveWhere(id => !isPhysicallyDown(id));
+        }
     }
 
     /// <summary>A key-down that did not come from this app's own synthetic input.</summary>

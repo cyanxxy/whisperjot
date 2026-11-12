@@ -342,15 +342,16 @@ public sealed partial class DictationCoordinator : IDisposable
     /// carry on behind the lock screen until the ten-minute cap (hands-free),
     /// or until a key-up the hook can no longer see (held), then insert into
     /// whatever is in front after unlock. It is finalized now: what was said
-    /// is kept and transcribed, and the ladder finds no window to type into
-    /// while locked, so the words wait on the clipboard and in History.
+    /// is kept and transcribed, and the words go to the clipboard and History,
+    /// never typed, since an unlock can come before they are ready.
     /// </summary>
     public void WorkstationLocked()
     {
         AssertOnOwner();
-        if (_state is Warming or Recording)
+        if (_state is Warming or Recording && _session is { } session)
         {
             Log.LockedMidSession(_log);
+            _session = session with { Context = session.Context with { CopyOnly = true } };
             FinalizeSession();
         }
     }

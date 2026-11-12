@@ -43,12 +43,18 @@ public static class AppQuirks
     /// pastes the selection, not the clipboard; PuTTY and mintty paste on
     /// Shift+Insert, mintty's Ctrl+Shift shortcuts being off by default; the
     /// console host takes Ctrl+V while its Ctrl key shortcuts are on, the default.
+    /// A classic console window is reported as owned by the program attached
+    /// to it rather than by the console host, so the shells are listed too.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, PasteChord> Terminals = new Dictionary<string, PasteChord>(StringComparer.Ordinal)
     {
         ["windowsterminal"] = PasteChord.CtrlShiftV,
         ["conhost"] = PasteChord.CtrlV,
         ["openconsole"] = PasteChord.CtrlV,
+        ["cmd"] = PasteChord.CtrlV,
+        ["powershell"] = PasteChord.CtrlV,
+        ["pwsh"] = PasteChord.CtrlV,
+        ["wsl"] = PasteChord.CtrlV,
         ["wezterm-gui"] = PasteChord.CtrlShiftV,
         ["alacritty"] = PasteChord.CtrlShiftV,
         ["kitty"] = PasteChord.CtrlShiftV,

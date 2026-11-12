@@ -125,12 +125,16 @@ public sealed partial class KeyboardHook : IDisposable
     /// </summary>
     public void SessionEnded(int press) => Post(() => Emit(_keyboard.Router.SessionEnded(press)));
 
-    /// <summary>Reinstalls the hook now: call after resume from sleep or a session unlock.</summary>
-    public void Refresh()
+    /// <summary>
+    /// Reinstalls the hook now: call on lock or sleep, and with
+    /// <paramref name="afterAbsence"/> on unlock or resume, when no key can
+    /// still be held and keys the hook swallowed are forgotten too.
+    /// </summary>
+    public void Refresh(bool afterAbsence = false)
     {
         if (_threadId != 0)
         {
-            PInvoke.PostThreadMessage(_threadId, RefreshMessage, default, default);
+            PInvoke.PostThreadMessage(_threadId, RefreshMessage, new WPARAM(afterAbsence ? 1u : 0u), default);
         }
     }
 
@@ -187,7 +191,7 @@ public sealed partial class KeyboardHook : IDisposable
         {
             if (message.message == RefreshMessage)
             {
-                Reinstall();
+                Reinstall(afterAbsence: message.wParam.Value != 0);
             }
             // Every pass, not only on a wake: a wake lost to a full queue must
             // not strand a command until the next one.
@@ -208,7 +212,7 @@ public sealed partial class KeyboardHook : IDisposable
     /// gap, then repairs a release the grammar may have missed while a dropped
     /// hook was gone.
     /// </summary>
-    private void Reinstall()
+    private void Reinstall(bool afterAbsence)
     {
         var old = _hook;
         if (!Install())
@@ -218,7 +222,7 @@ public sealed partial class KeyboardHook : IDisposable
             return;
         }
         PInvoke.UnhookWindowsHookEx(old);
-        _keyboard.ForgetReleasedKeys(key => IsPhysicallyDown((VIRTUAL_KEY)key));
+        _keyboard.ForgetReleasedKeys(key => IsPhysicallyDown((VIRTUAL_KEY)key), afterAbsence);
         Emit(_keyboard.Resync(Now));
     }
 

@@ -153,6 +153,20 @@ public sealed class HotkeyKeyboardTests
     }
 
     [Fact]
+    public void After_an_unlock_a_swallowed_key_whose_release_was_lost_is_forgotten()
+    {
+        var keyboard = Keyboard(HotkeyKey.ControlSpace);
+        Down(keyboard, PhysicalKey.LeftControl, LeftCtrl, 0);
+        Down(keyboard, PhysicalKey.Space, Space, 0.2);
+        // Win+L: both releases happen on the secure desktop, unseen.
+        _held.Clear();
+        keyboard.ForgetReleasedKeys(_ => false, afterAbsence: true);
+        Assert.Equal(HotkeyIntent.Finalize, keyboard.Resync(At(60)).Intent);
+
+        Assert.False(Down(keyboard, PhysicalKey.Space, Space, 60).Consume); // the user's Space, typed
+    }
+
+    [Fact]
     public void Ordinary_shortcuts_never_touch_a_combo()
     {
         var keyboard = Keyboard(HotkeyKey.ControlSpace);

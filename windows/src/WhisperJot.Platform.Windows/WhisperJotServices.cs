@@ -98,7 +98,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             loggers.CreateLogger<InsertionCoordinator>(), time);
 
         Coordinator = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
-            () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>()), Transcription, insertion, Layout)
+            () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>(), time), Transcription, insertion, Layout)
         {
             ContextProvider = ForegroundWindow.CaptureContext,
             Time = time,
@@ -180,7 +180,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         await Hook.StartAsync();
-        await _workstation.StartAsync();
+        await _workstation.StartAsync(cancellationToken);
         // Recovery reindexes History from disk first, off this thread.
         await Recovery.ScanAndRecoverAsync(cancellationToken);
         await RetryQueue.StartAsync(cancellationToken);
@@ -376,8 +376,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _owner.Post(_ => Coordinator.WorkstationLocked(), null);
     }
 
-    /// <summary>Unlocked or awake: renew the hook, which feeds the grammar any release it missed.</summary>
-    private void OnWorkstationBack(object? sender, EventArgs e) => Hook.Refresh();
+    /// <summary>
+    /// Unlocked or awake: renew the hook, which feeds the grammar any release it
+    /// missed and forgets keys whose release was lost while the user was away.
+    /// </summary>
+    private void OnWorkstationBack(object? sender, EventArgs e) => Hook.Refresh(afterAbsence: true);
 
     private void OnCoordinatorChanged(object? sender, EventArgs e)
     {

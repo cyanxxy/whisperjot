@@ -20,6 +20,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Learning;
+using WhisperJot.Core.Presentation;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -27,7 +28,8 @@ namespace WhisperJot.App;
 /// <summary>One History row as the list shows it.</summary>
 public sealed partial class HistoryRow
 {
-    internal HistoryRow(DictationRecord record)
+    /// <summary>Builds the row; reads the disk (does the audio still exist), so call it off the UI thread.</summary>
+    internal HistoryRow(DictationRecord record, DateTimeOffset now)
     {
         Record = record;
         Id = record.Id;
@@ -35,17 +37,10 @@ public sealed partial class HistoryRow
         HasText = record.DisplayText.Length > 0;
         var when = record.StartedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
         Heading = record.TargetAppName is { Length: > 0 } app ? $"{when} · {app}" : when;
-        Status = record.Status switch
-        {
-            SessionStatus.Failed => $"Failed ({record.ErrorCode ?? "unknown"}){(record.ErrorMessage is { } m ? $": {m}" : "")}",
-            SessionStatus.QueuedForRetry => "Waiting to retry",
-            SessionStatus.Cancelled => "Cancelled — kept so you can retry",
-            SessionStatus.Recorded or SessionStatus.Recording or SessionStatus.Transcribing => "Not transcribed yet",
-            _ => "",
-        };
+        var view = HistoryRowPresenter.For(record, File.Exists(WhisperJot.Core.Storage.FileLayout.AudioPcm(record.Folder)), now);
+        Status = view.Status;
         StatusVisibility = Status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        CanRetry = record.Status is SessionStatus.Failed or SessionStatus.QueuedForRetry or SessionStatus.Cancelled
-            or SessionStatus.Recorded;
+        CanRetry = view.CanRetry;
     }
 
     internal DictationRecord Record { get; }
@@ -114,12 +109,16 @@ public sealed partial class HistoryWindow : Window
     {
         var generation = ++_refreshGeneration;
         var query = SearchBox.Text.Trim();
-        var records = await Task.Run(() => _services.History.Records(query.Length == 0 ? null : query));
+        var rows = await Task.Run(() =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            return _services.History.Records(query.Length == 0 ? null : query).Select(record => new HistoryRow(record, now)).ToList();
+        });
         if (generation != _refreshGeneration)
         {
             return;
         }
-        _rows = records.Select(record => new HistoryRow(record)).ToList();
+        _rows = rows;
         Rows.ItemsSource = _rows;
         StatusLine.Text = _rows.Count == 0 ? "Nothing here yet. Hold your dictation key and speak." : "";
     }

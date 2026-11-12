@@ -1,0 +1,79 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using WhisperJot.Core.History;
+
+namespace WhisperJot.Core.Presentation;
+
+/// <summary>How one History row reads.</summary>
+/// <param name="Status">The status line, or empty for a dictation that simply went in.</param>
+/// <param name="CanRetry">Whether Retry has something to work with.</param>
+public sealed record HistoryRowView(string Status, bool CanRetry);
+
+/// <summary>
+/// The status line and Retry button for a History row, with the macOS app's
+/// words. Every status says what happened in plain words; the code-behind used
+/// to label recovered, held and copied rows with nothing, and called a crash
+/// interruption "waiting to retry" although nothing retries it on its own.
+/// </summary>
+public static class HistoryRowPresenter
+{
+    /// <summary>How long "Ready to paste" stays true: the clipboard moves on.</summary>
+    public static readonly TimeSpan ReadyToPasteWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>The row for <paramref name="record"/>.</summary>
+    /// <param name="record">The History row.</param>
+    /// <param name="audioExists">Whether its recording is still on disk.</param>
+    /// <param name="now">For the age of a "ready to paste" row.</param>
+    public static HistoryRowView For(DictationRecord record, bool audioExists, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        // Retry needs something to work with: the audio to transcribe again, or
+        // a transcript to clean up again. Neither is a dead-end button.
+        var canRetry = audioExists || record.RawTranscript is not null;
+        return new HistoryRowView(Status(record, audioExists, now), canRetry);
+    }
+
+    private static string Status(DictationRecord record, bool audioExists, DateTimeOffset now) => record.Status switch
+    {
+        SessionStatus.Inserted => "",
+        SessionStatus.CopiedToClipboard => "Copied to the clipboard",
+        SessionStatus.AwaitingChip => now - record.StartedAt < ReadyToPasteWindow ? "Ready to paste" : "Wasn't pasted",
+        SessionStatus.Recovered => "Recovered — use Copy to grab the text",
+        SessionStatus.HeldSecure => "Kept — a password field blocked insertion",
+        // Older crash interruptions are never sent on their own (RecoveryScanner).
+        SessionStatus.QueuedForRetry when record.ErrorCode == "recovered" => "Recovered recording — Retry to transcribe it",
+        SessionStatus.QueuedForRetry => "Waiting for network — retries automatically",
+        // Only claim the audio is kept when it is.
+        SessionStatus.Cancelled => audioExists
+            ? "Cancelled recording — audio kept"
+            : "Cancelled recording — audio deleted by your retention setting",
+        SessionStatus.Failed => Failure(record),
+        SessionStatus.Silent => "No speech detected",
+        _ => "Not transcribed yet",
+    };
+
+    private static string Failure(DictationRecord record) => record.ErrorCode switch
+    {
+        "audio_purged" => "Audio was deleted by your retention setting",
+        "tooNoisy" => "Too noisy — no speech heard",
+        "bad_request" => "Couldn't process this one",
+        "model" => "Model not available — see Settings",
+        "auth" => "API key was rejected — retries once you fix it in Settings",
+        "quota" => "Daily quota reached — retries automatically tomorrow",
+        "retry_exhausted" => "Couldn't transcribe after several tries — Retry to try again",
+        "audio_unreadable" => "This recording's audio couldn't be read",
+        _ => record.ErrorMessage is { Length: > 0 } detail ? $"Transcription failed: {detail}" : "Transcription failed",
+    };
+}

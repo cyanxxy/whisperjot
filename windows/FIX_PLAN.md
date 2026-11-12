@@ -100,15 +100,15 @@ phase 10's checks.
       shows its own message. Check whether `PillPresenter` is vector-pinned. [7]
 - [ ] 3.2 `PillPresenter.Present` becomes pure; the silent-session count moves
       to the caller's state. [27]
-- [ ] 3.3 `Drained`, `DrainBlocked`, `TranscriptionSucceeded` and
+- [x] 3.3 `Drained`, `DrainBlocked`, `TranscriptionSucceeded` and
       `RecoveredLastDictation` get subscribers: a pill notice and a History
       refresh, as on the Mac. [9]
-- [ ] 3.4 A History row presenter in Core: status label and retry eligibility
+- [x] 3.4 A History row presenter in Core: status label and retry eligibility
       for every status, with tests. Retry is offered on any row with audio. [71] [72] [17]
 - [ ] 3.5 A quota wall parks queued rows until the quota day turns. **(Mac too)** [53]
 - [ ] 3.6 Events are raised after the mutation is complete, and a throwing
       subscriber is caught and logged, in the coordinator and the retry queue. [22] [58]
-- [ ] 3.7 Learning: an ordinary-looking word needs the chosen evidence before
+- [x] 3.7 Learning: an ordinary-looking word needs the chosen evidence before
       it becomes a rule. [10]
 
 ## Phase 4: transcription

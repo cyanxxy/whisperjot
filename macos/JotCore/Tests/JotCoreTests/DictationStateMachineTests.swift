@@ -90,6 +90,12 @@ final class DictationStateMachineTests: XCTestCase {
         XCTAssertEqual(final, .finalizing, "captured audio must flow to finalize, not be dropped")
     }
 
+    func testEngineFailureAfterAnEarlyReleaseCarriesItsReason() {
+        // Key up before the start failed: "no microphone", never silence.
+        let final = run([.hotkeyBegin, .finalize, .engineFailed(.noMicrophone)])
+        XCTAssertEqual(final, .failed(.noMicrophone))
+    }
+
     func testWarmingEngineFailureCarriesHonestReason() {
         let final = run([.hotkeyBegin, .engineFailed(.noMicrophone)])
         XCTAssertEqual(final, .failed(.noMicrophone))

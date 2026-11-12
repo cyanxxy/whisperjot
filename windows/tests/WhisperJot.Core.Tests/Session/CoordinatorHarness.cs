@@ -101,12 +101,19 @@ internal sealed class FakeCapture(TimeProvider time) : IAudioCapture
         Started = true;
     }
 
+    /// <summary>Thrown by the stop, after its delay.</summary>
+    public AudioCaptureException? StopError { get; set; }
+
     public async Task<AudioCaptureResult> StopAsync()
     {
         StopCount++;
         if (StopDelay > TimeSpan.Zero)
         {
             await Task.Delay(StopDelay, time);
+        }
+        if (StopError is not null)
+        {
+            throw StopError;
         }
         return Result;
     }

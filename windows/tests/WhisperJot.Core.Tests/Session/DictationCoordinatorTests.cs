@@ -281,6 +281,48 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void A_microphone_that_fails_after_an_early_release_is_named_not_called_silence()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartDelay = TimeSpan.FromMilliseconds(400);
+        h.Capture.StartError = new AudioCaptureException(AudioCaptureError.NoMicrophone, "no input device");
+        h.Capture.Result = new AudioCaptureResult(0, TimeSpan.Zero, []);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize); // a quick tap-and-release while the device opens
+
+        h.Elapse(TimeSpan.FromSeconds(1));
+        h.WaitUntil(() => h.State is Failed or Done);
+
+        Assert.Equal(new Failed(DictationFailure.NoMicrophone), h.State);
+        h.WaitUntil(() => h.Discarded.Count > 0);
+        Assert.Equal(0, h.Transcription.Calls);
+    }
+
+    [Fact]
+    public void A_stop_that_fails_is_judged_by_its_own_session_audio()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StopDelay = TimeSpan.FromMilliseconds(300);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        var first = h.Coordinator.ActiveSessionFolder!;
+        // Twenty seconds of audio on disk for the first session.
+        File.WriteAllBytes(WhisperJot.Core.Storage.FileLayout.AudioPcm(first), new byte[20 * WhisperJot.Core.Storage.FileLayout.SampleRate * 2]);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Handle(HotkeyIntent.Cancel); // Esc during the drain
+        h.Capture.StopError = new AudioCaptureException(AudioCaptureError.EngineFailed, "the device vanished");
+        h.Handle(HotkeyIntent.Begin); // the next press owns the current session now
+        h.Pump();
+
+        h.Elapse(TimeSpan.FromSeconds(1));
+        h.WaitUntil(() => h.Updates.Any(meta => meta.Status == SessionStatus.Cancelled));
+
+        // Long enough to keep: estimated from its own file, not the new one's.
+        Assert.True(Directory.Exists(first));
+    }
+
+    [Fact]
     public void A_failed_start_discards_the_folder_only_once_the_engine_has_let_go_of_the_audio()
     {
         using var h = new CoordinatorHarness();
@@ -817,17 +859,25 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
-    public void A_late_password_verdict_does_not_touch_a_session_already_in_flight()
+    public void A_password_verdict_after_key_up_still_stops_the_upload_and_discards()
     {
+        // A slow app answers after a short dictation's key-up.
         var verdict = new TaskCompletionSource<bool>();
         using var h = new CoordinatorHarness(secureFieldProbe: (_, _) => verdict.Task);
-        h.Transcription.Delay = TimeSpan.FromMilliseconds(100);
+        h.Capture.Result = Seconds(30);
+        h.Transcription.Delay = TimeSpan.FromSeconds(5);
         h.Handle(HotkeyIntent.Begin);
-        h.Handle(HotkeyIntent.Finalize);
         h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.WaitUntil(() => h.State is Transcribing);
+
         verdict.SetResult(true);
-        h.Settle();
-        Assert.Equal(new Done(DictationOutcome.Inserted), h.State); // the ladder re-checks focus before inserting
+        h.Pump();
+
+        Assert.Equal(new Cancelled(), h.State);
+        h.WaitUntil(() => h.Discarded.Count > 0);
+        Assert.Null(h.Inserter.InsertedText);
+        Assert.DoesNotContain(h.Updates, meta => meta.Status == SessionStatus.Cancelled);
     }
 
     [Fact]

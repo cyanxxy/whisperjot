@@ -366,6 +366,76 @@
       "to" : "done:silent"
     },
     {
+      "from" : "finalizing",
+      "on" : "engineFailed:audio",
+      "to" : "failed:audio"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:noMicrophone",
+      "to" : "failed:noMicrophone"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:noAudio",
+      "to" : "failed:noAudio"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:network",
+      "to" : "failed:network"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:auth",
+      "to" : "failed:auth"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:modelAccess",
+      "to" : "failed:modelAccess"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:badRequest",
+      "to" : "failed:badRequest"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:rateLimited",
+      "to" : "failed:rateLimited"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:quotaExhausted",
+      "to" : "failed:quotaExhausted"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:timeout",
+      "to" : "failed:timeout"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:localModel",
+      "to" : "failed:localModel"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:validation",
+      "to" : "failed:validation"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:safetyBlocked",
+      "to" : "failed:safetyBlocked"
+    },
+    {
+      "from" : "finalizing",
+      "on" : "engineFailed:storage",
+      "to" : "failed:storage"
+    },
+    {
       "from" : "transcribing",
       "on" : "cancel",
       "to" : "cancelled"

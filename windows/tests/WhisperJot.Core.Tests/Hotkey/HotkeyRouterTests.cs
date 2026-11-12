@@ -245,6 +245,19 @@ public sealed class HotkeyRouterTests
 public sealed class HotkeySessionSyncTests
 {
     [Fact]
+    public void Esc_is_claimed_only_while_a_cancel_would_do_something()
+    {
+        Assert.True(HotkeySessionSync.EscCancels(new DictationState.Warming()));
+        Assert.True(HotkeySessionSync.EscCancels(new DictationState.Recording(true)));
+        Assert.True(HotkeySessionSync.EscCancels(new DictationState.Finalizing()));
+        Assert.True(HotkeySessionSync.EscCancels(new DictationState.Transcribing()));
+        // The text exists while it is being placed; Esc there belongs to the app in front.
+        Assert.False(HotkeySessionSync.EscCancels(new DictationState.Inserting()));
+        Assert.False(HotkeySessionSync.EscCancels(new DictationState.Idle()));
+        Assert.False(HotkeySessionSync.EscCancels(new DictationState.Done(DictationOutcome.Inserted)));
+    }
+
+    [Fact]
     public void A_refused_begin_resets_the_grammar_except_for_a_hands_free_stop()
     {
         Assert.True(HotkeySessionSync.ShouldResetGrammar(new DictationState.Transcribing()));

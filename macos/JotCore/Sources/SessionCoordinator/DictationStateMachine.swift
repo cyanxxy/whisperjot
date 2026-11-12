@@ -167,6 +167,12 @@ public enum DictationStateMachine {
             return .transcribing
         case (.finalizing, .noAudioCaptured):
             return .failed(.noAudio)
+        case (.finalizing, .engineFailed(let failure)):
+            // The engine never started and the key was already up. The Mac
+            // starts it synchronously so it cannot happen here; the Windows
+            // start is async, and the real cause ("no microphone") must not
+            // be reported as silence.
+            return .failed(failure)
         case (.finalizing, .silenceOnly):
             return .done(.silent)
         case (.finalizing, .cancel):

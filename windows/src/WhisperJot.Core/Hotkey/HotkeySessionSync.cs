@@ -45,5 +45,14 @@ public static class HotkeySessionSync
     public static bool ShouldEndGrammarSession(DictationState from, DictationState to, DictationState live) =>
         IsCapturing(from) && !IsCapturing(to) && !IsCapturing(live);
 
+    /// <summary>
+    /// Should Esc be claimed for a session the grammar is not tracking? Only
+    /// when a cancel would do something: the state table has no cancel while
+    /// inserting (the text exists), and an Esc swallowed then does nothing at
+    /// all while the app in front never sees it.
+    /// </summary>
+    public static bool EscCancels(DictationState state) =>
+        DictationStateMachine.Transition(state, new DictationEvent.Cancel()) is not null;
+
     private static bool IsCapturing(DictationState state) => state is DictationState.Warming or DictationState.Recording;
 }

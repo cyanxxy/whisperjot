@@ -57,6 +57,9 @@ public static class DictationStateMachine
 
         (Finalizing, AudioFinalized) => new Transcribing(),
         (Finalizing, NoAudioCaptured) => new Failed(DictationFailure.NoAudio),
+        // The key was up before the engine's (async) start failed: the real
+        // cause, never silence.
+        (Finalizing, EngineFailed failed) => new Failed(failed.Failure),
         (Finalizing, SilenceOnly) => new Done(DictationOutcome.Silent),
         (Finalizing, Cancel) => new Cancelled(),
 

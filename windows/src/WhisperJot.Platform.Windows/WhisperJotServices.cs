@@ -360,8 +360,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             Hook.SessionEnded();
         }
         // Esc must still cancel work the grammar never saw (a recording started
-        // from the pill) or no longer sees (transcribing).
-        Hook.SetExternalSessionActive(state is not (DictationState.Idle or DictationState.Done or DictationState.Failed or DictationState.Cancelled));
+        // from the pill) or no longer sees (transcribing), and only that work.
+        Hook.SetExternalSessionActive(HotkeySessionSync.EscCancels(state));
         _lastState = state;
     }
 

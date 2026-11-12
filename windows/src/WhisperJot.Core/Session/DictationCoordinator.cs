@@ -179,6 +179,15 @@ public sealed partial class DictationCoordinator : IDisposable
     /// </summary>
     private (Guid SessionId, Task<AudioCaptureResult> Stop)? _pendingStop;
 
+    /// <summary>
+    /// The engine start that failed after the key was already up; the finalize
+    /// waiting on that engine reports it instead of silence.
+    /// </summary>
+    private (Guid SessionId, (DictationFailure Failure, bool AccessDenied) Cause)? _startFailure;
+
+    /// <summary>The engine start in progress (or done) for a session; a finalize waits for it before stopping.</summary>
+    private (Guid SessionId, Task Start)? _starting;
+
     /// <summary>Set once the app has asked to quit: a finalize then stops at "recorded on disk".</summary>
     private bool _isTerminating;
 
@@ -404,6 +413,8 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         _coachingHint = null;
         _pendingLockIn = false; // never inherit a stale latch from a dead session
+        _startFailure = null;
+        _starting = null;
         // The machine takes a terminal state straight to Warming, so there is no
         // longer an assignment here reaching around it.
         Apply(new HotkeyBegin());
@@ -518,7 +529,12 @@ public sealed partial class DictationCoordinator : IDisposable
                 Log.SecureFieldProbeFailed(_log, e);
                 return;
             }
-            if (!secure || _session is not { } session || session.Id != sessionId || _state is not (Warming or Recording))
+            // Finalizing and Transcribing too: a slow app can answer after a
+            // short dictation's key-up, and the recording must still not be
+            // uploaded or kept. Inserting is left to the ladder, which checks
+            // focus again before any text lands.
+            if (!secure || _session is not { } session || session.Id != sessionId
+                || _state is not (Warming or Recording or Finalizing or Transcribing))
             {
                 return;
             }
@@ -568,31 +584,24 @@ public sealed partial class DictationCoordinator : IDisposable
             Log.EngineStartSkipped(_log);
             return;
         }
+        var start = capture.StartAsync(FileLayout.AudioPcm(folder));
+        _starting = (sessionId, start);
         try
         {
-            await capture.StartAsync(FileLayout.AudioPcm(folder));
+            await start;
         }
         catch (Exception error) when (!IsStillWarming(capture, sessionId))
         {
-            // The session already ended (a blip, Esc) and stopped this engine.
+            // The session already ended: Esc stopped this engine, or a release
+            // left a finalize waiting on this start, which reports the failure.
             Log.EngineStartFailed(_log, error);
             return;
         }
         catch (Exception error)
         {
             Log.EngineStartFailed(_log, error);
-            var e = error as AudioCaptureException
-                ?? new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start.", error);
-            // Honest taxonomy: "mic didn't start" is wrong advice on a PC with no
-            // input device at all. Nothing was captured, so there is nothing to
-            // store: a Failed row with a dead-end Retry would be a lie.
-            var failure = e.Error switch
-            {
-                AudioCaptureError.NoMicrophone => DictationFailure.NoMicrophone,
-                AudioCaptureError.Storage => DictationFailure.Storage,
-                _ => DictationFailure.Audio,
-            };
-            if (e.Error == AudioCaptureError.AccessDenied)
+            var (failure, accessDenied) = StartFailure(error);
+            if (accessDenied)
             {
                 // The failure alone would say "mic didn't start"; say where the switch is.
                 _coachingHint = MicrophoneAccessHint;
@@ -622,6 +631,24 @@ public sealed partial class DictationCoordinator : IDisposable
             Apply(new LockIn());
         }
         StartCapTimers();
+    }
+
+    /// <summary>
+    /// Honest taxonomy: "mic didn't start" is wrong advice on a PC with no input
+    /// device at all. Nothing was captured, so there is nothing to store: a
+    /// Failed row with a dead-end Retry would be a lie.
+    /// </summary>
+    private static (DictationFailure Failure, bool AccessDenied) StartFailure(Exception error)
+    {
+        var e = error as AudioCaptureException
+            ?? new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start.", error);
+        var failure = e.Error switch
+        {
+            AudioCaptureError.NoMicrophone => DictationFailure.NoMicrophone,
+            AudioCaptureError.Storage => DictationFailure.Storage,
+            _ => DictationFailure.Audio,
+        };
+        return (failure, e.Error == AudioCaptureError.AccessDenied);
     }
 
     private bool IsStillWarming(IAudioCapture capture, Guid sessionId) =>
@@ -776,22 +803,33 @@ public sealed partial class DictationCoordinator : IDisposable
         var sessionId = session.Id;
         // Its own task so an Esc landing mid-drain can await the same result
         // (see CancelSession) rather than guess a duration of zero.
-        var stop = StopEngineAsync(engine, sessionId, wasSpeaking);
+        var stop = StopEngineAsync(engine, session, wasSpeaking);
         _pendingStop = (sessionId, stop);
         TrackTeardown(async () => CompleteFinalize(sessionId, await stop));
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
         Justification = "Never lose words: whatever the engine throws, the session is judged by the audio already on disk.")]
-    private async Task<AudioCaptureResult> StopEngineAsync(IAudioCapture? engine, Guid sessionId, bool wasSpeaking)
+    private async Task<AudioCaptureResult> StopEngineAsync(IAudioCapture? engine, ActiveSession session, bool wasSpeaking)
     {
         if (engine is null)
         {
             return new AudioCaptureResult(0, TimeSpan.Zero, []);
         }
+        if (_starting is { } starting && starting.SessionId == session.Id && !starting.Start.IsCompleted)
+        {
+            // Released while the device was still opening. Stopping a half-open
+            // engine races its start; and if the start fails, that failure (no
+            // microphone, access off) is why there is no audio, not silence.
+            await Task.WhenAny(starting.Start);
+        }
+        if (_starting is { Start.IsFaulted: true } failed && failed.SessionId == session.Id)
+        {
+            _startFailure = (session.Id, StartFailure(failed.Start.Exception.InnerException ?? failed.Start.Exception));
+        }
         if (wasSpeaking)
         {
-            await CaptureTrailingSpeechAsync(sessionId);
+            await CaptureTrailingSpeechAsync(session.Id);
         }
         try
         {
@@ -799,9 +837,11 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         catch (Exception e)
         {
-            // Whatever reached disk is still there; judge the session by the file.
+            // Whatever reached disk is still there; judge the session by its file.
+            // This session's, not the current one: an Esc during the drain lets
+            // the next press own _session before the stop fails.
             Log.EngineStopFailed(_log, e);
-            var duration = _session is { } s ? FileLayout.EstimatedDuration(FileLayout.AudioPcm(s.Folder)) : null;
+            var duration = FileLayout.EstimatedDuration(FileLayout.AudioPcm(session.Folder));
             var frames = (long)((duration?.TotalSeconds ?? 0) * FileLayout.SampleRate);
             return new AudioCaptureResult(frames, duration ?? TimeSpan.Zero, [], PeakIsTrustworthy: false);
         }
@@ -853,6 +893,19 @@ public sealed partial class DictationCoordinator : IDisposable
         }
 
         var heldFor = _deps.Time.GetUtcNow() - session.StartedAt;
+        if (_startFailure is { } startFailure && startFailure.SessionId == sessionId)
+        {
+            _startFailure = null;
+            if (startFailure.Cause.AccessDenied)
+            {
+                _coachingHint = MicrophoneAccessHint;
+            }
+            Apply(new EngineFailed(startFailure.Cause.Failure));
+            DiscardArtifacts(session);
+            _session = null;
+            RaiseChanged();
+            return;
+        }
         if (result.FramesWritten <= 0)
         {
             if (heldFor < BlipHoldThreshold)

@@ -98,8 +98,9 @@ public sealed class HotkeyKeyboard
     /// <summary>Forgets keys that are no longer down (see <see cref="HotkeyRouter.ForgetReleasedKeys"/>).</summary>
     public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown)
     {
+        // A combo's swallowed second key is kept for the same reason the
+        // router keeps its swallowed keys.
         Router.ForgetReleasedKeys(isPhysicallyDown);
-        _swallowedTriggers.RemoveWhere(id => !isPhysicallyDown(id));
     }
 
     /// <summary>A key-down that did not come from this app's own synthetic input.</summary>

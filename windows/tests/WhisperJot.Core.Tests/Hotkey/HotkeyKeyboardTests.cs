@@ -125,6 +125,34 @@ public sealed class HotkeyKeyboardTests
     }
 
     [Fact]
+    public void A_hook_reinstall_mid_hold_does_not_turn_the_held_space_into_a_lock()
+    {
+        var keyboard = Keyboard(HotkeyKey.ControlSpace);
+        Down(keyboard, PhysicalKey.LeftControl, LeftCtrl, 0);
+        Down(keyboard, PhysicalKey.Space, Space, 0.2); // swallowed: Windows never sees it down
+        keyboard.ForgetReleasedKeys(id => id == LeftCtrl);
+
+        var repeat = Down(keyboard, PhysicalKey.Space, Space, 2);
+
+        Assert.True(repeat.Consume);
+        Assert.Null(repeat.Effects.Intent);
+    }
+
+    [Fact]
+    public void A_hook_reinstall_keeps_a_swallowed_space_lock_from_firing_again()
+    {
+        var keyboard = Keyboard(HotkeyKey.RightControl);
+        Down(keyboard, PhysicalKey.RightControl, RightCtrl, 0);
+        Assert.Equal(HotkeyIntent.LockIn, Down(keyboard, PhysicalKey.Space, Space, 1).Effects.Intent);
+        keyboard.ForgetReleasedKeys(id => id == RightCtrl);
+
+        var repeat = Down(keyboard, PhysicalKey.Space, Space, 2);
+
+        Assert.True(repeat.Consume); // still the swallowed press's echo: no Space reaches the app
+        Assert.Null(repeat.Effects.Intent);
+    }
+
+    [Fact]
     public void Ordinary_shortcuts_never_touch_a_combo()
     {
         var keyboard = Keyboard(HotkeyKey.ControlSpace);

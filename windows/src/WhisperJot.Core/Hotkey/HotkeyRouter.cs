@@ -148,10 +148,17 @@ public sealed class HotkeyRouter
     /// off would otherwise leave the key marked down, and its next real press
     /// would be read as an autorepeat (a Space-lock silently ignored).
     /// </summary>
+    /// <remarks>
+    /// Keys the hook swallowed are kept: a swallowed event never reaches the
+    /// system's key state, so a Space held down right now reads as released,
+    /// and forgetting it made its next autorepeat a fresh press that locked
+    /// hands-free. Their own release still clears them; one whose release was
+    /// lost costs that key's next press, which is read as its echo.
+    /// </remarks>
     public void ForgetReleasedKeys(Func<int, bool> isPhysicallyDown)
     {
-        _down.RemoveWhere(key => !isPhysicallyDown(key));
-        _swallowed.RemoveWhere(key => !isPhysicallyDown(key));
+        ArgumentNullException.ThrowIfNull(isPhysicallyDown);
+        _down.RemoveWhere(key => !_swallowed.Contains(key) && !isPhysicallyDown(key));
     }
 
     /// <summary>The double-tap timer fired.</summary>

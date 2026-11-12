@@ -19,6 +19,7 @@ WM_SYSKEYUP
 
 // Synthetic input
 INPUT
+MapVirtualKey
 SendInput
 
 // Audio capture (WASAPI)

@@ -41,9 +41,12 @@ internal sealed class FakeClipboard : IClipboard
     public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
         ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error) : Task.FromResult(Locked ? null : _contents);
 
+    /// <summary>Writes are refused while reads still answer (another app opened the clipboard between the two).</summary>
+    public bool WritesRefused { get; set; }
+
     public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default)
     {
-        if (Locked)
+        if (Locked || WritesRefused)
         {
             return Task.FromResult(false);
         }
@@ -95,11 +98,14 @@ internal sealed class FakeKeyboard : IKeyboardOutput
         return Task.FromResult(delivered);
     }
 
-    public Task<bool> PressPasteAsync(CancellationToken cancellationToken)
+    public PasteChord? LastChord { get; private set; }
+
+    public Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken)
     {
         if (PasteWorks)
         {
             Pastes++;
+            LastChord = chord;
         }
         return Task.FromResult(PasteWorks);
     }
@@ -197,6 +203,20 @@ public sealed class InsertionCoordinatorTests : IDisposable
         Assert.Equal(InsertionOutcome.Inserted, await Insert("git status", terminal));
         Assert.Null(_keyboard.Typed);
         Assert.Equal(1, _keyboard.Pastes);
+        Assert.Equal(PasteChord.CtrlShiftV, _keyboard.LastChord); // Ctrl+V is the shell's there
+    }
+
+    [Theory]
+    [InlineData("putty", PasteChord.ShiftInsert)]
+    [InlineData("mintty", PasteChord.ShiftInsert)]
+    [InlineData("alacritty", PasteChord.CtrlShiftV)]
+    [InlineData("conhost", PasteChord.CtrlV)]
+    [InlineData("winword", PasteChord.CtrlV)]
+    public async Task Each_app_gets_the_keystroke_that_pastes_there(string process, PasteChord chord)
+    {
+        _foreground.ProcessName = process;
+        await Insert(new string('a', InsertionCoordinator.MaxTypedLength + 1), new DictationContext(process, process, 42));
+        Assert.Equal(chord, _keyboard.LastChord);
     }
 
     [Fact]
@@ -355,7 +375,7 @@ public sealed class ClipboardPasterTests : IDisposable
     [Fact]
     public async Task The_users_clipboard_comes_back_after_the_paste()
     {
-        Assert.True(await _paster.PasteAsync("transcript", CancellationToken.None));
+        Assert.True(await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None));
         Assert.Equal("transcript", _clipboard.CurrentText);
 
         _time.Advance(ClipboardPaster.RestoreDelay);
@@ -366,8 +386,8 @@ public sealed class ClipboardPasterTests : IDisposable
     [Fact]
     public async Task Two_quick_pastes_still_restore_the_users_clipboard_not_the_first_transcript()
     {
-        await _paster.PasteAsync("first", CancellationToken.None);
-        await _paster.PasteAsync("second", CancellationToken.None);
+        await _paster.PasteAsync("first", PasteChord.CtrlV, CancellationToken.None);
+        await _paster.PasteAsync("second", PasteChord.CtrlV, CancellationToken.None);
 
         _time.Advance(ClipboardPaster.RestoreDelay);
         await _paster.RestoreTask;
@@ -376,9 +396,35 @@ public sealed class ClipboardPasterTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refused_second_write_still_gives_the_users_clipboard_back()
+    {
+        await _paster.PasteAsync("first", PasteChord.CtrlV, CancellationToken.None);
+        _clipboard.WritesRefused = true;
+
+        Assert.False(await _paster.PasteAsync("second", PasteChord.CtrlV, CancellationToken.None));
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_refused_copy_still_gives_the_users_clipboard_back()
+    {
+        await _paster.PasteAsync("first", PasteChord.CtrlV, CancellationToken.None);
+        _clipboard.WritesRefused = true;
+
+        Assert.False(await _paster.CopyOnlyAsync("second", TestContext.Current.CancellationToken));
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
     public async Task A_copy_the_user_made_in_the_meantime_wins()
     {
-        await _paster.PasteAsync("transcript", CancellationToken.None);
+        await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None);
         _clipboard.UserCopies("something new");
 
         _time.Advance(ClipboardPaster.RestoreDelay);
@@ -392,7 +438,7 @@ public sealed class ClipboardPasterTests : IDisposable
     {
         var empty = new FakeClipboard(userText: null);
         using var paster = new ClipboardPaster(empty, _keyboard, _time);
-        await paster.PasteAsync("transcript", CancellationToken.None);
+        await paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None);
 
         _time.Advance(ClipboardPaster.RestoreDelay);
         await paster.RestoreTask;
@@ -403,7 +449,7 @@ public sealed class ClipboardPasterTests : IDisposable
     public async Task A_locked_clipboard_is_never_overwritten()
     {
         _clipboard.Locked = true;
-        Assert.False(await _paster.PasteAsync("transcript", CancellationToken.None));
+        Assert.False(await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None));
         Assert.Equal(0, _keyboard.Pastes);
     }
 
@@ -411,7 +457,7 @@ public sealed class ClipboardPasterTests : IDisposable
     public async Task A_failed_keystroke_still_gives_the_users_clipboard_back()
     {
         _keyboard.PasteWorks = false;
-        Assert.False(await _paster.PasteAsync("transcript", CancellationToken.None));
+        Assert.False(await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None));
 
         // The caller types the text or re-copies it; either way a transcript
         // nobody pasted must not keep the user's own clipboard.
@@ -423,7 +469,7 @@ public sealed class ClipboardPasterTests : IDisposable
     [Fact]
     public async Task A_clipboard_that_throws_during_the_restore_does_not_fault_the_task()
     {
-        await _paster.PasteAsync("transcript", CancellationToken.None);
+        await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None);
         _clipboard.ReadThrows = new InvalidOperationException("another app has the clipboard");
 
         _time.Advance(ClipboardPaster.RestoreDelay);
@@ -436,7 +482,7 @@ public sealed class ClipboardPasterTests : IDisposable
     [Fact]
     public async Task Copy_only_stays_and_cancels_a_pending_restore()
     {
-        await _paster.PasteAsync("transcript", CancellationToken.None);
+        await _paster.PasteAsync("transcript", PasteChord.CtrlV, CancellationToken.None);
         await _paster.CopyOnlyAsync("keep me", TestContext.Current.CancellationToken);
 
         _time.Advance(ClipboardPaster.RestoreDelay);

@@ -164,7 +164,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
             }
             Log.TypingRefused(_log);
         }
-        if (await _paster.PasteAsync(text, cancellationToken))
+        if (await _paster.PasteAsync(text, AppQuirks.PasteChordFor(target.TargetProcessName), cancellationToken))
         {
             Log.Pasted(_log);
             return InsertionOutcome.Inserted;

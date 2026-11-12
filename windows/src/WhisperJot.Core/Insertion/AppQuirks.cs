@@ -15,6 +15,17 @@
 
 namespace WhisperJot.Core.Insertion;
 
+/// <summary>The keystroke that pastes the clipboard in an app.</summary>
+public enum PasteChord
+{
+    /// <summary>Ctrl+V, nearly everywhere (and the Windows console host).</summary>
+    CtrlV,
+    /// <summary>Ctrl+Shift+V: terminals keep Ctrl+V for the shell.</summary>
+    CtrlShiftV,
+    /// <summary>Shift+Insert: terminals with no Ctrl paste shortcut by default.</summary>
+    ShiftInsert,
+}
+
 /// <summary>
 /// Per-app insertion overrides, keyed by the lower-case executable name
 /// without extension (<see cref="Session.DictationContext.TargetProcessName"/>).
@@ -22,20 +33,27 @@ namespace WhisperJot.Core.Insertion;
 public static class AppQuirks
 {
     /// <summary>
-    /// Terminals: their accessibility trees often report no focused element, so
-    /// "focus unknown" there still allows a paste, guarded by the foreground
-    /// re-check. They also handle bracketed paste better than typed input.
+    /// Terminals, with the keystroke each pastes on out of the box. Ctrl+V in
+    /// most of them is a character for the shell, so a Ctrl+V paste reported
+    /// "inserted" while nothing arrived. Typing is no better: a typed line
+    /// break is an Enter, which runs the half-dictated command. Defaults as
+    /// documented, checked 2026-11-12: Windows Terminal's defaults.json binds
+    /// Ctrl+Shift+V (its Ctrl+V lives in the user's settings.json and WSL users
+    /// remove it); wezterm and Alacritty bind Ctrl+Shift+V, their Shift+Insert
+    /// pastes the selection, not the clipboard; PuTTY and mintty paste on
+    /// Shift+Insert, mintty's Ctrl+Shift shortcuts being off by default; the
+    /// console host takes Ctrl+V while its Ctrl key shortcuts are on, the default.
     /// </summary>
-    public static readonly IReadOnlySet<string> Terminals = new HashSet<string>(StringComparer.Ordinal)
+    public static readonly IReadOnlyDictionary<string, PasteChord> Terminals = new Dictionary<string, PasteChord>(StringComparer.Ordinal)
     {
-        "windowsterminal",
-        "conhost",
-        "openconsole",
-        "wezterm-gui",
-        "alacritty",
-        "mintty",
-        "putty",
-        "kitty",
+        ["windowsterminal"] = PasteChord.CtrlShiftV,
+        ["conhost"] = PasteChord.CtrlV,
+        ["openconsole"] = PasteChord.CtrlV,
+        ["wezterm-gui"] = PasteChord.CtrlShiftV,
+        ["alacritty"] = PasteChord.CtrlShiftV,
+        ["kitty"] = PasteChord.CtrlShiftV,
+        ["mintty"] = PasteChord.ShiftInsert,
+        ["putty"] = PasteChord.ShiftInsert,
     };
 
     /// <summary>
@@ -48,10 +66,11 @@ public static class AppQuirks
         "vmconnect", // Hyper-V console, likewise
     };
 
-    /// <summary>Whether <paramref name="processName"/> is a terminal.</summary>
-    public static bool IsTerminal(string? processName) => processName is not null && Terminals.Contains(processName);
-
     /// <summary>Whether text must be pasted rather than typed into <paramref name="processName"/>.</summary>
     public static bool MustPaste(string? processName) =>
-        processName is not null && (PasteOnly.Contains(processName) || Terminals.Contains(processName));
+        processName is not null && (PasteOnly.Contains(processName) || Terminals.ContainsKey(processName));
+
+    /// <summary>The keystroke that pastes in <paramref name="processName"/>.</summary>
+    public static PasteChord PasteChordFor(string? processName) =>
+        processName is not null && Terminals.TryGetValue(processName, out var chord) ? chord : PasteChord.CtrlV;
 }

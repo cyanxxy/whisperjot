@@ -31,6 +31,11 @@ internal static class SyntheticInput
     public const VIRTUAL_KEY MenuMaskKey = (VIRTUAL_KEY)0xE8;
 
     /// <summary>One tagged key event; <paramref name="extended"/> marks right-hand modifiers and navigation keys.</summary>
+    /// <remarks>
+    /// Carries the key's scan code as well as its virtual key. Remote Desktop,
+    /// Hyper-V and games read scan codes, and a zero there arrived as no key at
+    /// all while SendInput still reported success.
+    /// </remarks>
     public static INPUT Key(VIRTUAL_KEY key, bool up, bool extended = false) => new()
     {
         type = INPUT_TYPE.INPUT_KEYBOARD,
@@ -39,6 +44,7 @@ internal static class SyntheticInput
             ki = new KEYBDINPUT
             {
                 wVk = key,
+                wScan = (ushort)PInvoke.MapVirtualKey((uint)key, MAP_VIRTUAL_KEY_TYPE.MAPVK_VK_TO_VSC),
                 dwFlags = (up ? KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP : 0)
                     | (extended ? KEYBD_EVENT_FLAGS.KEYEVENTF_EXTENDEDKEY : 0),
                 dwExtraInfo = Tag,

@@ -40,7 +40,7 @@ public sealed partial class ClipboardPaster : IDisposable
     /// the second carries it forward instead of snapshotting our own transcript,
     /// which used to empty the clipboard after two quick dictations.
     /// </summary>
-    private (ClipboardContents Snapshot, uint Sequence)? _pending;
+    private PendingRestore? _pending;
 
     private CancellationTokenSource? _restore;
 
@@ -57,21 +57,20 @@ public sealed partial class ClipboardPaster : IDisposable
     public Task RestoreTask { get; private set; } = Task.CompletedTask;
 
     /// <summary>
-    /// Puts <paramref name="text"/> on the clipboard and presses Ctrl+V. Returns
+    /// Puts <paramref name="text"/> on the clipboard and presses <paramref name="chord"/>. Returns
     /// once the keystroke is sent: the restore runs in the background, so the
     /// session is not pinned in "inserting" for a second after the text landed.
     /// True means the keystroke was sent; there is no receipt that the app pasted,
     /// and the text stays recoverable from History.
     /// </summary>
-    public async Task<bool> PasteAsync(string text, CancellationToken cancellationToken)
+    public async Task<bool> PasteAsync(string text, PasteChord chord, CancellationToken cancellationToken)
     {
+        var carried = CarriedRestore();
         CancelRestore();
         ClipboardContents snapshot;
-        if (_pending is { } pending && _clipboard.SequenceNumber == pending.Sequence)
+        if (carried is not null)
         {
-            // Our previous transcript is still on the clipboard and its restore
-            // never ran: the user's real clipboard is the one it held.
-            snapshot = pending.Snapshot;
+            snapshot = carried.Snapshot;
         }
         else
         {
@@ -84,22 +83,20 @@ public sealed partial class ClipboardPaster : IDisposable
             }
             snapshot = current.SessionMarker is null ? current : ClipboardContents.Empty;
         }
-        _pending = null;
 
         var marker = Guid.NewGuid().ToString("N");
         if (!await _clipboard.WriteTextAsync(text, marker, cancellationToken))
         {
+            KeepRestoring(carried);
             return false;
         }
         var ours = _clipboard.SequenceNumber;
-        var pressed = await _keyboard.PressPasteAsync(cancellationToken);
+        var pressed = await _keyboard.PressPasteAsync(chord, cancellationToken);
         // The restore is scheduled whether or not the keystroke went out: the
         // transcript is on the clipboard either way, and the user's own contents
         // must come back however the words end up reaching the app. If nothing
         // else works, the ladder's last rung re-copies the transcript to stay.
-        _pending = (snapshot, ours);
-        _restore = new CancellationTokenSource();
-        RestoreTask = RestoreAfterDelayAsync(ours, marker, _restore.Token);
+        ScheduleRestore(new PendingRestore(snapshot, ours, marker));
         return pressed;
     }
 
@@ -107,11 +104,46 @@ public sealed partial class ClipboardPaster : IDisposable
     /// Puts <paramref name="text"/> on the clipboard to stay: the clipboard
     /// fallback and the focus-changed path ("Copied — press Ctrl+V").
     /// </summary>
-    public Task<bool> CopyOnlyAsync(string text, CancellationToken cancellationToken = default)
+    public async Task<bool> CopyOnlyAsync(string text, CancellationToken cancellationToken = default)
     {
+        var carried = CarriedRestore();
         CancelRestore();
+        if (!await _clipboard.WriteTextAsync(text, sessionMarker: null, cancellationToken))
+        {
+            KeepRestoring(carried);
+            return false;
+        }
         _pending = null;
-        return _clipboard.WriteTextAsync(text, sessionMarker: null, cancellationToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The restore still owed when our previous transcript is on the clipboard
+    /// and that restore has not run: the user's real clipboard is the one it holds.
+    /// </summary>
+    private PendingRestore? CarriedRestore() =>
+        _pending is { } pending && _clipboard.SequenceNumber == pending.Sequence ? pending : null;
+
+    /// <summary>
+    /// Our write was refused, so the previous transcript is still on the
+    /// clipboard and the restore just cancelled is the only copy of the user's
+    /// clipboard: it is put back on its timer rather than dropped.
+    /// </summary>
+    private void KeepRestoring(PendingRestore? carried)
+    {
+        if (carried is null)
+        {
+            _pending = null;
+            return;
+        }
+        ScheduleRestore(carried);
+    }
+
+    private void ScheduleRestore(PendingRestore restore)
+    {
+        _pending = restore;
+        _restore = new CancellationTokenSource();
+        RestoreTask = RestoreAfterDelayAsync(restore.Sequence, restore.Marker, _restore.Token);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
@@ -155,6 +187,12 @@ public sealed partial class ClipboardPaster : IDisposable
         _restore?.Dispose();
         _restore = null;
     }
+
+    /// <summary>
+    /// The user's clipboard as it was before our first unrestored write, and the
+    /// sequence number and marker of our latest write.
+    /// </summary>
+    private sealed record PendingRestore(ClipboardContents Snapshot, uint Sequence, string Marker);
 
     private static partial class Log
     {

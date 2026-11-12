@@ -68,12 +68,12 @@ public interface IKeyboardOutput
     Task<int> TypeTextAsync(string text, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Presses Ctrl+V. Returns whether the keystroke reached the OS, not whether
+    /// Presses <paramref name="chord"/>. Returns whether the keystroke reached the OS, not whether
     /// the app pasted: there is no receipt. A release that cannot be sent is
     /// retried rather than reported as a failed paste — the keys are already
     /// delivered, and insisting otherwise puts the text in twice.
     /// </summary>
-    Task<bool> PressPasteAsync(CancellationToken cancellationToken);
+    Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken);
 }
 
 /// <summary>One clipboard format and its bytes.</summary>

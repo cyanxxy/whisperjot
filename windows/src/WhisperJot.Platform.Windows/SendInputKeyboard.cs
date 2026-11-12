@@ -39,55 +39,53 @@ public sealed class SendInputKeyboard : IKeyboardOutput
     /// <inheritdoc/>
     public async Task<int> TypeTextAsync(string text, CancellationToken cancellationToken)
     {
-        var start = 0;
-        while (start < text.Length)
+        ArgumentNullException.ThrowIfNull(text);
+        foreach (var chunk in TypingChunks.Split(text, ChunkCharacters))
         {
-            var end = Math.Min(start + ChunkCharacters, text.Length);
-            // Never split a surrogate pair across batches.
-            if (end < text.Length && char.IsHighSurrogate(text[end - 1]))
-            {
-                end++;
-            }
-            if (!SyntheticInput.Send(UnicodeInputs(text.AsSpan(start, end - start))))
-            {
-                return start; // the batches before this one are already in the app
-            }
-            start = end;
-            if (start < text.Length)
+            var (start, length) = chunk.GetOffsetAndLength(text.Length);
+            if (start > 0)
             {
                 await Task.Delay(ChunkGap, _time, cancellationToken);
+            }
+            if (!SyntheticInput.Send(UnicodeInputs(text.AsSpan(start, length))))
+            {
+                return start; // the batches before this one are already in the app
             }
         }
         return text.Length;
     }
 
     /// <inheritdoc/>
-    public async Task<bool> PressPasteAsync(CancellationToken cancellationToken)
+    public async Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken)
     {
-        if (!SyntheticInput.Send(
-            [
-                SyntheticInput.Key(VIRTUAL_KEY.VK_CONTROL, up: false),
-                SyntheticInput.Key(VIRTUAL_KEY.VK_V, up: false),
-            ]))
+        var (modifiers, key, extended) = Keys(chord);
+        var presses = modifiers.Select(m => SyntheticInput.Key(m, up: false))
+            .Append(SyntheticInput.Key(key, up: false, extended)).ToArray();
+        if (!SyntheticInput.Send(presses))
         {
             return false;
         }
         await Task.Delay(PasteKeyGap, _time, CancellationToken.None); // the releases must always follow
-        INPUT[] releases =
-        [
-            SyntheticInput.Key(VIRTUAL_KEY.VK_V, up: true),
-            SyntheticInput.Key(VIRTUAL_KEY.VK_CONTROL, up: true),
-        ];
+        var releases = modifiers.Reverse().Select(m => SyntheticInput.Key(m, up: true))
+            .Prepend(SyntheticInput.Key(key, up: true, extended)).ToArray();
         if (!SyntheticInput.Send(releases))
         {
-            // Ctrl+V is already delivered, so this is not a failed paste — but a
-            // Ctrl left down turns what the user types next into shortcuts, so
-            // the release is worth one more try.
+            // The paste is already delivered, so this is not a failed paste — but
+            // a modifier left down turns what the user types next into
+            // shortcuts, so the release is worth one more try.
             await Task.Delay(PasteKeyGap, _time, CancellationToken.None);
             _ = SyntheticInput.Send(releases);
         }
         return true;
     }
+
+    /// <summary>Insert is on the navigation cluster, so it is an extended key.</summary>
+    private static (VIRTUAL_KEY[] Modifiers, VIRTUAL_KEY Key, bool Extended) Keys(PasteChord chord) => chord switch
+    {
+        PasteChord.CtrlShiftV => ([VIRTUAL_KEY.VK_CONTROL, VIRTUAL_KEY.VK_SHIFT], VIRTUAL_KEY.VK_V, false),
+        PasteChord.ShiftInsert => ([VIRTUAL_KEY.VK_SHIFT], VIRTUAL_KEY.VK_INSERT, true),
+        _ => ([VIRTUAL_KEY.VK_CONTROL], VIRTUAL_KEY.VK_V, false),
+    };
 
     private static INPUT[] UnicodeInputs(ReadOnlySpan<char> text)
     {

@@ -74,7 +74,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // No system lexicon yet: stopwords alone decide what is ordinary.
         Learning = new EditLearningCoordinator(
             Dictionary, _learningEvidence, () => Settings.Current.LearnFromEdits,
-            logger: loggers.CreateLogger<EditLearningCoordinator>());
+            logger: loggers.CreateLogger<EditLearningCoordinator>(), time: time);
         Secrets = new CredentialManagerSecretStore(Identity.SecretStoreService);
         _network = new NetworkReachability();
 

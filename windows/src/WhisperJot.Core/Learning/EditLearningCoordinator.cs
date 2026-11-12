@@ -42,6 +42,7 @@ public sealed class EditLearningCoordinator
     private readonly LearningStore _evidence;
     private readonly EditLearner _learner;
     private readonly Func<bool> _isEnabled;
+    private readonly TimeProvider _time;
     private readonly ILogger _logger;
 
     /// <summary>Learns into <paramref name="dictionary"/> while <paramref name="isEnabled"/> says so.</summary>
@@ -50,7 +51,8 @@ public sealed class EditLearningCoordinator
         LearningStore evidence,
         Func<bool> isEnabled,
         EditLearner? learner = null,
-        ILogger<EditLearningCoordinator>? logger = null)
+        ILogger<EditLearningCoordinator>? logger = null,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(dictionary);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -59,13 +61,16 @@ public sealed class EditLearningCoordinator
         _evidence = evidence;
         _isEnabled = isEnabled;
         _learner = learner ?? new EditLearner();
+        _time = time ?? TimeProvider.System;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
     }
 
     /// <summary>
     /// The user corrected a transcript in History. The same diff and word
-    /// filters as a field re-read apply; only the two-sightings rule does not,
-    /// because a fix made there is deliberate. Null when nothing was learned.
+    /// filters as a field re-read apply; the two-sightings rule does not,
+    /// because a fix made there is deliberate, except for a fix of an
+    /// everyday-looking word when there is no lexicon (see <see cref="NeedsSecondSighting"/>).
+    /// Null when nothing was learned.
     /// </summary>
     public LearnedWords? LearnFromFix(string original, string corrected)
     {
@@ -76,10 +81,27 @@ public sealed class EditLearningCoordinator
             return null;
         }
         var found = _learner.Corrections(original, contextBefore: "", window: corrected, windowIsClipped: false);
-        var learned = Store(_evidence.RecordExplicit([.. found]));
+        var deliberate = found.Where(c => !NeedsSecondSighting(c)).ToList();
+        var everyday = found.Where(NeedsSecondSighting).ToList();
+        var learned = Store([.. _evidence.RecordExplicit(deliberate), .. _evidence.Record(everyday, _time.GetUtcNow())]);
         _logger.HistoryFix(found.Count, learned.Entries.Count);
         return learned.Entries.Count == 0 ? null : learned;
     }
+
+    /// <summary>
+    /// A spelling fix of one everyday-looking word, with no lexicon to say
+    /// whether it is a word. Stored, its rule rewrites the wrong form in every
+    /// future dictation, so one "affect" → "effect" fix would change every
+    /// "affect" from then on. It waits for the same fix a second time; a
+    /// misspelled name ("Mansur") and a misheard phrase are learned at once.
+    /// With a lexicon, <see cref="RuleForm"/> already keeps ordinary words
+    /// from becoming rules.
+    /// </summary>
+    private bool NeedsSecondSighting(LearnedCorrection correction) =>
+        !_learner.HasLexicon
+        && correction.Kind == LearnedCorrectionKind.Spelling
+        && !correction.Wrong.Contains(' ', StringComparison.Ordinal)
+        && EditLearner.LooksOrdinary(correction.Wrong);
 
     /// <summary>
     /// Undo from the notice: removes the words (or, for a word that was already

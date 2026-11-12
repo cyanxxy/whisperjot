@@ -45,6 +45,35 @@ public sealed class EditLearningCoordinatorTests : IDisposable
     private EditLearningCoordinator Coordinator() => new(_dictionary, _evidence, () => _enabled);
 
     [Fact]
+    public void One_fix_of_an_everyday_word_does_not_rewrite_it_from_then_on()
+    {
+        var coordinator = Coordinator();
+
+        Assert.Null(coordinator.LearnFromFix("that will affect the plan", "that will effect the plan"));
+
+        Assert.Empty(_dictionary.Entries); // no "affect" → "effect" rule from a single fix
+    }
+
+    [Fact]
+    public void The_same_everyday_fix_twice_is_learned()
+    {
+        var coordinator = Coordinator();
+        Assert.Null(coordinator.LearnFromFix("deploy to kubernetis today", "deploy to kubernetes today"));
+
+        var learned = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask kubernetis about it", "ask kubernetes about it"));
+
+        Assert.Equal("kubernetes", learned.Headline);
+        Assert.Equal("kubernetis", Assert.Single(_dictionary.Entries).Misspelling);
+    }
+
+    [Fact]
+    public void A_misspelled_name_is_still_learned_from_one_fix()
+    {
+        var learned = Assert.IsType<LearnedWords>(Coordinator().LearnFromFix("ask Mansur today", "ask Mansour today"));
+        Assert.Equal("Mansour", learned.Headline);
+    }
+
+    [Fact]
     public void PendingEvidenceSurvivesARelaunch()
     {
         Assert.Empty(_evidence.Record([Swap], Now));

@@ -75,6 +75,22 @@ public sealed class EditLearner
     public EditLearner(Func<string, bool>? isOrdinaryWord = null)
     {
         _lexicon = isOrdinaryWord ?? (static _ => false);
+        HasLexicon = isOrdinaryWord is not null;
+    }
+
+    /// <summary>Whether a system lexicon answers <see cref="IsOrdinary"/>, or only the stopwords do.</summary>
+    public bool HasLexicon { get; }
+
+    /// <summary>
+    /// Whether <paramref name="word"/> is spelled like an everyday word: all
+    /// lowercase letters (an apostrophe allowed). Without a lexicon this is the
+    /// best available guess that "affect" is a word and "Mansur" a name.
+    /// </summary>
+    public static bool LooksOrdinary(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+        return word.Length > 0
+            && word.All(c => c is '\'' or '’' || (char.IsLetter(c) && !char.IsUpper(c)));
     }
 
     /// <summary>

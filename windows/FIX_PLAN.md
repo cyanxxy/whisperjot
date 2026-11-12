@@ -67,26 +67,32 @@ not fixed there yet.
 
 ## Phase 2: the words land where they should
 
-- [ ] 2.1 Before typing or pasting, wait for physically held modifiers to be
+- [x] 2.1 Before typing or pasting, wait for physically held modifiers to be
       released (bounded), decided in Core behind an `IKeyboardState` seam. **(PC)** [1]
-- [ ] 2.2 Lock, unlock, sleep and resume call `KeyboardHook.Refresh()`; locking
+- [x] 2.2 Lock, unlock, sleep and resume call `KeyboardHook.Refresh()`; locking
       ends a hands-free recording. **(PC)** [8] [45]
-- [ ] 2.3 The hook reinstall keeps keys the hook itself swallowed. **(PC)** [36]
-- [ ] 2.4 Intents, `ResetGrammar` and `SessionEnded` carry a press generation;
+- [x] 2.3 The hook reinstall keeps keys the hook itself swallowed. **(PC)** [36]
+- [x] 2.4 Intents, `ResetGrammar` and `SessionEnded` carry a press generation;
       a stale one is ignored. Swift first, vectors, then C#. **(Mac too)** [14] [29]
-- [ ] 2.5 Esc during Inserting passes through to the app. [34]
-- [ ] 2.6 A late password-field answer cancels in Finalizing and Transcribing. [30]
-- [ ] 2.7 `ClipboardPaster` drops the saved clipboard only after its own write
+      A held press whose session ended goes inert, so a Space tap no longer
+      locks a session that is gone; done on both, pinned by hotkey-grammar.json.
+- [x] 2.5 Esc during Inserting passes through to the app. [34]
+- [x] 2.6 A late password-field answer cancels in Finalizing and Transcribing. [30]
+- [x] 2.7 `ClipboardPaster` drops the saved clipboard only after its own write
       succeeded. [32]
-- [ ] 2.8 A microphone start failure after an early release reports the real
+- [x] 2.8 A microphone start failure after an early release reports the real
       cause. [33]
-- [ ] 2.9 `StopEngineAsync` estimates from the session it is stopping. [35]
-- [ ] 2.10 Paste carries scan codes; terminals that do not paste on Ctrl+V get
+- [x] 2.9 `StopEngineAsync` estimates from the session it is stopping. [35]
+- [x] 2.10 Paste carries scan codes; terminals that do not paste on Ctrl+V get
       their own key or are typed into; `AppQuirks.IsTerminal` is used or removed. **(PC)** [38] [26]
-- [ ] 2.11 CRLF is normalised before chunking. [41]
-- [ ] 2.12 Store apps resolve to the real process behind ApplicationFrameHost. **(PC)** [40]
-- [ ] 2.13 A lost microphone is reopened with a short backoff; discontinuities
+- [x] 2.11 CRLF is normalised before chunking. [41]
+- [x] 2.12 Store apps resolve to the real process behind ApplicationFrameHost. **(PC)** [40]
+- [x] 2.13 A lost microphone is reopened with a short backoff; discontinuities
       are logged. **(PC)** [39]
+
+Not yet run on a PC: 2.1, 2.2, 2.10 (paste keys and scan codes), 2.12 and
+2.13 are Win32 behaviour that CI compiles but cannot exercise; they belong in
+phase 10's checks.
 
 ## Phase 3: the user is told what happened
 

@@ -49,6 +49,15 @@ public sealed partial class WasapiCapture : IAudioCapture
     /// <summary>A device that keeps vanishing must not hold a session in a rebuild loop.</summary>
     private const int MaxRebuilds = 3;
 
+    /// <summary>
+    /// Waits before each attempt to reopen a lost microphone. Windows promotes
+    /// the next default device a moment after the old one goes, so an
+    /// immediate reopen found nothing and ended a recording that a short wait
+    /// would have kept. The audio in between is a gap either way (marked).
+    /// </summary>
+    private static readonly TimeSpan[] ReopenBackoff =
+        [TimeSpan.Zero, TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(1000)];
+
     /// <summary>Disk writes failing this many times in a row is a disk problem, not a hiccup (F22).</summary>
     private const int MaxConsecutiveWriteFailures = 3;
 
@@ -71,6 +80,9 @@ public sealed partial class WasapiCapture : IAudioCapture
     private PcmFileWriter? _writer;
     private Action<ReadOnlyMemory<byte>>? _sink;
     private volatile bool _stopRequested;
+
+    /// <summary>Packets the device marked as following a gap. Capture thread only.</summary>
+    private int _discontinuities;
     private int _stopped;
 
     // Writer task only.
@@ -233,6 +245,10 @@ public sealed partial class WasapiCapture : IAudioCapture
         finally
         {
             stream?.Dispose();
+            if (_discontinuities > 0)
+            {
+                Log.Discontinuities(_log, _discontinuities);
+            }
             if (com.Succeeded)
             {
                 PInvoke.CoUninitialize();
@@ -243,17 +259,28 @@ public sealed partial class WasapiCapture : IAudioCapture
 
     private bool TryReopen([NotNullWhen(true)] out Stream? stream)
     {
-        try
+        foreach (var wait in ReopenBackoff)
         {
-            stream = Stream.Open();
-            return true;
+            if (wait > TimeSpan.Zero)
+            {
+                Thread.Sleep(wait); // the capture thread's own: nothing else runs on it
+            }
+            if (_stopRequested)
+            {
+                break;
+            }
+            try
+            {
+                stream = Stream.Open();
+                return true;
+            }
+            catch (AudioCaptureException e)
+            {
+                Log.ReopenFailed(_log, e);
+            }
         }
-        catch (AudioCaptureException e)
-        {
-            Log.ReopenFailed(_log, e);
-            stream = null;
-            return false;
-        }
+        stream = null;
+        return false;
     }
 
     /// <summary>Copies packets out of the device buffer until a stop is requested, then drains what is left.</summary>
@@ -270,6 +297,13 @@ public sealed partial class WasapiCapture : IAudioCapture
                 stream.Capture.GetBuffer(&data, out var available, out var flags, null, null);
                 var samples = ArrayPool<short>.Shared.Rent((int)available);
                 var span = samples.AsSpan(0, (int)available);
+                if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0)
+                {
+                    // Samples were lost between packets (the device or the
+                    // system fell behind). Counted, and logged once at the end:
+                    // a crackle in the audio then has a cause in the log.
+                    _discontinuities++;
+                }
                 if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
                 {
                     span.Clear();
@@ -497,6 +531,9 @@ public sealed partial class WasapiCapture : IAudioCapture
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Giving up on the microphone after {Rebuilds} rebuilds")]
         public static partial void EngineGaveUp(ILogger logger, int rebuilds);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The microphone reported {Count} gaps in the audio during this recording")]
+        public static partial void Discontinuities(ILogger logger, int count);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Writing audio to disk failed")]
         public static partial void WriteFailed(ILogger logger, Exception exception);

@@ -144,3 +144,12 @@ GetGUIThreadInfo
 GUITHREADINFO
 GUITHREADINFO_FLAGS
 GetAncestor
+
+// Session lock and power notifications
+WTSRegisterSessionNotification
+WTSUnRegisterSessionNotification
+RegisterSuspendResumeNotification
+UnregisterSuspendResumeNotification
+
+// Store apps behind ApplicationFrameHost
+EnumChildWindows

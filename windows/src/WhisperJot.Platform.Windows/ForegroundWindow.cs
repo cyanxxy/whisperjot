@@ -86,7 +86,9 @@ public sealed class ForegroundWindow : IForegroundWindow
         {
             return FocusVerdict.Unknown;
         }
-        if ((int)pid != target)
+        // The same resolution as the target's, or every Store app would read
+        // as focus elsewhere: its frame belongs to ApplicationFrameHost.
+        if (AppProcessId(foreground, (int)pid) != target)
         {
             return FocusVerdict.Elsewhere;
         }
@@ -114,7 +116,53 @@ public sealed class ForegroundWindow : IForegroundWindow
             return null; // the secure desktop, or nothing has focus
         }
         uint pid;
-        return PInvoke.GetWindowThreadProcessId(window, &pid) == 0 || pid == 0 ? null : (int)pid;
+        return PInvoke.GetWindowThreadProcessId(window, &pid) == 0 || pid == 0 ? null : AppProcessId(window, (int)pid);
+    }
+
+    /// <summary>
+    /// The app behind <paramref name="window"/>. A Store (UWP) app's top-level
+    /// window is a frame drawn by ApplicationFrameHost, with the app's own
+    /// window as a child owned by the app's process; without this every Store
+    /// app is "Application Frame Host" in History and no per-app quirk can
+    /// match it.
+    /// </summary>
+    private static unsafe int AppProcessId(HWND window, int ownerPid)
+    {
+        if (!IsFrameHost(ownerPid))
+        {
+            return ownerPid;
+        }
+        var search = new HostedAppSearch { Host = (uint)ownerPid };
+        PInvoke.EnumChildWindows(window, &FindHostedApp, new LPARAM((nint)(&search)));
+        return search.Found != 0 ? (int)search.Found : ownerPid;
+    }
+
+    private static bool IsFrameHost(int pid) =>
+        ImagePath(pid) is { } path
+        && string.Equals(Path.GetFileNameWithoutExtension(path), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
+
+    private struct HostedAppSearch
+    {
+        public uint Host;
+        public uint Found;
+    }
+
+    /// <summary>
+    /// EnumChildWindows walks every descendant, not only direct children
+    /// (learn.microsoft.com, checked 2026-11-12); the first owned by another
+    /// process is the app.
+    /// </summary>
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static unsafe BOOL FindHostedApp(HWND child, LPARAM state)
+    {
+        var search = (HostedAppSearch*)state.Value;
+        uint pid;
+        if (PInvoke.GetWindowThreadProcessId(child, &pid) != 0 && pid != 0 && pid != search->Host)
+        {
+            search->Found = pid;
+            return false;
+        }
+        return true;
     }
 
     /// <summary>Whether <paramref name="pid"/> runs elevated, or null when its token cannot be read.</summary>

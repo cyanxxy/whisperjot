@@ -21,6 +21,7 @@ using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
+using WhisperJot.Core.Transcription.Gguf;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -49,6 +50,8 @@ public sealed partial class SettingsWindow : Window
     private readonly Dictionary<string, StackPanel> _pages;
     private readonly Action _showDictionary;
     private CancellationTokenSource? _keyCheck;
+    /// <summary>The Parakeet download in progress, if any; its button cancels it.</summary>
+    private CancellationTokenSource? _download;
     private readonly CancellationTokenSource _closing = new();
     private Task<IReadOnlyList<OpenRouterModel>>? _openRouterCatalogLoad;
     private List<OpenRouterModel> _openRouterEntries = [];
@@ -82,6 +85,8 @@ public sealed partial class SettingsWindow : Window
         {
             _keyCheck?.Cancel();
             _keyCheck?.Dispose();
+            // Closing Settings stops the download; the bytes so far are kept for the next try.
+            _download?.Cancel();
             _closing.Cancel();
             _closing.Dispose();
         };
@@ -289,6 +294,13 @@ public sealed partial class SettingsWindow : Window
         {
             ShowOpenRouterModels();
         }
+        var onThisPc = service.RunsOnThisPc();
+        ParakeetPanel.Visibility = service == TranscriptionProvider.Parakeet ? Visibility.Visible : Visibility.Collapsed;
+        KeyPanel.Visibility = onThisPc ? Visibility.Collapsed : Visibility.Visible;
+        if (service == TranscriptionProvider.Parakeet)
+        {
+            ShowParakeetState();
+        }
         KeyBox.Password = "";
         KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {name} API key";
         RemoveKeyButton.IsEnabled = hasKey;
@@ -299,13 +311,21 @@ public sealed partial class SettingsWindow : Window
 
         var app = _services.Identity.DisplayName;
         LeavesHeading.Text = "What leaves your PC";
-        LeavesAudio.Text = service == TranscriptionProvider.OpenRouter
+        LeavesAudio.Text = onThisPc
+            ? $"Never leaves this PC: {name} transcribes it here."
+            : service == TranscriptionProvider.OpenRouter
             ? "Sent to OpenRouter, with your own key, and on to the company serving the model you pinned; your OpenRouter privacy settings decide which may receive it."
             : $"Sent to {name}, with your own key, to be transcribed.";
+        LeavesTerms.Text = onThisPc
+            ? $"Never leave this PC. {name} takes no hints, so your Dictionary's replacements correct names after it transcribes."
+            : "Sent with the audio, so names are spelled right as you speak.";
         LeavesOther.Text = "Never leaves this PC.";
-        LeavesFooter.Text = $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} talks only to the service you picked, with your own key.";
+        LeavesFooter.Text = onThisPc
+            ? $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} downloaded {name} from huggingface.co once and needs no network to transcribe."
+            : $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} talks only to the service you picked, with your own key.";
 
-        ServiceModelBox.Visibility = service == TranscriptionProvider.Gemini ? Visibility.Collapsed : Visibility.Visible;
+        // Gemini's model is pinned in its own fields; an on-device model has nothing to pin.
+        ServiceModelBox.Visibility = service == TranscriptionProvider.Gemini || onThisPc ? Visibility.Collapsed : Visibility.Visible;
         ServiceModelBox.Header = $"{name} model";
         ServiceModelBox.PlaceholderText = $"{service.ModelName()} (default)";
         ServiceModelBox.Text = _services.Settings.Current.ModelOverride(service) ?? "";
@@ -377,6 +397,93 @@ public sealed partial class SettingsWindow : Window
         if (SelectedService == TranscriptionProvider.OpenRouter)
         {
             ServiceModelBox.Text = _services.Settings.Current.ModelOverride(TranscriptionProvider.OpenRouter) ?? "";
+        }
+    }
+
+    /// <summary>Whether Parakeet is on this PC, downloading, or neither, and what the buttons do about it.</summary>
+    /// <param name="note">What just happened, shown instead of the resting status.</param>
+    private void ShowParakeetState(string? note = null)
+    {
+        var model = ParakeetModel.V3;
+        var installed = _services.IsParakeetInstalled;
+        var downloading = _download is not null;
+        ParakeetProgress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        ParakeetDownloadButton.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        ParakeetDownloadButton.Content = downloading ? "Cancel download" : "Download (740 MB)";
+        ParakeetRemoveButton.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        if (note is not null)
+        {
+            ParakeetStatus.Text = note;
+        }
+        else if (!downloading)
+        {
+            ParakeetStatus.Text = installed
+                ? $"Ready. {model.Summary.Split(" · ")[0]}, detected as you speak, on this PC."
+                : $"{model.DisplayName} isn't on this PC yet. Dictations made before it is are kept in History and transcribed once it arrives.";
+        }
+    }
+
+    private async void OnParakeetDownload(object sender, RoutedEventArgs e)
+    {
+        if (_download is { } running)
+        {
+            running.Cancel();
+            return;
+        }
+        _download = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        ParakeetProgress.Value = 0;
+        ShowParakeetState("Downloading from huggingface.co…");
+        // Created here, on the UI thread, so each report lands back on it.
+        var progress = new Progress<double>(fraction =>
+        {
+            ParakeetProgress.Value = fraction;
+            ParakeetStatus.Text = fraction < 1
+                ? $"Downloading from huggingface.co… {fraction:P0}"
+                : "Checking the download…";
+        });
+        string? note = null;
+        try
+        {
+            await _services.DownloadParakeetAsync(progress, _download.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            note = "Download paused. What arrived is kept; download again to carry on.";
+        }
+        catch (GgufInstallException ex)
+        {
+            note = ex.Message;
+        }
+        finally
+        {
+            _download.Dispose();
+            _download = null;
+        }
+        if (!_closing.IsCancellationRequested)
+        {
+            ShowParakeetState(note);
+        }
+    }
+
+    private async void OnParakeetRemove(object sender, RoutedEventArgs e)
+    {
+        ParakeetRemoveButton.IsEnabled = false;
+        try
+        {
+            await _services.RemoveParakeetAsync(_closing.Token);
+            ShowParakeetState();
+        }
+        catch (OperationCanceledException)
+        {
+            // The window closed while the model was being let go.
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowParakeetState($"The model could not be removed: {ex.Message}");
+        }
+        finally
+        {
+            ParakeetRemoveButton.IsEnabled = true;
         }
     }
 

@@ -93,6 +93,17 @@ public sealed class PillPresenterTests
     }
 
     [Fact]
+    public void A_model_on_this_pc_that_is_missing_asks_for_its_download()
+    {
+        var pill = new PillPresenter(() => "Parakeet", () => false, () => "Right Ctrl", serviceRunsHere: () => true);
+
+        Assert.Equal(
+            "Download Parakeet in Settings › Transcription — recording saved to History",
+            pill.Present(new Failed(DictationFailure.ModelAccess), null, SilenceReason.NoSpeech).Text);
+        Assert.StartsWith("Gemini refused the model", Show(new Failed(DictationFailure.ModelAccess)).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_failure_with_a_hint_shows_the_hint()
     {
         var content = Show(new Failed(DictationFailure.Audio), DictationCoordinator.MicrophoneAccessHint);

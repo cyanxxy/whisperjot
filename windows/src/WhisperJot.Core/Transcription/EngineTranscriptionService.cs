@@ -74,9 +74,14 @@ public sealed class EngineTranscriptionService : ITranscriptionService
 
         var raw = await TranscriptionRetry.WithSecondChanceAsync(
                 duration,
-                primary: ct => TranscriptionRetry.WithSilentRetryAsync(
-                    c => SendAsync(upload, keywords, deadline, c), _engine.ModelId, _time, _logger, ct),
-                resend: ct => SendAsync(upload, keywords, deadline, ct),
+                // An engine that answers the same twice is not retried: a run
+                // that timed out would only queue the retry behind itself, and
+                // the on-device runtime already reruns on the CPU after a GPU fault.
+                primary: ct => _engine.AnswersTheSameTwice
+                    ? SendAsync(upload, keywords, deadline, ct)
+                    : TranscriptionRetry.WithSilentRetryAsync(
+                        c => SendAsync(upload, keywords, deadline, c), _engine.ModelId, _time, _logger, ct),
+                resend: ct => _engine.AnswersTheSameTwice ? Task.FromResult("") : SendAsync(upload, keywords, deadline, ct),
                 _logger,
                 cancellationToken)
             .ConfigureAwait(false);

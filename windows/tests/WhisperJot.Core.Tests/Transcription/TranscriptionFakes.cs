@@ -138,6 +138,8 @@ internal sealed class FakeEngine : ITranscriptionEngine
 
     public string ModelId => "fake-model";
 
+    public bool AnswersTheSameTwice { get; init; }
+
     public List<IReadOnlyList<string>> KeywordsSeen { get; } = [];
 
     public FakeEngine Answer(string text)

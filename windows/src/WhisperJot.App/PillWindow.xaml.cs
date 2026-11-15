@@ -66,7 +66,8 @@ public sealed partial class PillWindow : Window
         _presenter = new PillPresenter(
             () => settings.Current.TranscriptionProvider.DisplayName(),
             () => settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account),
-            () => settings.Current.HotkeyKey.DisplayName());
+            () => settings.Current.HotkeyKey.DisplayName(),
+            () => settings.Current.TranscriptionProvider.RunsOnThisPc());
         _meterMaxHeight = (double)Application.Current.Resources["JotPillMeterMaxHeight"];
 
         _handle = WinRT.Interop.WindowNative.GetWindowHandle(this);

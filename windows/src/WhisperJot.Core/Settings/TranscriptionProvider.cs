@@ -124,6 +124,10 @@ public static class TranscriptionProviderInfo
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
+    /// <summary>Whether the service is a model on this PC: no key, and the audio never leaves.</summary>
+    public static bool RunsOnThisPc(this TranscriptionProvider provider) =>
+        provider == TranscriptionProvider.Parakeet;
+
     /// <summary>Whether live transcription has a streaming API to use.</summary>
     public static bool SupportsLive(this TranscriptionProvider provider) =>
         provider is TranscriptionProvider.Gemini or TranscriptionProvider.Microsoft or TranscriptionProvider.Xai;

@@ -36,6 +36,23 @@ public interface IAudioEncoder
 }
 
 /// <summary>
+/// The master as it is, for an engine on this PC: nothing is uploaded, so
+/// nothing needs a container.
+/// </summary>
+public sealed class RawPcmEncoder : IAudioEncoder
+{
+    /// <summary>16-bit linear PCM, as RFC 2586 names it; the rate and channels are the master's.</summary>
+    public const string MimeType = "audio/L16";
+
+    /// <inheritdoc />
+    public async Task<AudioUpload> EncodeAsync(string pcmPath, CancellationToken cancellationToken)
+    {
+        var pcm = await File.ReadAllBytesAsync(pcmPath, cancellationToken).ConfigureAwait(false);
+        return new AudioUpload(pcm, MimeType, "audio.pcm");
+    }
+}
+
+/// <summary>
 /// Wraps the master in a canonical 44-byte RIFF header. WAV is what every
 /// service accepts; ten minutes at 16 kHz mono is 19 MB. FLAC (about half the
 /// size, and what the macOS app sends Gemini) is a later encoder behind the

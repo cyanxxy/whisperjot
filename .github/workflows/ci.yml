@@ -100,6 +100,33 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: windows/global.json
+      # transcribe.cpp, the on-device runtime Parakeet runs on. Long to build
+      # (every CPU tier, and on x64 the Vulkan shaders), so cached on the
+      # script, which pins the revision and the flags.
+      - name: Restore transcribe.cpp
+        id: transcribe-cache
+        uses: actions/cache@v4
+        with:
+          path: windows/build/transcribe/${{ matrix.arch }}
+          key: transcribe-${{ matrix.arch }}-${{ hashFiles('windows/scripts/build-transcribe.ps1') }}
+      # The full LunarG SDK, as transcribe.cpp's own Windows wheel lane
+      # installs it: its headers, glslc and SPIR-V tools build the Vulkan
+      # module. Arm64 builds CPU-only, as Hex ships it.
+      - name: Install the Vulkan SDK
+        if: matrix.arch == 'x64' && steps.transcribe-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          VULKAN_VERSION: "1.4.350.0"
+        run: |
+          curl.exe -fL -o "$env:RUNNER_TEMP\vulkan_sdk.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkan_sdk.exe"
+          & "$env:RUNNER_TEMP\vulkan_sdk.exe" --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK install failed" }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+      - name: Build transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build-transcribe.ps1 -Arch ${{ matrix.arch }}
       - name: Build
         run: dotnet build WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }}
       - name: Test
@@ -107,8 +134,34 @@ jobs:
       # Native AOT compiles only on Windows; this is where AOT regressions surface.
       - name: Native AOT publish (headless)
         run: dotnet publish src/WhisperJot.Headless -r ${{ matrix.rid }} -c Release -o artifacts/headless
+      # Without it the app quietly stops offering Parakeet, so its absence
+      # must fail here rather than in a user's Settings.
+      - name: The on-device runtime ships beside the harness
+        shell: pwsh
+        run: |
+          foreach ($dll in 'transcribe.dll', 'msvcp140.dll') {
+            if (-not (Test-Path "artifacts/headless/$dll")) { throw "$dll is missing from the published harness" }
+          }
+          Get-ChildItem artifacts/headless -Filter *.dll | ForEach-Object { $_.Name }
       - name: MSIX package (app, unsigned)
         run: dotnet publish src/WhisperJot.App -c Release -p:Platform=${{ matrix.platform }} -p:GenerateAppxPackageOnBuild=true -p:AppxPackageDir=${{ github.workspace }}/windows/artifacts/msix/
+      # The package is what users install, and it reaches the runtime only
+      # through the platform project's copied items: check it holds them.
+      - name: The on-device runtime ships in the MSIX
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $msix = Get-ChildItem artifacts/msix -Recurse -Filter "*_${{ matrix.arch }}.msix" |
+            Where-Object { $_.FullName -notmatch '[\\/]Dependencies[\\/]' } | Select-Object -First 1
+          if (-not $msix) { throw "no app MSIX was produced" }
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            foreach ($dll in 'transcribe.dll', 'msvcp140.dll') {
+              if (-not ($names | Where-Object { ($_ -split '/')[-1] -eq $dll })) { throw "$dll is missing from $($msix.Name)" }
+            }
+            $names | Where-Object { $_ -like '*.dll' } | Sort-Object
+          } finally { $zip.Dispose() }
       - name: Upload the MSIX
         uses: actions/upload-artifact@v4
         with:

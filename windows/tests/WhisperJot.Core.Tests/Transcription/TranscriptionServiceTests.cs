@@ -290,6 +290,30 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Silence_from_an_engine_that_answers_the_same_twice_is_not_asked_again()
+    {
+        var onDevice = new FakeEngine { AnswersTheSameTwice = true }.Answer("");
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Transcribe(Service(onDevice)));
+        Assert.Equal(TranscriptionErrorKind.EmptyTranscript, error.Kind);
+        Assert.Single(onDevice.KeywordsSeen);
+
+        // A cloud engine is asked once more: its empty answer can be a fluke.
+        var cloud = new FakeEngine().Answer("").Answer("hello");
+        Assert.Equal("hello", (await Transcribe(Service(cloud))).RawTranscript);
+    }
+
+    [Fact]
+    public async Task A_failure_from_an_engine_that_answers_the_same_twice_is_not_retried()
+    {
+        var onDevice = new FakeEngine { AnswersTheSameTwice = true }.Fail(TranscriptionErrorKind.LocalModel).Answer("never asked");
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Transcribe(Service(onDevice)));
+
+        Assert.Equal(TranscriptionErrorKind.LocalModel, error.Kind);
+        Assert.Single(onDevice.KeywordsSeen);
+    }
+
+    [Fact]
     public async Task A_network_blip_is_retried_silently_once()
     {
         var engine = new FakeEngine().Fail(TranscriptionErrorKind.Network).Answer("hello");
@@ -327,6 +351,20 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
         var routed = await Clock.DriveAsync(router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty, CancellationToken.None), _time);
 
         Assert.Equal(("from gemini", "from openai"), (fallback.RawTranscript, routed.RawTranscript));
+    }
+
+    [Fact]
+    public async Task An_on_device_service_missing_from_the_build_never_falls_back_to_the_cloud()
+    {
+        var engine = new FakeEngine();
+        var router = new RoutingTranscriptionService(
+            Service(engine), new Dictionary<TranscriptionProvider, ITranscriptionService>(), () => TranscriptionProvider.Parakeet);
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(
+            () => router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty, CancellationToken.None));
+
+        Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
+        Assert.Empty(engine.KeywordsSeen); // Gemini was never asked
     }
 
     [Fact]

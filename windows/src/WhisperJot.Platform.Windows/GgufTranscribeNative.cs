@@ -59,6 +59,30 @@ internal static partial class GgufTranscribeNative
     /// <summary>TRANSCRIBE_OK.</summary>
     internal const int Ok = 0;
 
+    /// <summary>TRANSCRIBE_ERR_BACKEND: the compute device failed. Recoverable by reloading on the CPU.</summary>
+    internal const int ErrBackend = 8;
+
+    /// <summary>TRANSCRIBE_ERR_ABORTED.</summary>
+    internal const int ErrAborted = 13;
+
+    /// <summary>TRANSCRIBE_ERR_OUTPUT_TRUNCATED: the decode budget ran out; what it heard is readable.</summary>
+    internal const int ErrOutputTruncated = 18;
+
+    /// <summary>TRANSCRIBE_ERR_OUTPUT_REPETITION: the output started looping; what it heard is readable.</summary>
+    internal const int ErrOutputRepetition = 19;
+
+    /// <summary>TRANSCRIBE_ERR_INPUT_TOO_SHORT: too little audio to decode, which is silence.</summary>
+    internal const int ErrInputTooShort = 21;
+
+    /// <summary>TRANSCRIBE_BACKEND_MASK_CPU.</summary>
+    internal const uint BackendMaskCpu = 0x00000001u;
+
+    /// <summary>TRANSCRIBE_BACKEND_MASK_ALL.</summary>
+    internal const uint BackendMaskAll = 0xFFFFFFFFu;
+
+    /// <summary>TRANSCRIBE_TIMESTAMPS_NONE: dictation needs the words, not where they fell.</summary>
+    internal const int TimestampsNone = 0;
+
     /// <summary>Which compute backend a model is asked to load on.</summary>
     internal enum Backend
     {
@@ -84,7 +108,9 @@ internal static partial class GgufTranscribeNative
     internal enum AbiStruct
     {
         ModelLoadParams = 0,
+        RunParams = 2,
         DeviceInfo = 13,
+        BackendInitParams = 15,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -97,6 +123,42 @@ internal static partial class GgufTranscribeNative
         // ignores it. A `bool` field is then one byte, which is what C's
         // `bool` is — and `AbiMismatch` checks that the whole struct lines up.
         internal bool NoMmap;
+    }
+
+    /// <summary>Which backends may register, and where their modules are.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BackendInitParams
+    {
+        internal ulong StructSize;
+        /// <summary>UTF-8 directory of the backend modules; null is beside transcribe.dll.</summary>
+        internal IntPtr ArtifactDir;
+        /// <summary>A TRANSCRIBE_BACKEND_MASK_* set. A backend outside it never runs its driver code.</summary>
+        internal uint AllowedBackends;
+    }
+
+    /// <summary>
+    /// <c>transcribe_run_params</c>, every field in the header's order. C
+    /// enums are <c>int</c> on every Windows ABI, so they are declared as one.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RunParams
+    {
+        internal ulong StructSize;
+        internal int Task;
+        internal int Timestamps;
+        internal int Pnc;
+        internal int Itn;
+        internal int Diarize;
+        internal IntPtr Language;
+        internal IntPtr TargetLanguage;
+        internal bool KeepSpecialTags;
+        internal IntPtr Family;
+        internal int SpecKDrafts;
+        /// <summary><c>const char * const *</c>: the Dictionary, in priority order.</summary>
+        internal IntPtr Vocabulary;
+        internal int VocabularyCount;
+        internal IntPtr Prompt;
+        internal IntPtr Prefix;
     }
 
     /// <summary>
@@ -143,8 +205,34 @@ internal static partial class GgufTranscribeNative
     internal static partial IntPtr StatusString(int status);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
-    [LibraryImport(Library, EntryPoint = "transcribe_init_backends_default")]
-    internal static partial int InitBackendsDefault();
+    [LibraryImport(Library, EntryPoint = "transcribe_backend_init_params_init")]
+    internal static partial void BackendInitParamsInit(ref BackendInitParams parameters);
+
+    /// <summary>
+    /// Fixes the allowed-backend mask, then loads the backend modules beside
+    /// transcribe.dll. Once per process, before the first load.
+    /// </summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_init_backends_ex")]
+    internal static partial int InitBackendsEx(ref BackendInitParams parameters);
+
+    /// <summary>Whether a backend of this kind registered a device. C <c>bool</c>, one byte.</summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_backend_available")]
+    internal static partial byte BackendAvailable(Backend kind);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_get_model")]
+    internal static partial IntPtr GetModel(IntPtr session);
+
+    /// <summary>The backend the model actually landed on, e.g. "Vulkan" or "CPU". Model-owned.</summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_model_backend")]
+    internal static partial IntPtr ModelBackend(IntPtr model);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_run_params_init")]
+    internal static partial void RunParamsInit(ref RunParams parameters);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [LibraryImport(Library, EntryPoint = "transcribe_device_count")]
@@ -191,7 +279,7 @@ internal static partial class GgufTranscribeNative
         IntPtr session,
         ReadOnlySpan<float> pcm,
         int sampleCount,
-        IntPtr runParams);
+        ref RunParams runParams);
 
     /// <summary>The clean transcript. Session-owned; copy before the next run.</summary>
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
@@ -223,7 +311,9 @@ internal static partial class GgufTranscribeNative
         foreach (var (which, declared, name) in new[]
         {
             ((int)AbiStruct.ModelLoadParams, sizeof(ModelLoadParams), nameof(ModelLoadParams)),
+            ((int)AbiStruct.RunParams, sizeof(RunParams), nameof(RunParams)),
             ((int)AbiStruct.DeviceInfo, sizeof(DeviceInfo), nameof(DeviceInfo)),
+            ((int)AbiStruct.BackendInitParams, sizeof(BackendInitParams), nameof(BackendInitParams)),
         })
         {
             var actual = (int)AbiStructSize(which);

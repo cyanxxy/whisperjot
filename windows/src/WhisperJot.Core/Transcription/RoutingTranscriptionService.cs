@@ -26,8 +26,10 @@ public sealed class RoutingTranscriptionService : ITranscriptionService
     private readonly Func<TranscriptionProvider> _provider;
 
     /// <summary>
-    /// Creates the router. A provider missing from <paramref name="others"/>
+    /// Creates the router. A cloud provider missing from <paramref name="others"/>
     /// falls back to Gemini rather than failing: the default is always there.
+    /// An on-device one never does: the user chose it so the audio would stay
+    /// on this PC, and Gemini would upload it.
     /// </summary>
     public RoutingTranscriptionService(
         ITranscriptionService gemini,
@@ -45,7 +47,21 @@ public sealed class RoutingTranscriptionService : ITranscriptionService
 
     /// <inheritdoc />
     public Task<TranscriptionResult> TranscribeAsync(
-        string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken) =>
-        (_others.TryGetValue(_provider(), out var service) ? service : _gemini)
-            .TranscribeAsync(pcmPath, duration, context, cancellationToken);
+        string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
+    {
+        var provider = _provider();
+        if (_others.TryGetValue(provider, out var service))
+        {
+            return service.TranscribeAsync(pcmPath, duration, context, cancellationToken);
+        }
+        if (provider.RunsOnThisPc())
+        {
+            // Kept in History as a model failure; choosing another service or
+            // a build with the runtime drains it.
+            throw new TranscriptionException(
+                TranscriptionErrorKind.ModelUnavailable,
+                $"{provider.DisplayName()} isn't part of this build, so nothing was sent anywhere", provider.StableId());
+        }
+        return _gemini.TranscribeAsync(pcmPath, duration, context, cancellationToken);
+    }
 }

@@ -22,6 +22,14 @@ public interface ITranscriptionEngine
     string ModelId { get; }
 
     /// <summary>
+    /// Whether the same audio always gets the same answer, as an on-device
+    /// model's does. Then nothing is re-sent, neither after an empty answer nor
+    /// after a failure: asking again would only run the model a second time
+    /// for the same result.
+    /// </summary>
+    bool AnswersTheSameTwice => false;
+
+    /// <summary>
     /// Transcribes <paramref name="upload"/> word for word. Throws
     /// <see cref="TranscriptionException"/> for everything the failure matrix knows.
     /// </summary>

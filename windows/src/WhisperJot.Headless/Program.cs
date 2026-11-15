@@ -17,12 +17,15 @@ using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
+using WhisperJot.Core.Transcription.Gguf;
 using WhisperJot.Headless;
 using WhisperJot.Platform.Windows;
 
 const string Usage = """
     whisperjot-headless              dictate: hold the dictation key, speak, release
     whisperjot-headless key <name>   save an API key (gemini, openai) in Credential Manager
+    whisperjot-headless parakeet     dictate with Parakeet on this PC, downloading it first (740 MB, once)
     whisperjot-headless --verbose    dictate, with debug logging
     """;
 
@@ -30,7 +33,7 @@ if (args is ["key", var name])
 {
     return SaveKey(name);
 }
-if (args is not ([] or ["--verbose"]))
+if (args is not ([] or ["--verbose"] or ["parakeet"]))
 {
     Console.Error.WriteLine(Usage);
     return 2;
@@ -42,7 +45,23 @@ var exitCode = 0;
 owner.Run(async () =>
 {
     await using var services = WhisperJotServices.Create(owner, loggers);
-    if (!services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
+    if (args is ["parakeet"])
+    {
+        if (!services.Transcription.Providers.Contains(TranscriptionProvider.Parakeet))
+        {
+            await Console.Error.WriteLineAsync(
+                "This build has no on-device runtime (transcribe.dll). Build it first: ./scripts/build-transcribe.ps1");
+            exitCode = 1;
+            return;
+        }
+        services.Settings.Update(s => s with { TranscriptionProvider = TranscriptionProvider.Parakeet });
+        if (!await DownloadParakeetAsync(services))
+        {
+            exitCode = 1;
+            return;
+        }
+    }
+    else if (!services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
     {
         await Console.Error.WriteLineAsync("No API key yet. Save one first: whisperjot-headless key gemini");
         exitCode = 1;
@@ -83,6 +102,35 @@ static void Report(DictationCoordinator coordinator)
     {
         Console.WriteLine(coordinator.CoachingHint is { } hint ? $"{line} — {hint}" : line);
         s_lastLine = line;
+    }
+}
+
+static async Task<bool> DownloadParakeetAsync(WhisperJotServices services)
+{
+    if (services.IsParakeetInstalled)
+    {
+        return true;
+    }
+    Console.WriteLine($"Downloading {ParakeetModel.V3.DisplayName} from huggingface.co…");
+    var lastPercent = -1;
+    var progress = new Progress<double>(fraction =>
+    {
+        var percent = (int)(fraction * 100);
+        if (percent / 10 != lastPercent / 10)
+        {
+            Console.WriteLine($"  {percent}%");
+            lastPercent = percent;
+        }
+    });
+    try
+    {
+        await services.DownloadParakeetAsync(progress, CancellationToken.None);
+        return true;
+    }
+    catch (GgufInstallException e)
+    {
+        await Console.Error.WriteLineAsync(e.Message);
+        return false;
     }
 }
 

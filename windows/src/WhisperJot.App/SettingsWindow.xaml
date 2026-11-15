@@ -72,12 +72,25 @@
             <TextBlock x:Name="OpenRouterModelNote" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             <HyperlinkButton Content="Compare models" NavigateUri="https://openrouter.ai/models?output_modalities=transcription" Padding="0" />
           </StackPanel>
-          <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
-          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
-            <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
-            <Button x:Name="RemoveKeyButton" Content="Remove key" Click="OnRemoveKey" />
+          <!-- Parakeet: no key, one download. -->
+          <StackPanel x:Name="ParakeetPanel" Spacing="{StaticResource JotSpacingXs}" Visibility="Collapsed">
+            <TextBlock x:Name="ParakeetStatus" TextWrapping="Wrap" />
+            <ProgressBar x:Name="ParakeetProgress" Maximum="1" Visibility="Collapsed" />
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+              <Button x:Name="ParakeetDownloadButton" Click="OnParakeetDownload" Style="{StaticResource AccentButtonStyle}" />
+              <Button x:Name="ParakeetRemoveButton" Content="Remove the model" Click="OnParakeetRemove" />
+            </StackPanel>
+            <TextBlock Text="NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0), run by transcribe.cpp. Downloaded once from huggingface.co; after that it works offline, on your graphics card when it can."
+                       TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
           </StackPanel>
-          <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          <StackPanel x:Name="KeyPanel" Spacing="{StaticResource JotSpacingM}">
+            <PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" />
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+              <Button x:Name="SaveKeyButton" Content="Check and save key" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
+              <Button x:Name="RemoveKeyButton" Content="Remove key" Click="OnRemoveKey" />
+            </StackPanel>
+            <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+          </StackPanel>
           <ToggleSwitch x:Name="SmartToggle" Header="Smart transcription" OnContent="Removes fillers and applies your corrections"
                         OffContent="Word for word" Toggled="OnSmartToggled" />
           <ToggleSwitch x:Name="TonePassToggle" Header="Match tone to the app you're in"
@@ -109,7 +122,7 @@
             <TextBlock Text="Only if tone matching is on: then to Google, once. Otherwise it never leaves." Grid.Row="1" Grid.Column="1"
                        TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             <TextBlock Text="Dictionary terms" Grid.Row="2" />
-            <TextBlock Text="Sent with the audio, so names are spelled right as you speak." Grid.Row="2" Grid.Column="1"
+            <TextBlock x:Name="LeavesTerms" Grid.Row="2" Grid.Column="1"
                        TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             <TextBlock Text="Everything else" Grid.Row="3" />
             <TextBlock x:Name="LeavesOther" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />

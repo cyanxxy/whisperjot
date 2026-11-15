@@ -24,7 +24,8 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Earcons, start at sign-in | Done |
 | Guided first-run setup | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
-| Live streaming (Gemini, Microsoft, xAI), Parakeet via ONNX | Later |
+| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, Settings and the harness's `parakeet` command | Written, tested in Core; the runtime is built by CI and needs a Windows PC to run |
+| Live streaming (Gemini, Microsoft, xAI, Parakeet) | Later |
 | Learning from fixes made in other apps (macOS re-reads the field; here UI Automation), a spell-checker lexicon for ordinary words | Later |
 
 ## What it runs on
@@ -124,6 +125,19 @@ dotnet publish src/WhisperJot.Headless -r win-x64 -c Release # Native AOT
 dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # the app, unpackaged, for debugging
 ```
 
+Parakeet runs on transcribe.cpp, which is built rather than downloaded (it
+publishes no Windows binaries). Build it once per architecture, then build the
+app as usual; the DLLs are picked up from `build/transcribe/<arch>/` and copied
+beside the app. Without them everything still builds and Parakeet is simply not
+offered. It needs CMake and the Visual Studio C++ tools, plus the
+[Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows) for GPU transcription
+on x64 (Arm64 runs on the CPU).
+
+```powershell
+./scripts/build-transcribe.ps1                                 # this PC's architecture; -Arch arm64 for the other
+dotnet run --project src/WhisperJot.Headless -- parakeet       # download Parakeet once (740 MB), then dictate on this PC
+```
+
 For Arm64, name it: `-p:Platform=ARM64` for a build, `-r win-arm64` for a
 publish. A solution build with no `-p:Platform` builds the app for x64, which
 is what `dotnet build WhisperJot.slnx` above does.
@@ -145,6 +159,14 @@ architecture.
   app you are in, so Right-Ctrl shortcuts keep working; a chord in the first
   second cancels the dictation silently, as on macOS. The Copilot key is not
   offered: Windows sends it as Win+Shift+F23, and the Win release opens Start.
+- **Parakeet is a GGUF on transcribe.cpp, not Core ML.** FluidAudio, which the
+  macOS app uses, has no Windows build. The same NVIDIA weights as GGUF run on
+  the library the GGUF models already use, which is how
+  [Hex](https://github.com/anomalyco/hex) runs Parakeet on Windows: Vulkan on
+  x64 with every CPU tier as the fallback, CPU on Arm64. A Vulkan driver crash
+  cannot be caught, so `GpuGuard` remembers one and the next launch never
+  opens the Vulkan module. A recording made before the download waits in
+  History and is transcribed when the download finishes.
 - **The recording master is raw PCM** (`audio.pcm`, 16 kHz mono 16-bit, no
   header), written unbuffered. A crash leaves a valid file whose duration is its
   size; a WAV or CAF header would claim it was empty.

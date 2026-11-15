@@ -48,6 +48,14 @@ Shipped in the app:
 | [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) components: WinUI, Foundation, InteractiveExperiences, Base, Runtime | Microsoft Software License Terms (Windows App SDK), which permit redistribution with an app |
 | [Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) (a WinUI dependency; the app shows no web content) | BSD 3-Clause |
 
+Native, shipped beside the Windows app when built with
+`windows/scripts/build-transcribe.ps1`:
+
+| Component | License |
+|---|---|
+| [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), including its vendored [ggml](https://github.com/ggml-org/ggml) | MIT |
+| Microsoft Visual C++ runtime (`msvcp140.dll`, `vcruntime140.dll` and siblings), deployed app-locally | Microsoft Visual Studio redistributable terms |
+
 Build and test only, not shipped:
 
 | Package | License |
@@ -66,6 +74,13 @@ Settings or setup, and stored in `~/Library/Application Support/FluidAudio`.
 |---|---|---|
 | [Parakeet TDT 0.6B v3 (Core ML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by FluidInference | CC-BY-4.0 |
 | [Parakeet Ultra (Core ML)](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | Moondream's post-training of Parakeet v3 | CC-BY-4.0 |
+
+On Windows, Parakeet is downloaded the same way (only on Download in Settings)
+into the app's data folder, `Models\GGUF`:
+
+| Model | Origin | License |
+|---|---|---|
+| [Parakeet TDT 0.6B v3 (GGUF, Q8_0)](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by handy-computer | CC-BY-4.0 |
 
 ## Trademarks
 

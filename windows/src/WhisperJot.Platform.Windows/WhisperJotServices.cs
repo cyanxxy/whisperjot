@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System.Net;
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
@@ -24,6 +25,7 @@ using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Transcription;
+using WhisperJot.Core.Transcription.Gguf;
 
 namespace WhisperJot.Platform.Windows;
 
@@ -40,6 +42,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly SynchronizationContext _owner;
     private readonly ILogger _log;
     private readonly HttpClient _http;
+    /// <summary>For model downloads: no automatic decompression, which would break byte ranges.</summary>
+    private readonly HttpClient _downloads;
     private readonly Win32Clipboard _clipboard;
     private readonly ClipboardPaster _paster;
     private readonly NetworkReachability _network;
@@ -48,6 +52,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly LearningStore _learningEvidence;
     private readonly DataFolderLock _folderLock;
     private readonly WorkstationEvents _workstation;
+    private readonly GgufRuntime _speechRuntime;
+    private readonly GgufDownloader _models;
 
     /// <summary>
     /// The newest hotkey press whose intent has reached the coordinator; the
@@ -87,7 +93,13 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         };
         // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
-        Transcription = BuildTranscription(loggers, time);
+        var models = new FileLayoutRoot(Layout.Root);
+        _speechRuntime = new GgufRuntime(models, BuildVersion(), loggers.CreateLogger<GgufRuntime>());
+        _downloads = new HttpClient(
+            new SocketsHttpHandler { ConnectTimeout = TimeoutPolicy.Connect, PooledConnectionLifetime = TimeSpan.FromMinutes(5) },
+            disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        _models = new GgufDownloader(_downloads, models, Identity.DisplayName, time, loggers.CreateLogger<GgufDownloader>());
+        Transcription = BuildTranscription(loggers, time, models);
 
         _clipboard = new Win32Clipboard();
         var keyboard = new SendInputKeyboard(time);
@@ -184,6 +196,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // Recovery reindexes History from disk first, off this thread.
         await Recovery.ScanAndRecoverAsync(cancellationToken);
         await RetryQueue.StartAsync(cancellationToken);
+        PrewarmIfChosen(Settings.Current);
         // As on macOS: at launch, then every six hours, and whenever the setting changes.
         _retentionTimer = _time.CreateTimer(_ => PurgeExpiredAudio(), null, TimeSpan.Zero, RetentionInterval);
     }
@@ -259,6 +272,32 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         };
     }
 
+    /// <summary>Whether Parakeet's model is on this PC.</summary>
+    public bool IsParakeetInstalled => GgufCatalog.IsInstalled(new FileLayoutRoot(Layout.Root), ParakeetModel.V3);
+
+    /// <summary>
+    /// Downloads Parakeet's model, resuming whatever an earlier attempt left,
+    /// then sends the recordings that were waiting for it.
+    /// </summary>
+    /// <param name="progress">From 0 to 1; reported on the thread pool.</param>
+    /// <param name="cancellationToken">Stops the download; the bytes so far are kept for the next try.</param>
+    /// <exception cref="GgufInstallException">It could not be downloaded; the message is for the user.</exception>
+    public async Task DownloadParakeetAsync(IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        await _models.InstallAsync(ParakeetModel.V3, progress, cancellationToken).ConfigureAwait(false);
+        // Dictations made before the download failed "model"; this is what they waited for.
+        RetryQueue.RequestDrain(DrainTrigger.TranscriptionConfigChanged);
+        PrewarmIfChosen(Settings.Current);
+    }
+
+    /// <summary>Unloads and deletes Parakeet's model.</summary>
+    /// <exception cref="IOException">The file is held by another program.</exception>
+    public async Task RemoveParakeetAsync(CancellationToken cancellationToken)
+    {
+        await _speechRuntime.UnloadAsync(cancellationToken).ConfigureAwait(false);
+        _models.Remove(ParakeetModel.V3);
+    }
+
     /// <summary>OpenRouter's transcription catalog, for the model picker; empty when it could not be read.</summary>
     public Task<IReadOnlyList<OpenRouterModel>> OpenRouterModelsAsync(CancellationToken cancellationToken) =>
         OpenRouterApi.TranscriptionModelsAsync(_http, cancellationToken);
@@ -277,17 +316,19 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         await Coordinator.PrepareForTerminationAsync();
         Coordinator.Dispose();
         RetryQueue.Dispose();
+        _speechRuntime.Dispose();
         _paster.Dispose();
         _clipboard.Dispose();
         _network.Dispose();
         _http.Dispose();
+        _downloads.Dispose();
         Settings.Dispose();
         Dictionary.Dispose();
         _learningEvidence.Dispose();
         _folderLock.Dispose();
     }
 
-    private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time)
+    private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time, FileLayoutRoot models)
     {
         // The reachability goes to every client: it is what tells a host that
         // does not resolve from a network that is not there (HttpTransport.Map).
@@ -307,9 +348,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
         var flac = new FlacEncoder();
         var wav = new WavEncoder();
-        return new RoutingTranscriptionService(
-            geminiService,
-            new Dictionary<TranscriptionProvider, ITranscriptionService>
+        var services = new Dictionary<TranscriptionProvider, ITranscriptionService>
             {
                 // FLAC, as on macOS: the endpoint reference lists it first (only
                 // the older speech-to-text guide omits it), and the 25 MB cap is
@@ -342,8 +381,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                     new MetaEngine(_http, Key(SecretAccount.Meta), Pinned(TranscriptionProvider.Meta), time,
                         loggers.CreateLogger<MetaEngine>(), _network),
                     wav),
-            },
-            () => Settings.Current.TranscriptionProvider);
+            };
+        // Offered only when this build carries the runtime, so nobody downloads
+        // 740 MB for a model the app cannot run (scripts/build-transcribe.ps1).
+        if (GgufRuntime.IsPresent)
+        {
+            // On this PC: the master as it is, since nothing is uploaded.
+            services[TranscriptionProvider.Parakeet] = Service(
+                new LocalModelEngine(ParakeetModel.V3, models, _speechRuntime, time), new RawPcmEncoder());
+        }
+        return new RoutingTranscriptionService(geminiService, services, () => Settings.Current.TranscriptionProvider);
     }
 
     /// <summary>
@@ -418,6 +465,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)
     {
+        PrewarmIfChosen(e.Settings);
         Hook.SetKey(e.Settings.HotkeyKey);
         Hook.SetDoubleTapLock(e.Settings.DoubleTapLock);
         if (Interlocked.Exchange(ref _retentionDays, e.Settings.AudioRetentionDays) != e.Settings.AudioRetentionDays)
@@ -425,6 +473,29 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             PurgeExpiredAudio();
         }
     }
+
+    /// <summary>
+    /// Loads Parakeet in the background when it is the chosen service and on
+    /// this PC, so the first dictation does not wait for 740 MB to load. A
+    /// no-op when it is already loaded.
+    /// </summary>
+    private void PrewarmIfChosen(SettingsSnapshot settings)
+    {
+        if (settings.TranscriptionProvider != TranscriptionProvider.Parakeet || !GgufRuntime.IsPresent || !IsParakeetInstalled)
+        {
+            return;
+        }
+        // Never faults: the runtime logs a failed load, and the next dictation reports it.
+        _ = _speechRuntime.PrewarmAsync(ParakeetModel.V3, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// This build's full version, commit included, so the GPU guard gives
+    /// every new build a fresh try at the GPU.
+    /// </summary>
+    private static string BuildVersion() =>
+        typeof(WhisperJotServices).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(WhisperJotServices).Assembly.GetName().Version?.ToString() ?? "unknown";
 
     /// <summary>The app's identity, embedded from shared/identity.json.</summary>
     public static AppIdentity LoadIdentity()

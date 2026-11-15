@@ -62,17 +62,20 @@ public sealed class PillPresenter
     private readonly Func<string> _serviceName;
     private readonly Func<bool> _hasServiceKey;
     private readonly Func<string> _hotkeyName;
+    private readonly Func<bool> _serviceRunsHere;
     private int _consecutiveSilent;
 
     /// <summary>Creates the presenter.</summary>
     /// <param name="serviceName">The transcription service's display name, read per message.</param>
     /// <param name="hasServiceKey">Whether that service has a key saved.</param>
     /// <param name="hotkeyName">The dictation key's display name.</param>
-    public PillPresenter(Func<string> serviceName, Func<bool> hasServiceKey, Func<string> hotkeyName)
+    /// <param name="serviceRunsHere">Whether that service is a model on this PC, whose only missing piece can be its download.</param>
+    public PillPresenter(Func<string> serviceName, Func<bool> hasServiceKey, Func<string> hotkeyName, Func<bool>? serviceRunsHere = null)
     {
         _serviceName = serviceName;
         _hasServiceKey = hasServiceKey;
         _hotkeyName = hotkeyName;
+        _serviceRunsHere = serviceRunsHere ?? (() => false);
     }
 
     /// <summary>The pill for <paramref name="state"/>.</summary>
@@ -138,6 +141,7 @@ public sealed class PillPresenter
         DictationFailure.Auth => _hasServiceKey()
             ? "API key isn't working — saved to History"
             : $"Add your {_serviceName()} API key in Settings — recording saved to History",
+        DictationFailure.ModelAccess when _serviceRunsHere() => $"Download {_serviceName()} in Settings › Transcription — recording saved to History",
         DictationFailure.ModelAccess => $"{_serviceName()} refused the model — check Settings › Advanced. Saved to History",
         DictationFailure.BadRequest => $"{_serviceName()} rejected the request — saved to History",
         DictationFailure.RateLimited => "Rate limited — History will retry it shortly",

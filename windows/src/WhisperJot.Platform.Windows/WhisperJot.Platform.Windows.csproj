@@ -36,6 +36,18 @@
     <ProjectReference Include="..\WhisperJot.Core\WhisperJot.Core.csproj" />
   </ItemGroup>
 
+  <!-- transcribe.cpp, the on-device runtime Parakeet runs on, when
+       scripts/build-transcribe.ps1 has built it for this architecture. It
+       goes beside the app and the headless harness, where GgufRuntime loads
+       it; without it the build is the same and Parakeet is not offered. -->
+  <PropertyGroup>
+    <TranscribeNativeDir>$(MSBuildThisFileDirectory)..\..\build\transcribe\$(CsWin32PlatformTarget)\</TranscribeNativeDir>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(TranscribeNativeDir)transcribe.dll')">
+    <None Include="$(TranscribeNativeDir)*.dll" Link="%(Filename)%(Extension)" Visible="false"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <!-- The app's name, ids and links: one source for macOS and Windows. -->
     <EmbeddedResource Include="..\..\..\shared\identity.json" LogicalName="identity.json" />

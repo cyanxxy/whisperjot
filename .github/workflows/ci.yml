@@ -118,7 +118,10 @@ jobs:
         env:
           VULKAN_VERSION: "1.4.350.0"
         run: |
-          curl.exe -fL -o "$env:RUNNER_TEMP\vulkan_sdk.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkan_sdk.exe"
+          # LunarG's CDN resets connections now and then: retry, and never run
+          # an installer that did not arrive whole.
+          curl.exe -fL --retry 5 --retry-all-errors --retry-delay 10 -o "$env:RUNNER_TEMP\vulkan_sdk.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkan_sdk.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
           & "$env:RUNNER_TEMP\vulkan_sdk.exe" --accept-licenses --default-answer --confirm-command install
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK install failed" }
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"

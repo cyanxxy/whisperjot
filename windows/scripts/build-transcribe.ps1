@@ -36,6 +36,12 @@ The shape, and why:
     fails to load and is skipped while the CPU keeps working - the
     library's documented shape for Windows, and what lets the app tell the
     library never to open the Vulkan module after a GPU crash.
+  * clang-cl on Arm64. ggml refuses MSVC for Arm unless it tunes for the
+    build machine (GGML_NATIVE, which a module build forbids), and a binary
+    tuned for the CI runner's CPU could crash on a Snapdragon. So Arm64
+    builds with clang-cl and Ninja inside a Visual Studio developer shell,
+    targeting baseline Armv8 - the same compiler llama.cpp ships Windows on
+    Arm with. It needs LLVM (winget install LLVM.LLVM) and Ninja.
   * Vulkan on x64, CPU on Arm64, as Hex ships them (anomalyco/hex,
     .github/workflows/check-windows.yml, read 2026-11-15). Vulkan needs the
     LunarG SDK (VULKAN_SDK set); without it the x64 build is CPU-only, and
@@ -111,9 +117,29 @@ if ($Arch -eq 'x64') {
     }
 }
 
-$cmakeArch = if ($Arch -eq 'arm64') { 'ARM64' } else { 'x64' }
+if ($Arch -eq 'arm64') {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+    if (-not $vs) { throw 'no Visual Studio with the ARM64 C++ tools found' }
+    $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    # The SDK headers and libraries for Arm64, for clang-cl to link against.
+    & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch arm64 -HostArch $hostArch -SkipAutomaticLocation | Out-Null
+    $clang = Get-Command clang-cl -ErrorAction SilentlyContinue
+    if (-not $clang -and (Test-Path "$env:ProgramFiles/LLVM/bin/clang-cl.exe")) { $clang = Get-Item "$env:ProgramFiles/LLVM/bin/clang-cl.exe" }
+    if (-not $clang) { throw 'clang-cl not found: install LLVM (winget install LLVM.LLVM)' }
+    if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'ninja not found: install it (winget install Ninja-build.Ninja)' }
+    $clangPath = if ($clang -is [System.Management.Automation.CommandInfo]) { $clang.Source } else { $clang.FullName }
+    $clangPath = $clangPath -replace '\\', '/'
+    # The target named, not left to clang-cl's default: an x64 LLVM install
+    # running under emulation would otherwise build for x64.
+    $generator = @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+        "-DCMAKE_C_COMPILER=$clangPath", "-DCMAKE_CXX_COMPILER=$clangPath",
+        '-DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc', '-DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc')
+} else {
+    $generator = @('-A', 'x64')
+}
 $configure = @(
-    '-S', $src, '-B', $obj, '-A', $cmakeArch,
+    '-S', $src, '-B', $obj) + $generator + @(
     '-DTRANSCRIBE_BUILD_SHARED=ON',
     '-DTRANSCRIBE_GGML_BACKEND_DL=ON',
     "-DTRANSCRIBE_VULKAN=$vulkan",

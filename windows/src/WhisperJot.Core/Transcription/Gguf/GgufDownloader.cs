@@ -71,7 +71,7 @@ public sealed partial class GgufDownloader
     /// Hex's trade — a download that cannot keep up should say so rather than
     /// hang for an hour.
     /// </summary>
-    internal static readonly TimeSpan PieceTimeout = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan DefaultPieceTimeout = TimeSpan.FromMinutes(5);
 
     /// <summary>The pause before a failed piece is asked for again.</summary>
     internal static readonly TimeSpan RetryPause = TimeSpan.FromSeconds(2);
@@ -94,7 +94,7 @@ public sealed partial class GgufDownloader
     /// <summary>Creates a downloader.</summary>
     /// <param name="http">
     /// The client, without automatic decompression (see the remarks); its own
-    /// timeout is ignored in favour of <see cref="PieceTimeout"/>.
+    /// timeout is ignored in favour of <see cref="DefaultPieceTimeout"/>.
     /// </param>
     /// <param name="root">The app's data folder.</param>
     /// <param name="userAgent">
@@ -112,6 +112,12 @@ public sealed partial class GgufDownloader
         _time = time ?? TimeProvider.System;
         _logger = logger ?? (ILogger)NullLogger.Instance;
     }
+
+    /// <summary>
+    /// How long one piece may take; <see cref="DefaultPieceTimeout"/> unless a
+    /// test, whose fake clock races ahead of real file I/O, turns it off.
+    /// </summary>
+    internal TimeSpan PieceTimeout { get; init; } = DefaultPieceTimeout;
 
     /// <summary>
     /// Downloads and installs <paramref name="model"/>, resuming from a partial

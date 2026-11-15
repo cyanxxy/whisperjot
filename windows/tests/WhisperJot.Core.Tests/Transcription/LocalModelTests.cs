@@ -74,7 +74,13 @@ public sealed class GgufDownloaderTests : IDisposable
 
     private Task<bool> Install()
     {
-        var downloader = new GgufDownloader(new HttpClient(_http), _box.Root, "WhisperJot", _time);
+        // No piece timeout: the clock is driven forward to skip retry pauses,
+        // and on a slow runner it would otherwise pass five minutes while a
+        // piece is still being written.
+        var downloader = new GgufDownloader(new HttpClient(_http), _box.Root, "WhisperJot", _time)
+        {
+            PieceTimeout = Timeout.InfiniteTimeSpan,
+        };
         return Clock.DriveAsync(Run(), _time, GgufDownloader.RetryPause);
 
         async Task<bool> Run()

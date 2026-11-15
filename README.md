@@ -44,9 +44,10 @@ with a cursor. Let go and the text is there.
 <td width="50%" valign="top">
 
 **🧠 Text, not a transcript**<br>
-It drops the "um"s and applies your self-corrections, so *"at 1pm, actually
-make it 2"* becomes *"at 2pm"*. Teach it the names it gets wrong and they
-stay fixed.
+With a service that has smart cleanup, it drops the "um"s and applies your
+self-corrections, so *"at 1pm, actually make it 2"* becomes *"at 2pm"*.
+Teach it the names it gets wrong and they stay fixed, whichever service
+you use.
 
 </td>
 </tr>
@@ -89,9 +90,11 @@ heads-up a minute before the end.
 ## 🌐 Pick your transcription service
 
 Bring your own key, or none at all. Switch any time in
-**Settings → Transcription**. Optional tone matching (Slack casual, Mail
-polished, from the same spoken sentence) works with every service and needs
-a Gemini key.
+**Settings → Transcription**. Tone matching (Slack casual, Mail polished,
+from the same spoken sentence) is off until you turn it on: it works with
+every service, needs a Gemini key, and costs an extra round trip to Gemini
+with the transcript text. Services without smart cleanup transcribe word for
+word.
 
 | Service | Smart cleanup | Live streaming | Runs |
 |---|:---:|:---:|---|
@@ -148,7 +151,9 @@ history**.
 
 - **No telemetry, no analytics, no phone-home.** Ever.
 - Audio goes **only** to the service you picked, with your own key, or
-  nowhere at all with Parakeet.
+  nowhere at all with Parakeet, Apple Speech or a GGUF model.
+- With tone matching on, the transcript text (never the audio) also goes to
+  Gemini for the rewrite.
 - API keys live in the **macOS Keychain**, never in files. Transcripts stay in
   **History** on your Mac until you delete them.
 - It refuses to type into password fields.
@@ -255,7 +260,7 @@ flowchart LR
     A[Hold fn] --> B[Record to disk]
     B --> C{Service}
     C -->|Cloud| D[Your chosen API]
-    C -->|On-device| E[Parakeet on the Neural Engine]
+    C -->|On-device| E[Parakeet · Apple Speech · GGUF]
     D --> F[Dictionary & tone]
     E --> F
     F --> G{Insert}

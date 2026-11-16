@@ -71,6 +71,8 @@ public sealed class FileLoggerFactory : ILoggerFactory
         _writer.Wait(TimeSpan.FromSeconds(2));
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "The log's only writer: if it died, the unbounded queue would grow for the rest of the run and every later line would be lost.")]
     private async Task WriteLoopAsync()
     {
         try
@@ -88,9 +90,10 @@ public sealed class FileLoggerFactory : ILoggerFactory
                     // Flushed per line: the log matters most when the app is about to die.
                     await _file.FlushAsync();
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                catch (Exception)
                 {
-                    // A full or locked disk loses diagnostics, never the app; the next line reopens.
+                    // A full or locked disk, or anything else the file throws,
+                    // loses this line, never the app; the next line reopens.
                     await CloseFileAsync();
                 }
             }
@@ -150,8 +153,29 @@ public sealed class FileLoggerFactory : ILoggerFactory
             {
                 line.Append(" — ").Append(exception.GetType().Name).Append(": ").Append(exception.Message)
                     .Append(" (0x").Append(exception.HResult.ToString("X8", CultureInfo.InvariantCulture)).Append(')');
+                // Where it was thrown, for the failures worth fixing. Core puts no
+                // transcript or key in an exception, so the frames are code only.
+                if (logLevel >= LogLevel.Error)
+                {
+                    AppendStack(line, exception);
+                }
             }
             factory._lines.Writer.TryWrite(line.AppendLine().ToString());
+        }
+
+        private static void AppendStack(StringBuilder line, Exception exception)
+        {
+            for (var current = exception; current is not null; current = current.InnerException)
+            {
+                if (!ReferenceEquals(current, exception))
+                {
+                    line.AppendLine().Append("  caused by ").Append(current.GetType().Name).Append(": ").Append(current.Message);
+                }
+                if (current.StackTrace is { } stack)
+                {
+                    line.AppendLine().Append(stack);
+                }
+            }
         }
     }
 }

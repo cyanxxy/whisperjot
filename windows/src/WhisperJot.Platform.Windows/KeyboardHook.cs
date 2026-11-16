@@ -19,6 +19,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.System.Threading;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
 using Windows.Win32.UI.WindowsAndMessaging;
 using WhisperJot.Core.Hotkey;
@@ -93,7 +94,9 @@ public sealed partial class KeyboardHook : IDisposable
         _time = time;
         _log = logger;
         _epoch = time.GetTimestamp();
-        _thread = new Thread(Run) { IsBackground = true, Name = "WhisperJot keyboard hook" };
+        // Above the app's other threads: every keystroke on the PC waits for this
+        // one, and an answer later than a second gets the hook removed.
+        _thread = new Thread(Run) { IsBackground = true, Name = "WhisperJot keyboard hook", Priority = ThreadPriority.Highest };
     }
 
     /// <summary>Starts the hook thread and completes once the hook is installed (or throws why it could not be).</summary>
@@ -175,6 +178,7 @@ public sealed partial class KeyboardHook : IDisposable
         MSG message;
         PInvoke.PeekMessage(&message, HWND.Null, PInvoke.WM_USER, PInvoke.WM_USER, PEEK_MESSAGE_REMOVE_TYPE.PM_NOREMOVE);
         _threadId = PInvoke.GetCurrentThreadId();
+        OptOutOfPowerThrottling();
         if (!Install())
         {
             _installed.TrySetException(new Win32Exception(Marshal.GetLastPInvokeError(), "The keyboard hook could not be installed."));
@@ -191,7 +195,8 @@ public sealed partial class KeyboardHook : IDisposable
         {
             if (message.message == RefreshMessage)
             {
-                Reinstall(afterAbsence: message.wParam.Value != 0);
+                var afterAbsence = message.wParam.Value != 0;
+                _commands.Enqueue(() => Reinstall(afterAbsence)); // run guarded, with the rest
             }
             // Every pass, not only on a wake: a wake lost to a full queue must
             // not strand a command until the next one.
@@ -199,6 +204,33 @@ public sealed partial class KeyboardHook : IDisposable
         }
         PInvoke.UnhookWindowsHookEx(_hook);
         _hook = HHOOK.Null;
+    }
+
+    /// <summary>
+    /// Asks for full speed on this thread. A tray app has no visible window,
+    /// and Windows gives such a process Low quality of service: on battery,
+    /// "selects most efficient CPU frequency and schedules to efficient core"
+    /// (Quality of Service, learn.microsoft.com, checked 2026-11-16). A hook
+    /// answering from a slowed efficient core is the one Windows silently
+    /// removes. Tagging the thread HighQoS (THREAD_POWER_THROTTLING_EXECUTION_SPEED
+    /// controlled and off, SetThreadInformation, Windows 10 1709 and later) costs
+    /// nothing while it waits in GetMessage, which is nearly always.
+    /// </summary>
+    private unsafe void OptOutOfPowerThrottling()
+    {
+        var state = new THREAD_POWER_THROTTLING_STATE
+        {
+            Version = PInvoke.THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask = PInvoke.THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask = 0,
+        };
+        if (!PInvoke.SetThreadInformation(PInvoke.GetCurrentThread(), THREAD_INFORMATION_CLASS.ThreadPowerThrottling,
+                &state, (uint)sizeof(THREAD_POWER_THROTTLING_STATE)))
+        {
+            // Older Windows without the class: the hook still works, at the OS's pace.
+            var error = Marshal.GetLastPInvokeError();
+            Log.ThrottlingOptOutFailed(_log, error);
+        }
     }
 
     private unsafe bool Install()
@@ -226,11 +258,20 @@ public sealed partial class KeyboardHook : IDisposable
         Emit(_keyboard.Resync(Now));
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "The hook thread's loop: an exception escaping it would end the process and every keystroke's hook with it.")]
     private void DrainCommands()
     {
         while (_commands.TryDequeue(out var command))
         {
-            command();
+            try
+            {
+                command();
+            }
+            catch (Exception e)
+            {
+                Log.CommandFailed(_log, e);
+            }
         }
     }
 
@@ -363,6 +404,12 @@ public sealed partial class KeyboardHook : IDisposable
     {
         [LoggerMessage(Level = LogLevel.Error, Message = "The keyboard hook callback failed; the key passed through")]
         public static partial void HookFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "A keyboard hook command failed; the hook keeps running")]
+        public static partial void CommandFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "The keyboard hook thread keeps the OS's power policy (Win32 error {Error})")]
+        public static partial void ThrottlingOptOutFailed(ILogger logger, int error);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Reinstalling the keyboard hook failed (Win32 error {Error}); keeping the current one")]
         public static partial void ReinstallFailed(ILogger logger, int error);

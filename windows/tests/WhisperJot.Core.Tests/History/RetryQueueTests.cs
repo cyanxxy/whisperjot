@@ -522,6 +522,26 @@ public sealed class RetryQueueTests : RetryFixture
     }
 
     [Fact]
+    public async Task A_link_windows_cannot_vouch_for_still_drains_after_an_outage()
+    {
+        // Behind a VPN or proxy Windows can report local access for good; the
+        // queue used to wait for "online" there and never sent anything.
+        Network.Set(NetworkStatus.Offline);
+        var row = MakeRow(SessionStatus.QueuedForRetry, "offline");
+        using var queue = MakeQueue();
+        Stub.AnswerAll(Throws(Error(TranscriptionErrorKind.Offline)));
+        await queue.StartAsync(TestContext.Current.CancellationToken);
+        Stub.AnswerAll(() => new TranscriptionResult("back", "Back.", "stub"));
+        var drained = new TaskCompletionSource<int>();
+        queue.Drained += (_, e) => drained.TrySetResult(e.Recovered);
+
+        Network.Set(NetworkStatus.Unknown);
+
+        Assert.Equal(1, await drained.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
+    }
+
+    [Fact]
     public async Task A_requested_drain_runs_in_the_background()
     {
         var row = MakeRow(SessionStatus.Failed, "auth");

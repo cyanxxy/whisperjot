@@ -25,6 +25,8 @@ SendInput
 // Audio capture (WASAPI)
 _AUDCLNT_BUFFERFLAGS
 AUDCLNT_E_DEVICE_INVALIDATED
+AUDCLNT_E_RESOURCES_INVALIDATED
+AUDCLNT_E_SERVICE_NOT_RUNNING
 AUDCLNT_SHAREMODE
 AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
 AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -92,6 +94,7 @@ APPMODEL_ERROR_NO_PACKAGE
 CUIAutomation8
 IUIAutomation
 IUIAutomationElement
+IUIAutomation2
 
 // Message queues
 PeekMessage
@@ -120,6 +123,9 @@ SetWindowPos
 Shell_NotifyIcon
 ShowWindow
 TrackPopupMenuEx
+PostMessage
+WM_NULL
+ChangeWindowMessageFilterEx
 UnregisterClass
 WM_COMMAND
 WM_CONTEXTMENU
@@ -156,3 +162,10 @@ KillTimer
 // Store apps behind ApplicationFrameHost
 EnumChildWindows
 GetClassName
+
+// Power: the keyboard hook must answer within a second even on efficient cores
+GetCurrentThread
+SetThreadInformation
+THREAD_POWER_THROTTLING_STATE
+THREAD_POWER_THROTTLING_CURRENT_VERSION
+THREAD_POWER_THROTTLING_EXECUTION_SPEED

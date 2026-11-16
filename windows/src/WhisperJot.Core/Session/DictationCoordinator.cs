@@ -1000,6 +1000,9 @@ public sealed partial class DictationCoordinator : IDisposable
             return;
         }
 
+        // Anything still holding the old token belongs to a session that is
+        // over; left running, a stale on-device run keeps the model's gate.
+        _inFlight?.Cancel();
         _inFlight?.Dispose();
         _inFlight = new CancellationTokenSource();
         _ = TranscribeAsync(session, result.Duration, _deps.Time.GetTimestamp(), _inFlight.Token);
@@ -1084,7 +1087,16 @@ public sealed partial class DictationCoordinator : IDisposable
             InsertionOutcome.BlockedSecureField => (SessionStatus.HeldSecure, new InsertionBlockedSecure()),
             _ => throw new InvalidOperationException($"Unknown insertion outcome {outcome}."),
         };
-        UpdateMeta(meta => meta with { Status = status, PipelineSeconds = pipelineSeconds });
+        // Inserting has no failure exit (the text exists and History has it),
+        // so nothing may stand between the outcome and its transition.
+        try
+        {
+            UpdateMeta(meta => meta with { Status = status, PipelineSeconds = pipelineSeconds });
+        }
+        catch (Exception e)
+        {
+            Log.OutcomeWriteFailed(_log, e);
+        }
         Apply(@event);
         _lastResult = result.CleanedTranscript;
         _session = null;
@@ -1303,7 +1315,7 @@ public sealed partial class DictationCoordinator : IDisposable
                 Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = SessionMetaFile.DiscardedCode },
             });
         }
-        SessionDiscarded?.Invoke(this, new SessionDiscardedEventArgs(session.Id));
+        Raise(SessionDiscarded, new SessionDiscardedEventArgs(session.Id));
     }
 
     private bool Apply(DictationEvent @event)
@@ -1332,7 +1344,7 @@ public sealed partial class DictationCoordinator : IDisposable
     private void PersistMeta(ActiveSession session)
     {
         WriteMeta(session);
-        SessionUpdated?.Invoke(this, new SessionUpdatedEventArgs(session.Meta, session.Folder));
+        Raise(SessionUpdated, new SessionUpdatedEventArgs(session.Meta, session.Folder));
     }
 
     private void WriteMeta(ActiveSession session)
@@ -1355,7 +1367,50 @@ public sealed partial class DictationCoordinator : IDisposable
         RaiseChanged();
     }
 
-    private void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);
+    private void RaiseChanged()
+    {
+        if (Changed is not { } handlers)
+        {
+            return;
+        }
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            Notify(() => ((EventHandler)handler)(this, EventArgs.Empty));
+        }
+    }
+
+    private void Raise<T>(EventHandler<T>? handlers, T args)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            Notify(() => ((EventHandler<T>)handler)(this, args));
+        }
+    }
+
+    /// <summary>
+    /// Runs one subscriber. Events are raised in the middle of a session's
+    /// steps, so a subscriber that throws (a Credential Manager read, a History
+    /// write, the pill's layout) would abort the step half-way: the state moved
+    /// on, the rest never ran, and the coordinator refused every later press
+    /// until a restart. The subscriber's failure is logged and the step finishes.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "A fault boundary: an observer's bug must never leave a session without a terminal state.")]
+    private void Notify(Action handler)
+    {
+        try
+        {
+            handler();
+        }
+        catch (Exception e)
+        {
+            Log.ObserverFailed(_log, e);
+        }
+    }
 
     [Conditional("DEBUG")]
     private void AssertOnOwner() =>
@@ -1392,6 +1447,12 @@ public sealed partial class DictationCoordinator : IDisposable
 
         [LoggerMessage(Level = LogLevel.Information, Message = "{What} ignored: a session is in flight")]
         public static partial void IgnoredInFlight(ILogger logger, string what);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "A coordinator observer failed; the session carries on")]
+        public static partial void ObserverFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Recording the insertion outcome failed; the session still ends")]
+        public static partial void OutcomeWriteFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Begin ignored: session already active ({State})")]
         public static partial void BeginIgnoredActive(ILogger logger, DictationState state);

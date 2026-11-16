@@ -64,6 +64,14 @@ public sealed partial class WasapiCapture : IAudioCapture
     private const uint WaitTimeoutMilliseconds = 100;
     private const int StartTimeoutMilliseconds = 5_000;
 
+    /// <summary>
+    /// How long a stop waits for the capture thread. Draining the tail takes
+    /// one wait (100 ms); a thread still stuck past this is inside a WASAPI
+    /// call that has not returned (a device that hung while opening), and the
+    /// session must not wait on it forever: what reached the file is the recording.
+    /// </summary>
+    private static readonly TimeSpan StopDeadline = TimeSpan.FromSeconds(3);
+
     /// <summary>HRESULT_FROM_WIN32(ERROR_NOT_FOUND): no capture endpoint exists at all.</summary>
     private const int ElementNotFound = unchecked((int)0x80070490);
 
@@ -164,7 +172,16 @@ public sealed partial class WasapiCapture : IAudioCapture
         _stopSignal.TrySetResult();
         if (_captureThread is not null)
         {
-            await _captureEnded.Task; // the capture thread drains the device's tail first
+            try
+            {
+                await _captureEnded.Task.WaitAsync(StopDeadline, _time); // the capture thread drains the device's tail first
+            }
+            catch (TimeoutException)
+            {
+                // Left behind, it ends when the call it is stuck in returns; the
+                // packets it might still produce find the channel closed.
+                Log.CaptureThreadStuck(_log);
+            }
         }
         _packets.Writer.TryComplete();
         if (_writerTask is not null)
@@ -225,9 +242,10 @@ public sealed partial class WasapiCapture : IAudioCapture
                     Pump(stream);
                     return; // stop requested and the tail drained
                 }
-                catch (Exception e) when (e.HResult == DeviceInvalidated)
+                catch (Exception e) when (IsStreamLost(e.HResult))
                 {
-                    // The mic was unplugged, or the default device changed under us.
+                    // The mic was unplugged, the default device changed under us,
+                    // the stream was suspended, or the audio service restarted.
                     // Mark the seam and carry on with whatever is the default now.
                     stream.Dispose();
                     stream = null;
@@ -252,18 +270,38 @@ public sealed partial class WasapiCapture : IAudioCapture
         }
         finally
         {
-            stream?.Dispose();
-            if (_discontinuities > 0)
+            try
             {
-                Log.Discontinuities(_log, _discontinuities);
+                stream?.Dispose();
+                if (_discontinuities > 0)
+                {
+                    Log.Discontinuities(_log, _discontinuities);
+                }
+                if (com.Succeeded)
+                {
+                    PInvoke.CoUninitialize();
+                }
             }
-            if (com.Succeeded)
+            finally
             {
-                PInvoke.CoUninitialize();
+                // Whatever the teardown did, a stop must not wait on this thread.
+                _captureEnded.TrySetResult();
             }
-            _captureEnded.TrySetResult();
         }
     }
+
+    /// <summary>
+    /// The stream is gone but a new one may open: the errors
+    /// IAudioCaptureClient::GetBuffer documents for a device that went away,
+    /// a stream whose resources were invalidated ("the stream is suspended"),
+    /// and an audio service that is not running (learn.microsoft.com, checked
+    /// 2026-11-16). "Recovering from an Invalid-Device Error" prescribes the
+    /// same cure for all of them: release the client and open the default again.
+    /// </summary>
+    private static bool IsStreamLost(int hResult) =>
+        hResult == HRESULT.AUDCLNT_E_DEVICE_INVALIDATED.Value
+        || hResult == HRESULT.AUDCLNT_E_RESOURCES_INVALIDATED.Value
+        || hResult == HRESULT.AUDCLNT_E_SERVICE_NOT_RUNNING.Value;
 
     private bool TryReopen([NotNullWhen(true)] out Stream? stream)
     {
@@ -400,8 +438,6 @@ public sealed partial class WasapiCapture : IAudioCapture
 
     private double CapturedSeconds => (_writer?.Duration ?? TimeSpan.Zero).TotalSeconds;
 
-    private static int DeviceInvalidated => HRESULT.AUDCLNT_E_DEVICE_INVALIDATED.Value;
-
     private readonly record struct Packet(short[] Samples, int Count);
 
     /// <summary>One open WASAPI capture stream on the default input device.</summary>
@@ -426,6 +462,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             IMMDeviceEnumerator? enumerator = null;
             IMMDevice? device = null;
             IAudioClient? client = null;
+            IAudioCaptureClient? capture = null;
             var @event = HANDLE.Null;
             try
             {
@@ -467,7 +504,6 @@ public sealed partial class WasapiCapture : IAudioCapture
                 client.SetEventHandle(@event);
                 var captureId = typeof(IAudioCaptureClient).GUID;
                 client.GetService(&captureId, out var raw);
-                IAudioCaptureClient capture;
                 try
                 {
                     capture = (IAudioCaptureClient)ComWrappers.GetOrCreateObjectForComInstance((nint)raw, CreateObjectFlags.None);
@@ -479,13 +515,20 @@ public sealed partial class WasapiCapture : IAudioCapture
                 client.Start();
                 return new Stream(client, capture, @event);
             }
-            catch (Exception e) when (e is not AudioCaptureException)
+            catch (Exception e)
             {
+                // Every failure, ours included: a half-built stream holds the
+                // device until a GC that may run after this thread left COM.
                 if (!@event.IsNull)
                 {
                     PInvoke.CloseHandle(@event);
                 }
+                Release(capture);
                 Release(client);
+                if (e is AudioCaptureException)
+                {
+                    throw;
+                }
                 throw Classify(e);
             }
             finally
@@ -510,15 +553,23 @@ public sealed partial class WasapiCapture : IAudioCapture
             _ => new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone could not be opened.", e),
         };
 
+        /// <remarks>
+        /// Never throws: it runs on the capture thread, where an escaping
+        /// exception would end the process, and a stream that cannot be stopped
+        /// is gone with its device anyway.
+        /// </remarks>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+            Justification = "A release on the capture thread must not throw; the stream is being abandoned either way.")]
         public void Dispose()
         {
             try
             {
                 _client.Stop();
             }
-            catch (Exception e) when (e.HResult == DeviceInvalidated || e is COMException)
+            catch (Exception)
             {
-                // Already gone with its device; nothing to stop.
+                // Already gone with its device, the stream suspended, or the
+                // audio service down: there is nothing left to stop.
             }
             Release(Capture);
             Release(_client);
@@ -551,6 +602,9 @@ public sealed partial class WasapiCapture : IAudioCapture
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Writing audio to disk failed")]
         public static partial void WriteFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "The capture thread did not finish in time; the recording ends with what reached the disk")]
+        public static partial void CaptureThreadStuck(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Closing the recording failed after its data was written")]
         public static partial void CloseFailed(ILogger logger, Exception exception);

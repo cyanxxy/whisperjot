@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.ComponentModel;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -65,7 +66,7 @@ public sealed partial class PillWindow : Window
         var settings = services.Settings;
         _presenter = new PillPresenter(
             () => settings.Current.TranscriptionProvider.DisplayName(),
-            () => settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account),
+            () => HasServiceKey(services),
             () => settings.Current.HotkeyKey.DisplayName(),
             () => settings.Current.TranscriptionProvider.RunsOnThisPc());
         _meterMaxHeight = (double)Application.Current.Resources["JotPillMeterMaxHeight"];
@@ -103,6 +104,23 @@ public sealed partial class PillWindow : Window
             services.Recovery.RecoveredLastDictation -= OnRecovered;
         };
         DispatcherQueue.TryEnqueue(Rest);
+    }
+
+    /// <summary>
+    /// Asked while presenting a failure. A Credential Manager read that fails
+    /// counts as "has a key": the pill must still show the failure, and must
+    /// not tell the user to add a key they already added.
+    /// </summary>
+    private static bool HasServiceKey(WhisperJotServices services)
+    {
+        try
+        {
+            return services.Settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account);
+        }
+        catch (Win32Exception)
+        {
+            return true;
+        }
     }
 
     private void OnDrained(object? sender, RetryDrainedEventArgs e) =>

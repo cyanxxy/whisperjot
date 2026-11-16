@@ -101,7 +101,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _models = new GgufDownloader(_downloads, models, Identity.DisplayName, time, loggers.CreateLogger<GgufDownloader>());
         Transcription = BuildTranscription(loggers, time, models);
 
-        _clipboard = new Win32Clipboard();
+        _clipboard = new Win32Clipboard(loggers.CreateLogger<Win32Clipboard>());
         var keyboard = new SendInputKeyboard(time);
         _paster = new ClipboardPaster(_clipboard, keyboard, time, loggers.CreateLogger<ClipboardPaster>());
         var focus = new UiaFocusInspector(loggers.CreateLogger<UiaFocusInspector>());

@@ -48,6 +48,54 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void An_observer_that_throws_while_inserting_does_not_wedge_the_coordinator()
+    {
+        // The app's tray and pill read Credential Manager and lay out windows in
+        // these handlers. One throw there used to strand the session in
+        // Inserting, which has no exit, so every later press was refused.
+        using var h = new CoordinatorHarness();
+        h.Coordinator.Changed += (_, _) =>
+        {
+            if (h.Coordinator.State is Inserting)
+            {
+                throw new InvalidOperationException("observer bug");
+            }
+        };
+        h.Coordinator.SessionUpdated += (_, _) => throw new InvalidOperationException("History bug");
+
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+        Assert.Equal("clean", h.Inserter.InsertedText);
+        // Subscribers after the one that threw still hear every update.
+        Assert.Equal(SessionStatus.Inserted, h.Updates[^1].Status);
+
+        Assert.True(h.Handle(HotkeyIntent.Begin));
+    }
+
+    [Fact]
+    public void An_observer_that_throws_on_key_down_does_not_strand_the_recording()
+    {
+        using var h = new CoordinatorHarness();
+        h.Coordinator.Changed += (_, _) =>
+        {
+            if (h.Coordinator.State is Warming)
+            {
+                throw new InvalidOperationException("observer bug");
+            }
+        };
+
+        Assert.True(h.Handle(HotkeyIntent.Begin));
+        h.Pump();
+        Assert.Equal(new Recording(false), h.State);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+    }
+
+    [Fact]
     public void Clearing_the_last_result_forgets_it_without_disturbing_the_session()
     {
         using var h = new CoordinatorHarness();
@@ -64,8 +112,10 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
-    public void A_failure_while_completing_still_ends_in_a_terminal_state()
+    public void A_failing_history_write_while_completing_still_inserts_the_words()
     {
+        // meta.json on disk is the record and the next reindex rebuilds the
+        // index from it, so a History hiccup is no reason to withhold the text.
         using var h = new CoordinatorHarness();
         h.Coordinator.SessionUpdated += (_, e) =>
         {
@@ -79,8 +129,9 @@ public sealed class DictationCoordinatorTests
         h.Handle(HotkeyIntent.Finalize);
         h.Settle();
 
-        Assert.IsType<Failed>(h.State);
-        Assert.Equal(SessionStatus.Failed, h.Updates[^1].Status);
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+        Assert.Equal("clean", h.Inserter.InsertedText);
+        Assert.Equal(SessionStatus.Inserted, h.Updates[^1].Status);
     }
 
     [Fact]

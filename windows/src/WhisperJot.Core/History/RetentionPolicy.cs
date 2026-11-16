@@ -110,8 +110,19 @@ public sealed class RetentionPolicy
         {
             return 0;
         }
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(folder, "audio.*");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Deleted or locked since the check: the next sweep looks again.
+            logger.RemoveFailed(Path.GetFileName(folder), e);
+            return 0;
+        }
         var deleted = 0;
-        foreach (var audio in Directory.EnumerateFiles(folder, "audio.*"))
+        foreach (var audio in files)
         {
             try
             {

@@ -82,6 +82,12 @@ public sealed unsafe partial class TrayIcon : IDisposable
         _onPrimaryClick = onPrimaryClick;
         _tooltip = tooltip;
         _window = CreateHiddenWindow();
+        // Run elevated, the app would not hear Explorer's TaskbarCreated
+        // broadcast: User Interface Privilege Isolation drops messages from a
+        // lower integrity level unless the window lets them through
+        // (ChangeWindowMessageFilterEx). Without it the icon is gone for good
+        // after Explorer restarts. Harmless when not elevated.
+        PInvoke.ChangeWindowMessageFilterEx(_window, _taskbarCreated, WINDOW_MESSAGE_FILTER_ACTION.MSGFLT_ALLOW, null);
         _icon = LoadIcon(iconPath);
         Add();
     }
@@ -259,6 +265,9 @@ public sealed unsafe partial class TrayIcon : IDisposable
             PInvoke.SetForegroundWindow(_window);
             PInvoke.TrackPopupMenuEx(menu, (uint)(TRACK_POPUP_MENU_FLAGS.TPM_RIGHTBUTTON | TRACK_POPUP_MENU_FLAGS.TPM_BOTTOMALIGN),
                 x, y, _window, null);
+            // Forces the task switch TrackPopupMenu's remarks call for, or the
+            // next right-click's menu appears and closes at once.
+            PInvoke.PostMessage(_window, PInvoke.WM_NULL, default, default);
         }
         finally
         {

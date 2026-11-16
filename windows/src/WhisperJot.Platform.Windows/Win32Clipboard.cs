@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.System.Memory;
@@ -26,7 +29,8 @@ namespace WhisperJot.Platform.Windows;
 /// <summary>
 /// The Windows clipboard. Transcripts written here are kept out of clipboard
 /// history (Win+V) and the cloud clipboard. Callable from any one thread at a
-/// time (in practice the coordinator's owner thread).
+/// time (in practice the coordinator's owner thread); the clipboard itself is
+/// only ever touched on the owner window's thread.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,9 +45,21 @@ namespace WhisperJot.Platform.Windows;
 /// An owner on a thread that never pumps would stall their Ctrl+C, so the window
 /// lives on a small thread of its own that does nothing but pump.
 /// </para>
+/// <para>
+/// Every clipboard call runs on that thread too, under a deadline. Reading a
+/// format the copying app rendered lazily sends it WM_RENDERFORMAT, and
+/// emptying the clipboard sends the previous owner WM_DESTROYCLIPBOARD; both
+/// wait for that app. Run on the caller's thread, which is the UI thread, a
+/// hung app there froze the whole app: no hotkey, no pill.
+/// </para>
 /// </remarks>
-public sealed class Win32Clipboard : IClipboard, IDisposable
+public sealed partial class Win32Clipboard : IClipboard, IDisposable
 {
+    /// <summary>Longer than any healthy clipboard call; past it the app holding the clipboard is not answering.</summary>
+    private static readonly TimeSpan OperationDeadline = TimeSpan.FromSeconds(2);
+
+    private const uint RunMessage = PInvoke.WM_APP + 1;
+
     private const int OpenAttempts = 10;
     private static readonly TimeSpan OpenRetryGap = TimeSpan.FromMilliseconds(10);
 
@@ -54,12 +70,15 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
     private static readonly uint s_allowCloud = PInvoke.RegisterClipboardFormat("CanUploadToCloudClipboard");
 
     private readonly Thread _ownerThread;
+    private readonly ConcurrentQueue<Action> _work = new();
+    private readonly ILogger _log;
     private HWND _owner;
     private uint _ownerThreadId;
 
     /// <summary>Starts the owner window's thread and waits until the window exists.</summary>
-    public Win32Clipboard()
+    public Win32Clipboard(ILogger? logger = null)
     {
+        _log = logger ?? NullLogger.Instance;
         using var ready = new ManualResetEventSlim();
         var error = 0;
         _ownerThread = new Thread(() => PumpOwnerWindow(ready, code => error = code))
@@ -168,6 +187,12 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
         while (PInvoke.GetMessage(&message, HWND.Null, 0, 0) > 0)
         {
             PInvoke.DispatchMessage(&message);
+            // Every pass, not only on RunMessage: a wake lost to a full queue
+            // must not strand a call until its deadline.
+            while (_work.TryDequeue(out var work))
+            {
+                work();
+            }
         }
         PInvoke.DestroyWindow(_owner);
     }
@@ -176,27 +201,81 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
     /// Runs <paramref name="body"/> with the clipboard open. Another app can hold
     /// it for a moment, so opening retries briefly, awaiting between attempts
     /// rather than blocking the caller's (UI) thread. Each open, body and close
-    /// runs without an await in between: the clipboard belongs to the thread
-    /// that opened it until it closes it.
+    /// runs as one piece on the owner thread: the clipboard belongs to the
+    /// thread that opened it until it closes it.
     /// </summary>
     private async Task<T> WithClipboardAsync<T>(Func<T> body, T whenLocked, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < OpenAttempts; attempt++)
         {
-            if (PInvoke.OpenClipboard(_owner))
+            var outcome = await OnOwnerThreadAsync(() =>
             {
+                if (!PInvoke.OpenClipboard(_owner))
+                {
+                    return (Opened: false, Value: whenLocked);
+                }
                 try
                 {
-                    return body();
+                    return (Opened: true, Value: body());
                 }
                 finally
                 {
                     PInvoke.CloseClipboard();
                 }
+            }, cancellationToken);
+            if (outcome is not { } done)
+            {
+                return whenLocked; // the app holding the clipboard is not answering
+            }
+            if (done.Opened)
+            {
+                return done.Value;
             }
             await Task.Delay(OpenRetryGap, cancellationToken);
         }
         return whenLocked;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> on the owner thread; null when it did not
+    /// finish within <see cref="OperationDeadline"/>. Work not yet started by
+    /// then never runs. Work already inside a call that is waiting on another
+    /// app finishes when that app answers, and its result is dropped; the
+    /// callers treat null as a locked clipboard, which they already survive.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Nothing is swallowed: the failure goes to the caller, as when the call ran on its thread; escaping on the owner thread would end the process.")]
+    private async Task<TResult?> OnOwnerThreadAsync<TResult>(Func<TResult> work, CancellationToken cancellationToken)
+        where TResult : struct
+    {
+        var done = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abandoned = 0;
+        _work.Enqueue(() =>
+        {
+            if (Volatile.Read(ref abandoned) == 1)
+            {
+                return;
+            }
+            try
+            {
+                done.TrySetResult(work());
+            }
+            catch (Exception e)
+            {
+                done.TrySetException(e);
+            }
+        });
+        PInvoke.PostThreadMessage(_ownerThreadId, RunMessage, default, default);
+        try
+        {
+            return await done.Task.WaitAsync(OperationDeadline, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Interlocked.Exchange(ref abandoned, 1);
+            Log.OwnerNotAnswering(_log, OperationDeadline.TotalSeconds);
+            return null;
+        }
     }
 
     /// <summary>Whether a format's data is a memory block (and so can be copied byte for byte).</summary>
@@ -267,5 +346,11 @@ public sealed class Win32Clipboard : IClipboard, IDisposable
             return false;
         }
         return true;
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The app holding the clipboard did not answer within {Seconds} s; carrying on without it")]
+        public static partial void OwnerNotAnswering(ILogger logger, double seconds);
     }
 }

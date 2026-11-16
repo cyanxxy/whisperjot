@@ -18,8 +18,9 @@ namespace WhisperJot.Core.Network;
 public enum NetworkStatus
 {
     /// <summary>
-    /// No report yet. Treated as online: guessing offline turns a row's real
-    /// failure into "waiting for network", guessing online costs one attempt.
+    /// No report yet, or a link the OS cannot vouch for (local access only).
+    /// Treated as online: guessing offline turns a row's real failure into
+    /// "waiting for network", guessing online costs one attempt.
     /// </summary>
     Unknown,
     /// <summary>A usable path exists.</summary>

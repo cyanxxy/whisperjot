@@ -40,6 +40,7 @@ if (args is not ([] or ["--verbose"] or ["parakeet"]))
 }
 
 using var loggers = new StderrLoggerFactory(args is ["--verbose"] ? LogLevel.Debug : LogLevel.Information);
+CrashLog.Install(loggers.CreateLogger("Crash"), flush: () => { }); // stderr is unbuffered
 using var owner = new SerialSynchronizationContext();
 var exitCode = 0;
 owner.Run(async () =>

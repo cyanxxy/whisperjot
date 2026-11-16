@@ -86,6 +86,18 @@ public sealed partial class UiaFocusInspector : IFocusInspector
         try
         {
             automation = CUIAutomation8.CreateInstance<IUIAutomation>();
+            // The caller stops waiting at the deadline, but this thread would
+            // wait out UI Automation's own: 20 s per call by default
+            // (IUIAutomation2::TransactionTimeout, learn.microsoft.com, checked
+            // 2026-11-16). Every dictation into a hung app then parked another
+            // pool thread, which delays the timers and network continuations
+            // the next dictation needs. Same deadline here, so the thread comes back.
+            if ((object)automation is IUIAutomation2 timeouts)
+            {
+                var milliseconds = (uint)Deadline.TotalMilliseconds;
+                timeouts.put_ConnectionTimeout(milliseconds);
+                timeouts.put_TransactionTimeout(milliseconds);
+            }
             focused = automation.GetFocusedElement();
             return focused?.get_CurrentIsPassword();
         }

@@ -143,7 +143,7 @@ public sealed class RetryQueue : IDisposable
     /// <summary>Bit per <see cref="DrainTrigger"/> waiting to run.</summary>
     private int _pending;
     private int _started;
-    private int _lastOnline;
+    private int _lastStatus;
 
     /// <summary>Creates the queue and starts watching the network.</summary>
     /// <param name="store">The History index.</param>
@@ -170,7 +170,7 @@ public sealed class RetryQueue : IDisposable
         _audioRetentionDays = audioRetentionDays;
         _time = time ?? TimeProvider.System;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
-        _lastOnline = network.Status == NetworkStatus.Online ? 1 : 0;
+        _lastStatus = (int)network.Status;
         // Watching from creation, not from Start(): the app starts the queue only
         // once crash recovery finished, and a manual Retry or key-change drain in
         // that window must already see the real path state.
@@ -664,17 +664,25 @@ public sealed class RetryQueue : IDisposable
 
     private void OnNetworkStatusChanged(object? sender, NetworkStatusChangedEventArgs e)
     {
-        var online = e.Status == NetworkStatus.Online ? 1 : 0;
-        var wasOnline = Interlocked.Exchange(ref _lastOnline, online);
+        var was = (NetworkStatus)Interlocked.Exchange(ref _lastStatus, (int)e.Status);
         // Before Start(), the launch drain is still to come and covers
         // everything a network-restored drain would send.
-        if (online == 1 && wasOnline == 0 && Volatile.Read(ref _started) == 1)
+        if (IsRestored(was, e.Status) && Volatile.Read(ref _started) == 1)
         {
             _logger.NetworkRestored();
             Interlocked.Or(ref _pending, DrainTrigger.NetworkRestored.Bit());
             RunInBackground();
         }
     }
+
+    /// <summary>
+    /// A way out appeared: full internet access, or any usable link after none.
+    /// The second matters behind VPNs and proxies, where Windows can report
+    /// local access for good although the services answer (see
+    /// NetworkReachability): waiting for "online" there never drained the queue.
+    /// </summary>
+    internal static bool IsRestored(NetworkStatus was, NetworkStatus now) =>
+        now != was && now.IsUsable() && (was == NetworkStatus.Offline || now == NetworkStatus.Online);
 
     private void RunInBackground()
     {

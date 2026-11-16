@@ -48,16 +48,26 @@ public sealed class NetworkReachability : INetworkReachability, IDisposable
     }
 
     /// <summary>
-    /// Online needs internet access, not just a link: a captive portal or a LAN
-    /// with no route out would send every dictation to time out instead of to
-    /// the queue.
+    /// Offline only when Windows sees no link at all. Its finer levels are a
+    /// hint: "the network status reported by Windows APIs is only a hint …
+    /// apps should attempt to connect to their services whenever LocalAccess or
+    /// higher connectivity is reported" (NetworkConnectivityLevel remarks,
+    /// learn.microsoft.com, checked 2026-11-16). Behind a VPN, a proxy or a
+    /// firewall that blocks Windows' own probe it stays at local access for
+    /// good, and treating that as offline parked dictations and never drained
+    /// them. A captive portal still fails fast and is retried like any network error.
     /// </summary>
     private static NetworkStatus Read()
     {
         try
         {
             var level = NetworkInformation.GetInternetConnectionProfile()?.GetNetworkConnectivityLevel();
-            return level == NetworkConnectivityLevel.InternetAccess ? NetworkStatus.Online : NetworkStatus.Offline;
+            return level switch
+            {
+                NetworkConnectivityLevel.InternetAccess => NetworkStatus.Online,
+                NetworkConnectivityLevel.LocalAccess or NetworkConnectivityLevel.ConstrainedInternetAccess => NetworkStatus.Unknown,
+                _ => NetworkStatus.Offline,
+            };
         }
         catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {

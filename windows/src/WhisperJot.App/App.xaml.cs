@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.UI.Dispatching;
@@ -51,6 +52,9 @@ public partial class App : Application
     private long _sessionStarted;
     private bool _quitting;
 
+    /// <summary>Whether the chosen service has a key; null until read, and again after a key or the service changes.</summary>
+    private bool? _hasKey;
+
     /// <param name="instance">This process's registration as the single instance.</param>
     public App(AppInstance instance)
     {
@@ -75,6 +79,7 @@ public partial class App : Application
         {
             _loggers = new FileLoggerFactory(AppFolders.DataRoot(identity));
             _log = _loggers.CreateLogger("App");
+            CrashLog.Install(_loggers.CreateLogger("Crash"), _loggers.Dispose);
             var owner = SynchronizationContext.Current
                 ?? throw new InvalidOperationException("The UI thread has no synchronization context.");
             _services = WhisperJotServices.Create(owner, _loggers);
@@ -97,9 +102,10 @@ public partial class App : Application
             await _services.StartAsync();
             Log.Started(_log, _services.Layout.Root);
             // Switching service changes which key the tooltip's nudge is about.
-            _services.Settings.Changed += (_, _) => RefreshTrayTooltip();
+            _services.Settings.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
+            _services.Secrets.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             RefreshTrayTooltip();
-            if (!_services.Settings.Current.HasCompletedOnboarding && !HasTranscriptionKey(_services))
+            if (!_services.Settings.Current.HasCompletedOnboarding && !HasKey(_services))
             {
                 // First run: nothing works without a key. Closing the window is a
                 // deliberate "I'll add it later", and it is remembered the way the
@@ -153,7 +159,38 @@ public partial class App : Application
     {
         if (_services is { } services && _tray is { } tray)
         {
-            tray.SetTooltip(TrayStatus.For(services.Identity.DisplayName, _lastState, HasTranscriptionKey(services)));
+            tray.SetTooltip(TrayStatus.For(services.Identity.DisplayName, _lastState, HasKey(services)));
+        }
+    }
+
+    private void ForgetKeyCheck()
+    {
+        _hasKey = null;
+        RefreshTrayTooltip();
+    }
+
+    /// <summary>
+    /// Read from Credential Manager once, not on every state change: the
+    /// tooltip refreshes with each one, inside the coordinator's own step, and a
+    /// read that fails there must not take the tooltip (or the step) down. A
+    /// failed read is not remembered, and it is taken as "has a key", so a
+    /// hiccup never nags the user to add a key they already added.
+    /// </summary>
+    private bool HasKey(WhisperJotServices services)
+    {
+        if (_hasKey is { } known)
+        {
+            return known;
+        }
+        try
+        {
+            _hasKey = HasTranscriptionKey(services);
+            return _hasKey.Value;
+        }
+        catch (Win32Exception e)
+        {
+            Log.KeyCheckFailed(_log, e);
+            return true;
         }
     }
 
@@ -299,6 +336,9 @@ public partial class App : Application
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Quitting cleanly failed")]
         public static partial void QuitFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Reading whether a key is saved failed")]
+        public static partial void KeyCheckFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Unhandled UI exception")]
         public static partial void Unhandled(ILogger logger, Exception exception);

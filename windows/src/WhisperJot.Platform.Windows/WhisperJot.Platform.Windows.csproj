@@ -23,6 +23,13 @@
          byte-identical (diffed 2026-11-09), so this changes no generated code
          yet; it is here so the next API added cannot quietly get the layout of
          the other architecture. -->
+    <!-- Naming the RIDs makes this library RID-specific in the SDK's eyes
+         (IsRidAgnostic false), so `dotnet publish -r win-arm64` of the
+         headless harness hands its RuntimeIdentifier on to this project.
+         Without it the SDK strips the RID from project references, the
+         architecture below falls back to x64, and the Arm64 harness ships
+         with no transcribe.dll. -->
+    <RuntimeIdentifiers>$(WindowsRuntimeIdentifiers)</RuntimeIdentifiers>
     <CsWin32PlatformTarget Condition="'$(Platform)' == 'ARM64' or $(RuntimeIdentifier.EndsWith('-arm64'))">arm64</CsWin32PlatformTarget>
     <CsWin32PlatformTarget Condition="'$(CsWin32PlatformTarget)' == ''">x64</CsWin32PlatformTarget>
   </PropertyGroup>

@@ -102,10 +102,13 @@ jobs:
           global-json-file: windows/global.json
       # transcribe.cpp, the on-device runtime Parakeet runs on. Long to build
       # (every CPU tier, and on x64 the Vulkan shaders), so cached on the
-      # script, which pins the revision and the flags.
+      # script, which pins the revision and the flags. Restore and save are
+      # separate steps because actions/cache saves in its post step, which a
+      # failed job skips: one red step later on used to throw the build away.
+      # (actions/cache restore/README.md, read 2026-11-16.)
       - name: Restore transcribe.cpp
         id: transcribe-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: windows/build/transcribe/${{ matrix.arch }}
           key: transcribe-${{ matrix.arch }}-${{ hashFiles('windows/scripts/build-transcribe.ps1') }}
@@ -130,6 +133,12 @@ jobs:
         if: steps.transcribe-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./scripts/build-transcribe.ps1 -Arch ${{ matrix.arch }}
+      - name: Save transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: windows/build/transcribe/${{ matrix.arch }}
+          key: ${{ steps.transcribe-cache.outputs.cache-primary-key }}
       - name: Build
         run: dotnet build WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }}
       - name: Test
@@ -175,3 +184,7 @@ jobs:
             windows/artifacts/msix/**/*_${{ matrix.arch }}.msix
             windows/artifacts/msix/**/Dependencies/${{ matrix.arch }}/*.msix
           if-no-files-found: error
+          # Each package is about 55 MB and every push makes two; at the
+          # default 90 days they filled the account's artifact storage and
+          # failed the job. A week is enough to install a recent build.
+          retention-days: 7

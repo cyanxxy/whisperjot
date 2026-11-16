@@ -9,15 +9,28 @@
     <Platform Name="x64" />
     <Platform Name="ARM64" />
   </Configurations>
+  <!-- A project with no rule here builds Any CPU whatever the solution
+       platform is: `-p:Platform=ARM64` alone built the App as win-x64 and the
+       platform project with x64 CsWin32 metadata. So the projects that care
+       about the architecture name it for each platform. Core and its tests
+       are architecture-neutral and stay Any CPU. -->
   <Folder Name="/src/">
     <Project Path="src/WhisperJot.App/WhisperJot.App.csproj">
       <!-- WinUI apps build for a real architecture, never Any CPU, so a
            solution build that names no architecture gets the common one. -->
       <Platform Solution="*|Any CPU" Project="x64" />
+      <Platform Solution="*|x64" Project="x64" />
+      <Platform Solution="*|ARM64" Project="ARM64" />
     </Project>
     <Project Path="src/WhisperJot.Core/WhisperJot.Core.csproj" />
-    <Project Path="src/WhisperJot.Headless/WhisperJot.Headless.csproj" />
-    <Project Path="src/WhisperJot.Platform.Windows/WhisperJot.Platform.Windows.csproj" />
+    <Project Path="src/WhisperJot.Headless/WhisperJot.Headless.csproj">
+      <Platform Solution="*|x64" Project="x64" />
+      <Platform Solution="*|ARM64" Project="ARM64" />
+    </Project>
+    <Project Path="src/WhisperJot.Platform.Windows/WhisperJot.Platform.Windows.csproj">
+      <Platform Solution="*|x64" Project="x64" />
+      <Platform Solution="*|ARM64" Project="ARM64" />
+    </Project>
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/WhisperJot.Core.Tests/WhisperJot.Core.Tests.csproj" />

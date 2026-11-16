@@ -89,7 +89,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             ConnectTimeout = TimeoutPolicy.Connect,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            AutomaticDecompression = DecompressionMethods.All,
+            // Not Brotli: its decoder had an out-of-bounds write (CVE-2026-111497,
+            // GHSA-p3jp-9v83-76w9, checked 2026-11-16), and Native AOT links the
+            // decoder into the executable. The services' JSON is small; gzip does.
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
         };
         // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };

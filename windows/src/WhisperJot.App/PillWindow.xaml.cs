@@ -93,6 +93,11 @@ public sealed partial class PillWindow : Window
             presenter.IsMaximizable = false;
             presenter.IsMinimizable = false;
             presenter.IsAlwaysOnTop = true;
+            // An overlapped window is otherwise held to the system's minimum
+            // tracking size, larger than the resting dot (40 × 8), the success
+            // tick or a short notice, which became a box with the content at one end.
+            presenter.PreferredMinimumWidth = 1;
+            presenter.PreferredMinimumHeight = 1;
         }
         AppWindow.IsShownInSwitchers = false;
         OverlayWindow.Apply(_handle);
@@ -395,11 +400,16 @@ public sealed partial class PillWindow : Window
         var width = (int)Math.Ceiling(Root.DesiredSize.Width * scale);
         var height = (int)Math.Ceiling(Root.DesiredSize.Height * scale);
         var margin = (int)((double)Application.Current.Resources["JotPillBottomMargin"] * scale);
-        AppWindow.MoveAndResize(new RectInt32(
-            area.X + ((area.Width - width) / 2),
-            area.Y + area.Height - height - margin,
-            width,
-            height));
+        var frame = new RectInt32(area.X + ((area.Width - width) / 2), area.Y + area.Height - height - margin, width, height);
+        var crossesScale = Math.Abs(OverlayWindow.ScaleFor(_handle) - scale) > 0.001;
+        AppWindow.MoveAndResize(frame);
+        if (crossesScale)
+        {
+            // Landing on a monitor of another scale makes the window rescale
+            // itself for the new DPI, on top of the size already computed for
+            // it; set the frame again now that the scales agree.
+            AppWindow.MoveAndResize(frame);
+        }
         if (!_visible)
         {
             OverlayWindow.ShowWithoutActivating(_handle);

@@ -14,6 +14,7 @@
 
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Dwm;
 using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.UI.HiDpi;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -28,8 +29,11 @@ namespace WhisperJot.Platform.Windows;
 /// </summary>
 public static class OverlayWindow
 {
-    /// <summary>Applies the overlay styles: no activation, no taskbar button, always on top.</summary>
-    public static void Apply(nint window)
+    /// <summary>
+    /// Applies the overlay styles: no activation, no taskbar button, always on
+    /// top, and rounded corners.
+    /// </summary>
+    public static unsafe void Apply(nint window)
     {
         var handle = (HWND)window;
         var extended = (WINDOW_EX_STYLE)PInvoke.GetWindowLong(handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
@@ -40,6 +44,11 @@ public static class OverlayWindow
         PInvoke.SetWindowPos(handle, HWND.HWND_TOPMOST, 0, 0, 0, 0,
             SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE
             | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_FRAMECHANGED);
+        // A window without a border loses Windows 11's rounded corners; ask
+        // for them back. Windows 10 has no such attribute and refuses it,
+        // which leaves the square corners every window there has anyway.
+        var corners = DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_ROUND;
+        _ = PInvoke.DwmSetWindowAttribute(handle, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(DWM_WINDOW_CORNER_PREFERENCE));
     }
 
     /// <summary>Shows the window without activating it.</summary>

@@ -694,7 +694,14 @@ public final class DictationCoordinator: ObservableObject {
         engine.onLevel = { [weak self] level in
             // updatingMeter: false — the pill already shows .finalizing; this is
             // about hearing whether they are still talking, not drawing bars.
-            Task { @MainActor [weak self] in self?.ingestLevel(level, updatingMeter: false) }
+            Task { @MainActor [weak self] in
+                // Session-guarded, like the closure this replaces: `stop()`
+                // never clears it, so after an Esc and a fresh press this
+                // engine's draining tail would feed the NEXT session's room
+                // estimate and its silence and noise decisions.
+                guard let self, self.session?.id == sessionID, self.state == .finalizing else { return }
+                self.ingestLevel(level, updatingMeter: false)
+            }
         }
         while elapsed(since: start) < Self.trailingCaptureCap {
             try? await Task.sleep(nanoseconds: 60_000_000)

@@ -650,6 +650,40 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertNil(SessionMeta.read(from: second)?.audioDurationSeconds)
     }
 
+    /// Released mid-word, so the trailing capture took over A's level callback.
+    /// `stop()` never clears it: after an Esc and a fresh press, A's draining
+    /// engine kept metering into B's room estimate, and B's meta.json recorded
+    /// A's loud tail as its own speech peak.
+    func testTrailingCaptureLevelsDoNotReachTheNextSession() async {
+        let c = makeCoordinator()
+        var recorded: SessionMeta?
+        c.onSessionUpdate = { meta, _ in if meta.status == .recorded { recorded = meta } }
+        capture.stopDelayNanos = 150_000_000
+
+        c.handle(.begin)
+        await pump()
+        capture.onLevel?(0.6) // still talking at key-up
+        await pump()
+        c.handle(.finalize)
+        await pump()
+        let first = capture!
+        c.handle(.cancel)
+
+        capture = FakeCapture()
+        XCTAssertTrue(c.handle(.begin))
+        await pump()
+        let roomAndSpeech: [Float] = Array(repeating: 0.005, count: 12) + [0.03, 0.005]
+        for level in roomAndSpeech { capture.onLevel?(level) }
+        for _ in 0..<5 { first.onLevel?(0.9) } // A's tail, still draining
+        await pump()
+        c.handle(.finalize)
+        await settle()
+
+        var expected = NoiseFloorEstimator()
+        for level in roomAndSpeech { expected.ingest(level: level) }
+        XCTAssertEqual(recorded?.speechPeakDBFS, expected.peakDB, "B's peak is B's own speech, not A's tail")
+    }
+
     // Production pass 2 P0: a second finalize while in flight must be a pure
     // no-op — it used to stop capture again and clobber meta to failed/no_audio.
 

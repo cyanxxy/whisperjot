@@ -21,6 +21,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.Graphics;
+using Windows.UI.ViewManagement;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Presentation;
@@ -42,16 +43,23 @@ public sealed partial class PillWindow : Window
     private const string ErrorGlyph = "";
     private const string MicrophoneGlyph = "\uE720";
 
-    /// <summary>Relative bar heights, so the meter reads as a voice, not a block.</summary>
-    private static readonly double[] BarShape = [0.55, 0.85, 1.0, 0.75, 0.5];
-
     private readonly WhisperJotServices _services;
     private readonly DictationCoordinator _coordinator;
     private readonly PillPresenter _presenter;
     private readonly HeldBackgroundNotice _notices = new();
     private readonly DispatcherQueueTimer _dismissTimer;
+    private readonly DispatcherQueueTimer _meterTimer;
+    private readonly MeterMotion _meterMotion = new();
+    private readonly MeterBar[] _meterBars = new MeterBar[MeterMotion.BarCount];
+    private readonly Brush[] _brandBrushes;
+    private readonly UISettings _uiSettings = new();
     private readonly nint _handle;
+    private readonly double _meterMinHeight;
     private readonly double _meterMaxHeight;
+    private long _meterStarted;
+    private bool _meterAnimated;
+    /// <summary>Null while the meter is hidden; otherwise whether it shows the transcribing chase.</summary>
+    private bool? _meterTranscribing;
     private DictationState? _shownState;
     private string? _shownHint;
     private bool _visible;
@@ -69,7 +77,13 @@ public sealed partial class PillWindow : Window
             () => HasServiceKey(services),
             () => settings.Current.HotkeyKey.DisplayName(),
             () => settings.Current.TranscriptionProvider.RunsOnThisPc());
+        _meterMinHeight = (double)Application.Current.Resources["JotPillMeterMinHeight"];
         _meterMaxHeight = (double)Application.Current.Resources["JotPillMeterMaxHeight"];
+        _brandBrushes = new Brush[4];
+        _brandBrushes[(int)BrandColour.Blue] = (Brush)Application.Current.Resources["JotBrandBlueBrush"];
+        _brandBrushes[(int)BrandColour.Red] = (Brush)Application.Current.Resources["JotBrandRedBrush"];
+        _brandBrushes[(int)BrandColour.Yellow] = (Brush)Application.Current.Resources["JotBrandYellowBrush"];
+        _brandBrushes[(int)BrandColour.Green] = (Brush)Application.Current.Resources["JotBrandGreenBrush"];
 
         _handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -86,6 +100,8 @@ public sealed partial class PillWindow : Window
         _dismissTimer = DispatcherQueue.CreateTimer();
         _dismissTimer.IsRepeating = false;
         _dismissTimer.Tick += (_, _) => Rest();
+        _meterTimer = DispatcherQueue.CreateTimer();
+        _meterTimer.Tick += (_, _) => DrawMeter();
 
         _coordinator.Changed += OnCoordinatorChanged;
         settings.Changed += OnSettingsChanged;
@@ -96,6 +112,7 @@ public sealed partial class PillWindow : Window
         services.Recovery.RecoveredLastDictation += OnRecovered;
         Closed += (_, _) =>
         {
+            _meterTimer.Stop();
             _coordinator.Changed -= OnCoordinatorChanged;
             settings.Changed -= OnSettingsChanged;
             services.RetryQueue.Drained -= OnDrained;
@@ -184,9 +201,7 @@ public sealed partial class PillWindow : Window
     {
         var resources = Application.Current.Resources;
         RecordingDot.Visibility = Visibility.Collapsed;
-        Meter.Visibility = Visibility.Collapsed;
-        Working.IsActive = false;
-        Working.Visibility = Visibility.Collapsed;
+        StopMeter();
         Glyph.Glyph = MicrophoneGlyph;
         Glyph.FontSize = (double)resources["JotIdleGlyphSize"];
         Glyph.Foreground = (Brush)resources["JotBrandBlueBrush"];
@@ -240,9 +255,9 @@ public sealed partial class PillWindow : Window
             _shownHint = hint;
             Render(_presenter.Present(state, hint, _coordinator.LastSilenceReason));
         }
-        if (Meter.Visibility == Visibility.Visible)
+        if (_meterTranscribing == false && !_meterAnimated)
         {
-            SetLevel(_coordinator.MicLevel);
+            DrawMeter(); // animated bars read the level on their own clock
         }
     }
 
@@ -264,9 +279,14 @@ public sealed partial class PillWindow : Window
 
         var listening = content.Kind is PillKind.Listening or PillKind.ListeningLocked;
         RecordingDot.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
-        Meter.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
-        Working.IsActive = content.Kind == PillKind.Processing;
-        Working.Visibility = content.Kind == PillKind.Processing ? Visibility.Visible : Visibility.Collapsed;
+        if (listening || content.Kind == PillKind.Processing)
+        {
+            StartMeter(transcribing: !listening);
+        }
+        else
+        {
+            StopMeter();
+        }
 
         (string? glyph, string brush) = content.Kind switch
         {
@@ -291,13 +311,78 @@ public sealed partial class PillWindow : Window
         }
     }
 
-    private void SetLevel(float level)
+    /// <summary>
+    /// Shows the meter: gliding with the voice while listening, chasing under
+    /// the brand colours while transcribing, as on macOS. With Windows
+    /// animations off it holds still and follows each level as it arrives.
+    /// </summary>
+    private void StartMeter(bool transcribing)
     {
-        var bars = Meter.Children;
-        for (var i = 0; i < bars.Count && i < BarShape.Length; i++)
+        if (_meterTranscribing == transcribing)
         {
-            // A floor keeps the bars visible in silence, so the pill reads as "listening".
-            ((Rectangle)bars[i]).Height = Math.Max(4, _meterMaxHeight * BarShape[i] * Math.Clamp(level, 0f, 1f));
+            return; // Listening → ListeningLocked is the same recording
+        }
+        if (_meterTranscribing is null)
+        {
+            _meterMotion.Reset();
+            _meterStarted = TimeProvider.System.GetTimestamp();
+        }
+        _meterTranscribing = transcribing;
+        Meter.Visibility = Visibility.Visible;
+        // The Settings › Accessibility › Animation effects switch
+        // (UISettings.AnimationsEnabled reference, checked 2026-11-16).
+        _meterAnimated = _uiSettings.AnimationsEnabled;
+        _meterTimer.Stop();
+        DrawMeter();
+        if (_meterAnimated)
+        {
+            _meterTimer.Interval = transcribing ? MeterMotion.TranscribingFrame : MeterMotion.ListeningFrame;
+            _meterTimer.Start();
+        }
+    }
+
+    /// <summary>Hides the meter and stops its clock: nothing ticks between dictations.</summary>
+    private void StopMeter()
+    {
+        _meterTimer.Stop();
+        _meterTranscribing = null;
+        Meter.Visibility = Visibility.Collapsed;
+    }
+
+    private void DrawMeter()
+    {
+        if (_meterTranscribing is not { } transcribing)
+        {
+            return;
+        }
+        var level = _coordinator.MicLevel;
+        var now = TimeProvider.System.GetElapsedTime(_meterStarted);
+        if (!_meterAnimated)
+        {
+            MeterMotion.Still(level, transcribing, _meterBars);
+        }
+        else if (transcribing)
+        {
+            MeterMotion.Transcribe(now, _meterBars);
+        }
+        else
+        {
+            _meterMotion.Listen(level, now, _meterBars);
+        }
+
+        var bars = Meter.Children;
+        for (var i = 0; i < bars.Count && i < _meterBars.Length; i++)
+        {
+            var bar = (Rectangle)bars[i];
+            var frame = _meterBars[i];
+            // The floor keeps the bars visible in silence, so the pill reads as "listening".
+            bar.Height = _meterMinHeight + ((_meterMaxHeight - _meterMinHeight) * frame.Fraction);
+            bar.Opacity = frame.Opacity;
+            var fill = _brandBrushes[(int)frame.Colour];
+            if (!ReferenceEquals(bar.Fill, fill))
+            {
+                bar.Fill = fill;
+            }
         }
     }
 
@@ -325,6 +410,7 @@ public sealed partial class PillWindow : Window
     private void Hide()
     {
         _dismissTimer.Stop();
+        StopMeter();
         if (_visible)
         {
             OverlayWindow.Hide(_handle);

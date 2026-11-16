@@ -17,12 +17,11 @@
                Fill="{ThemeResource JotErrorBrush}" VerticalAlignment="Center" />
       <StackPanel x:Name="Meter" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}" VerticalAlignment="Center">
         <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandRedBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandYellowBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandGreenBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
         <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
       </StackPanel>
-      <ProgressRing x:Name="Working" Width="{StaticResource JotPillGlyphSize}" Height="{StaticResource JotPillGlyphSize}" IsActive="False" />
       <FontIcon x:Name="Glyph" FontSize="{StaticResource JotPillGlyphSize}" VerticalAlignment="Center" />
       <TextBlock x:Name="Message" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
                  TextTrimming="CharacterEllipsis" MaxWidth="{StaticResource JotPillMaxWidth}"

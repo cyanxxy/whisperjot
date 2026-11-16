@@ -85,6 +85,9 @@ public partial class App : Application
             _services = WhisperJotServices.Create(owner, _loggers);
             _pill = new PillWindow(_services);
             _earcons = new EarconPlayer(Path.Combine(AppContext.BaseDirectory, "Sounds"));
+            // Silence, so it is harmless with sounds off, and it means turning
+            // them on later still finds the output open.
+            _earcons.WarmOutput();
             _services.Coordinator.Changed += OnCoordinatorChanged;
             _tray = new TrayIcon(
                 Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"),

@@ -72,6 +72,13 @@ public sealed class WavEncoder : IAudioEncoder
         return new AudioUpload(Wrap(pcm), "audio/wav", "audio.wav");
     }
 
+    /// <summary>
+    /// <paramref name="duration"/> of silence as a WAV file, for opening the
+    /// sound output before the first real sound needs it.
+    /// </summary>
+    public static byte[] Silence(TimeSpan duration) =>
+        Wrap(new byte[(int)(duration.TotalSeconds * SampleRate) * (BitsPerSample / 8)]);
+
     /// <summary>Header plus samples. A trailing odd byte (a process killed mid-sample) is dropped.</summary>
     internal static byte[] Wrap(ReadOnlySpan<byte> pcm)
     {

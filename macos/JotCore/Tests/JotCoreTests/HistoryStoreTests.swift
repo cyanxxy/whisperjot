@@ -115,6 +115,18 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(saved.rawTranscript, "ask Mansur")
     }
 
+    /// The open History sheet follows its row through this lookup. It must see
+    /// a row the visible list filters out (the sheet would close on a status
+    /// change otherwise) and answer nil only once the row is gone.
+    func testRecordByIDIgnoresTheVisibleFilterAndSaysWhenGone() throws {
+        let meta = try makeSession(status: .transcribing, transcript: nil, onDisk: true)
+        XCTAssertFalse(store.records().contains { $0.id == meta.id.uuidString }, "in-flight rows are hidden from the list")
+        XCTAssertEqual(try store.record(id: meta.id.uuidString)?.status, SessionMeta.Status.transcribing.rawValue)
+
+        store.delete(id: meta.id.uuidString, removeFolder: true)
+        XCTAssertNil(try store.record(id: meta.id.uuidString))
+    }
+
     func testUpdateTranscriptRefusesARowWhoseFolderIsGone() throws {
         let meta = try makeSession(status: .inserted, transcript: "ask Mansur", onDisk: false)
         let record = try XCTUnwrap(store.records().first { $0.id == meta.id.uuidString })

@@ -304,6 +304,8 @@ public final class RetryQueue {
         case failed
         /// Re-transcription failed; the row's existing text is untouched.
         case failedKeptText
+        /// The user saved a fix while the retry ran; the fix stands.
+        case keptCorrection
         /// No audio left to transcribe (retention, or never captured).
         case audioGone(hasText: Bool)
         /// The row was deleted while the retry ran.
@@ -434,6 +436,13 @@ public final class RetryQueue {
         var attempt = meta
         do {
             try await transcribe(&attempt, cafURL: cafURL)
+            // `attempt` was built from meta read before the upload. Writing it
+            // now would put back the text the user just corrected, and nothing
+            // would say so.
+            if correctedMeanwhile(since: meta, in: folder) {
+                Log.history.info("RetryQueue: \(meta.id, privacy: .public) was corrected during its retry — keeping the correction")
+                return .keptCorrection
+            }
             return finish(attempt, folder: folder) ? .recovered : .deleted
         } catch {
             let disposition = RetryDisposition.classify(error, online: isOnline)
@@ -517,6 +526,14 @@ public final class RetryQueue {
         meta.status = .recovered
         meta.errorCode = nil
         meta.errorMessage = nil
+    }
+
+    /// The user's fix is newer and deliberate, so it beats a second opinion
+    /// that was requested before it. A row that is gone is not "corrected";
+    /// `finish` reports the delete.
+    private func correctedMeanwhile(since before: SessionMeta, in folder: URL) -> Bool {
+        guard let current = SessionMeta.read(from: folder) else { return false }
+        return current.cleanedTranscript != before.cleanedTranscript
     }
 
     /// Persists a successful transcription. False when the row was deleted

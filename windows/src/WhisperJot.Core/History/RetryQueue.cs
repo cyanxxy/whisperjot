@@ -50,6 +50,8 @@ public enum RetryOutcome
     Failed,
     /// <summary>Re-transcription failed; the row's existing text is untouched.</summary>
     FailedKeptText,
+    /// <summary>The user saved a fix while the retry ran; the fix stands.</summary>
+    KeptCorrection,
     /// <summary>No audio left to transcribe, and no text either.</summary>
     AudioGone,
     /// <summary>No audio left to transcribe; the existing text is kept.</summary>
@@ -535,7 +537,20 @@ public sealed class RetryQueue : IDisposable
         try
         {
             var transcribed = await TranscribeAsync(meta, folder, cancellationToken).ConfigureAwait(false);
-            return Finish(transcribed, folder) ? RetryOutcome.Recovered : RetryOutcome.Deleted;
+            // `transcribed` is built from meta read before the upload. Written
+            // blindly, it would put back the text the user corrected meanwhile,
+            // and nothing would say so.
+            switch (_store.PersistUnlessCorrected(transcribed, meta.CleanedTranscript, folder))
+            {
+                case RetryWrite.Corrected:
+                    _logger.ManualRetryKeptCorrection(meta.Id);
+                    return RetryOutcome.KeptCorrection;
+                case RetryWrite.Deleted:
+                    return RetryOutcome.Deleted;
+                default:
+                    RetentionPolicy.PurgeAudioIfNeverKeep(transcribed, folder, _audioRetentionDays(), _logger);
+                    return RetryOutcome.Recovered;
+            }
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {

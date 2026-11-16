@@ -297,6 +297,28 @@ public sealed class RetryQueueTests : RetryFixture
         Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
     }
 
+    /// <summary>
+    /// Fix saved while the retry was uploading. The retry's answer was asked for
+    /// before the fix, so it must not land on top of it.
+    /// </summary>
+    [Fact]
+    public async Task Manual_retry_keeps_a_fix_saved_while_it_ran()
+    {
+        var row = MakeRow(SessionStatus.Inserted, transcript: "old words");
+        Stub.Answer(row, () =>
+        {
+            // What HistoryStore.UpdateTranscript writes first: meta.json.
+            SessionMetaFile.Write(Meta(row) with { CleanedTranscript = "My fix." }, row);
+            return new TranscriptionResult("new words", "New words.", "stub");
+        });
+        using var queue = MakeQueue();
+
+        Assert.Equal(RetryOutcome.KeptCorrection, await queue.RetrySingleAsync(Record(row), TestContext.Current.CancellationToken));
+
+        Assert.Equal("My fix.", Meta(row).CleanedTranscript);
+        Assert.Equal(SessionStatus.Inserted, Meta(row).Status);
+    }
+
     [Fact]
     public async Task Manual_retry_with_purged_audio_says_so_and_keeps_the_text()
     {

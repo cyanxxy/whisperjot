@@ -177,6 +177,32 @@ public sealed partial class HistoryWindow : Window
         {
             return;
         }
+        // A retry can finish while the dialog is open. Saving still lets the
+        // user's version win, but only once they know it replaces new text.
+        var current = await Task.Run(() => SessionMetaFile.TryRead(row.Record.Folder) is { } meta
+            ? DictationRecord.From(meta, row.Record.Folder).DisplayText
+            : original);
+        if (current != original)
+        {
+            if (fixedText == current)
+            {
+                return;
+            }
+            var confirm = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "This text changed while you were editing",
+                Content = "A retry finished and replaced it. Save your version over the new text?",
+                PrimaryButtonText = "Save mine",
+                CloseButtonText = "Keep the new text",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+            {
+                StatusLine.Text = "Kept the new text; your edit wasn't saved.";
+                return;
+            }
+        }
         var (saved, learned) = await Task.Run(() =>
         {
             if (!_services.History.UpdateTranscript(row.Record, fixedText))
@@ -259,6 +285,7 @@ public sealed partial class HistoryWindow : Window
             RetryOutcome.QueuedForNetwork or RetryOutcome.Offline => "You're offline; it will retry when you're back online.",
             RetryOutcome.Blocked => "Your service refused it; check your key in Settings.",
             RetryOutcome.Failed or RetryOutcome.FailedKeptText => "That didn't work; the details are on the row.",
+            RetryOutcome.KeptCorrection => "Kept your fix; the retry finished after you edited it.",
             RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText => "The recording is no longer kept, so it can't be retried.",
             RetryOutcome.Busy or RetryOutcome.InFlight => "Busy with another retry; try again in a moment.",
             RetryOutcome.TryAgainLater => "Another program has this dictation open; the recording is safe, try again in a moment.",

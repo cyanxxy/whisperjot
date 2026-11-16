@@ -349,6 +349,26 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertEqual(meta(row).status, .recovered, "the new text was never inserted anywhere")
     }
 
+    /// Fix saved while the retry was uploading. The retry's answer was asked for
+    /// before the fix, so it must not land on top of it.
+    func testManualRetryKeepsAFixSavedWhileItRan() async throws {
+        let row = try makeRow(.inserted, transcript: "old words")
+        stub.answer(row) { audio in
+            // What HistoryStore.updateTranscript writes first: meta.json.
+            let folder = audio.deletingLastPathComponent()
+            var fixed = SessionMeta.read(from: folder)!
+            fixed.cleanedTranscript = "My fix."
+            fixed.write(to: folder)
+            return TranscriptionResult(rawTranscript: "new words", cleanedTranscript: "New words.", modelID: "stub")
+        }
+
+        let outcome = await makeQueue().retrySingle(record(row))
+
+        XCTAssertEqual(outcome, .keptCorrection)
+        XCTAssertEqual(meta(row).cleanedTranscript, "My fix.", "the user's fix is newer than the retry")
+        XCTAssertEqual(meta(row).status, .inserted)
+    }
+
     func testManualRetryOnAClipboardRowReallyTranscribes() async throws {
         let row = try makeRow(.copiedToClipboard, transcript: "old")
         let outcome = await makeQueue().retrySingle(record(row))

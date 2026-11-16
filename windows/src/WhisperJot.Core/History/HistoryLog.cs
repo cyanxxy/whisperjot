@@ -91,6 +91,9 @@ internal static partial class HistoryLog
     [LoggerMessage(Level = LogLevel.Information, Message = "Manual re-transcription failed ({Disposition}); the original text is kept")]
     public static partial void ManualRetryKeptText(this ILogger logger, string disposition);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "{SessionId} was corrected during its retry; keeping the correction")]
+    public static partial void ManualRetryKeptCorrection(this ILogger logger, Guid sessionId);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Network restored; draining the retry queue")]
     public static partial void NetworkRestored(this ILogger logger);
 

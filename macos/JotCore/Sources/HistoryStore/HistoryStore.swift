@@ -297,6 +297,12 @@ public final class HistoryStore: @unchecked Sendable {
 
     // MARK: - Reads
 
+    /// One row as it is now, whatever its status; nil when it is gone. Throws
+    /// when the index can't be read, which is not the same answer as gone.
+    public func record(id: String) throws -> DictationRecord? {
+        try queue.read { db in try DictationRecord.fetchOne(db, key: id) }
+    }
+
     public func records(matching query: String? = nil, limit: Int = 500) -> [DictationRecord] {
         // History is a library of words + things needing attention — never an
         // event log. Visible: anything with a transcript; retryable failures and

@@ -23,8 +23,9 @@ import JotCore
 struct HistoryPane: View {
     let store: HistoryStore
     let onRetry: (DictationRecord) -> Void
-    /// Saves the user's fix and learns the words they corrected.
-    let onCorrect: (DictationRecord, String) -> Void
+    /// Saves the user's fix and learns the words they corrected, against the
+    /// text the edit started from.
+    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Void
 
     @State private var query = ""
     @State private var records: [DictationRecord] = []
@@ -59,7 +60,7 @@ struct HistoryPane: View {
             RecordDetailSheet(
                 record: record,
                 onRetry: { onRetry(record) },
-                onSave: { text in onCorrect(record, text) },
+                onSave: { original, fixed in onCorrect(record, original, fixed) },
                 onDelete: {
                     store.delete(id: record.id, removeFolder: true)
                     detailRecord = nil
@@ -397,6 +398,19 @@ struct HistoryPane: View {
     private func reload() {
         records = store.records(matching: query.isEmpty ? nil : query)
         stats = store.stats()
+        // An open sheet follows the row. Left on the copy taken when it opened,
+        // a retry that landed meanwhile stayed invisible, and Fix then edited
+        // the text the retry had replaced and saved it back over the new one.
+        // Looked up by id, not in `records`: the search may filter it out.
+        if let open = detailRecord {
+            do {
+                let current = try store.record(id: open.id)
+                if current != open { detailRecord = current } // nil: deleted, so the sheet closes
+            } catch {
+                // Unreadable is not gone: closing here threw away a half-typed fix.
+                Log.history.error("History: couldn't re-read the open row: \(error)")
+            }
+        }
     }
 
 }
@@ -406,7 +420,7 @@ struct HistoryPane: View {
 private struct RecordDetailSheet: View {
     let record: DictationRecord
     let onRetry: () -> Void
-    let onSave: (String) -> Void
+    let onSave: (_ original: String, _ fixed: String) -> Void
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -414,6 +428,9 @@ private struct RecordDetailSheet: View {
     @State private var showRaw = false
     @State private var editing = false
     @State private var draft = ""
+    /// The text the draft started from. Kept apart from `editableText` because
+    /// a retry can replace the row while the editor is open.
+    @State private var draftBase = ""
     /// The fix just saved; the record handed in predates it.
     @State private var savedText: String?
     @State private var player: AVAudioPlayer?
@@ -441,15 +458,16 @@ private struct RecordDetailSheet: View {
                     Button("Save") {
                         let fixed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                         editing = false
-                        guard !fixed.isEmpty, fixed != editableText else { return }
+                        guard !fixed.isEmpty, fixed != draftBase, fixed != editableText else { return }
                         savedText = fixed
-                        onSave(fixed)
+                        // Learning compares against what the user actually edited.
+                        onSave(draftBase, fixed)
                     }
                     .keyboardShortcut("s", modifiers: .command)
                 } else {
                     if !editableText.isEmpty {
                         Button {
-                            draft = editableText
+                            startEditing()
                             showRaw = false
                             editing = true
                         } label: {
@@ -471,6 +489,15 @@ private struct RecordDetailSheet: View {
                 TextEditor(text: $draft)
                     .font(JotUI.TypeScale.bodyLarge(grad: grad))
                     .frame(minHeight: 120, maxHeight: 260)
+                if editableText != draftBase {
+                    // A retry finished under the open editor. Saving still keeps
+                    // the user's version, but they must know it replaces new text.
+                    HStack {
+                        Text("A retry replaced this text while you were editing. Saving keeps your version.")
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        Button("Start from the new text", action: startEditing)
+                    }
+                }
                 Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
                     .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
@@ -531,6 +558,15 @@ private struct RecordDetailSheet: View {
         .padding(JotUI.Spacing.l)
         .frame(width: 520)
         .onDisappear { player?.stop() }
+        // The pane hands in the row as it is now. Once that carries the saved
+        // fix, or a retry's newer text, the local copy would only mask it.
+        .onChange(of: record) { savedText = nil }
+    }
+
+    private func startEditing() {
+        draft = editableText
+        draftBase = editableText
+        editing = true
     }
 
     private var hasDistinctRaw: Bool {

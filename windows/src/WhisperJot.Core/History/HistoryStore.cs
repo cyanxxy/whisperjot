@@ -32,6 +32,17 @@ public enum HistoryDeletion
     RowLeft,
 }
 
+/// <summary>What <see cref="HistoryStore.PersistUnlessCorrected"/> did.</summary>
+public enum RetryWrite
+{
+    /// <summary>The retry's result is saved.</summary>
+    Persisted,
+    /// <summary>The user corrected the row while the retry ran; their fix is kept and nothing was written.</summary>
+    Corrected,
+    /// <summary>The row was deleted while the retry ran; it stays deleted.</summary>
+    Deleted,
+}
+
 /// <summary>Totals for the History header.</summary>
 /// <param name="TotalWords">Words across every transcript.</param>
 /// <param name="TotalDictations">Sessions with a transcript.</param>
@@ -45,7 +56,8 @@ public sealed record HistoryStats(int TotalWords, int TotalDictations, int Avera
 /// </summary>
 /// <remarks>
 /// Thread-safe: every call opens its own pooled connection, and SQLite in WAL
-/// mode serialises the writes. There is no in-process state to guard.
+/// mode serialises the writes. The one in-process guard is the lock a user's
+/// correction and a retry's result share (see <see cref="PersistUnlessCorrected"/>).
 /// </remarks>
 public sealed class HistoryStore
 {
@@ -95,6 +107,7 @@ public sealed class HistoryStore
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly Lock _correctionLock = new();
 
     /// <summary>
     /// Opens (creating if needed) the index at <see cref="FileLayout.HistoryDatabase"/>.
@@ -168,13 +181,41 @@ public sealed class HistoryStore
     public bool UpdateTranscript(DictationRecord record, string text)
     {
         ArgumentNullException.ThrowIfNull(record);
-        var meta = SessionMetaFile.TryRead(record.Folder);
-        if (meta is null)
+        lock (_correctionLock)
         {
-            _logger.CorrectionWithoutMeta(record.Id);
-            return false;
+            var meta = SessionMetaFile.TryRead(record.Folder);
+            if (meta is null)
+            {
+                _logger.CorrectionWithoutMeta(record.Id);
+                return false;
+            }
+            return Persist(meta with { CleanedTranscript = text }, record.Folder);
         }
-        return Persist(meta with { CleanedTranscript = text }, record.Folder);
+    }
+
+    /// <summary>
+    /// Saves a retry's result unless the user corrected the row while it ran:
+    /// their fix is newer and deliberate, so it beats a second opinion asked
+    /// for before it. The check and the write hold the lock
+    /// <see cref="UpdateTranscript"/> does, because the retry finishes on a
+    /// pool thread and a fix is saved from another; checking first and writing
+    /// after left a gap a fix could land in and be overwritten.
+    /// </summary>
+    /// <param name="meta">The row with the retry's result applied.</param>
+    /// <param name="cleanedBefore">The cleaned transcript the retry started from.</param>
+    /// <param name="folder">The session folder.</param>
+    public RetryWrite PersistUnlessCorrected(SessionMeta meta, string? cleanedBefore, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(meta);
+        lock (_correctionLock)
+        {
+            if (SessionMetaFile.TryRead(folder) is { } current
+                && !string.Equals(current.CleanedTranscript, cleanedBefore, StringComparison.Ordinal))
+            {
+                return RetryWrite.Corrected;
+            }
+            return Persist(meta, folder) ? RetryWrite.Persisted : RetryWrite.Deleted;
+        }
     }
 
     /// <summary>Indexes <paramref name="meta"/> without touching meta.json.</summary>

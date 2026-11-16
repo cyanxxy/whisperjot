@@ -714,6 +714,8 @@ final class DictationController {
                             self.showNotice("Retry didn't work — the row has the details", for: 3.0, sound: nil)
                         case .failedKeptText:
                             self.showNotice("Retry didn't work — your original text is unchanged", for: 3.0, sound: nil)
+                        case .keptCorrection:
+                            self.showNotice("Kept your fix — the retry finished after you edited it", for: 3.0, sound: nil)
                         case .audioGone(let hasText):
                             self.showNotice(hasText
                                 ? "The audio for this one is gone — only the text remains"
@@ -724,13 +726,13 @@ final class DictationController {
                         }
                     }
                 },
-                onCorrect: { [weak self] record, text in
+                onCorrect: { [weak self] record, original, text in
                     guard let self else { return }
                     guard self.historyStore?.updateTranscript(of: record, to: text) == true else {
                         self.showNotice("Couldn't save that fix — the original text is unchanged", for: 3.0, sound: nil)
                         return
                     }
-                    if let learned = self.learning.learnFromFix(original: record.displayText, corrected: text) {
+                    if let learned = self.learning.learnFromFix(original: original, corrected: text) {
                         self.showLearned(learned)
                     }
                 },

@@ -1,6 +1,12 @@
 {
+  // The SDK picks the Native AOT compiler (Microsoft.DotNet.ILCompiler) to
+  // match its own runtime, so this floor is what keeps a patched one in use.
+  // 10.0.404 ships runtime 10.0.15; ILCompiler before 10.0.14 has the Brotli
+  // out-of-bounds write of CVE-2026-111497 (GHSA-p3jp-9v83-76w9), which
+  // NuGetAudit fails the restore on. (.NET 10 release metadata and the
+  // advisory, read 2026-11-16.)
   "sdk": {
-    "version": "10.0.100",
+    "version": "10.0.404",
     "rollForward": "latestFeature"
   },
   "test": {

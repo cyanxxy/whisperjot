@@ -1,0 +1,107 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: macOS
+
+# Selection: this workflow runs only when a push or PR changes something it
+# reads. A docs-only commit runs no CI at all, which on GitHub Free's $12 a
+# month of compute is most of the point. The inputs below are every file the
+# jobs read; one platform reading another's tree is listed by name. A new
+# such read must be added here, or that change will skip the check that
+# covers it. Changes to .github/ (workflows, the shared .NET action) rerun
+# both platforms.
+on:
+  push:
+    branches: [main]
+    paths:
+      - macos/**
+      - shared/**
+      - .github/**
+  pull_request:
+    paths:
+      - macos/**
+      - shared/**
+      - .github/**
+  workflow_dispatch:
+
+# A new commit on a branch or PR cancels the run it supersedes. Every commit
+# on main gets a full run of its own: its group is the commit, because a
+# shared group would keep only the newest pending run and drop the rest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+# Each job has a time budget, about twice its p95 on main, so a hang or a
+# slowdown fails instead of running for GitHub's default six hours (on a
+# macOS runner, $22 of compute).
+jobs:
+  # One job, not two: macOS compute costs six times Windows' per minute and
+  # every job is billed in whole minutes. The app build still runs when the
+  # tests fail (`!cancelled()`), so a red run lists every failure.
+  # (docs.github.com/en/billing/reference/actions-runner-pricing, 2026-11-20.)
+  macos:
+    name: macOS · JotCore tests and app build
+    timeout-minutes: 10
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      # SwiftPM's build folder: dependency checkouts and their compiled
+      # modules. A fresh checkout gives every JotCore source a new mtime, so
+      # JotCore itself always recompiles and only the dependencies (fetched in
+      # ~22 s and compiled in most of the 92 s build) are reused. That is why
+      # the key is the compiler and Package.resolved and not the commit: it is
+      # saved once per dependency set, and a new Xcode on the image or a
+      # dependency bump starts clean.
+      - name: Name the toolchain
+        id: toolchain
+        run: echo "id=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: Restore the SwiftPM build
+        id: spm
+        uses: actions/cache/restore@v4
+        with:
+          path: macos/JotCore/.build
+          key: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.resolved') }}
+      - name: JotCore tests
+        run: swift test --package-path JotCore
+      - name: Save the SwiftPM build
+        if: github.ref == 'refs/heads/main' && steps.spm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: macos/JotCore/.build
+          key: ${{ steps.spm.outputs.cache-primary-key }}
+
+      - name: Install xcodegen
+        if: ${{ !cancelled() }}
+        run: brew install xcodegen
+      - name: Generate project
+        if: ${{ !cancelled() }}
+        run: xcodegen generate
+      - name: App build (unsigned)
+        if: ${{ !cancelled() }}
+        # Without pipefail the step takes tail's exit code, not xcodebuild's,
+        # and a build that fails to compile passes (the default shell is
+        # `bash -e`, no pipefail).
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Jot.xcodeproj \
+            -scheme Jot \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            ARCHS=arm64 \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= \
+            | tail -20

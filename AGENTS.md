@@ -67,6 +67,15 @@ from `windows/`).
 Add or update tests with every change to either core. Run the suites and a
 build before saying work is done, and report failures honestly.
 
+CI is two workflows, `.github/workflows/macos.yml` and `windows.yml`, and each
+runs only when a commit touches the files it reads (its `paths` list). If you
+make one platform read a file from another's tree, or from anywhere outside
+its own folder and `shared/`, add that path to the reading platform's list in
+the same change; otherwise a change to that file skips the check that covers
+it. The repo is on GitHub Free ($12 of Actions compute a month, macOS at
+$0.062 a minute billed per whole job-minute), so count the billed minutes a
+new job or matrix leg adds before adding one.
+
 ## Shared vectors: one behaviour, two implementations
 
 The Swift code is the oracle. A rule both apps implement (the session state

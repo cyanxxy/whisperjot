@@ -165,7 +165,10 @@ architecture.
   [Hex](https://github.com/anomalyco/hex) runs Parakeet on Windows: Vulkan on
   x64 with every CPU tier as the fallback, CPU on Arm64. A Vulkan driver crash
   cannot be caught, so `GpuGuard` remembers one and the next launch never
-  opens the Vulkan module. A recording made before the download waits in
+  opens the Vulkan module. Overlays and screen recorders are the usual cause,
+  so the runtime starts with `VK_LOADER_LAYERS_DISABLE=~implicit~`
+  (`VulkanLayers`); set that variable yourself, to anything, to decide which
+  layers load. A recording made before the download waits in
   History and is transcribed when the download finishes.
 - **The recording master is raw PCM** (`audio.pcm`, 16 kHz mono 16-bit, no
   header), written unbuffered. A crash leaves a valid file whose duration is its

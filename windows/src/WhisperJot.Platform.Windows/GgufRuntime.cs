@@ -318,6 +318,13 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, IDisposable
         {
             Log.GpuGuardTripped(_log, _guard.MarkerPath);
         }
+        // Before the runtime's first Vulkan call, which is the init below.
+        var layers = Environment.GetEnvironmentVariable(VulkanLayers.Variable);
+        if (gpuAllowed && VulkanLayers.Default(layers) is { } withoutImplicit)
+        {
+            Environment.SetEnvironmentVariable(VulkanLayers.Variable, withoutImplicit);
+            layers = withoutImplicit;
+        }
         var parameters = default(GgufTranscribeNative.BackendInitParams);
         GgufTranscribeNative.BackendInitParamsInit(ref parameters);
         parameters.AllowedBackends = gpuAllowed ? GgufTranscribeNative.BackendMaskAll : GgufTranscribeNative.BackendMaskCpu;
@@ -332,6 +339,10 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, IDisposable
         _backendsReady = true;
         var version = GgufTranscribeNative.Text(GgufTranscribeNative.Version()) ?? "?";
         Log.BackendsStarted(_log, version, _gpuAvailable ? "Vulkan" : "the CPU");
+        if (_gpuAvailable)
+        {
+            Log.LayerFilter(_log, VulkanLayers.Variable, layers ?? string.Empty);
+        }
     }
 
     /// <summary>Runs driver code under the guard until the GPU has completed one run.</summary>
@@ -361,6 +372,9 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, IDisposable
     {
         [LoggerMessage(Level = LogLevel.Information, Message = "transcribe.cpp {Version} started; models run on {Device}")]
         public static partial void BackendsStarted(ILogger logger, string version, string device);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Vulkan layers: {Variable}={Filter}")]
+        public static partial void LayerFilter(ILogger logger, string variable, string filter);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "A GPU start crashed this build before ({Marker}); models run on the CPU")]
         public static partial void GpuGuardTripped(ILogger logger, string marker);

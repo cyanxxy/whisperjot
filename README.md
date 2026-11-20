@@ -377,7 +377,10 @@ was shaped by studying [**Hex**](https://github.com/kitlangton/Hex) by
 [Kit Langton](https://github.com/kitlangton) (MIT, now at
 [anomalyco/hex](https://github.com/anomalyco/hex)) — the 0.3-second line between a
 tap and a hold is its idea, learned from how it behaves rather than from its
-code. On-device transcription uses
+code. Checking that a paste was taken, pressing Return after it and keeping
+other programs' Vulkan layers out of the Windows app follow
+[**Handy**](https://github.com/cjpais/Handy) by CJ Pais (MIT): its ideas and
+two of its timings, none of its code. On-device transcription uses
 [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
 (CC-BY-4.0) through [FluidAudio](https://github.com/FluidInference/FluidAudio).
 Neither app is an official Google product.

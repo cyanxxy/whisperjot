@@ -218,6 +218,21 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "pasteWaitsForRead")
     }
 
+    /// Press Return once the words are in, so a chat message or a prompt is
+    /// sent without reaching for the keyboard (`InsertionCoordinator`).
+    ///
+    /// Off by default: Return is the one keystroke here that cannot be taken
+    /// back. It also checks every paste the way `pasteWaitsForRead` does,
+    /// because a Return after a paste no app took would send the message
+    /// without the words.
+    public var submitsAfterInsert: Bool {
+        Self.defaults.bool(forKey: "submitsAfterInsert")
+    }
+
+    public func setSubmitsAfterInsert(_ enabled: Bool) {
+        Self.set(enabled, forKey: "submitsAfterInsert")
+    }
+
     /// Which GGUF model transcribes, when that service is chosen. An id
     /// this build does not know (a downgrade, or a model we dropped) reads as
     /// nothing chosen rather than failing a dictation.

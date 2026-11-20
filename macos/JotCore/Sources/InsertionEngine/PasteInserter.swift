@@ -197,7 +197,12 @@ public final class PasteInserter {
     public convenience init() {
         self.init(
             pasteboard: SystemPasteboard(), restoreDelay: Self.restoreDelay,
-            waitsForRead: { SettingsStore().pasteWaitsForRead }, postKeystroke: Self.postCmdV
+            // A Return after the paste needs to know the paste was taken.
+            waitsForRead: {
+                let settings = SettingsStore()
+                return settings.pasteWaitsForRead || settings.submitsAfterInsert
+            },
+            postKeystroke: Self.postCmdV
         )
     }
 

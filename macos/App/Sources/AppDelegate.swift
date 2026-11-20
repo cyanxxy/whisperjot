@@ -237,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "doubleTapLock": settings.setDoubleTapLock(value)
         case "experimentalNoiseHandling": settings.setExperimentalNoiseHandling(value)
         case "pasteWaitsForRead": settings.setPasteWaitsForRead(value)
+        case "submitsAfterInsert": settings.setSubmitsAfterInsert(value)
         case "smartTranscription": settings.setSmartTranscription(value)
         case "smartCleanupPass": settings.setSmartCleanupPass(value)
         case "legacyTranscribeEndpoint": settings.setLegacyTranscribeEndpoint(value)

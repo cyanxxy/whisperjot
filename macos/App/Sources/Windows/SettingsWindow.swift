@@ -395,6 +395,7 @@ struct DictationPane: View {
     @State private var showIdleDot = SettingsStore().showIdleIndicator
     @State private var noiseHandling = SettingsStore().experimentalNoiseHandling
     @State private var checksPastes = SettingsStore().pasteWaitsForRead
+    @State private var submits = SettingsStore().submitsAfterInsert
     @State private var speechGate = SettingsStore().speechGate
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
@@ -475,6 +476,10 @@ struct DictationPane: View {
                     .onChange(of: checksPastes) { _, enabled in
                         settings.setPasteWaitsForRead(enabled)
                     }
+                Toggle("Press Return after inserting", isOn: $submits)
+                    .onChange(of: submits) { _, enabled in
+                        settings.setSubmitsAfterInsert(enabled)
+                    }
                 Toggle("Live transcription", isOn: liveAvailable ? $liveTranscription : .constant(false))
                     .onChange(of: liveTranscription) { _, enabled in
                         settings.setLiveTranscription(enabled)
@@ -500,7 +505,7 @@ struct DictationPane: View {
                     } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
                         Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
                     }
-                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. All off by default.")
+                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. Pressing Return sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too. All off by default.")
                     if liveAvailable {
                         // Live failing is invisible by design — it just looks like
                         // a slower dictation — so without this the question "is it
@@ -548,6 +553,9 @@ struct DictationPane: View {
             }
             if note.object as? String == "pasteWaitsForRead" {
                 checksPastes = settings.pasteWaitsForRead
+            }
+            if note.object as? String == "submitsAfterInsert" {
+                submits = settings.submitsAfterInsert
             }
         }
     }

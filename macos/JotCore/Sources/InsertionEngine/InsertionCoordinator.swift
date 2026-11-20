@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 
 /// The insertion ladder. The words go where the cursor is when they are
@@ -29,12 +30,28 @@ import Foundation
 ///   tier 3: the clipboard and the "press ⌘V" hint, only when macOS makes the
 ///           paste impossible (no Accessibility permission to post keys) — or,
 ///           with pastes checked, when the ⌘V went out and no app took the text
+///
+///   then:   Return, when the user asked for it (`SettingsStore.submitsAfterInsert`)
+///           and only after an insert this ladder can vouch for: read back
+///           through AX, or pasted and seen read. It has to be in the app the
+///           dictation began in and that is still in front: a Return that
+///           follows the user to another app, or into a launcher panel, sends
+///           or runs something they never looked at.
 public struct InsertionCoordinator: TextInserting {
+    /// The pause between the insert and the Return, so an app still working
+    /// through its paste does not see the Return first. 50 ms is Handy's
+    /// figure (`cjpais/Handy`, `clipboard.rs`, MIT), carried over on their
+    /// evidence, not ours.
+    public static let submitDelay: Duration = .milliseconds(50)
+
     private let paster: PasteInserter
     private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
     private let isSecureInputActive: @MainActor () -> Bool
     private let frontmostApp: @MainActor () -> DictationContext?
     private let canPostKeystrokes: @MainActor () -> Bool
+    private let submits: @MainActor () -> Bool
+    private let submitDelay: Duration
+    private let postReturn: @MainActor () async -> Bool
 
     /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
     /// restore must be visible to the next paste, whoever starts it.
@@ -51,7 +68,9 @@ public struct InsertionCoordinator: TextInserting {
                     DictationContext(targetAppBundleID: $0.bundleIdentifier, targetAppName: $0.localizedName, targetPID: $0.processIdentifier)
                 }
             },
-            canPostKeystrokes: { CGPreflightPostEventAccess() }
+            canPostKeystrokes: { CGPreflightPostEventAccess() },
+            submits: { SettingsStore().submitsAfterInsert },
+            postReturn: Self.postReturn
         )
     }
 
@@ -60,13 +79,19 @@ public struct InsertionCoordinator: TextInserting {
         axInsert: @escaping @MainActor (String, DictationContext) async -> AXInserter.Result,
         isSecureInputActive: @escaping @MainActor () -> Bool,
         frontmostApp: @escaping @MainActor () -> DictationContext?,
-        canPostKeystrokes: @escaping @MainActor () -> Bool
+        canPostKeystrokes: @escaping @MainActor () -> Bool,
+        submits: @escaping @MainActor () -> Bool = { false },
+        submitDelay: Duration = InsertionCoordinator.submitDelay,
+        postReturn: @escaping @MainActor () async -> Bool = { false }
     ) {
         self.paster = paster
         self.axInsert = axInsert
         self.isSecureInputActive = isSecureInputActive
         self.frontmostApp = frontmostApp
         self.canPostKeystrokes = canPostKeystrokes
+        self.submits = submits
+        self.submitDelay = submitDelay
+        self.postReturn = postReturn
     }
 
     @MainActor
@@ -79,7 +104,9 @@ public struct InsertionCoordinator: TextInserting {
 
         // The target is the app in front now; the session's screen terms ride along.
         var target = context
-        if let front = frontmostApp(), front.targetPID != context.targetPID {
+        let front = frontmostApp()
+        var mayEndWithReturn = context.targetPID != nil && front?.targetPID == context.targetPID
+        if let front, front.targetPID != context.targetPID {
             Log.insertion.info("frontmost changed since dictation began — inserting into \(front.targetAppName ?? "?", privacy: .private) instead")
             target = DictationContext(
                 targetAppBundleID: front.targetAppBundleID,
@@ -93,6 +120,7 @@ public struct InsertionCoordinator: TextInserting {
         switch await axInsert(text, target) {
         case .landed:
             Log.insertion.info("inserted via AX")
+            if mayEndWithReturn { await submit(in: target) }
             return .inserted
         case .secureField:
             // A password field without system secure input — same refusal,
@@ -102,6 +130,7 @@ public struct InsertionCoordinator: TextInserting {
             // A launcher panel (Spotlight, Raycast) holds the keys: that is
             // where the user's cursor is, so that is where the ⌘V goes.
             Log.insertion.info("keys are with another app's panel — pasting there")
+            mayEndWithReturn = false
         case .focusUnknown, .notPossible:
             break
         }
@@ -138,6 +167,7 @@ public struct InsertionCoordinator: TextInserting {
             return .inserted
         case .read:
             Log.insertion.info("⌘V posted and the clipboard was read")
+            if mayEndWithReturn { await submit(in: target) }
             return .inserted
         case .unread:
             // Already the clipboard floor, and not via `copyOnly`: that would
@@ -151,5 +181,44 @@ public struct InsertionCoordinator: TextInserting {
         // Tier 3: clipboard floor.
         paster.copyOnly(text)
         return .fellBackToClipboard
+    }
+
+    /// Presses Return in `target` if the user asked for that. The app and
+    /// secure input are checked again after the pause: either can change in
+    /// it, and this keystroke is the one that cannot be taken back.
+    @MainActor
+    private func submit(in target: DictationContext) async {
+        guard submits() else { return }
+        try? await Task.sleep(for: submitDelay)
+        guard frontmostApp()?.targetPID == target.targetPID, !isSecureInputActive() else {
+            Log.insertion.info("the app in front, or secure input, changed after the insert — not pressing Return")
+            return
+        }
+        if await postReturn() {
+            Log.insertion.info("pressed Return after the insert")
+        } else {
+            Log.insertion.warning("could not press Return after the insert")
+        }
+    }
+
+    /// Return by its position on the keyboard (`kVK_Return`, the same key on
+    /// every layout), tagged like the ⌘V so the hotkey tap knows it is ours.
+    private static func postReturn() async -> Bool {
+        guard let source = CGEventSource(stateID: .privateState) else { return false }
+        let keyCode = CGKeyCode(kVK_Return)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return false
+        }
+        for event in [down, up] {
+            // A modifier still held from the dictation key would turn this
+            // into ⇧Return or ⌥Return, which is a line break, not a send.
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticEventTag.magic)
+        }
+        down.post(tap: .cghidEventTap)
+        try? await Task.sleep(for: .milliseconds(10))
+        up.post(tap: .cghidEventTap)
+        return true
     }
 }

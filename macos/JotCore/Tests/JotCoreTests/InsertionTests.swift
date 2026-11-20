@@ -423,6 +423,11 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// Whether the app in front takes the text when the ⌘V arrives.
     private var appReadsOnPaste = true
     private var paster: PasteInserter!
+    private var submits = false
+    private var returns = 0
+    /// The app in front by the time a Return would be pressed, if it changed.
+    private var frontmostAfterInsert: pid_t?
+    private var frontmostChecks = 0
 
     override func setUp() async throws {
         board = FakePasteboard()
@@ -435,6 +440,10 @@ final class InsertionCoordinatorTests: XCTestCase {
         canPost = true
         waitsForRead = false
         appReadsOnPaste = true
+        submits = false
+        returns = 0
+        frontmostAfterInsert = nil
+        frontmostChecks = 0
     }
 
     private func makeCoordinator() -> InsertionCoordinator {
@@ -458,15 +467,114 @@ final class InsertionCoordinatorTests: XCTestCase {
             },
             isSecureInputActive: { [weak self] in self?.secureInput ?? false },
             frontmostApp: { [weak self] in
-                self?.frontmost.map { DictationContext(targetAppBundleID: "com.example.app\($0)", targetAppName: "App \($0)", targetPID: $0) }
+                guard let self else { return nil }
+                self.frontmostChecks += 1
+                let pid = self.frontmostChecks > 1 ? self.frontmostAfterInsert ?? self.frontmost : self.frontmost
+                return pid.map { DictationContext(targetAppBundleID: "com.example.app\($0)", targetAppName: "App \($0)", targetPID: $0) }
             },
-            canPostKeystrokes: { [weak self] in self?.canPost ?? false }
+            canPostKeystrokes: { [weak self] in self?.canPost ?? false },
+            submits: { [weak self] in self?.submits ?? false },
+            submitDelay: .zero,
+            postReturn: { [weak self] in
+                self?.returns += 1
+                return true
+            }
         )
     }
 
     private var context: DictationContext {
         DictationContext(targetAppBundleID: "com.example.editor", targetAppName: "Editor", targetPID: target)
     }
+
+    // MARK: Return after the insert
+
+    func testReturnFollowsAnInsertReadBackThroughAX() async {
+        submits = true
+        axResult = .landed
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(returns, 1)
+    }
+
+    func testReturnFollowsAPasteThatWasRead() async {
+        submits = true
+        waitsForRead = true
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(keystrokes, 1)
+        XCTAssertEqual(returns, 1)
+    }
+
+    func testNoReturnUnlessTheUserAskedForIt() async {
+        axResult = .landed
+        _ = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(returns, 0)
+    }
+
+    /// A ⌘V that only went out: sending now could send the message without
+    /// the words in it.
+    func testNoReturnAfterAPasteNobodyCanVouchFor() async {
+        submits = true
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testNoReturnAfterAPasteNoAppTook() async {
+        submits = true
+        waitsForRead = true
+        appReadsOnPaste = false
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .fellBackToClipboard)
+        XCTAssertEqual(returns, 0)
+    }
+
+    /// The words follow the user to the app they switched to. The Return does
+    /// not: they began this dictation looking at a different conversation.
+    func testNoReturnInAnAppTheUserSwitchedTo() async {
+        submits = true
+        axResult = .landed
+        frontmost = 999
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(returns, 0)
+    }
+
+    /// Return in Spotlight or Raycast runs whatever the words matched.
+    func testNoReturnIntoALauncherPanel() async {
+        submits = true
+        waitsForRead = true
+        axResult = .focusElsewhere
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testNoReturnWhenTheAppChangesBeforeItIsPressed() async {
+        submits = true
+        axResult = .landed
+        frontmostAfterInsert = 999
+        _ = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testNoReturnWhenSecureInputComesOnBeforeItIsPressed() async {
+        submits = true
+        axResult = .landed
+        duringAX = { [weak self] in self?.secureInput = true }
+        _ = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testNoReturnWhenTheDictationBeganInNoKnownApp() async {
+        submits = true
+        axResult = .landed
+        frontmost = nil
+        _ = await makeCoordinator().insert("hi", context: DictationContext())
+        XCTAssertEqual(returns, 0)
+    }
+
+    // MARK: Checked pastes
 
     func testACheckedPasteTheAppTookIsInserted() async {
         waitsForRead = true

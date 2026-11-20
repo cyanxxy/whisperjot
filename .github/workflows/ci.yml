@@ -34,9 +34,14 @@ concurrency:
   group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
+# Each job has a time budget, about twice its p95 on main, so a hang or a
+# slowdown fails instead of running for GitHub's default six hours (on a
+# macOS runner, $22 of compute). The package job's budget covers a rebuild
+# of transcribe.cpp, which its cache misses only when the script changes.
 jobs:
   macos-core-tests:
     name: macOS · JotCore tests
+    timeout-minutes: 6
     runs-on: macos-latest
     defaults:
       run:
@@ -70,6 +75,7 @@ jobs:
 
   macos-app-build:
     name: macOS · App build
+    timeout-minutes: 5
     runs-on: macos-latest
     defaults:
       run:
@@ -99,6 +105,7 @@ jobs:
   # Windows is the gate that keeps Win32 out of it.
   windows-core-portable:
     name: Windows · Core tests (${{ matrix.os }})
+    timeout-minutes: 4
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -121,6 +128,7 @@ jobs:
   # runner also proves the Windows App SDK's Arm64 packages resolve.
   windows-test:
     name: Windows · Build and test (${{ matrix.arch }})
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +164,7 @@ jobs:
   # under its own platform output path), so the split repeats only setup.
   windows-package:
     name: Windows · Package (${{ matrix.arch }})
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

@@ -22,8 +22,8 @@ The repository is a monorepo:
     and renders; no business logic.
 - **`windows/`**: the Windows app (.NET 10, C#, WinUI 3).
   - **`windows/src/WhisperJot.Core/`**: all the logic, platform-neutral. It
-    builds and tests on macOS and Linux too, and CI keeps it that way: no
-    Win32, WinRT or P/Invoke here.
+    builds and tests on macOS and Linux too, and `./scripts/test.sh windows`
+    on the Mac keeps it that way: no Win32, WinRT or P/Invoke here.
   - **`windows/src/WhisperJot.Platform.Windows/`**: the Win32 side (keyboard
     hook, WASAPI capture, insertion, Credential Manager) and the composition
     root. It only talks to Windows; behaviour belongs in Core.
@@ -67,14 +67,22 @@ from `windows/`).
 Add or update tests with every change to either core. Run the suites and a
 build before saying work is done, and report failures honestly.
 
-CI is two workflows, `.github/workflows/macos.yml` and `windows.yml`, and each
-runs only when a commit touches the files it reads (its `paths` list). If you
-make one platform read a file from another's tree, or from anywhere outside
-its own folder and `shared/`, add that path to the reading platform's list in
-the same change; otherwise a change to that file skips the check that covers
-it. The repo is on GitHub Free ($12 of Actions compute a month, macOS at
-$0.062 a minute billed per whole job-minute), so count the billed minutes a
-new job or matrix leg adds before adding one.
+Nothing runs in CI on a push or a pull request, so the suites and the build
+above are the only check a change gets. The repo is on GitHub Free ($12 of
+Actions compute a month, macOS at $0.062 a minute billed per whole
+job-minute), and a push that ran everything cost about $0.50.
+
+- `.github/workflows/macos.yml` runs the JotCore tests and the app build on a
+  clean runner when started by hand (`gh workflow run macOS`, about $0.25).
+  The runner's Xcode can be older than yours: code that compiles here can
+  fail there.
+- The Windows workflow was removed on 2026-11-20 because the budget could
+  not carry it. Nothing builds the WinUI app, publishes Native AOT or
+  packages the MSIX now, so a change under `windows/` outside Core is
+  unverified until it is brought back
+  (`git show 4669978:.github/workflows/windows.yml`).
+
+Do not add a trigger, a job or a matrix leg without the owner's say-so.
 
 ## Shared vectors: one behaviour, two implementations
 

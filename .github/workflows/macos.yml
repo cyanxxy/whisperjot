@@ -14,32 +14,20 @@
 
 name: macOS
 
-# Selection: this workflow runs only when a push or PR changes something it
-# reads. A docs-only commit runs no CI at all, which on GitHub Free's $12 a
-# month of compute is most of the point. The inputs below are every file the
-# jobs read; one platform reading another's tree is listed by name. A new
-# such read must be added here, or that change will skip the check that
-# covers it. Changes to .github/ (workflows, the shared .NET action) rerun
-# both platforms.
+# Run by hand: `gh workflow run macOS`, with `--ref <branch>` for a branch.
+#
+# Not on push or pull request. Everything this job does, `./scripts/test.sh
+# macos` and `./scripts/build.sh macos` do on the Mac the change was written
+# on, and AGENTS.md requires both before a commit. Repeating them here cost 4
+# macOS minutes a push ($0.25), the larger half of every CI bill, on GitHub
+# Free's $12 a month. What a run here adds is a clean machine and the runner
+# image's Xcode, which may be older than the one a change was written with:
+# worth having before a release, not on every commit.
 on:
-  push:
-    branches: [main]
-    paths:
-      - macos/**
-      - shared/**
-      - .github/**
-  pull_request:
-    paths:
-      - macos/**
-      - shared/**
-      - .github/**
   workflow_dispatch:
 
-# A new commit on a branch or PR cancels the run it supersedes. Every commit
-# on main gets a full run of its own: its group is the commit, because a
-# shared group would keep only the newest pending run and drop the rest.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Each job has a time budget, about twice its p95 on main, so a hang or a

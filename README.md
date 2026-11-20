@@ -291,9 +291,9 @@ it is the floor here too, and the Arm build is compiled for Arm rather than
 left to x64 emulation. There's no 32-bit x86 build.
 
 **Not ready to install yet.** The logic, the Windows layer and the tray app all
-exist and are tested, and CI builds and packages both architectures on every
-push, but none of it has been tried by hand on a real PC, and there's no signed
-installer. Developers can follow along in
+exist and the logic is tested, but the app is not being built at the moment
+(its CI is switched off to save cost), none of it has been tried by hand on a
+real PC, and there's no signed installer. Developers can follow along in
 [windows/README.md](windows/README.md).
 
 <a id="troubleshooting"></a>

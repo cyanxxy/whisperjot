@@ -7,8 +7,10 @@ against the macOS implementation by shared test vectors.
 
 **Status: in development.** The logic, the Windows platform layer, a headless
 harness and the WinUI app (tray icon, pill, Settings, History, sounds, start at
-sign-in) exist; CI builds them, AOT-publishes the harness and packages an
-unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
+sign-in) exist. Until 2026-11-20 CI built them, AOT-published the harness and
+packaged an unsigned MSIX on Windows; that workflow was removed to save cost
+(`git show 4669978:.github/workflows/windows.yml`), so now only Core is built
+and tested, on the Mac. Nothing has been tried by hand on a Windows PC yet.
 
 | Piece | State |
 |---|---|
@@ -19,12 +21,12 @@ unsigned MSIX on Windows. Nothing has been tried by hand on a Windows PC yet.
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, tested, vector-checked |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
-| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary editor | Written; built by CI on Windows |
-| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) built by CI for x64 and Arm64; signing next |
+| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary editor | Written; last built by CI on Windows on 2026-11-20 |
+| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) last built by CI for x64 and Arm64 on 2026-11-20; signing next |
 | Earcons, start at sign-in | Done |
 | Guided first-run setup | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
-| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, Settings and the harness's `parakeet` command | Written, tested in Core; the runtime is built by CI and needs a Windows PC to run |
+| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, Settings and the harness's `parakeet` command | Written, tested in Core; the runtime was last built by CI on 2026-11-20 and needs a Windows PC to run |
 | Live streaming (Gemini, Microsoft, xAI, Parakeet) | Later |
 | Learning from fixes made in other apps (macOS re-reads the field; here UI Automation), a spell-checker lexicon for ordinary words | Later |
 
@@ -45,8 +47,8 @@ layout for CsWin32 to get right, not because .NET dropped it.
 Arm64 is compiled for Arm. Windows on Arm would run the x64 build under
 emulation, but an app that holds a low-level keyboard hook, encodes audio and
 will decode speech on-device should not pay for translation to do it. CI
-builds, tests, AOT-publishes and packages both architectures, each on its own
-runner.
+built, tested, AOT-published and packaged both architectures, each on its own
+runner, until that workflow was removed.
 
 ## Stack
 
@@ -103,7 +105,7 @@ windows/
 ```
 
 `WhisperJot.Core` holds everything that decides behaviour, so it can be tested
-on any OS (CI runs it on Linux and macOS as well as Windows). The platform
+on any OS (`./scripts/test.sh windows` runs it on a Mac). The platform
 project only talks to Windows. The dependency direction is
 App → Platform.Windows → Core.
 

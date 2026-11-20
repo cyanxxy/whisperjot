@@ -42,6 +42,7 @@ final class CleanupEvalProbeTests: XCTestCase {
         var output: String
         var problems: [String]
         var gateReason: String?
+        var seconds: TimeInterval
 
         var passed: Bool { problems.isEmpty && gateReason == nil }
     }
@@ -54,6 +55,36 @@ final class CleanupEvalProbeTests: XCTestCase {
         let client = GeminiClient(apiKey: { key })
         let config = GeminiConfig()
 
+        try await score(title: config.cleanupModel) { instructions, request in
+            try await client.cleanup(
+                prompt: instructions + "\n\n" + request, model: config.cleanupModel,
+                endpoint: config.endpoint, deadline: Self.deadline
+            )
+        }
+    }
+
+    /// The same corpus against the model on this Mac, which needs no key:
+    ///
+    ///   JOT_CLEANUP_EVAL=ondevice swift test --package-path macos/JotCore --filter CleanupEvalProbe
+    ///
+    /// It goes through `AppleIntelligenceRewriter` itself, deadline included,
+    /// so a case that is too slow fails here the way it would for a user.
+    func testCleanupEvalAgainstTheOnDeviceModel() async throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["JOT_CLEANUP_EVAL"] == "ondevice", "on-device cleanup eval not opted in")
+        let model = AppleIntelligenceRewriter()
+        try XCTSkipUnless(model.isAvailable, "Apple Intelligence is not available on this Mac")
+
+        try await score(title: model.modelID) { instructions, request in
+            try await model.rewrite(instructions: instructions, request: request)
+        }
+    }
+
+    private func score(
+        title: String,
+        rewrite: (_ instructions: String, _ request: String) async throws -> String
+    ) async throws {
+        let env = ProcessInfo.processInfo.environment
         var cases = CleanupEval.corpus.cases
         if let category = env["JOT_CLEANUP_EVAL_CATEGORY"] {
             cases = cases.filter { $0.category == category }
@@ -66,17 +97,17 @@ final class CleanupEvalProbeTests: XCTestCase {
         var scores: [Score] = []
         for evalCase in cases {
             let tone = try XCTUnwrap(evalCase.toneCategory, "\(evalCase.id): bad tone")
-            let prompt = PromptV1.cleanupPrompt(raw: evalCase.raw, tone: tone)
             let response: String
+            let started = Date()
             do {
-                response = try await client.cleanup(
-                    prompt: prompt, model: config.cleanupModel,
-                    endpoint: config.endpoint, deadline: Self.deadline
+                response = try await rewrite(
+                    PromptV1.cleanupInstructions(tone: tone), PromptV1.cleanupRequest(raw: evalCase.raw)
                 )
             } catch {
                 scores.append(Score(
                     evalCase: evalCase, output: "",
-                    problems: ["request failed: \(error)"], gateReason: nil
+                    problems: ["request failed: \(error)"], gateReason: nil,
+                    seconds: Date().timeIntervalSince(started)
                 ))
                 continue
             }
@@ -88,11 +119,12 @@ final class CleanupEvalProbeTests: XCTestCase {
                 evalCase: evalCase,
                 output: output,
                 problems: CleanupEval.failures(of: output, for: evalCase),
-                gateReason: verdict.accepted ? nil : verdict.reason
+                gateReason: verdict.accepted ? nil : verdict.reason,
+                seconds: Date().timeIntervalSince(started)
             ))
         }
 
-        report(scores)
+        report(scores, title: title)
 
         // A known gap documents something the prompt does not promise yet, so
         // it is reported and never fails the build. Everything else is a
@@ -104,13 +136,17 @@ final class CleanupEvalProbeTests: XCTestCase {
             """)
     }
 
-    private func report(_ scores: [Score]) {
+    private func report(_ scores: [Score], title: String) {
         let scored = scores.filter { $0.evalCase.knownGap == nil }
         let passed = scored.filter(\.passed).count
         let rate = scored.isEmpty ? 1 : Double(passed) / Double(scored.count)
 
-        print("\n── cleanup eval ──────────────────────────────────────────────")
+        let times = scores.map(\.seconds).sorted()
+        print("\n── cleanup eval: \(title) ──────────────────────────────────────")
         print(String(format: "%d/%d scored cases passed (%.0f%%)", passed, scored.count, rate * 100))
+        if let slowest = times.last {
+            print(String(format: "  median %.2fs, slowest %.2fs", times[times.count / 2], slowest))
+        }
 
         var seen = Set<String>()
         let categories = scores.map(\.evalCase.category).filter { seen.insert($0).inserted }

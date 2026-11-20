@@ -41,6 +41,20 @@ JOT_CLEANUP_EVAL=1 JOT_CLEANUP_EVAL_CATEGORY=non-english GEMINI_API_KEY=... \
   swift test --package-path macos/JotCore --filter CleanupEvalProbe
 ```
 
+The same corpus runs against the model on this Mac, which the tone pass can
+use instead of Gemini (`AppleIntelligenceRewriter`). It needs Apple
+Intelligence switched on, and no key:
+
+```bash
+JOT_CLEANUP_EVAL=ondevice swift test --package-path macos/JotCore --filter CleanupEvalProbe
+```
+
+On macOS 27.2 (2026-11-20) it passed 31 of the 40 scored cases, at a median
+0.74 s a case: 5 of 5 on spoken punctuation, 4 of 4 on numbers and on
+faithfulness, 3 of 3 on injection, and 2 of 5 on self-correction, where it
+tends to punctuate a correction instead of applying it. That run is why the
+on-device pass is something the user picks, not a fallback.
+
 The C# suite replays the offline half against the Windows gate
 (`dotnet test --filter-class "*CleanupEvalTests"` from `windows/`), so the two
 ports cannot disagree about what passes.

@@ -147,6 +147,29 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "smartTranscription")
     }
 
+    /// Which model runs the tone pass over a word-for-word transcript.
+    public enum ToneModel: String, Sendable, CaseIterable {
+        /// Gemini, with the user's Gemini key: the transcript text is sent to it.
+        case gemini
+        /// Apple Intelligence on this Mac (`AppleIntelligenceRewriter`).
+        /// Nothing is sent and no key is needed, and it is the weaker of the
+        /// two: 31 of the 40 scored cases in `shared/eval/cleanup.json` on
+        /// macOS 27.2 (2026-11-20), self-corrections the weakest at 2 of 5,
+        /// and about 0.7 s for a short dictation against Gemini's 0.3 s.
+        case onDevice
+    }
+
+    /// Gemini unless the user picks otherwise: the choice trades quality for
+    /// privacy, so it is theirs to make, and a stored Gemini key says nothing
+    /// about which they want.
+    public var toneModel: ToneModel {
+        Self.defaults.string(forKey: "toneModel").flatMap(ToneModel.init(rawValue:)) ?? .gemini
+    }
+
+    public func setToneModel(_ model: ToneModel) {
+        Self.set(model.rawValue, forKey: "toneModel")
+    }
+
     /// The opt-in second pass through the cleanup model — this is what carries
     /// per-app tone. Off by default: it costs a round trip and sends the
     /// transcript text a second time.

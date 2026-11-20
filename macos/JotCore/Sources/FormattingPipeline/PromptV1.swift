@@ -79,6 +79,24 @@ public enum PromptV1 {
         vocabulary: [String] = [],
         spellings: [(wrong: String, right: String)] = []
     ) -> String {
+        cleanupInstructions(tone: tone, vocabulary: vocabulary, spellings: spellings)
+            + "\n\n" + cleanupRequest(raw: raw)
+    }
+
+    /// The transcript's half of the prompt: the only part that is the user's
+    /// speech. A model with separate instructions takes this as its prompt,
+    /// below them in authority — where dictation that sounds like a command
+    /// belongs.
+    public static func cleanupRequest(raw: String) -> String {
+        "RAW: \(raw)\nCLEAN:"
+    }
+
+    /// Everything in the cleanup prompt except the transcript.
+    public static func cleanupInstructions(
+        tone: ToneCategory,
+        vocabulary: [String] = [],
+        spellings: [(wrong: String, right: String)] = []
+    ) -> String {
         var sections: [String] = [rules]
         // Dictionary entries are user/CSV data riding inside the prompt — strip
         // newlines and cap length so a crafted entry can't smuggle extra
@@ -100,7 +118,6 @@ public enum PromptV1 {
         if !tone.block.isEmpty {
             sections.append(tone.block)
         }
-        sections.append("RAW: \(raw)\nCLEAN:")
         return sections.joined(separator: "\n\n")
     }
 

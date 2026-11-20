@@ -221,43 +221,11 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// Also the tone pass for other transcription services: it is a Gemini
     /// call over text, whoever produced the transcript.
     func cleanupOrFallback(raw: String, context: DictationContext, config: GeminiConfig) async -> String {
-        let tone = PromptV1.toneCategory(forBundleID: context.targetAppBundleID)
-        let dictionary = DictionaryStore()
-        let prompt = PromptV1.cleanupPrompt(
-            raw: raw,
-            tone: tone,
-            vocabulary: dictionary.sanitizedVocabulary(),
-            spellings: dictionary.spellings()
-        )
-        do {
-            let response = try await client.cleanup(
-                prompt: prompt, model: config.cleanupModel,
+        await TonePass(settings: settings).run(raw: raw, context: context) { instructions, request in
+            try await client.cleanup(
+                prompt: instructions + "\n\n" + request, model: config.cleanupModel,
                 endpoint: config.endpoint, deadline: Self.cleanupDeadline
             )
-            let cleaned = ValidationGate.stripArtifacts(response)
-            let verdict = ValidationGate.validate(raw: raw, cleaned: cleaned)
-            guard verdict.accepted else {
-                let trips = settings.recordGateTrip()
-                Log.transcription.warning("cleanup gate REJECTED (\(verdict.reason ?? "?", privacy: .public), trip #\(trips) in 24h) — inserting raw")
-                autoDegradeIfNeeded(trips: trips)
-                return ReplacementEngine.apply(dictionary.replacementRules(), to: raw)
-            }
-            // The dictionary's hard guarantee: explicit wrong→right rules always win.
-            return ReplacementEngine.apply(dictionary.replacementRules(), to: cleaned)
-        } catch {
-            // Deadline miss / network hiccup on cleanup never costs the dictation —
-            // and the dictionary guarantee still holds (audit L9).
-            Log.transcription.info("cleanup unavailable (\(String(describing: error), privacy: .public)) — inserting raw")
-            return ReplacementEngine.apply(dictionary.replacementRules(), to: raw)
         }
-    }
-
-    /// F11 auto-degrade (audit L10): three gate trips in 24h means cleanup can't
-    /// be trusted right now — switch to exact transcription until re-enabled.
-    private func autoDegradeIfNeeded(trips: Int) {
-        guard trips >= 3, settings.smartCleanupPassEnabled else { return }
-        settings.setSmartCleanupPass(false)
-        NotificationCenter.default.post(name: .gtSmartFormattingAutoDegraded, object: nil)
-        Log.transcription.warning("cleanup unreliable (3 gate trips in 24h) — tone pass auto-disabled; smart transcription unaffected")
     }
 }

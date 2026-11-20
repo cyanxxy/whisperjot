@@ -51,6 +51,11 @@ Everything else stays on your Mac. The code is open — verify all of this.
    frontmost app's *category* (e.g. "chat message"), and your dictionary terms.
    With that setting off, your transcript text never leaves this Mac at all.
    Never window contents, never screenshots, never surrounding text.
+   With another service transcribing, tone matching can run on this Mac
+   instead (Settings → Dictation → **Tone matching runs on** → This Mac): the
+   same prompt goes to Apple Intelligence's on-device model and nothing is
+   sent anywhere. If that model is not available for a dictation, the
+   transcript is inserted as it is; it is never sent to Gemini in its place.
 4. **Your API keys**, each in the request header to its own company only — the
    Gemini key to Google, an ElevenLabs key to ElevenLabs, and so on. All are
    stored in the macOS Keychain, never in files or preferences. (The Azure

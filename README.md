@@ -93,7 +93,9 @@ Bring your own key, or none at all. Switch any time in
 **Settings → Transcription**. Tone matching (Slack casual, Mail polished,
 from the same spoken sentence) is off until you turn it on: it works with
 every service, needs a Gemini key, and costs an extra round trip to Gemini
-with the transcript text. Services without smart cleanup transcribe word for
+with the transcript text. With another service transcribing it can run on
+Apple Intelligence on your Mac instead: no key and nothing sent, but slower
+and less thorough. Services without smart cleanup transcribe word for
 word.
 
 | Service | Smart cleanup | Live streaming | Runs |
@@ -153,7 +155,7 @@ history**.
 - Audio goes **only** to the service you picked, with your own key, or
   nowhere at all with Parakeet, Apple Speech or a GGUF model.
 - With tone matching on, the transcript text (never the audio) also goes to
-  Gemini for the rewrite.
+  Gemini for the rewrite, unless you run tone matching on this Mac.
 - API keys live in the **macOS Keychain**, never in files. Transcripts stay in
   **History** on your Mac until you delete them.
 - It refuses to type into password fields.

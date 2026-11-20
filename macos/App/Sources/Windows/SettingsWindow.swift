@@ -401,9 +401,16 @@ struct DictationPane: View {
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var useScreenContext = SettingsStore().useScreenContext
     @State private var provider = SettingsStore().transcriptionProvider
-    /// Tone matching runs on Gemini whatever transcribes, so without that key
-    /// the switch would be a silent no-op.
+    /// Tone matching runs on Gemini unless the user moves it to this Mac, so
+    /// without that key the switch would be a silent no-op.
     @State private var hasGeminiKey = KeychainStore.hasAPIKey
+    @State private var toneModel = SettingsStore().toneModel
+    @State private var onDeviceToneReady = AppleIntelligenceRewriter().isAvailable
+
+    /// Gemini's own transcripts are tidied by Gemini: the text is already
+    /// there, and its pass is the faster and better of the two.
+    private var toneOnThisMac: Bool { provider != .gemini && toneModel == .onDevice }
+    private var toneAvailable: Bool { toneOnThisMac ? onDeviceToneReady : hasGeminiKey }
 
     /// The legacy transport is Gemini-only and has no live socket; other
     /// services stream only where they have an API for it.
@@ -443,7 +450,7 @@ struct DictationPane: View {
                     .disabled(!provider.supportsSmart)
             } footer: {
                 if !provider.supportsSmart {
-                    Text("\(provider.displayName) transcribes word for word — it has no smart mode. Tone matching below can still tidy the text, with a Gemini key.")
+                    Text("\(provider.displayName) transcribes word for word — it has no smart mode. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
                 } else {
                     Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
                 }
@@ -462,12 +469,24 @@ struct DictationPane: View {
             }
 
             Section {
-                Toggle("Match tone to the app you're in", isOn: hasGeminiKey ? $cleanupPass : .constant(false))
+                Toggle("Match tone to the app you're in", isOn: toneAvailable ? $cleanupPass : .constant(false))
                     .onChange(of: cleanupPass) { _, enabled in
                         guard enabled != settings.smartCleanupPassEnabled else { return }
                         settings.setSmartCleanupPass(enabled)
                     }
-                    .disabled(!hasGeminiKey)
+                    .disabled(!toneAvailable)
+                // Offered only where there is a choice to make; kept on show
+                // once made, so "This Mac" can be undone if the model goes away.
+                if provider != .gemini, onDeviceToneReady || toneModel == .onDevice {
+                    Picker("Tone matching runs on", selection: $toneModel) {
+                        Text("Gemini").tag(SettingsStore.ToneModel.gemini)
+                        Text("This Mac").tag(SettingsStore.ToneModel.onDevice)
+                    }
+                    .onChange(of: toneModel) { _, model in
+                        guard model != settings.toneModel else { return }
+                        settings.setToneModel(model)
+                    }
+                }
                 Toggle("Better hearing in loud rooms", isOn: $noiseHandling)
                     .onChange(of: noiseHandling) { _, enabled in
                         settings.setExperimentalNoiseHandling(enabled)
@@ -497,7 +516,9 @@ struct DictationPane: View {
                 Text("Experimental")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !hasGeminiKey {
+                    if toneOnThisMac, !onDeviceToneReady {
+                        Text("Tone matching on this Mac needs Apple Intelligence — turn it on in System Settings, and give macOS time to download its model.")
+                    } else if !toneAvailable {
                         Text("Tone matching needs a Gemini key — add one in Settings → Transcription. It works with every service.")
                     }
                     if !provider.supportsLive {
@@ -505,7 +526,7 @@ struct DictationPane: View {
                     } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
                         Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
                     }
-                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. Pressing Return sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too. All off by default.")
+                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. On this Mac it runs on Apple Intelligence instead: nothing is sent and no key is needed, but it takes a second or two, misses more spoken corrections than Gemini does, and leaves dictations over about 100 words as they are. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. Pressing Return sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too. All off by default.")
                     if liveAvailable {
                         // Live failing is invisible by design — it just looks like
                         // a slower dictation — so without this the question "is it
@@ -546,6 +567,9 @@ struct DictationPane: View {
             if note.object as? String == "apiKey" {
                 hasGeminiKey = KeychainStore.hasAPIKey
             }
+            if note.object as? String == "toneModel" {
+                toneModel = settings.toneModel
+            }
             // jot://set drives this headlessly in DEBUG — the pane must not show
             // a stale toggle after the flag moved underneath it.
             if note.object as? String == "experimentalNoiseHandling" {
@@ -558,6 +582,9 @@ struct DictationPane: View {
                 submits = settings.submitsAfterInsert
             }
         }
+        // Apple Intelligence is switched on in System Settings, so the answer
+        // can have changed by the time this pane is looked at again.
+        .onAppear { onDeviceToneReady = AppleIntelligenceRewriter().isAvailable }
     }
 }
 

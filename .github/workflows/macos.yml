@@ -63,9 +63,11 @@ jobs:
       # modules. A fresh checkout gives every JotCore source a new mtime, so
       # JotCore itself always recompiles and only the dependencies (fetched in
       # ~22 s and compiled in most of the 92 s build) are reused. That is why
-      # the key is the compiler and Package.resolved and not the commit: it is
-      # saved once per dependency set, and a new Xcode on the image or a
-      # dependency bump starts clean.
+      # the key is the compiler and Package.swift and not the commit: it is
+      # saved once per dependency set, and a new Xcode on the image or a change
+      # to the dependencies starts clean. (Package.resolved is gitignored, so
+      # it cannot key anything; SwiftPM resolves on every run and updates a
+      # cached checkout that has moved within its range.)
       - name: Name the toolchain
         id: toolchain
         run: echo "id=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -74,7 +76,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: macos/JotCore/.build
-          key: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.resolved') }}
+          key: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.swift') }}
       - name: JotCore tests
         run: swift test --package-path JotCore
       - name: Save the SwiftPM build

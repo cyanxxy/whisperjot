@@ -31,9 +31,13 @@ repository's Apache 2.0 license. See `macos/App/Resources/Sounds/ATTRIBUTION.md`
 | [Sauce](https://github.com/Clipy/Sauce) (Clipy) | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) (Gwendal Roué) | MIT |
 | [FluidAudio](https://github.com/FluidInference/FluidAudio) (FluidInference) | Apache 2.0 |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) (the Sparkle Project) | MIT |
 
-(Sparkle is not a dependency yet — auto-updates are a public-launch item in
-`docs/RELEASING.md`. Add its row here in the same change that adds the package.)
+Sparkle is the updater, and is only ever started in a release built with an
+update feed (`docs/RELEASING.md`, "Updates"). Its own `LICENSE` lists the code
+it bundles: bsdiff and bspatch (Colin Percival, BSD 2-clause), sais-lite (Yuta
+Mori, MIT), a portable Ed25519 implementation (Orson Peters, zlib) and
+`SUSignatureVerifier.m` (Mark Hamlin, BSD 2-clause).
 
 ## .NET packages (Windows app)
 

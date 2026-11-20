@@ -151,7 +151,8 @@ history**.
 
 ## 🛡️ Privacy
 
-- **No telemetry, no analytics, no phone-home.** Ever.
+- **No telemetry, no analytics, no phone-home.** Ever. A downloaded release
+  can check for updates, and only if you switch that on.
 - Audio goes **only** to the service you picked, with your own key, or
   nowhere at all with Parakeet, Apple Speech or a GGUF model.
 - With tone matching on, the transcript text (never the audio) also goes to

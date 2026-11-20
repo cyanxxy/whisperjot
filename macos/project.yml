@@ -40,6 +40,12 @@ settings:
 packages:
   JotCore:
     path: JotCore
+  # The updater (MIT). An exact version, because the generated project's
+  # Package.resolved is not checked in: a range would let two release builds
+  # of the same commit ship different updaters.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 
 targets:
   Jot:
@@ -58,6 +64,14 @@ targets:
         MARKETING_VERSION: "0.4.0"
         CURRENT_PROJECT_VERSION: "9"
         MACOSX_DEPLOYMENT_TARGET: "26.0"
+        # Where a release looks for updates, and the EdDSA key its updates must
+        # be signed with (Sparkle's SUFeedURL and SUPublicEDKey; neither is a
+        # secret). Empty means no updater at all: a build from source never
+        # contacts an update server, and an ad-hoc signed Debug build must not
+        # be replaced by a Developer ID release. macos/scripts/release.sh fills
+        # them in from the environment — docs/RELEASING.md, "Updates".
+        JOT_UPDATE_FEED_URL: ""
+        JOT_UPDATE_PUBLIC_KEY: ""
       configs:
         # A clean clone must build with no Apple account at all — ./scripts/build.sh
         # is the README's first command and used to fail for everyone not on the
@@ -83,6 +97,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: JotCore
+      - package: Sparkle
     info:
       path: App/Info.plist
       properties:
@@ -104,6 +119,12 @@ targets:
         NSMicrophoneUsageDescription: "WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet."
         NSHumanReadableCopyright: "Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0."
         LSMinimumSystemVersion: "26.0"
+        SUFeedURL: $(JOT_UPDATE_FEED_URL)
+        SUPublicEDKey: $(JOT_UPDATE_PUBLIC_KEY)
+        # Set, so Sparkle neither checks on its own nor asks to on the second
+        # launch: checking is a switch in Settings, off until the user turns
+        # it on, like every other host this app can reach (docs/PRIVACY.md).
+        SUEnableAutomaticChecks: false
         CFBundleURLTypes:
           - CFBundleURLName: io.github.cyanxxy.whisperjot.url
             CFBundleURLSchemes: [whisperjot]

@@ -53,5 +53,11 @@
 	<string>Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>$(JOT_UPDATE_FEED_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(JOT_UPDATE_PUBLIC_KEY)</string>
 </dict>
 </plist>

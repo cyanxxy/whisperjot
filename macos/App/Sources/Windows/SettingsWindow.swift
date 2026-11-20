@@ -322,6 +322,7 @@ struct GeneralPane: View {
     @State private var hotkey = SettingsStore().hotkeyKey
     @State private var doubleTapLock = SettingsStore().doubleTapLockEnabled
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var checksForUpdates = AppUpdater.shared?.checksOnSchedule ?? false
 
     var body: some View {
         Form {
@@ -360,6 +361,21 @@ struct GeneralPane: View {
                             launchAtLogin = SMAppService.mainApp.status == .enabled
                         }
                     }
+            }
+
+            // A build from source has no updater, and so no row for one.
+            if let updater = AppUpdater.shared {
+                Section {
+                    Toggle("Check for updates automatically", isOn: $checksForUpdates)
+                        .onChange(of: checksForUpdates) { _, enabled in
+                            guard enabled != updater.checksOnSchedule else { return }
+                            updater.checksOnSchedule = enabled
+                        }
+                    Button("Check Now") { updater.checkNow() }
+                        .disabled(!updater.canCheck)
+                } footer: {
+                    Text("Off by default. On, \(AppIdentity.displayName) asks \(UpdateFeed.current?.url.host ?? "its update server") once a day whether there is a newer version, and tells you before installing one. The request carries the app's version and nothing about you or what you dictate.")
+                }
             }
         }
         // Login-item state lives in macOS, not in our defaults, so it can change

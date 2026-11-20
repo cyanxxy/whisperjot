@@ -38,6 +38,7 @@ final class StatusItemController: NSObject {
     private let onStartHandsFree: () -> Void
     private let onOpenAbout: () -> Void
     private let onFixSetup: () -> Void
+    private var updatesItem: NSMenuItem?
     private var animationTimer: Timer?
     private var frameIndex = 0
     private var state: VisualState = .idle
@@ -235,10 +236,31 @@ final class StatusItemController: NSObject {
         about.target = self
         menu.addItem(about)
 
+        // Only in a build that has an updater (`UpdateFeed`).
+        if AppUpdater.shared != nil {
+            let updates = NSMenuItem(title: Self.updatesTitle(waiting: false), action: #selector(checkForUpdates), keyEquivalent: "")
+            updates.target = self
+            menu.addItem(updates)
+            updatesItem = updates
+            NotificationCenter.default.addObserver(forName: .updateWaitingChanged, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.updatesItem?.title = Self.updatesTitle(waiting: AppUpdater.shared?.updateIsWaiting ?? false)
+                }
+            }
+        }
+
         let quit = NSMenuItem(title: "Quit \(AppIdentity.displayName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
         return menu
+    }
+
+    private static func updatesTitle(waiting: Bool) -> String {
+        waiting ? "Update Available…" : "Check for Updates…"
+    }
+
+    @objc private func checkForUpdates() {
+        AppUpdater.shared?.checkNow()
     }
 
     @objc private func openHistory() {

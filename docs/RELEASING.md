@@ -133,14 +133,71 @@ no DMG. Expect a hard failure, not a fork build.
 
 ## At public launch (not before)
 
-- **Sparkle auto-updates**: generate EdDSA keys (`generate_keys`), add
-  `SUFeedURL` + `SUPublicEDKey` to macos/project.yml info, host `appcast.xml` on GitHub
-  Releases, add `generate_appcast` to release.yml. Pointless before a public URL
-  exists; bump `CURRENT_PROJECT_VERSION` every release (Sparkle compares build
-  numbers, not versions).
+- **Updates**: the updater is in the app and switched off by being given
+  nowhere to look. See "Updates" below; it needs a public URL first.
 - Onboarding key screen: revisit copy for whichever public model ships.
 - Run the cleanup eval against the live model (`shared/eval/`, CONTRIBUTING §4)
   and pin its table for the shipped prompt version in the release notes.
+
+## Updates
+
+The app links [Sparkle](https://sparkle-project.org) 2.10.1, and a release has
+an updater only when it is built with both a feed URL and the public half of
+the key its updates are signed with. Until then nothing changes: no updater is
+created, the menu has no "Check for Updates…", and Settings has no update
+switch (`UpdateFeed` in JotCore decides, `AppUpdater` in the app obeys).
+
+**None of this has been run against a real release yet.** The app builds with
+and without a feed, and the appcast step was dry-run on a throwaway disk image
+with a throwaway key, which checks the tool's flags and nothing about signing
+or a real update.
+
+One-time setup:
+
+1. **Make the key.** Sparkle's tools come with the package; after any build
+   they are under Xcode's DerivedData:
+   ```bash
+   find ~/Library/Developer/Xcode/DerivedData -path '*artifacts/sparkle/Sparkle/bin/generate_keys'
+   .../generate_keys          # once; prints the public key
+   ```
+   The private key goes into your login keychain and is the only thing that
+   can sign an update users will accept. Back it up (`generate_keys -x file`,
+   stored offline): losing it means every installed copy has to be replaced
+   by hand. It never goes in the repo, in CI variables in plain text, or on
+   the server that hosts the feed.
+2. **Pick the feed URL**, HTTPS, and never change it after shipping: every
+   installed copy asks that address forever. With a public repository,
+   `https://github.com/cyanxxy/whisperjot/releases/latest/download/appcast.xml`
+   needs no server of your own. Sparkle's documentation does not mention
+   GitHub Releases either way, and that URL answers with a redirect, so test
+   one real update before relying on it.
+
+Each release:
+
+```bash
+JOT_UPDATE_FEED_URL=https://…/appcast.xml \
+JOT_UPDATE_PUBLIC_KEY=<the public key> \
+JOT_UPDATE_DOWNLOAD_PREFIX=https://github.com/cyanxxy/whisperjot/releases/download/v<version>/ \
+  ./macos/scripts/release.sh
+```
+
+`JOT_UPDATE_DOWNLOAD_PREFIX` is where the DMG will be served from; leave it
+out when the DMG sits next to the feed. The script writes `build/release/updates/`
+with the DMG and the feed. Upload both.
+
+- **Bump `CURRENT_PROJECT_VERSION` every release.** Sparkle compares build
+  numbers, not version strings: a release with the same build number is not
+  an update to anyone.
+- Checking is off until the user switches it on (`SUEnableAutomaticChecks` is
+  false in `macos/project.yml`), because of the no-phone-home promise in
+  `docs/PRIVACY.md`. Making it on by default is one line there and a rewrite
+  of that promise; removing the key instead makes Sparkle ask each user on
+  their second launch.
+- The first release with an updater still has to be installed by hand.
+  Updates start with the one after it.
+- `xcodebuild -exportArchive` re-signs Sparkle's helpers with the Developer
+  ID, which is the flow Sparkle documents. Do not add `--deep` to any
+  `codesign` call here: Sparkle's documentation names it as what breaks them.
 
 ## Every release
 

@@ -30,6 +30,10 @@
 #
 # For a local-only build (yours, this machine, never shared):
 #   JOT_ALLOW_UNNOTARIZED=1 scripts/release.sh
+#
+# For a release that can update itself (docs/RELEASING.md, "Updates"):
+#   JOT_UPDATE_FEED_URL=https://…/appcast.xml JOT_UPDATE_PUBLIC_KEY=… scripts/release.sh
+# Without both, the app is built with no updater at all, as it always was.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,6 +41,14 @@ VERSION=$(grep -m1 'MARKETING_VERSION' project.yml | awk '{print $2}' | tr -d '"
 BUILD_DIR="build/release"
 APP_NAME="WhisperJot"
 NOTARY_PROFILE="${JOT_NOTARY_PROFILE:-jot-notary}"
+FEED_URL="${JOT_UPDATE_FEED_URL:-}"
+UPDATE_KEY="${JOT_UPDATE_PUBLIC_KEY:-}"
+# Both or neither. A feed without the key is a release that cannot check its
+# own updates: Sparkle answers that with an alert on every user's screen.
+if { [ -n "$FEED_URL" ] && [ -z "$UPDATE_KEY" ]; } || { [ -z "$FEED_URL" ] && [ -n "$UPDATE_KEY" ]; }; then
+  echo "error: set JOT_UPDATE_FEED_URL and JOT_UPDATE_PUBLIC_KEY together, or neither." >&2
+  exit 1
+fi
 
 echo "▸ Generating project"
 xcodegen generate
@@ -59,6 +71,8 @@ env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=a
     -destination 'platform=macOS' \
     ENABLE_HARDENED_RUNTIME=YES \
     ARCHS=arm64 \
+    JOT_UPDATE_FEED_URL="$FEED_URL" \
+    JOT_UPDATE_PUBLIC_KEY="$UPDATE_KEY" \
     -allowProvisioningUpdates \
     -quiet
 
@@ -147,6 +161,28 @@ if [ -z "$SUFFIX" ]; then
   xcrun stapler staple "$DMG"
   echo "▸ Final assessment"
   spctl -a -t open --context context:primary-signature -vv "$DMG" || true
+
+  if [ -n "$FEED_URL" ]; then
+    # The feed is written from the finished DMG: its entry carries an EdDSA
+    # signature over the exact bytes users will download, so it has to come
+    # after signing and stapling. generate_appcast ships with the Sparkle
+    # package Xcode resolved for the archive, and signs with the private key
+    # `generate_keys` left in the login keychain (it may ask to read it).
+    echo "▸ Writing the appcast"
+    PRODUCTS=$(xcodebuild -project Jot.xcodeproj -scheme Jot -showBuildSettings 2>/dev/null \
+               | awk '$1 == "BUILD_DIR" { print $3; exit }')
+    APPCAST_TOOL="${PRODUCTS%/Build/Products}/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast"
+    [ -x "$APPCAST_TOOL" ] || { echo "error: generate_appcast not found at $APPCAST_TOOL" >&2; exit 1; }
+    mkdir -p "$BUILD_DIR/updates"
+    cp "$DMG" "$BUILD_DIR/updates/"
+    # Where the DMG will be served from, when that is not next to the feed
+    # (a GitHub release serves the two from different paths).
+    PREFIX=()
+    [ -n "${JOT_UPDATE_DOWNLOAD_PREFIX:-}" ] && PREFIX=(--download-url-prefix "$JOT_UPDATE_DOWNLOAD_PREFIX")
+    "$APPCAST_TOOL" ${PREFIX[@]+"${PREFIX[@]}"} \
+      -o "$BUILD_DIR/updates/$(basename "$FEED_URL")" "$BUILD_DIR/updates"
+    echo "✓ $BUILD_DIR/updates — upload both files; the feed goes to $FEED_URL"
+  fi
 fi
 
 echo "✓ $DMG"

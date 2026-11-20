@@ -162,7 +162,10 @@ changing code that talks to an external API, framework or dependency:
   are the transcription service the user picked, Gemini for optional tone
   matching, and `huggingface.co` for a user-started on-device model download
   (Parakeet, its word-spotting model, or a GGUF model). Apple Speech downloads
-  nothing: macOS fetches its own language assets. A new
+  nothing: macOS fetches its own language assets. A release built with an
+  update feed can also fetch that feed, only once the user switches update
+  checks on (`UpdateFeed`, `docs/RELEASING.md`); a build from source has no
+  updater. A new
   host must be added to `docs/PRIVACY.md` and `ProviderServices`. No secrets in
   code, fixtures or CI.
 - **Secrets.** Keys live only in the OS secret store: the Keychain via

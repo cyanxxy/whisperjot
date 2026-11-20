@@ -8,6 +8,9 @@ service with your own key for it, or nowhere at all with the on-device Parakeet
 model. There is no middleman server, no account, no analytics, no telemetry.
 Everything else stays on your Mac. The code is open — verify all of this.
 
+The app does not check for updates unless you turn that on. See
+[Updates](#updates).
+
 ## What leaves your machine (the complete list)
 
 1. **The audio of each dictation** (FLAC-compressed), sent to
@@ -88,6 +91,25 @@ Everything else stays on your Mac. The code is open — verify all of this.
   "never" disables Retry), plus one-click **Delete all history**.
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).
+
+## Updates
+
+A release downloaded from the project can update itself with
+[Sparkle](https://sparkle-project.org). **Checking is off by default**; turn
+it on in Settings → General → **Check for updates automatically**, or check
+once with **Check for Updates…** in the menu. A copy you built from source
+has no updater and neither control.
+
+- A check is one request for a small file, the update feed, from the address
+  shown under that switch. On, it happens about once a day.
+- The request carries what any web request does (your IP address) and a
+  user-agent naming the app and its version, for example
+  `WhisperJot/0.4.0 Sparkle/2.10.1`. Nothing about you, your Mac, your
+  settings or your dictations: Sparkle's optional system profile is not
+  enabled in this app.
+- If there is a newer version you are shown it and asked. Nothing is
+  downloaded or installed before you agree, and an update is installed only
+  if it carries the project's signature.
 
 ## Learning from your edits
 
@@ -202,6 +224,7 @@ Download, and nothing else. Where Windows works differently:
 - Build from source (`./macos/scripts/build.sh`).
 - Watch traffic with Little Snitch or `nettop` — you'll see exactly one host for
   transcription (the service you chose; none for Parakeet), plus Google for the
-  optional tone pass.
+  optional tone pass when it runs on Gemini, plus the update feed if you
+  switched update checks on.
 - Read the prompt: it's a source file — note it governs only the optional tone pass; with that off, formatting happens inside Google's transcription model and there is no local prompt to read
   ([PromptV1.swift](../macos/JotCore/Sources/FormattingPipeline/PromptV1.swift)).

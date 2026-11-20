@@ -75,8 +75,10 @@ public sealed class TranscriptionVectorTests
 
     private sealed record OpenRouterVector(
         string DefaultModel, int MaxKeyterms, IReadOnlyList<FieldsCase> FormFields, IReadOnlyList<ModelNameCase> ModelNames,
-        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<RefusalCase> KeytermRefusals, IReadOnlyList<CatalogCase> Catalog,
-        IReadOnlyList<ParseVector> ExtractText);
+        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<WaitCase> RetryAfterWaits, IReadOnlyList<RefusalCase> KeytermRefusals,
+        IReadOnlyList<CatalogCase> Catalog, IReadOnlyList<ParseVector> ExtractText);
+
+    private sealed record WaitCase(int Status, string Body, bool Waits);
 
     private sealed record CatalogCase(string Body, IReadOnlyList<OpenRouterModel> Models);
 
@@ -223,7 +225,8 @@ public sealed class TranscriptionVectorTests
         var v = SharedVectors.Load<GeminiErrorsVector>("gemini-errors.json");
         Assert.All(v.RetryDelay, c =>
         {
-            double? header = c.RetryAfter is null ? null : RetryConditionHeaderValue.Parse(c.RetryAfter).Delta?.TotalSeconds;
+            // TryParse, as the response headers do: a header .NET cannot read is no header at all.
+            double? header = RetryConditionHeaderValue.TryParse(c.RetryAfter, out var parsed) ? parsed.Delta?.TotalSeconds : null;
             Assert.Equal(c.Seconds, GeminiResponses.RetryDelaySeconds(Utf8(c.Body), header));
         });
     }
@@ -273,6 +276,7 @@ public sealed class TranscriptionVectorTests
         Assert.All(v.ModelNames, c => Assert.Equal(c.Problem, OpenRouterApi.ModelProblem(c.Name)));
         Assert.All(v.HttpErrors, c => c.Error.AssertMatches(
             OpenRouterApi.HttpError(c.Status, Utf8(c.Body), OpenRouterApi.DefaultModel), $"{c.Status} {c.Body}"));
+        Assert.All(v.RetryAfterWaits, c => Assert.Equal(c.Waits, OpenRouterApi.WaitsForRetryAfter(c.Status, Utf8(c.Body))));
         Assert.All(v.KeytermRefusals, c => Assert.Equal(c.RefusesKeyterms, OpenRouterApi.RefusesKeyterms(new TranscriptionException(c.Error.ParsedKind, c.Error.Detail, c.Error.Model))));
         Assert.All(v.Catalog, c => Assert.Equal(c.Models, OpenRouterApi.Catalog(Utf8(c.Body))));
         Assert.All(v.ExtractText, c => c.AssertParses(body => OpenRouterApi.ExtractText(body)));

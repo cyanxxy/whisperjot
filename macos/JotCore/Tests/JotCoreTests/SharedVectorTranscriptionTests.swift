@@ -355,6 +355,10 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         ("", "3"),
         (#"{"error":{"details":[{"retryDelay":"9s"}]}}"#, "4"),
         ("{}", nil),
+        // Only whole delay-seconds are a header both apps read; .NET parses
+        // nothing else there, so a fraction or a date falls to the body.
+        (#"{"error":{"details":[{"retryDelay":"2s"}]}}"#, "1.5"),
+        ("{}", "Wed, 21 Oct 2026 07:28:00 GMT"),
     ]
 
     func testGeminiErrorsVectorMatchesSwift() throws {
@@ -470,15 +474,20 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         struct RefusalCase: Codable, Equatable { var error: ErrorVector; var refusesKeyterms: Bool }
         struct CatalogEntry: Codable, Equatable { var id: String; var name: String }
         struct CatalogCase: Codable, Equatable { var body: String; var models: [CatalogEntry] }
+        struct WaitCase: Codable, Equatable { var status: Int; var body: String; var waits: Bool }
         var defaultModel: String
         var maxKeyterms: Int
         var formFields: [FieldsCase]
         var modelNames: [ModelCase]
         var httpErrors: [HTTPCase]
+        var retryAfterWaits: [WaitCase]
         var keytermRefusals: [RefusalCase]
         var catalog: [CatalogCase]
         var extractText: [ParseVector]
     }
+
+    /// The 402 the limits page shows for the in-flight budget (as of 2026-11-16).
+    static let openRouterInFlight = #"{"error":{"code":402,"message":"This request would exceed your available credits given your current in-flight requests.","metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}"#
 
     func testOpenRouterVectorMatchesSwift() throws {
         let model = OpenRouter.defaultModel
@@ -487,7 +496,10 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             maxKeyterms: OpenRouter.maxKeyterms,
             formFields: ([[], ["Jot", "AC-42", "two\nlines", "carriage\rreturn", "café", "👩‍👩‍👧‍👦 family"],
                           [String(repeating: "x", count: 100), String(repeating: "x", count: 101),
-                           String(repeating: "é", count: 100), String(repeating: "👍", count: 101)],
+                           String(repeating: "é", count: 100), String(repeating: "👍", count: 101),
+                           // Under 100 as the user sees them, over 100 UTF-16 units.
+                           String(repeating: "👍", count: 50), String(repeating: "👍", count: 51),
+                           String(repeating: "e\u{301}", count: 50), String(repeating: "e\u{301}", count: 51)],
                           Array(repeating: "a", count: 150)]).map { keywords in
                 .init(keywords: keywords, fields: OpenRouter.formFields(model: model, keywords: keywords)
                     .map { .init(name: $0.name, value: $0.value) })
@@ -497,6 +509,15 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                 .map { .init(name: $0, problem: OpenRouter.modelProblem($0)) },
             httpErrors: [
                 (401, #"{"error":{"message":"User not found.","code":401}}"#), (402, #"{"error":{"message":"Insufficient credits","code":402}}"#),
+                (402, Self.openRouterInFlight),
+                (402, #"{"error":{"code":402,"message":"This request costs more than your in-flight budget.","metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_credits"}}}"#),
+                // The reason decides, whatever source it comes tagged with: no wait fits it.
+                (402, #"{"error":{"code":402,"message":"This request costs more than your in-flight budget.","metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_in_flight_budget"}}}"#),
+                (402, #"{"error":{"code":402,"message":"Key limit reached","metadata":{"limit_source":"openrouter_key_limit"}}}"#),
+                (403, #"{"error":{"code":403,"message":"Budget limit exceeded (weekly limit).","metadata":{"limit_source":"openrouter_guardrail_budget"}}}"#),
+                (403, #"{"error":{"code":403,"message":"Workspace budget exceeded","metadata":{"limit_source":"openrouter_workspace_budget"}}}"#),
+                (403, #"{"error":{"code":403,"message":"Key limit exceeded","metadata":{"limit_source":"openrouter_key_limit"}}}"#),
+                (403, #"{"error":{"code":403,"message":"Request blocked: prompt injection patterns detected","metadata":{"patterns":["x"]}}}"#),
                 (403, #"{"error":{"message":"Key limit exceeded","code":403}}"#), (403, ""),
                 (400, #"{"error":{"message":"cannot use keyterms","code":400}}"#), (400, ""), (413, ""), (422, ""),
                 (404, #"{"error":{"message":"Not Found","code":404}}"#), (404, ""), (408, ""), (429, ""),
@@ -506,6 +527,14 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                 (418, #"{"error":{"message":"teapot","code":418}}"#), (418, "x"),
             ].map { status, body in
                 .init(status: status, body: body, error: ErrorVector(OpenRouter.httpError(status: status, data: Data(body.utf8), model: model)))
+            },
+            retryAfterWaits: [
+                (402, Self.openRouterInFlight), (402, #"{"error":{"message":"Insufficient credits","code":402}}"#),
+                (402, ""), (429, ""), (429, #"{"error":{"message":"Rate limit exceeded","code":429}}"#),
+                (403, #"{"error":{"metadata":{"limit_source":"openrouter_in_flight_budget"}}}"#), (503, ""),
+                (402, #"{"error":{"code":402,"message":"This request costs more than your in-flight budget.","metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_in_flight_budget"}}}"#),
+            ].map { status, body in
+                .init(status: status, body: body, waits: OpenRouter.waitsForRetryAfter(status: status, data: Data(body.utf8)))
             },
             keytermRefusals: [
                 TranscriptionError.badRequest("Model cannot use Keyterms"), .badRequest("unsupported format"),

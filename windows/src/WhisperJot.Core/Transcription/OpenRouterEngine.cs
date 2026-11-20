@@ -14,7 +14,6 @@
 // limitations under the License.
 
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
@@ -34,7 +33,11 @@ public static class OpenRouterApi
     /// <summary>The API host.</summary>
     public static readonly Uri Host = new("https://openrouter.ai");
 
-    /// <summary>The model used unless one is pinned in Settings → Advanced.</summary>
+    /// <summary>
+    /// The model used unless one is pinned in Settings → Advanced. Billed per
+    /// token, which is what OpenRouter's in-flight budget holds against a
+    /// small balance (see <see cref="HttpError"/>).
+    /// </summary>
     public const string DefaultModel = "google/gemini-3.5-transcribe";
 
     /// <summary>
@@ -44,12 +47,24 @@ public static class OpenRouterApi
     /// </summary>
     public const int MaxKeyterms = 100;
 
+    /// <summary>
+    /// Counted in UTF-16 units, the longest of the ways a server can count (a
+    /// JSON Schema <c>maxLength</c> counts code points, a JavaScript validator
+    /// UTF-16 units). Counting what the user sees let an emoji or accented term
+    /// through that the server rejects, and that 400 names keyterms, so the
+    /// model was then taken for one that refuses them all.
+    /// </summary>
     private const int MaxKeytermLength = 100;
 
-    /// <summary>The keyterms sent: single-line, at most 100 user-perceived characters, up to <see cref="MaxKeyterms"/>.</summary>
+    private const string InFlightBudget = "openrouter_in_flight_budget";
+
+    /// <summary>The limit sources of a spent budget: a guardrail's, the workspace's or the key's own credit limit.</summary>
+    private static readonly string[] BudgetSources = ["openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"];
+
+    /// <summary>The keyterms sent: single-line, at most 100 UTF-16 units, up to <see cref="MaxKeyterms"/>.</summary>
     public static IReadOnlyList<string> Keyterms(IReadOnlyList<string> keywords) =>
         [.. keywords
-            .Where(k => new StringInfo(k).LengthInTextElements <= MaxKeytermLength && !k.Any(IsNewline))
+            .Where(k => k.Length <= MaxKeytermLength && !k.Any(IsNewline))
             .Take(MaxKeyterms)];
 
     /// <summary>
@@ -105,24 +120,73 @@ public static class OpenRouterApi
     public static bool ExcludedByRouting(string? message) =>
         message?.Contains("routing requirements", StringComparison.OrdinalIgnoreCase) == true;
 
-    /// <summary>Non-200 reply → failure class.</summary>
+    /// <summary>
+    /// The replies worth waiting out once, inside the dictation, for as long as
+    /// their <c>Retry-After</c> header says: a rate limit, and the in-flight
+    /// budget, which a balance below OpenRouter's threshold fills for a few
+    /// seconds after every dictation while its cost settles.
+    /// </summary>
+    public static bool WaitsForRetryAfter(int status, ReadOnlySpan<byte> body) =>
+        status == 429 || (status == 402 && IsInFlightHold(Limit(body)));
+
+    /// <summary>
+    /// Non-200 reply → failure class. A 402 or a budget 403 is told apart by
+    /// <c>error.metadata.limit_source</c> and <c>reason</c>, as the limits page
+    /// says to branch (as of 2026-11-20).
+    /// </summary>
     public static TranscriptionException HttpError(int status, ReadOnlySpan<byte> body, string model)
     {
         var message = Multipart.ErrorMessage(body);
+        var limit = Limit(body);
         return status switch
         {
             401 => new TranscriptionException(TranscriptionErrorKind.Auth),
             400 or 413 or 415 or 422 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
-            // Out of credits: waiting a minute does not clear it.
+            // One request's up-front estimate is larger than the whole in-flight budget: retrying never fits,
+            // but a model billed per second (no token estimate) does, and so does more credit; the message
+            // says so, and the failed row stays retryable by hand.
+            402 when ExceedsWholeBudget(limit) => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
+            // Recent dictations' costs still settling, with credit left: it clears in seconds. Not "out of
+            // credit", which tells the user to top up and makes History wait for the next day.
+            402 when IsInFlightHold(limit) => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
+            // Out of credits, or the key's limit: waiting a minute does not clear it.
             402 => new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
-            // A guardrail, a moderation flag or a budget: the key is fine but the request is refused, and the
-            // message says why. Not BadRequest, which the shared service answers with a keyword-less re-upload.
+            // A spent budget: the account's quota, not this model's.
+            403 when limit.Source is { } source && BudgetSources.Contains(source, StringComparer.Ordinal) =>
+                new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
+            // A guardrail or a moderation flag: the key is fine but the request is refused, and the message says
+            // why. Not BadRequest, which the shared service answers with a keyword-less re-upload.
             403 or 404 => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
             429 => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
             503 when ExcludedByRouting(message) => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
             408 or (>= 500 and <= 599) => new TranscriptionException(TranscriptionErrorKind.Network, $"http_{status}"),
             _ => new TranscriptionException(TranscriptionErrorKind.Network, message ?? $"http_{status}"),
         };
+    }
+
+    /// <summary>
+    /// One request's estimate is larger than the whole in-flight budget. The limits page pairs it with
+    /// <c>openrouter_credits</c>; it is checked on its own, ahead of the source, because no wait ever fits it.
+    /// </summary>
+    private static bool ExceedsWholeBudget((string? Source, string? Reason) limit) => limit.Reason == "weight_exceeds_budget";
+
+    /// <summary>The in-flight budget, full for now: it clears in seconds.</summary>
+    private static bool IsInFlightHold((string? Source, string? Reason) limit) =>
+        limit.Source == InFlightBudget && !ExceedsWholeBudget(limit);
+
+    /// <summary><c>error.metadata.limit_source</c> and <c>reason</c>, each null when absent.</summary>
+    private static (string? Source, string? Reason) Limit(ReadOnlySpan<byte> body)
+    {
+        using var document = EngineJson.Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || !root.TryGetProperty("error", out var error)
+            || error.ValueKind != JsonValueKind.Object
+            || !error.TryGetProperty("metadata", out var metadata)
+            || metadata.ValueKind != JsonValueKind.Object)
+        {
+            return (null, null);
+        }
+        return (EngineJson.String(metadata, "limit_source"), EngineJson.String(metadata, "reason"));
     }
 
     /// <summary>The <c>text</c> of a transcription response.</summary>
@@ -277,6 +341,7 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
                 deadline,
                 model,
                 (status, data) => OpenRouterApi.HttpError(status, data, model),
+                OpenRouterApi.WaitsForRetryAfter,
                 cancellationToken)
             .ConfigureAwait(false);
         return OpenRouterApi.ExtractText(body);

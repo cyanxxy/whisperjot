@@ -85,10 +85,16 @@ public final class EngineHTTP: Sendable {
     private let session: URLSession
     private let auth: @Sendable () -> [String: String]
 
-    public init(auth: @escaping @Sendable () -> [String: String]) {
+    public convenience init(auth: @escaping @Sendable () -> [String: String]) {
+        self.init(auth: auth, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets a test answer the requests itself.
+    init(auth: @escaping @Sendable () -> [String: String], protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false // fail fast into the retry/queue path
         config.timeoutIntervalForResource = 600
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config)
         self.auth = auth
     }
@@ -97,18 +103,71 @@ public final class EngineHTTP: Sendable {
         session.invalidateAndCancel()
     }
 
+    /// The longest `Retry-After` waited out inside a dictation, as the Gemini
+    /// path waits out a 429; anything longer fails into History instead.
+    static let maxInlineWait: TimeInterval = 8
+
+    /// `waitsOnce` names the replies whose `Retry-After` is worth one wait
+    /// and one resend, within the deadline; any other reply is mapped at once.
     public func post(
         _ url: URL, multipart: Multipart, deadline: TimeInterval, label: String,
+        waitsOnce: (Int, Data) -> Bool = { _, _ in false },
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
         try await post(url, body: multipart.finished(), contentType: multipart.contentType,
-                       deadline: deadline, label: label, error: mapError)
+                       deadline: deadline, label: label, waitsOnce: waitsOnce, error: mapError)
     }
 
     public func post(
         _ url: URL, body: Data, contentType: String, deadline: TimeInterval, label: String,
+        waitsOnce: (Int, Data) -> Bool = { _, _ in false },
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
+        let started = ContinuousClock.now
+        let (data, http) = try await send(url, body: body, contentType: contentType, deadline: deadline)
+        if http.statusCode == 200 { return data }
+        if waitsOnce(http.statusCode, data),
+           let wait = Self.inlineWait(retryAfter: Self.retryAfter(http),
+                                      elapsed: (ContinuousClock.now - started) / .seconds(1), deadline: deadline) {
+            Log.transcription.info("\(label, privacy: .public): HTTP \(http.statusCode), Retry-After \(wait, format: .fixed(precision: 1))s — waiting once")
+            // `try?`, as the Gemini path waits: a cancelled wait goes on to a
+            // send that fails as a transport error, which the retry queue
+            // keeps retryable, where a bare CancellationError fails the row.
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            let remaining = deadline - (ContinuousClock.now - started) / .seconds(1)
+            let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: max(remaining, 0))
+            if retriedHTTP.statusCode == 200 { return retried }
+            throw failure(retriedHTTP.statusCode, retried, label: label, mapError)
+        }
+        throw failure(http.statusCode, data, label: label, mapError)
+    }
+
+    /// The wait before the one resend, or nil when there is none: no hint, a
+    /// hint longer than `maxInlineWait`, or one that, with what the first
+    /// request already took, would not leave the resend any of the deadline.
+    static func inlineWait(retryAfter: TimeInterval?, elapsed: TimeInterval, deadline: TimeInterval) -> TimeInterval? {
+        guard let wait = retryAfter, wait <= maxInlineWait, elapsed + wait < deadline else { return nil }
+        return wait
+    }
+
+    /// `Retry-After` as delay-seconds, the whole number RFC 9110 §10.2.3
+    /// allows, which is also all .NET parses there, so both apps wait for the
+    /// same replies. The HTTP-date form is not waited for.
+    static func retryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
+        guard let header = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces),
+              !header.isEmpty, header.allSatisfy({ $0.isASCII && $0.isNumber }), let seconds = Int(header) else { return nil }
+        return TimeInterval(seconds)
+    }
+
+    private func failure(
+        _ status: Int, _ data: Data, label: String, _ mapError: (Int, Data) -> TranscriptionError
+    ) -> TranscriptionError {
+        let error = mapError(status, data)
+        Log.transcription.error("\(label, privacy: .public): HTTP \(status) → \(String(describing: error), privacy: .private)")
+        return error
+    }
+
+    private func send(_ url: URL, body: Data, contentType: String, deadline: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -140,12 +199,7 @@ public final class EngineHTTP: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw TranscriptionError.network("non-http")
         }
-        guard http.statusCode == 200 else {
-            let error = mapError(http.statusCode, data)
-            Log.transcription.error("\(label, privacy: .public): HTTP \(http.statusCode) → \(String(describing: error), privacy: .private)")
-            throw error
-        }
-        return data
+        return (data, http)
     }
 
     /// For key checks: the body and status, or nil when no answer came back.

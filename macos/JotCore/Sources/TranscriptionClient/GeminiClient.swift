@@ -321,7 +321,7 @@ public actor GeminiClient {
         if http.statusCode == 200 { return data }
         // F5: per-minute throttles carry a short retryDelay — honor it once.
         if http.statusCode == 429, !isRetryAfter429,
-           let delay = Self.retryDelaySeconds(from: data, headers: http), delay <= 8 {
+           let delay = Self.retryDelaySeconds(from: data, headers: http), delay <= EngineHTTP.maxInlineWait {
             Log.transcription.info("GeminiClient: 429 with retryDelay \(delay, format: .fixed(precision: 1))s — waiting once")
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             return try await post(path: path, body: body, endpoint: endpoint, deadline: deadline,
@@ -872,7 +872,7 @@ public actor GeminiClient {
     /// Extracts a short retry hint from a 429: Retry-After header or the
     /// google.rpc.RetryInfo "retryDelay": "2s" detail in the error body.
     static func retryDelaySeconds(from data: Data, headers: HTTPURLResponse) -> Double? {
-        if let header = headers.value(forHTTPHeaderField: "Retry-After"), let seconds = Double(header) {
+        if let seconds = EngineHTTP.retryAfter(headers) {
             return seconds
         }
         guard let body = String(data: data, encoding: .utf8) else { return nil }

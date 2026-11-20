@@ -36,9 +36,6 @@ public sealed class GeminiClient
     private static readonly TimeSpan ValidateKeyTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ResolveModelTimeout = TimeSpan.FromSeconds(8);
 
-    /// <summary>The longest server-requested 429 wait honoured inline; anything longer is the retry queue's job.</summary>
-    private static readonly TimeSpan MaxInlineRetryDelay = TimeSpan.FromSeconds(8);
-
     private readonly HttpClient _http;
     private readonly Func<string?> _apiKey;
     private readonly TimeProvider _time;
@@ -299,7 +296,7 @@ public sealed class GeminiClient
             }
             if (reply.Status == 429 && attempt == 0
                 && GeminiResponses.RetryDelaySeconds(reply.Body, reply.RetryAfter) is double seconds
-                && TimeSpan.FromSeconds(seconds) <= MaxInlineRetryDelay)
+                && TimeSpan.FromSeconds(seconds) <= HttpTransport.MaxInlineRetryWait)
             {
                 TranscriptionLog.WaitingForRetryDelay(_logger, seconds);
                 await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, seconds)), _time, cancellationToken).ConfigureAwait(false);

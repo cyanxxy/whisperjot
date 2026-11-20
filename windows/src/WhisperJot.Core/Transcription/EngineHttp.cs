@@ -25,6 +25,11 @@ namespace WhisperJot.Core.Transcription;
 /// <param name="body">The response body.</param>
 public delegate TranscriptionException EngineErrorMapper(int status, ReadOnlySpan<byte> body);
 
+/// <summary>Whether a non-200 reply is worth one wait for its <c>Retry-After</c> and one resend.</summary>
+/// <param name="status">The HTTP status.</param>
+/// <param name="body">The response body.</param>
+public delegate bool EngineWaitRule(int status, ReadOnlySpan<byte> body);
+
 /// <summary>
 /// The HTTP plumbing the non-Gemini engines share: auth headers, the deadline
 /// and the vendor's error mapping, on top of the same transport Gemini uses.
@@ -73,27 +78,44 @@ public sealed class EngineHttp
 
     /// <summary>POSTs a multipart form; returns the 200 body or throws the mapped failure.</summary>
     public Task<byte[]> PostAsync(Uri url, Multipart form, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken) =>
-        PostAsync(url, form.Finished(), form.ContentType, deadline, label, mapError, cancellationToken);
+        PostAsync(url, form.Finished(), form.ContentType, deadline, label, mapError, static (_, _) => false, cancellationToken);
+
+    /// <summary>
+    /// POSTs a multipart form; a reply <paramref name="waitsOnce"/> names is
+    /// waited out once for its <c>Retry-After</c> (up to 8 seconds, within the
+    /// deadline) and sent again. Returns the 200 body or throws the mapped failure.
+    /// </summary>
+    public Task<byte[]> PostAsync(
+        Uri url, Multipart form, TimeSpan deadline, string label, EngineErrorMapper mapError, EngineWaitRule waitsOnce,
+        CancellationToken cancellationToken) =>
+        PostAsync(url, form.Finished(), form.ContentType, deadline, label, mapError, waitsOnce, cancellationToken);
 
     /// <summary>POSTs a body; returns the 200 body or throws the mapped failure.</summary>
-    public async Task<byte[]> PostAsync(
-        Uri url, byte[] body, string contentType, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken)
+    public Task<byte[]> PostAsync(
+        Uri url, byte[] body, string contentType, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken) =>
+        PostAsync(url, body, contentType, deadline, label, mapError, static (_, _) => false, cancellationToken);
+
+    private async Task<byte[]> PostAsync(
+        Uri url, byte[] body, string contentType, TimeSpan deadline, string label, EngineErrorMapper mapError, EngineWaitRule waitsOnce,
+        CancellationToken cancellationToken)
     {
-        var reply = await HttpTransport.SendAsync(
-                _http,
-                () =>
-                {
-                    var request = Request(HttpMethod.Post, url);
-                    request.Content = new ByteArrayContent(body);
-                    request.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
-                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                    return request;
-                },
-                deadline,
-                _time,
-                cancellationToken,
-                _network)
-            .ConfigureAwait(false);
+        var started = _time.GetTimestamp();
+        var reply = await SendAsync(url, body, contentType, deadline, cancellationToken).ConfigureAwait(false);
+        // The wait and the resend share the deadline with the first request: a slow upload told to wait
+        // must not get a second full deadline.
+        if (reply.Status != 200
+            && waitsOnce(reply.Status, reply.Body)
+            && reply.RetryAfter is double seconds
+            && TimeSpan.FromSeconds(seconds) is var wait
+            && wait <= HttpTransport.MaxInlineRetryWait
+            && _time.GetElapsedTime(started) + wait < deadline)
+        {
+            TranscriptionLog.WaitingForRetryAfter(_logger, label, reply.Status, seconds);
+            await Task.Delay(wait, _time, cancellationToken).ConfigureAwait(false);
+            var remaining = deadline - _time.GetElapsedTime(started);
+            reply = await SendAsync(url, body, contentType, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken)
+                .ConfigureAwait(false);
+        }
         if (reply.Status == 200)
         {
             return reply.Body;
@@ -102,6 +124,22 @@ public sealed class EngineHttp
         TranscriptionLog.HttpFailed(_logger, label, reply.Status, error.Kind);
         throw error;
     }
+
+    private Task<HttpReply> SendAsync(Uri url, byte[] body, string contentType, TimeSpan deadline, CancellationToken cancellationToken) =>
+        HttpTransport.SendAsync(
+            _http,
+            () =>
+            {
+                var request = Request(HttpMethod.Post, url);
+                request.Content = new ByteArrayContent(body);
+                request.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                return request;
+            },
+            deadline,
+            _time,
+            cancellationToken,
+            _network);
 
     /// <summary>For key checks: the body and status, or null when no answer came back.</summary>
     public async Task<(byte[] Body, int Status)?> GetAsync(Uri url, CancellationToken cancellationToken)

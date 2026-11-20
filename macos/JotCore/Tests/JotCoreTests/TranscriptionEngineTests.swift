@@ -267,6 +267,69 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertFalse(OpenRouter.refusesKeyterms(.modelUnavailable(model: "keyterms/x", detail: nil)))
     }
 
+    /// Only seconds are waited for: an HTTP-date or junk header must fail
+    /// into History rather than stall a dictation on a guess.
+    func testEngineHTTPReadsRetryAfterSecondsOnly() {
+        func response(_ header: String?) -> HTTPURLResponse {
+            HTTPURLResponse(url: OpenRouter.host, statusCode: 402, httpVersion: nil,
+                            headerFields: header.map { ["Retry-After": $0] } ?? [:])!
+        }
+        XCTAssertEqual(EngineHTTP.retryAfter(response("2")), 2)
+        XCTAssertEqual(EngineHTTP.retryAfter(response(" 3 ")), 3)
+        // Not delay-seconds, and not what Windows waits for either.
+        XCTAssertNil(EngineHTTP.retryAfter(response("1.5")))
+        XCTAssertNil(EngineHTTP.retryAfter(response("+5")))
+        XCTAssertNil(EngineHTTP.retryAfter(response("Wed, 21 Oct 2026 07:28:00 GMT")))
+        XCTAssertNil(EngineHTTP.retryAfter(response("-1")))
+        XCTAssertNil(EngineHTTP.retryAfter(response(nil)))
+    }
+
+    /// The wait and the resend share one deadline with the first request: a
+    /// slow upload that is told to wait must not get a second full deadline.
+    func testEngineHTTPWaitsOnlyWithinWhatIsLeftOfTheDeadline() {
+        XCTAssertEqual(EngineHTTP.inlineWait(retryAfter: 2, elapsed: 1, deadline: 60), 2)
+        XCTAssertEqual(EngineHTTP.inlineWait(retryAfter: 3, elapsed: 55, deadline: 60), 3)
+        XCTAssertNil(EngineHTTP.inlineWait(retryAfter: 3, elapsed: 58, deadline: 60))
+        XCTAssertNil(EngineHTTP.inlineWait(retryAfter: 9, elapsed: 0, deadline: 60))
+        XCTAssertNil(EngineHTTP.inlineWait(retryAfter: nil, elapsed: 0, deadline: 60))
+    }
+
+    /// The in-flight budget fills for a few seconds after each dictation on a
+    /// small balance; waiting it out once must land the words, not report
+    /// "out of credit".
+    func testEngineHTTPWaitsOutTheInFlightBudgetOnceAndResends() async throws {
+        ScriptedReplies.load([
+            (402, ["Retry-After": "0"], SharedVectorTranscriptionTests.openRouterInFlight),
+            (200, [:], #"{"text":"Settled."}"#),
+        ])
+        let http = EngineHTTP(auth: { [:] }, protocolClasses: [ScriptedReplies.self])
+        let data = try await http.post(
+            OpenRouter.host, body: Data(), contentType: "audio/flac", deadline: 30, label: "test",
+            waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
+            error: { OpenRouter.httpError(status: $0, data: $1, model: "m") }
+        )
+        XCTAssertEqual(try OpenRouter.extractText(from: data), "Settled.")
+        XCTAssertEqual(ScriptedReplies.served, 2)
+    }
+
+    /// Waited once only: a second hold is reported, not waited out again.
+    func testEngineHTTPReportsASecondHoldInsteadOfWaitingAgain() async {
+        let hold = (402, ["Retry-After": "0"], SharedVectorTranscriptionTests.openRouterInFlight)
+        ScriptedReplies.load([hold, hold, (200, [:], #"{"text":"never"}"#)])
+        let http = EngineHTTP(auth: { [:] }, protocolClasses: [ScriptedReplies.self])
+        do {
+            _ = try await http.post(
+                OpenRouter.host, body: Data(), contentType: "audio/flac", deadline: 30, label: "test",
+                waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
+                error: { OpenRouter.httpError(status: $0, data: $1, model: "m") }
+            )
+            XCTFail("a second hold must fail")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .rateLimitedTransient)
+        }
+        XCTAssertEqual(ScriptedReplies.served, 2)
+    }
+
     /// Only the documented routing 503 waits for a settings change; any other
     /// 503 is an outage the retry queue should ride out on its own.
     func testOpenRouterOnlyTheRoutingRefusalBlocks() {
@@ -464,4 +527,35 @@ private final class ScriptedTransport: LiveTransport, @unchecked Sendable {
     }
 
     func close() { lock.withLock { closed = true } }
+}
+
+/// Answers each request with the next scripted reply, in order. One test at a
+/// time loads it; XCTest runs a class's tests serially.
+final class ScriptedReplies: URLProtocol {
+    typealias Reply = (status: Int, headers: [String: String], body: String)
+    nonisolated(unsafe) private static var replies: [Reply] = []
+    nonisolated(unsafe) private(set) static var served = 0
+
+    static func load(_ scripted: [Reply]) {
+        replies = scripted
+        served = 0
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard Self.served < Self.replies.count, let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let reply = Self.replies[Self.served]
+        Self.served += 1
+        let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)
+        if let response { client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

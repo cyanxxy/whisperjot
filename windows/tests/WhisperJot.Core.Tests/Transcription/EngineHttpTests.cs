@@ -14,6 +14,7 @@
 
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
 using WhisperJot.Core.Settings;
@@ -158,6 +159,45 @@ public sealed class EngineHttpTests
         // The next dictation does not pay a rejected upload first.
         Assert.DoesNotContain("keyterms[]", requests[1].BodyText, StringComparison.Ordinal);
         Assert.Contains("\r\n\r\nopenai/whisper-1\r\n", requests[1].BodyText, StringComparison.Ordinal);
+    }
+
+    private const string InFlightHold =
+        """{"error":{"code":402,"message":"This request would exceed your available credits given your current in-flight requests.","metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}""";
+
+    [Fact]
+    public async Task OpenRouter_waits_out_the_in_flight_budget_once_instead_of_reporting_no_credit()
+    {
+        var time = new FakeTimeProvider();
+        var handler = new RecordingHandler()
+            .Respond((HttpStatusCode)402, InFlightHold, r => r.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(2)))
+            .Respond(HttpStatusCode.OK, """{"text":"Settled."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", time: time);
+
+        var dictation = engine.TranscribeAsync(FakeEncoder.Upload, [], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        for (var step = 0; step < 100 && !dictation.IsCompleted; step++)
+        {
+            await Task.Yield();
+            if (handler.Requests.Count == 1)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(500));
+            }
+        }
+
+        Assert.Equal("Settled.", await dictation);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task OpenRouter_in_flight_budget_without_a_retry_after_is_a_short_wait_not_out_of_credit()
+    {
+        var handler = new RecordingHandler().Respond((HttpStatusCode)402, InFlightHold);
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", time: new FakeTimeProvider());
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, [], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        Assert.Equal(TranscriptionErrorKind.RateLimitedTransient, error.Kind);
+        Assert.Single(handler.Requests);
     }
 
     [Fact]

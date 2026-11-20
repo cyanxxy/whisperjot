@@ -28,8 +28,9 @@ import Foundation
 /// at all, which the user could only learn by a failed dictation.
 public enum OpenRouter {
     public static let host = URL(string: "https://openrouter.ai")!
-    /// Google's own model, as the Gemini path ships, and the cheapest
-    /// per-second rate in the catalog on 2026-11-12.
+    /// Google's own model, as the Gemini path ships. It is billed per token,
+    /// not per second, which is what OpenRouter's in-flight budget holds
+    /// against a small balance (see `httpError`).
     public static let defaultModel = "google/gemini-3.5-transcribe"
     /// The default, or the model picked in Settings → Transcription (or typed
     /// in Advanced); read per request.
@@ -39,12 +40,17 @@ public enum OpenRouter {
     /// count is capped as every other engine's is, since the vendors behind
     /// some models bill or slow down per term.
     static let maxKeyterms = 100
+    /// Counted in UTF-16 units, the longest of the ways a server can count
+    /// (a JSON Schema `maxLength` counts code points, a JavaScript validator
+    /// UTF-16 units). Counting what the user sees let an emoji or accented
+    /// term through that the server rejects, and that 400 names keyterms, so
+    /// the model was then taken for one that refuses them all.
     static let maxKeytermLength = 100
 
     static func keyterms(_ keywords: [String]) -> [String] {
         Array(
             keywords
-                .filter { $0.count <= maxKeytermLength && $0.rangeOfCharacter(from: .newlines) == nil }
+                .filter { $0.utf16.count <= maxKeytermLength && $0.rangeOfCharacter(from: .newlines) == nil }
                 .prefix(maxKeyterms)
         )
     }
@@ -87,8 +93,45 @@ public enum OpenRouter {
         message?.localizedCaseInsensitiveContains("routing requirements") ?? false
     }
 
+    /// `error.metadata.limit_source` and `reason`, which say what a 402 or a
+    /// budget 403 is about (limits page, "Handling 402 errors", as of
+    /// 2026-11-20). The page says to branch on these, not on the message.
+    struct Limit: Equatable {
+        var source: String?
+        var reason: String?
+
+        /// One request's up-front estimate is larger than the whole in-flight
+        /// budget. The page pairs it with `openrouter_credits`; it is checked
+        /// on its own, ahead of the source, because no wait ever fits it.
+        var exceedsWholeBudget: Bool { reason == "weight_exceeds_budget" }
+
+        /// The in-flight budget, full for now: it clears in seconds.
+        var isInFlightHold: Bool { source == "openrouter_in_flight_budget" && !exceedsWholeBudget }
+    }
+
+    static func limit(from data: Data) -> Limit {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = root["error"] as? [String: Any],
+              let metadata = error["metadata"] as? [String: Any] else { return Limit() }
+        return Limit(source: metadata["limit_source"] as? String, reason: metadata["reason"] as? String)
+    }
+
+    /// The limit sources of a spent budget: a guardrail's, the workspace's
+    /// or the key's own credit limit. They reset on their own schedule.
+    static let budgetSources: Set<String> = [
+        "openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit",
+    ]
+
+    /// The replies worth waiting out once, inside the dictation, for as long
+    /// as their `Retry-After` header says: a rate limit, and the in-flight
+    /// budget, which a balance below OpenRouter's threshold fills for a few
+    /// seconds after every dictation while its cost settles.
+    static func waitsForRetryAfter(status: Int, data: Data) -> Bool {
+        status == 429 || (status == 402 && limit(from: data).isInFlightHold)
+    }
+
     static func httpError(status: Int, data: Data, model: String) -> TranscriptionError {
-        // `{"error": {"code": <int>, "message"}}`, the shape every engine reads.
+        // `{"error": {"code": <int>, "message", "metadata"}}`, the shape every engine reads.
         let message = Multipart.errorMessage(from: data)
         switch status {
         case 401:
@@ -96,12 +139,29 @@ public enum OpenRouter {
         case 400, 413, 415, 422:
             return .badRequest(message ?? "http_\(status)")
         case 402:
-            // Out of credits: waiting a minute does not clear it.
+            let limit = limit(from: data)
+            if limit.exceedsWholeBudget {
+                // Retrying never fits, but a model billed per second (no token
+                // estimate) does, and so does more credit; the message says
+                // so, and the failed row stays retryable by hand.
+                return .modelUnavailable(model: model, detail: message)
+            }
+            if limit.isInFlightHold {
+                // Recent dictations' costs still settling, with credit left:
+                // it clears in seconds. Not "out of credit", which tells the
+                // user to top up and makes History wait for the next day.
+                return .rateLimitedTransient
+            }
+            // Out of credits, or the key's limit: waiting a minute does not clear it.
             return .rateLimitedDaily
         case 403:
-            // A guardrail, a moderation flag or a key/workspace budget: the
-            // key is fine but this request is refused, and the message says
-            // why. Not `.badRequest`, which the shared service answers with a
+            if let source = limit(from: data).source, budgetSources.contains(source) {
+                // A spent budget: the account's quota, not this model's.
+                return .rateLimitedDaily
+            }
+            // A guardrail or a moderation flag: the key is fine but this
+            // request is refused, and the message says why. Not
+            // `.badRequest`, which the shared service answers with a
             // keyword-less re-upload that would be refused the same way.
             return .modelUnavailable(model: model, detail: message)
         case 404:
@@ -236,7 +296,8 @@ public struct OpenRouterEngine: TranscriptionEngine {
         form.file("file", filename: "audio.flac", contentType: "audio/flac", data: flac)
         let data = try await http.post(
             OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
-            label: model, error: { OpenRouter.httpError(status: $0, data: $1, model: model) }
+            label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
+            error: { OpenRouter.httpError(status: $0, data: $1, model: model) }
         )
         return try OpenRouter.extractText(from: data)
     }

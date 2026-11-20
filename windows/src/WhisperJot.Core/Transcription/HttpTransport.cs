@@ -135,6 +135,12 @@ internal static class HttpTransport
         return null;
     }
 
+    /// <summary>
+    /// The longest server-requested wait honoured inside a dictation, by Gemini and the other engines
+    /// alike; anything longer is the retry queue's job.
+    /// </summary>
+    internal static readonly TimeSpan MaxInlineRetryWait = TimeSpan.FromSeconds(8);
+
     private static double? RetryAfterSeconds(RetryConditionHeaderValue? header) =>
         header?.Delta is TimeSpan delta ? delta.TotalSeconds : null;
 }

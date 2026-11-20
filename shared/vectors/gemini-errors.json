@@ -773,6 +773,15 @@
     },
     {
       "body" : "{}"
+    },
+    {
+      "body" : "{\"error\":{\"details\":[{\"retryDelay\":\"2s\"}]}}",
+      "retryAfter" : "1.5",
+      "seconds" : 2
+    },
+    {
+      "body" : "{}",
+      "retryAfter" : "Wed, 21 Oct 2026 07:28:00 GMT"
     }
   ]
 }

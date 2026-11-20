@@ -26,6 +26,9 @@ internal static partial class TranscriptionLog
     [LoggerMessage(EventId = 1100, Level = LogLevel.Error, Message = "{Label}: HTTP {Status} → {Kind}")]
     public static partial void HttpFailed(ILogger logger, string label, int status, TranscriptionErrorKind kind);
 
+    [LoggerMessage(EventId = 1111, Level = LogLevel.Information, Message = "{Label}: HTTP {Status}, Retry-After {Seconds:F1}s — waiting once")]
+    public static partial void WaitingForRetryAfter(ILogger logger, string label, int status, double seconds);
+
     [LoggerMessage(EventId = 1101, Level = LogLevel.Information, Message = "{Label}: retrying once after {Kind}")]
     public static partial void RetryingAfter(ILogger logger, string label, TranscriptionErrorKind kind);
 

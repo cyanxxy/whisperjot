@@ -18,6 +18,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run by hand (Actions tab, or `gh workflow run CI -f msix=true`) to get an
+  # installable MSIX: see "Upload the MSIX".
+  workflow_dispatch:
+    inputs:
+      msix:
+        description: Upload the Windows MSIX packages
+        type: boolean
+        default: false
 
 jobs:
   macos-core-tests:
@@ -174,7 +182,14 @@ jobs:
             }
             $names | Where-Object { $_ -like '*.dll' } | Sort-Object
           } finally { $zip.Dispose() }
+      # Only on request. GitHub Free allows 500 MB of artifact storage, counted
+      # as GB-hours accrued over the month, and each push uploaded about 110 MB:
+      # by mid-month every upload failed with "Artifact storage quota has been
+      # hit" and turned main red, while the package checks above passed.
+      # (docs.github.com/en/billing/concepts/product-billing/github-actions,
+      # read 2026-11-20.)
       - name: Upload the MSIX
+        if: inputs.msix
         uses: actions/upload-artifact@v4
         with:
           name: whisperjot-windows-${{ matrix.arch }}-msix

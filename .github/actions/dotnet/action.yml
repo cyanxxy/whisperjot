@@ -1,0 +1,70 @@
+# Copyright 2026 Mansour Damanpak
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The .NET SDK that windows/global.json pins, and the NuGet packages the
+# solution restores, from caches that main seeds. `mode: save` (last step of a
+# job) writes them back, on main only: a PR's cache is scoped to its merge ref
+# and would only crowd out main's. (actions/cache restore and save READMEs and
+# docs.github.com "Dependency caching reference", read 2026-11-20.)
+#
+# The SDK is cached on Windows only. Its images carry an older 10.0 SDK, so
+# setup-dotnet downloaded 10.0.404 on every run (~26 s of its ~34 s); the
+# Linux and macOS images already have it.
+#
+# NuGetAudit still runs on a cache hit: it reads the vulnerability feed from
+# nuget.org, not from the package folder.
+name: .NET SDK and NuGet cache
+description: Restore (or, on main, save) the pinned .NET SDK and the NuGet package folder.
+inputs:
+  mode:
+    description: restore or save
+    default: restore
+runs:
+  using: composite
+  steps:
+    - name: Keep the SDK where the cache can find it
+      if: inputs.mode == 'restore' && runner.os == 'Windows'
+      shell: pwsh
+      run: Add-Content $env:GITHUB_ENV "DOTNET_INSTALL_DIR=$env:RUNNER_TEMP\dotnet"
+    - name: Restore the .NET SDK
+      if: inputs.mode == 'restore' && runner.os == 'Windows'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}\dotnet
+        key: dotnet-sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/global.json') }}
+    - name: Install the .NET SDK
+      if: inputs.mode == 'restore'
+      uses: actions/setup-dotnet@v4
+      with:
+        global-json-file: windows/global.json
+    - name: Restore NuGet packages
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}
+        restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Save the .NET SDK
+      if: inputs.mode == 'save' && runner.os == 'Windows' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}\dotnet
+        key: dotnet-sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/global.json') }}
+    - name: Save NuGet packages
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}

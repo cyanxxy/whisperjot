@@ -28,10 +28,11 @@ on:
         default: false
 
 # A new commit on a branch or PR cancels the run it supersedes. Every commit
-# on main still gets a full run of its own.
+# on main gets a full run of its own: its group is the commit, because a
+# shared group would keep only the newest pending run and drop the rest.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos-core-tests:
@@ -81,11 +82,12 @@ jobs:
         working-directory: windows
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: windows/global.json
+      - uses: ./.github/actions/dotnet
       - name: Test Core
         run: dotnet test --project tests/WhisperJot.Core.Tests
+      - uses: ./.github/actions/dotnet
+        with:
+          mode: save
 
   # Both architectures the app ships for, each built on its own hardware rather
   # than cross-compiled: Native AOT can cross-compile x64 <-> Arm64 on Windows,
@@ -111,9 +113,7 @@ jobs:
         working-directory: windows
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: windows/global.json
+      - uses: ./.github/actions/dotnet
       # transcribe.cpp, the on-device runtime Parakeet runs on. Long to build
       # (every CPU tier, and on x64 the Vulkan shaders), so cached on the
       # script, which pins the revision and the flags. Restore and save are
@@ -209,3 +209,6 @@ jobs:
           # default 90 days they filled the account's artifact storage and
           # failed the job. A week is enough to install a recent build.
           retention-days: 7
+      - uses: ./.github/actions/dotnet
+        with:
+          mode: save

@@ -121,6 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// History are written atomically when they change, and the recording's
     /// own drain has already run by this point.
     func applicationWillTerminate(_ notification: Notification) {
+        // A transcript pasted in the last second is still on the clipboard,
+        // waiting for its restore — and with pastes checked it may be a
+        // promise only this process can keep. Give the user's clipboard back
+        // while there is still a process to do it.
+        MainActor.assumeIsolated { PasteInserter.shared.restoreNow() }
+
         let freed = DispatchSemaphore(value: 0)
         Task.detached {
             await TranscribeNative.releaseModel()
@@ -225,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "soundsEnabled": settings.setSoundsEnabled(value)
         case "doubleTapLock": settings.setDoubleTapLock(value)
         case "experimentalNoiseHandling": settings.setExperimentalNoiseHandling(value)
+        case "pasteWaitsForRead": settings.setPasteWaitsForRead(value)
         case "smartTranscription": settings.setSmartTranscription(value)
         case "smartCleanupPass": settings.setSmartCleanupPass(value)
         case "legacyTranscribeEndpoint": settings.setLegacyTranscribeEndpoint(value)

@@ -27,7 +27,8 @@ import Foundation
 ///   tier 2: pasteboard + synthesized ⌘V with guarded restore, into whatever
 ///           has the keys (a launcher panel the user is typing in included)
 ///   tier 3: the clipboard and the "press ⌘V" hint, only when macOS makes the
-///           paste impossible (no Accessibility permission to post keys)
+///           paste impossible (no Accessibility permission to post keys) — or,
+///           with pastes checked, when the ⌘V went out and no app took the text
 public struct InsertionCoordinator: TextInserting {
     private let paster: PasteInserter
     private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
@@ -126,12 +127,25 @@ public struct InsertionCoordinator: TextInserting {
             return .fellBackToClipboard
         }
 
-        // Tier 2: paste. Note: "true" means the ⌘V was POSTED — there is no
-        // OS-level delivery receipt for synthetic paste (industry-wide floor;
-        // the text also stays recoverable in History).
-        if await paster.paste(text) {
+        // Tier 2: paste. `.posted` means only that the ⌘V went out — there is
+        // no OS-level delivery receipt for synthetic paste (industry-wide
+        // floor; the text also stays recoverable in History). With pastes
+        // checked the clipboard says more: `.read` is still not proof the app
+        // was the reader, but `.unread` is proof that no app was.
+        switch await paster.paste(text) {
+        case .posted:
             Log.insertion.info("⌘V posted (delivery is best-effort)")
             return .inserted
+        case .read:
+            Log.insertion.info("⌘V posted and the clipboard was read")
+            return .inserted
+        case .unread:
+            // Already the clipboard floor, and not via `copyOnly`: that would
+            // drop the clipboard the user had, which the paster still holds.
+            Log.insertion.warning("⌘V posted but nothing read the clipboard — leaving the text there until the next paste")
+            return .fellBackToClipboard
+        case .notPosted:
+            break
         }
 
         // Tier 3: clipboard floor.

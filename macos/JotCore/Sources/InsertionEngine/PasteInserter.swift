@@ -26,11 +26,21 @@ protocol PasteboardStore: AnyObject {
     func readItems() -> [PasteInserter.ItemData]
     /// clearContents + write; an empty array leaves the pasteboard empty.
     func replaceContents(with items: [PasteInserter.ItemData])
+    /// clearContents + one item whose `.string` is a promise: `text` is handed
+    /// over only when some process asks for it, and `onRead` fires then. Once,
+    /// at most — the pasteboard keeps the answer, so later readers are silent.
+    /// False when the text had to be written outright instead: it is on the
+    /// pasteboard all the same, and `onRead` will never fire.
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool
 }
 
 @MainActor
 final class SystemPasteboard: PasteboardStore {
     private let pasteboard: NSPasteboard
+    /// The promise on the pasteboard, if the last write left one. Held here
+    /// because nothing documents that the pasteboard item keeps its provider
+    /// alive, and a promise with no provider pastes nothing.
+    private var promise: PromisedText?
 
     init(_ pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
@@ -41,7 +51,11 @@ final class SystemPasteboard: PasteboardStore {
     func readItems() -> [PasteInserter.ItemData] {
         (pasteboard.pasteboardItems ?? []).map { item in
             var entry: PasteInserter.ItemData = [:]
-            for type in item.types {
+            // Our own transcript is only ever recognised by its marker, and
+            // asking for its text would keep a promise ourselves: the read the
+            // paste is waiting on would then be this one, not the app's.
+            let types = item.types.contains(PasteInserter.sessionMarker) ? [PasteInserter.sessionMarker] : item.types
+            for type in types {
                 if let data = item.data(forType: type) {
                     entry[type] = data
                 }
@@ -52,6 +66,7 @@ final class SystemPasteboard: PasteboardStore {
 
     func replaceContents(with items: [PasteInserter.ItemData]) {
         pasteboard.clearContents()
+        promise = nil
         guard !items.isEmpty else { return }
         pasteboard.writeObjects(items.map { entry -> NSPasteboardItem in
             let item = NSPasteboardItem()
@@ -60,6 +75,59 @@ final class SystemPasteboard: PasteboardStore {
             }
             return item
         })
+    }
+
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool {
+        pasteboard.clearContents()
+        let promise = PromisedText(text, onRead: onRead)
+        let promised = NSPasteboardItem()
+        for (type, data) in item {
+            promised.setData(data, forType: type)
+        }
+        let isPromise = promised.setDataProvider(promise, forTypes: [.string])
+        if isPromise {
+            self.promise = promise
+        } else {
+            // Never a clipboard with our marker and no words.
+            Log.insertion.error("the pasteboard refused the promise — writing the text outright")
+            promised.setString(text, forType: .string)
+            self.promise = nil
+        }
+        pasteboard.writeObjects([promised])
+        return isPromise
+    }
+}
+
+/// The transcript, kept back until a process asks the pasteboard for it.
+///
+/// `NSPasteboardItemDataProvider` (AppKit reference, read 2026-11-20) is
+/// "messaged to provide the data for any of the specified types when
+/// requested", and is finished with once it "has fulfilled all promises, or
+/// because ownership of the pasteboard has changed". Measured on macOS 27.2
+/// with a second process as the reader: the first request for the string
+/// calls this on the main thread, a second request does not (the pasteboard
+/// answers it from what it was given), asking for the item's types or for a
+/// type written outright calls nothing, and none of it moves `changeCount`.
+private final class PromisedText: NSObject, NSPasteboardItemDataProvider {
+    private let text: String
+    private let onRead: @MainActor () -> Void
+
+    init(_ text: String, onRead: @escaping @MainActor () -> Void) {
+        self.text = text
+        self.onRead = onRead
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        item.setString(text, forType: type)
+        let onRead = onRead
+        // The main thread is where this was measured to arrive, not where
+        // anything documents it must: asserting it would turn a change in
+        // AppKit into a crash in the middle of a paste.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { onRead() }
+        } else {
+            Task { @MainActor in onRead() }
+        }
     }
 }
 
@@ -73,11 +141,43 @@ final class SystemPasteboard: PasteboardStore {
 ///  - Synthetic events tagged with SyntheticEventTag so our own tap ignores them.
 ///  - Restore delay ~1s (critic reconciliation #4) — slow apps read the pasteboard
 ///    late; a too-early restore pastes the user's OLD clipboard.
+///
+/// With "Check that pasted text was taken" on, the transcript goes on the
+/// clipboard as a promise instead, and the paste waits to see it read. The
+/// idea is Handy's "reliable paste" (`cjpais/Handy`, `paste_tx`, MIT); what is
+/// done with it here is different, because of what a promise can and cannot
+/// say. It is kept once, by whoever asks first, so a read means *someone* took
+/// the text — the app, or a clipboard manager that ignores the transient
+/// markers. That is not proof enough to hand the clipboard back any sooner
+/// than the fixed delay does, so a read never shortens the wait: it can only
+/// lengthen it, for an app that read late. What a promise does say for
+/// certain is the opposite case. Nothing read it: the ⌘V was posted and no
+/// app took the words — the case that used to be reported as inserted, a
+/// second before the restore took the transcript off the clipboard too.
 @MainActor
 public final class PasteInserter {
     public typealias ItemData = [NSPasteboard.PasteboardType: Data]
 
+    /// What became of one paste.
+    public enum Result: Equatable, Sendable {
+        /// ⌘V was posted. Whether the app took the text is not known.
+        case posted
+        /// ⌘V was posted and the clipboard was then read.
+        case read
+        /// ⌘V was posted and nothing read the clipboard: no app took the text,
+        /// which is now on the clipboard outright, for the user's own ⌘V. The
+        /// user's clipboard is not lost: the next paste restores it.
+        case unread
+        /// ⌘V could not be posted. The text is on the clipboard.
+        case notPosted
+    }
+
     public static let restoreDelay: TimeInterval = 1.0
+    /// How long the transcript stays after it was read. An app can come back
+    /// for it — Chromium probes the clipboard and then reads it — and only the
+    /// first request is ever seen. 200 ms is Handy's figure for that
+    /// (`QUIET_PERIOD`), carried over on their evidence, not ours.
+    public static let readGrace: TimeInterval = 0.2
     static let sessionMarker = NSPasteboard.PasteboardType("com.ammaar.jot.transient")
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private static let autoGeneratedType = NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType")
@@ -90,19 +190,28 @@ public final class PasteInserter {
 
     private let pasteboard: PasteboardStore
     private let delay: TimeInterval
+    private let grace: TimeInterval
+    private let waitsForRead: @MainActor () -> Bool
     private let postKeystroke: @MainActor () async -> Bool
 
     public convenience init() {
-        self.init(pasteboard: SystemPasteboard(), restoreDelay: Self.restoreDelay, postKeystroke: Self.postCmdV)
+        self.init(
+            pasteboard: SystemPasteboard(), restoreDelay: Self.restoreDelay,
+            waitsForRead: { SettingsStore().pasteWaitsForRead }, postKeystroke: Self.postCmdV
+        )
     }
 
     init(
         pasteboard: PasteboardStore,
         restoreDelay: TimeInterval,
+        readGrace: TimeInterval = PasteInserter.readGrace,
+        waitsForRead: @escaping @MainActor () -> Bool = { false },
         postKeystroke: @escaping @MainActor () async -> Bool
     ) {
         self.pasteboard = pasteboard
         self.delay = restoreDelay
+        self.grace = readGrace
+        self.waitsForRead = waitsForRead
         self.postKeystroke = postKeystroke
     }
 
@@ -117,8 +226,10 @@ public final class PasteInserter {
     }
     private var pending: PendingRestore?
     private(set) var restoreTask: Task<Void, Never>?
+    /// The paste still waiting to see its promise read, if there is one.
+    private var awaitedRead: ReadWait?
 
-    /// Returns true if the ⌘V events were POSTED. There is no OS-level receipt
+    /// `.posted` means the ⌘V events were POSTED. There is no OS-level receipt
     /// that the frontmost app performed the paste (audit #12) — this is the
     /// industry floor; the transcript always remains recoverable from History
     /// and stays on the clipboard until restore.
@@ -126,8 +237,11 @@ public final class PasteInserter {
     /// Returns RIGHT AFTER ⌘V posts — the ~1s clipboard restore runs in a
     /// background task so the session isn't pinned in .inserting for a second
     /// after the text visibly landed (production pass 2, P0: the next dictation's
-    /// begin was silently rejected in that window).
-    public func paste(_ text: String) async -> Bool {
+    /// begin was silently rejected in that window). Waiting for the read keeps
+    /// that promise where it matters: it returns the moment the clipboard is
+    /// read, and spends the delay only on a paste that nothing took.
+    public func paste(_ text: String) async -> Result {
+        supersedeAwaitedRead()
         restoreTask?.cancel()
         restoreTask = nil
         let snapshot: [ItemData]
@@ -141,10 +255,13 @@ public final class PasteInserter {
         pending = nil
 
         var item: ItemData = [:]
-        item[.string] = Data(text.utf8)
         item[Self.sessionMarker] = Data(UUID().uuidString.utf8)
         item[Self.transientType] = Data()
         item[Self.autoGeneratedType] = Data()
+        if waitsForRead() {
+            return await pasteAwaitingRead(text, markers: item, snapshot: snapshot)
+        }
+        item[.string] = Data(text.utf8)
         pasteboard.replaceContents(with: [item])
         let ourChangeCount = pasteboard.changeCount
 
@@ -161,15 +278,90 @@ public final class PasteInserter {
             // that. Recorded with no restore task, which is exactly the state
             // the top of this method already knows how to pick up.
             pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
-            return false
+            return .notPosted
         }
 
         pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
-        let delay = delay
+        // ~1s (critic reconciliation #4): slow apps read the pasteboard late;
+        // a too-early restore pastes the user's OLD clipboard.
+        scheduleRestore(after: delay, of: ourChangeCount)
+        return .posted
+    }
+
+    /// The same paste, with the transcript as a promise and the outcome read
+    /// off whether anything asked for it.
+    private func pasteAwaitingRead(_ text: String, markers: ItemData, snapshot: [ItemData]) async -> Result {
+        let read = ReadWait()
+        let promised = pasteboard.replaceContents(with: markers, promising: text) { read.settle(.read) }
+        let ourChangeCount = pasteboard.changeCount
+        awaitedRead = read
+
+        // Nothing can have read it yet: a promise is kept on this actor, which
+        // has not let go since the write. Whatever is read from here on came
+        // after the key went down.
+        guard await postKeystroke() else {
+            abandon(read)
+            pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
+            return .notPosted
+        }
+        pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
+        guard promised else {
+            // No promise, so no read to wait for: the fixed delay, as ever.
+            abandon(read)
+            scheduleRestore(after: delay, of: ourChangeCount)
+            return .posted
+        }
+
+        // For this wait, at most `delay`, the words exist on the clipboard
+        // only as a promise this process keeps: a crash or a force quit now
+        // leaves a clipboard that pastes nothing (quitting normally runs
+        // `restoreNow`). The words are in History, and the window ends the
+        // moment the promise is read or the wait writes them out.
+        let posted = ContinuousClock.now
+        let outcome = await read.outcome(within: delay)
+        abandon(read)
+        // Only the paste that still holds the clipboard has anything to
+        // conclude. A newer paste carried our snapshot forward, and a copy the
+        // user made in the meantime is theirs: declaring the text unread would
+        // have the caller write over either.
+        guard let pending, pending.changeCount == ourChangeCount, pasteboard.changeCount == ourChangeCount else {
+            if self.pending?.changeCount == ourChangeCount { self.pending = nil }
+            return .posted
+        }
+        switch outcome {
+        case .read:
+            scheduleRestore(
+                after: Self.restoreWait(sincePosted: ContinuousClock.now - posted, delay: delay, grace: grace),
+                of: ourChangeCount
+            )
+            return .read
+        case .timedOut:
+            // The words stay for the user's own ⌘V, written outright now: a
+            // promise dies with this process. What the user had copied stays
+            // in `pending`, with no timer — the next paste carries it forward
+            // and restores it, and `restoreNow` gives it back at quit.
+            var item = markers
+            item[.string] = Data(text.utf8)
+            pasteboard.replaceContents(with: [item])
+            self.pending = PendingRestore(snapshot: pending.snapshot, changeCount: pasteboard.changeCount)
+            return .unread
+        case .superseded:
+            return .posted
+        }
+    }
+
+    /// How much longer the transcript stays once its promise was read.
+    ///
+    /// Never less than the fixed delay would have left it: the reader may
+    /// have been a clipboard manager, with the app still to come. And never
+    /// less than `grace` after the read, for an app that comes back for more.
+    static func restoreWait(sincePosted elapsed: Duration, delay: TimeInterval, grace: TimeInterval) -> TimeInterval {
+        max(delay - elapsed / .seconds(1), grace)
+    }
+
+    private func scheduleRestore(after wait: TimeInterval, of ourChangeCount: Int) {
         restoreTask = Task { @MainActor [weak self] in
-            // ~1s (critic reconciliation #4): slow apps read the pasteboard late;
-            // a too-early restore pastes the user's OLD clipboard.
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled, let self,
                   let pending = self.pending, pending.changeCount == ourChangeCount else { return }
             self.pending = nil
@@ -181,7 +373,36 @@ public final class PasteInserter {
                 self.pasteboard.replaceContents(with: pending.snapshot)
             }
         }
-        return true
+    }
+
+    /// A newer write owns the clipboard now, so the paste waiting on its
+    /// promise has nothing left to learn: let it go rather than have it time
+    /// out a second later and report the newer text as its own, unread.
+    private func supersedeAwaitedRead() {
+        awaitedRead?.settle(.superseded)
+        awaitedRead = nil
+    }
+
+    private func abandon(_ read: ReadWait) {
+        if awaitedRead === read { awaitedRead = nil }
+    }
+
+    /// Hands the user's clipboard back now instead of when the timer says.
+    ///
+    /// For quitting. A promise is kept by this process, so one nobody has read
+    /// yet dies with it and leaves a clipboard that pastes nothing; and the
+    /// fixed-delay path strands the transcript there instead, in place of
+    /// whatever the user had copied.
+    public func restoreNow() {
+        supersedeAwaitedRead()
+        restoreTask?.cancel()
+        restoreTask = nil
+        guard let pending else { return }
+        self.pending = nil
+        if pasteboard.changeCount == pending.changeCount,
+           pasteboard.readItems().first?[Self.sessionMarker] != nil {
+            pasteboard.replaceContents(with: pending.snapshot)
+        }
     }
 
     /// Puts text on the clipboard WITHOUT restore — the tier-3 floor and the
@@ -190,6 +411,7 @@ public final class PasteInserter {
     public func copyOnly(_ text: String) {
         // This write is meant to stay. The changeCount guard would already
         // stop a pending restore from undoing it; drop it explicitly anyway.
+        supersedeAwaitedRead()
         restoreTask?.cancel()
         restoreTask = nil
         pending = nil
@@ -231,5 +453,38 @@ public final class PasteInserter {
     /// rapid-fire dictation whose restore hasn't run yet (audit L23).
     private static func userItems(_ items: [ItemData]) -> [ItemData] {
         items.filter { $0[sessionMarker] == nil }
+    }
+}
+
+/// One paste's wait to see its promise read: settled once, by whichever comes
+/// first of the read, the deadline, and a newer write taking the clipboard.
+@MainActor
+private final class ReadWait {
+    enum Outcome { case read, timedOut, superseded }
+
+    private var settled: Outcome?
+    private var waiter: CheckedContinuation<Outcome, Never>?
+
+    func settle(_ outcome: Outcome) {
+        guard settled == nil else { return }
+        settled = outcome
+        waiter?.resume(returning: outcome)
+        waiter = nil
+    }
+
+    func outcome(within seconds: TimeInterval) async -> Outcome {
+        if let settled { return settled }
+        let deadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled { self?.settle(.timedOut) }
+        }
+        defer { deadline.cancel() }
+        return await withCheckedContinuation { continuation in
+            if let settled {
+                continuation.resume(returning: settled)
+            } else {
+                waiter = continuation
+            }
+        }
     }
 }

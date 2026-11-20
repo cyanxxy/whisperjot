@@ -20,6 +20,10 @@ import XCTest
 final class FakePasteboard: PasteboardStore {
     private(set) var changeCount = 0
     private var items: [PasteInserter.ItemData] = []
+    /// The promise the last write left, until something reads it.
+    private var unreadPromise: (@MainActor () -> Void)?
+    /// False makes the next promise fail the way a refusing pasteboard would.
+    var acceptsPromises = true
 
     func readItems() -> [PasteInserter.ItemData] { items }
 
@@ -27,7 +31,27 @@ final class FakePasteboard: PasteboardStore {
         // clearContents and writeObjects each bump the real changeCount.
         changeCount += items.isEmpty ? 1 : 2
         self.items = items
+        unreadPromise = nil
     }
+
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool {
+        var written = item
+        // What a reader would be handed, which is all `string` below reports.
+        written[.string] = Data(text.utf8)
+        replaceContents(with: [written])
+        unreadPromise = acceptsPromises ? onRead : nil
+        return acceptsPromises
+    }
+
+    /// What an app's paste does: asks for the text. Only the first request
+    /// reaches the promise, as on the real pasteboard.
+    func appReadsText() {
+        let promise = unreadPromise
+        unreadPromise = nil
+        promise?()
+    }
+
+    var holdsUnreadPromise: Bool { unreadPromise != nil }
 
     /// What a user ⌘C does.
     func userCopy(_ string: String) {
@@ -61,8 +85,8 @@ final class PasteInserterTests: XCTestCase {
     func testSinglePasteRestoresUserClipboard() async {
         board.userCopy("X")
         let paster = makePaster()
-        let posted = await paster.paste("hello")
-        XCTAssertTrue(posted)
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .posted)
         XCTAssertEqual(board.string, "hello")
         await paster.restoreTask?.value
         XCTAssertEqual(board.string, "X")
@@ -128,10 +152,257 @@ final class PasteInserterTests: XCTestCase {
     func testFailedKeystrokeLeavesTranscriptOnClipboard() async {
         board.userCopy("X")
         let paster = makePaster(posts: false)
-        let posted = await paster.paste("hello")
-        XCTAssertFalse(posted)
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .notPosted)
         XCTAssertNil(paster.restoreTask)
         XCTAssertEqual(board.string, "hello")
+    }
+
+    func testQuittingHandsTheClipboardBackWithoutWaiting() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        _ = await paster.paste("hello")
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "X")
+    }
+
+    func testQuittingLeavesACopyTheUserMadeSince() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        _ = await paster.paste("hello")
+        board.userCopy("Y")
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "Y")
+    }
+}
+
+/// The paste that puts the transcript on the clipboard as a promise and
+/// reads the outcome off whether anything asked for it.
+@MainActor
+final class PasteAwaitingReadTests: XCTestCase {
+    private var board: FakePasteboard!
+    /// Runs as the ⌘V goes out — where an app's read of the clipboard lands.
+    private var onKeystroke: (() -> Void)?
+
+    override func setUp() async throws {
+        board = FakePasteboard()
+        onKeystroke = nil
+    }
+
+    private func makePaster(delay: TimeInterval = 0.05, grace: TimeInterval = 0.01, posts: Bool = true) -> PasteInserter {
+        PasteInserter(
+            pasteboard: board, restoreDelay: delay, readGrace: grace, waitsForRead: { true },
+            postKeystroke: { [weak self] in
+                self?.onKeystroke?()
+                return posts
+            }
+        )
+    }
+
+    func testAReadIsReportedAndTheClipboardRestored() async {
+        board.userCopy("X")
+        onKeystroke = { [board] in board?.appReadsText() }
+        let paster = makePaster()
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .read)
+        XCTAssertEqual(board.string, "hello")
+        await paster.restoreTask?.value
+        XCTAssertEqual(board.string, "X")
+    }
+
+    /// The case the fixed delay cannot see: ⌘V went out and no app took it.
+    func testAPasteNothingReadIsReportedAndTheTextLeftInPlace() async {
+        board.userCopy("X")
+        let paster = makePaster()
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .unread)
+        XCTAssertNil(paster.restoreTask)
+        XCTAssertEqual(board.string, "hello")
+        XCTAssertFalse(board.holdsUnreadPromise, "words left for the user's ⌘V must outlive this process")
+    }
+
+    /// Leaving the words for the user's ⌘V must not cost them what they had
+    /// copied: the next paste carries it forward and restores it.
+    func testWhatTheUserCopiedComesBackAfterAPasteNothingRead() async {
+        board.userCopy("X")
+        let paster = makePaster()
+        _ = await paster.paste("unread")
+        onKeystroke = { [board] in board?.appReadsText() }
+        _ = await paster.paste("read")
+        await paster.restoreTask?.value
+        XCTAssertEqual(board.string, "X")
+    }
+
+    func testQuittingAfterAPasteNothingReadGivesTheUsersClipboardBack() async {
+        board.userCopy("X")
+        let paster = makePaster()
+        _ = await paster.paste("unread")
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "X")
+    }
+
+    /// A copy the user makes after the words were left is theirs to keep.
+    func testACopyAfterAPasteNothingReadIsNeverOverwritten() async {
+        board.userCopy("X")
+        let paster = makePaster()
+        _ = await paster.paste("unread")
+        board.userCopy("Y")
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "Y")
+    }
+
+    func testAReadDuringTheWaitEndsItEarly() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        Task { @MainActor [board] in
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            board?.appReadsText()
+        }
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .read)
+    }
+
+    func testACopyTheUserMakesWhileWaitingIsNeverCalledUnread() async {
+        board.userCopy("X")
+        let paster = makePaster()
+        Task { @MainActor [board] in
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            board?.userCopy("Y")
+        }
+        let result = await paster.paste("hello")
+        // `.unread` would have the caller write the transcript over "Y".
+        XCTAssertEqual(result, .posted)
+        XCTAssertNil(paster.restoreTask)
+        XCTAssertEqual(board.string, "Y")
+    }
+
+    /// The menu's "Paste Last Transcript" can start while a dictation's paste
+    /// is still waiting on its read.
+    func testANewerPasteReleasesTheOneStillWaiting() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        let first = Task { @MainActor in await paster.paste("first") }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        onKeystroke = { [board] in board?.appReadsText() }
+        let second = await paster.paste("second")
+        let firstResult = await first.value
+        XCTAssertEqual(firstResult, .posted)
+        XCTAssertEqual(second, .read)
+        XCTAssertEqual(board.string, "second")
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "X")
+    }
+
+    func testCopyOnlyReleasesThePasteStillWaiting() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        let waiting = Task { @MainActor in await paster.paste("hello") }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        paster.copyOnly("chip text")
+        let result = await waiting.value
+        XCTAssertEqual(result, .posted)
+        XCTAssertEqual(board.string, "chip text")
+    }
+
+    func testFailedKeystrokeDoesNotWaitForARead() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60, posts: false)
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .notPosted)
+        XCTAssertEqual(board.string, "hello")
+    }
+
+    /// A pasteboard that will not take a promise still gets the words, and
+    /// with nothing to wait on the paste is the fixed-delay one.
+    func testARefusedPromiseFallsBackToTheFixedDelay() async {
+        board.userCopy("X")
+        board.acceptsPromises = false
+        let paster = makePaster()
+        let result = await paster.paste("hello")
+        XCTAssertEqual(result, .posted)
+        XCTAssertEqual(board.string, "hello")
+        await paster.restoreTask?.value
+        XCTAssertEqual(board.string, "X")
+    }
+
+    func testQuittingBeforeAnyReadHandsTheClipboardBack() async {
+        board.userCopy("X")
+        let paster = makePaster(delay: 60)
+        let waiting = Task { @MainActor in await paster.paste("hello") }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        XCTAssertTrue(board.holdsUnreadPromise)
+        paster.restoreNow()
+        _ = await waiting.value
+        XCTAssertEqual(board.string, "X")
+    }
+
+    // MARK: How long the transcript stays once read
+
+    func testAnEarlyReadStillWaitsOutTheFixedDelay() {
+        let wait = PasteInserter.restoreWait(sincePosted: .milliseconds(30), delay: 1.0, grace: 0.2)
+        XCTAssertEqual(wait, 0.97, accuracy: 0.0001)
+    }
+
+    func testALateReadGetsTheGraceAfterIt() {
+        let wait = PasteInserter.restoreWait(sincePosted: .milliseconds(950), delay: 1.0, grace: 0.2)
+        XCTAssertEqual(wait, 0.2, accuracy: 0.0001)
+    }
+}
+
+/// The real pasteboard, on a private name so the user's clipboard is never
+/// touched: the promise behaviour everything above takes on trust.
+@MainActor
+final class SystemPasteboardPromiseTests: XCTestCase {
+    private var pasteboard: NSPasteboard!
+    private var store: SystemPasteboard!
+    private var reads = 0
+
+    override func setUp() async throws {
+        pasteboard = NSPasteboard(name: NSPasteboard.Name("io.github.cyanxxy.whisperjot.tests.\(UUID().uuidString)"))
+        store = SystemPasteboard(pasteboard)
+        reads = 0
+    }
+
+    override func tearDown() async throws {
+        pasteboard.releaseGlobally()
+    }
+
+    private func promise(_ text: String) -> Bool {
+        store.replaceContents(
+            with: [PasteInserter.sessionMarker: Data("marker".utf8)], promising: text,
+            onRead: { [weak self] in self?.reads += 1 }
+        )
+    }
+
+    func testThePromiseIsKeptOnceWhenTheTextIsAskedFor() {
+        XCTAssertTrue(promise("hello"))
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(pasteboard.string(forType: .string), "hello")
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(pasteboard.string(forType: .string), "hello")
+        XCTAssertEqual(reads, 1)
+    }
+
+    /// The restore check and the next paste's snapshot both read the
+    /// pasteboard. Neither may be mistaken for the app taking the text.
+    func testReadingOurOwnItemDoesNotKeepThePromise() {
+        XCTAssertTrue(promise("hello"))
+        let items = store.readItems()
+        XCTAssertNotNil(items.first?[PasteInserter.sessionMarker])
+        XCTAssertNil(items.first?[.string])
+        XCTAssertEqual(reads, 0)
+    }
+
+    func testAPromiseDoesNotMoveTheChangeCountWhenKept() {
+        XCTAssertTrue(promise("hello"))
+        let written = store.changeCount
+        _ = pasteboard.string(forType: .string)
+        XCTAssertEqual(store.changeCount, written)
+    }
+
+    func testSomeoneElsesItemsAreStillReadInFull() {
+        store.replaceContents(with: [[.string: Data("theirs".utf8)]])
+        XCTAssertEqual(store.readItems().first?[.string], Data("theirs".utf8))
     }
 }
 
@@ -148,6 +419,10 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// Runs inside the AX attempt — lets a test change the world mid-flight.
     private var duringAX: (() -> Void)?
     private var canPost = true
+    private var waitsForRead = false
+    /// Whether the app in front takes the text when the ⌘V arrives.
+    private var appReadsOnPaste = true
+    private var paster: PasteInserter!
 
     override func setUp() async throws {
         board = FakePasteboard()
@@ -158,13 +433,21 @@ final class InsertionCoordinatorTests: XCTestCase {
         axResult = .notPossible
         duringAX = nil
         canPost = true
+        waitsForRead = false
+        appReadsOnPaste = true
     }
 
     private func makeCoordinator() -> InsertionCoordinator {
-        let paster = PasteInserter(pasteboard: board, restoreDelay: 0.02, postKeystroke: { [weak self] in
-            self?.keystrokes += 1
-            return true
-        })
+        let paster = PasteInserter(
+            pasteboard: board, restoreDelay: 0.02, readGrace: 0.01,
+            waitsForRead: { [weak self] in self?.waitsForRead ?? false },
+            postKeystroke: { [weak self] in
+                self?.keystrokes += 1
+                if self?.appReadsOnPaste == true { self?.board.appReadsText() }
+                return true
+            }
+        )
+        self.paster = paster
         return InsertionCoordinator(
             paster: paster,
             axInsert: { [weak self] _, target in
@@ -183,6 +466,32 @@ final class InsertionCoordinatorTests: XCTestCase {
 
     private var context: DictationContext {
         DictationContext(targetAppBundleID: "com.example.editor", targetAppName: "Editor", targetPID: target)
+    }
+
+    func testACheckedPasteTheAppTookIsInserted() async {
+        waitsForRead = true
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .inserted)
+        await paster.restoreTask?.value
+        XCTAssertEqual(board.string, "X")
+    }
+
+    /// Reported as inserted before pastes were checked, with the transcript
+    /// then taken off the clipboard a second later.
+    func testACheckedPasteNoAppTookStaysOnTheClipboard() async {
+        waitsForRead = true
+        appReadsOnPaste = false
+        board.userCopy("X")
+        let outcome = await makeCoordinator().insert("hi", context: context)
+        XCTAssertEqual(outcome, .fellBackToClipboard)
+        XCTAssertEqual(keystrokes, 1)
+        XCTAssertNil(paster.restoreTask)
+        XCTAssertEqual(board.string, "hi")
+        XCTAssertFalse(board.holdsUnreadPromise, "the chip's text must be on the clipboard outright")
+        // The floor here must not throw away what the user had copied.
+        paster.restoreNow()
+        XCTAssertEqual(board.string, "X")
     }
 
     func testNotPossibleFallsToPaste() async {

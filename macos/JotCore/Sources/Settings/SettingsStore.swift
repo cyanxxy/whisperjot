@@ -201,6 +201,23 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "experimentalNoiseHandling")
     }
 
+    /// Experimental: when the words have to be pasted, put them on the
+    /// clipboard as a promise and wait to see it read (`PasteInserter`).
+    ///
+    /// Off by default because the two things it changes are both visible and
+    /// neither has been lived with yet: a paste that no app took now ends as
+    /// "Copied — press ⌘V" with the words left on the clipboard, a second
+    /// after the key-up, where it used to be reported as inserted; and an app
+    /// that takes longer than that second to read the clipboard gets the same
+    /// ending, with its paste then landing anyway.
+    public var pasteWaitsForRead: Bool {
+        Self.defaults.bool(forKey: "pasteWaitsForRead")
+    }
+
+    public func setPasteWaitsForRead(_ enabled: Bool) {
+        Self.set(enabled, forKey: "pasteWaitsForRead")
+    }
+
     /// Which GGUF model transcribes, when that service is chosen. An id
     /// this build does not know (a downgrade, or a model we dropped) reads as
     /// nothing chosen rather than failing a dictation.

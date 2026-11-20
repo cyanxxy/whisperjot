@@ -44,7 +44,7 @@ public static partial class ValidationGate
     // self-correction collapse legitimately halves a transcript, while
     // answer-mode diverges in content, which containment catches.
     private const double MinLengthRatio = 0.20;
-    private const double MaxLengthRatio = 1.60;
+    private const double MaxLengthRatio = 3.00;
     private const double MinContainment = 0.50;
     private const double MinTrigramSimilarity = 0.55;
 

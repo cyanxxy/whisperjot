@@ -85,7 +85,19 @@ public struct AppleIntelligenceRewriter: OnDeviceRewriter {
     public func rewrite(instructions: String, request: String) async throws -> String {
         let session = LanguageModelSession(model: model, instructions: instructions)
         return try await GeminiClient.withDeadline(seconds: Self.deadline) {
-            try await session.respond(to: request, options: GenerationOptions(samplingMode: .greedy)).content
+            try await session.respond(to: request, options: Self.options).content
         }
+    }
+
+    /// The same option under the name each SDK has for it. The macOS 27 SDK
+    /// renamed `sampling:` to `samplingMode:` and deprecates the old name; CI
+    /// builds on the macOS 26 image, whose SDK has only the old one. Swift 6.4
+    /// is the compiler that ships with the 27 SDK.
+    private static var options: GenerationOptions {
+        #if compiler(>=6.4)
+        GenerationOptions(samplingMode: .greedy)
+        #else
+        GenerationOptions(sampling: .greedy)
+        #endif
     }
 }

@@ -59,7 +59,11 @@ jobs:
       - name: Generate project
         run: xcodegen generate
       - name: Build (unsigned)
+        # Without pipefail the step takes tail's exit code, not xcodebuild's,
+        # and a build that fails to compile passes (the default shell is
+        # `bash -e`, no pipefail).
         run: |
+          set -o pipefail
           xcodebuild build \
             -project Jot.xcodeproj \
             -scheme Jot \

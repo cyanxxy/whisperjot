@@ -43,8 +43,30 @@ jobs:
         working-directory: macos
     steps:
       - uses: actions/checkout@v4
+      # SwiftPM's build folder, from main's last run: dependency checkouts and
+      # their compiled modules. A fresh checkout gives every JotCore source a
+      # new mtime, so JotCore itself always recompiles; only the dependencies
+      # (fetched in ~22 s and compiled in most of the 92 s build) are reused.
+      # The key names the compiler and Package.resolved, so a new Xcode on the
+      # image or a dependency bump starts clean.
+      - name: Name the toolchain
+        id: toolchain
+        run: echo "id=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: Restore the SwiftPM build
+        id: spm
+        uses: actions/cache/restore@v4
+        with:
+          path: macos/JotCore/.build
+          key: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.resolved') }}-
       - name: Run package tests
         run: swift test --package-path JotCore
+      - name: Save the SwiftPM build
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: macos/JotCore/.build
+          key: ${{ steps.spm.outputs.cache-primary-key }}
 
   macos-app-build:
     name: macOS · App build

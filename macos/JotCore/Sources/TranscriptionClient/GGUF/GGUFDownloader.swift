@@ -76,9 +76,12 @@ public actor GGUFDownloader {
     public typealias Fetch = @Sendable (_ url: URL, _ from: Int64, _ through: Int64) async throws -> Response
 
     private let fetch: Fetch
+    /// How long to wait before asking for a failed piece again.
+    private let retryPause: Duration
 
-    public init(fetch: Fetch? = nil) {
+    public init(fetch: Fetch? = nil, retryPause: Duration = .seconds(2)) {
         self.fetch = fetch ?? GGUFDownloader.urlSessionFetch
+        self.retryPause = retryPause
     }
 
     public enum Failure: Error, Equatable {
@@ -178,7 +181,7 @@ public actor GGUFDownloader {
                 }
                 // A signed CDN link may have expired: ask the original again.
                 url = origin
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(for: retryPause)
             }
         }
         try promote(partial, to: destination, artifact: artifact)

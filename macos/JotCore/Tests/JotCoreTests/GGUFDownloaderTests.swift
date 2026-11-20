@@ -130,10 +130,15 @@ final class GGUFDownloaderTests: XCTestCase {
         var last: Double? { all.last }
     }
 
+    /// No pause between retries: the retry paths are what is under test,
+    /// and the shipped two-second wait made each of them cost four seconds.
     private func downloader(_ server: Server) -> GGUFDownloader {
-        GGUFDownloader(fetch: { _, from, through in
-            try await server.answer(from: from, through: through)
-        })
+        GGUFDownloader(
+            fetch: { _, from, through in
+                try await server.answer(from: from, through: through)
+            },
+            retryPause: .zero
+        )
     }
 
     private var installed: URL { GGUFCatalog.fileURL(artifact) }

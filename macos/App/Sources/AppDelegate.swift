@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// jot:// URL scheme — Raycast/Shortcuts automation + headless UI checks.
     /// jot://settings[/general|dictation|privacy|advanced] | history | dictionary
-    ///   | onboarding | start-hands-free | stop
+    ///   | onboarding | start-hands-free | stop | toggle | cancel
     /// NOTE: registered via NSAppleEventManager in didFinishLaunching — the
     /// NSApplicationDelegate application(_:open:) path is NOT delivered under the
     /// SwiftUI App lifecycle.
@@ -208,6 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             case "start-hands-free": self?.dictationController?.startHandsFree()
             case "stop": self?.dictationController?.coordinator.handle(.finalize)
+            // One link to bind to one key or button (a Stream Deck, a mouse
+            // button): start and stop each needed to know which was due.
+            case "toggle": self?.dictationController?.toggleHandsFree()
+            // What Esc does, for a launcher or a foot pedal that cannot press it.
+            case "cancel": self?.dictationController?.coordinator.handle(.cancel)
             #if DEBUG
             // jot://set/<key>/<true|false> — flips a boolean setting through
             // the REAL SettingsStore setter (and its change notification), so the

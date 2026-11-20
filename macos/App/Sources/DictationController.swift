@@ -795,6 +795,16 @@ final class DictationController {
         coordinator.handle(.lockIn)
     }
 
+    /// Stops the dictation being recorded, or starts a hands-free one. While
+    /// the last one is still transcribing this is the refused start, error
+    /// earcon included: nothing is recording, so there is nothing to stop.
+    func toggleHandsFree() {
+        switch coordinator.state {
+        case .warming, .recording: coordinator.handle(.finalize)
+        default: startHandsFree()
+        }
+    }
+
     /// Cmd-Q mid-recording must not strand the words — the coordinator closes
     /// the CAF and writes .recorded meta; next launch's RecoveryScanner picks
     /// the transcript up. False when there is nothing to wait for.

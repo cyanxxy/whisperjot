@@ -30,12 +30,6 @@ inputs:
   mode:
     description: restore or save
     default: restore
-  scope:
-    description: >-
-      Names the job's own package cache. A job that publishes for a runtime
-      restores runtime and ILCompiler packs a plain build never needs, and a
-      cache key, once saved, cannot be saved again.
-    default: build
 runs:
   using: composite
   steps:
@@ -59,8 +53,8 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ~/.nuget/packages
-        key: nuget-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}
-        restore-keys: nuget-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-
+        key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}
+        restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Save the .NET SDK
       if: inputs.mode == 'save' && runner.os == 'Windows' && github.ref == 'refs/heads/main'
@@ -73,4 +67,4 @@ runs:
       uses: actions/cache/save@v4
       with:
         path: ~/.nuget/packages
-        key: nuget-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}
+        key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('windows/Directory.Packages.props', 'windows/**/*.csproj', 'windows/global.json') }}

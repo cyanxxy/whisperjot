@@ -36,7 +36,7 @@ concurrency:
 
 # Each job has a time budget, about twice its p95 on main, so a hang or a
 # slowdown fails instead of running for GitHub's default six hours (on a
-# macOS runner, $22 of compute). The package job's budget covers a rebuild
+# macOS runner, $22 of compute). The Windows build's budget covers a rebuild
 # of transcribe.cpp, which its cache misses only when the script changes.
 jobs:
   # One macOS job, not three: macOS compute costs six times Windows' per
@@ -132,44 +132,8 @@ jobs:
   # than cross-compiled: Native AOT can cross-compile x64 <-> Arm64 on Windows,
   # but only with the matching MSVC Arm64 build tools present, and an Arm64
   # runner also proves the Windows App SDK's Arm64 packages resolve.
-  windows-test:
+  windows-build:
     name: Windows · Build and test (${{ matrix.arch }})
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-            platform: x64
-            rid: win-x64
-          - arch: arm64
-            runner: windows-11-arm
-            platform: ARM64
-            rid: win-arm64
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        working-directory: windows
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/dotnet
-        with:
-          scope: test
-      - name: Build
-        run: dotnet build WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }}
-      - name: Test
-        run: dotnet test --solution WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }} --no-build
-      - uses: ./.github/actions/dotnet
-        with:
-          mode: save
-          scope: test
-
-  # The two packages users get, in a job of their own so they build while the
-  # tests run: each publish compiles what it ships anyway (the MSIX builds
-  # under its own platform output path), so the split repeats only setup.
-  windows-package:
-    name: Windows · Package (${{ matrix.arch }})
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -190,8 +154,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/dotnet
-        with:
-          scope: package
       # transcribe.cpp, the on-device runtime Parakeet runs on. Long to build
       # (every CPU tier, and on x64 the Vulkan shaders), so cached on the
       # script, which pins the revision and the flags. Restore and save are
@@ -231,6 +193,10 @@ jobs:
         with:
           path: windows/build/transcribe/${{ matrix.arch }}
           key: ${{ steps.transcribe-cache.outputs.cache-primary-key }}
+      - name: Build
+        run: dotnet build WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }}
+      - name: Test
+        run: dotnet test --solution WhisperJot.slnx -c Release -p:Platform=${{ matrix.platform }} --no-build
       # Native AOT compiles only on Windows; this is where AOT regressions surface.
       - name: Native AOT publish (headless)
         run: dotnet publish src/WhisperJot.Headless -r ${{ matrix.rid }} -c Release -o artifacts/headless
@@ -286,4 +252,3 @@ jobs:
       - uses: ./.github/actions/dotnet
         with:
           mode: save
-          scope: package

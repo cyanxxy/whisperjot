@@ -524,7 +524,7 @@ struct DictationPane: View {
                         // Switching it on is an explicit "try again" — clear the
                         // streak that suppressed it, but keep the history so the
                         // footer still tells the truth about how it has gone.
-                        if enabled { LiveStats().clearStreak() }
+                        if enabled { LiveStats(provider: provider).clearStreak() }
                     }
                     // The legacy transport is a different endpoint entirely, so
                     // live cannot run alongside it. Disabling the control says so;
@@ -547,15 +547,16 @@ struct DictationPane: View {
                     }
                     Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. On this Mac it runs on Apple Intelligence instead: nothing is sent and no key is needed, but it takes a second or two, misses more spoken corrections than Gemini does, and leaves dictations over about 100 words as they are. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. Pressing Return sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too. All off by default.")
                     if liveAvailable {
+                        let liveStats = LiveStats(provider: provider)
                         // Live failing is invisible by design — it just looks like
                         // a slower dictation — so without this the question "is it
                         // actually working?" has no answer.
-                        if let summary = LiveStats().summary {
+                        if let summary = liveStats.summary {
                             Text(summary)
                         }
                         // Paused live still shows its toggle as on; say why
                         // dictations are uploading, and when it tries again.
-                        if liveTranscription, let paused = LiveStats().pauseNotice {
+                        if liveTranscription, let paused = liveStats.pauseNotice {
                             Text(paused)
                         }
                     }
@@ -616,6 +617,18 @@ struct PrivacyPane: View {
     @State private var confirmingDelete = false
     @State private var confirmingKeyRemoval = false
     @State private var provider = SettingsStore().transcriptionProvider
+    @State private var cleanupPass = SettingsStore().smartCleanupPassEnabled
+    @State private var toneModel = SettingsStore().toneModel
+    @State private var useScreenContext = SettingsStore().useScreenContext
+    @State private var hasGeminiKey = KeychainStore.hasAPIKey
+
+    private var toneUsesGemini: Bool {
+        cleanupPass && (provider == .gemini || (toneModel == .gemini && hasGeminiKey))
+    }
+
+    private var toneUsesOnDevice: Bool {
+        cleanupPass && provider != .gemini && toneModel == .onDevice
+    }
 
     /// Where recordings go with the service picked in Transcription.
     private var audioDestination: String {
@@ -629,6 +642,34 @@ struct PrivacyPane: View {
         case .openRouter: return "Sent to OpenRouter (openrouter.ai) with your key, and on to the company serving the model"
         case .parakeet, .appleSpeech, .gguf: return "Never leaves — transcribed on this Mac"
         }
+    }
+
+    private var transcriptDestination: String {
+        if toneUsesGemini {
+            return "Sent to Google (Gemini), once, for tone matching"
+        }
+        if toneUsesOnDevice {
+            return "Never leaves — tone matching runs on Apple Intelligence on this Mac"
+        }
+        return "Never leaves this Mac"
+    }
+
+    private var dictionaryDestination: String {
+        if !provider.isOnDevice {
+            return "Sent with the audio, so names are spelled right as you speak"
+        }
+        if toneUsesGemini {
+            return "Sent to Google (Gemini) for tone matching; applied on this Mac otherwise"
+        }
+        return "Never leave — applied on this Mac"
+    }
+
+    private var screenTermsDestination: String {
+        guard useScreenContext else { return "Off — nothing from your windows is read" }
+        if !provider.isOnDevice || toneUsesGemini {
+            return "Up to 30 names/terms from the active window sent per dictation (secrets and links scrubbed)"
+        }
+        return "Up to 30 names/terms from the active window — used on this Mac only"
     }
 
     var body: some View {
@@ -656,14 +697,17 @@ struct PrivacyPane: View {
 
             Section {
                 LabeledContent("Audio") { Text(audioDestination) }
-                LabeledContent("Transcript text") { Text("Only if tone matching is on — then to Google, once. Otherwise it never leaves") }
-                LabeledContent("Dictionary terms") { Text(provider.isOnDevice ? "Never leave — applied on this Mac" : "Sent with the audio, so names are spelled right as you speak") }
+                LabeledContent("Transcript text") { Text(transcriptDestination) }
+                LabeledContent("Dictionary terms") { Text(dictionaryDestination) }
+                LabeledContent("Words on screen") { Text(screenTermsDestination) }
                 LabeledContent("Everything else") { Text("Never leaves this Mac") }
             } header: {
                 Text("What leaves your Mac")
             } footer: {
                 Text(provider.isOnDevice
-                     ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Your recordings are transcribed on this Mac, so \(AppIdentity.displayName) needs no network at all — only Gemini, if you turn tone matching on."
+                     ? (toneUsesGemini
+                        ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Recordings stay on this Mac; only tone matching talks to Google (Gemini) with your key."
+                        : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation.")
                      : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
             }
 
@@ -690,6 +734,16 @@ struct PrivacyPane: View {
                 ) {
                     Button("Delete Everything", role: .destructive) { onDeleteAllHistory() }
                 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            switch note.object as? String {
+            case "transcriptionProvider": provider = settings.transcriptionProvider
+            case "smartCleanupPass": cleanupPass = settings.smartCleanupPassEnabled
+            case "toneModel": toneModel = settings.toneModel
+            case "useScreenContext": useScreenContext = settings.useScreenContext
+            case "apiKey": hasGeminiKey = KeychainStore.hasAPIKey
+            default: break
             }
         }
     }
@@ -1103,9 +1157,16 @@ struct TranscriptionServiceSection: View {
     @State private var appleLocales: [Locale] = []
     @State private var appleInstalled: Set<String> = []
     @State private var appleLanguageTag: String?
+    /// What "Follow the Mac's language" actually resolves to (BCP-47), or nil
+    /// when macOS's current language has no Apple Speech model.
+    @State private var appleDefaultResolvedTag: String?
+    @State private var appleDefaultChecked = false
     @State private var appleInstalling = false
     @State private var appleInstallProgress: Double?
     @State private var appleInstallFailed: String?
+    /// Bumped when a provider's model override or local selection changes so
+    /// ServiceCard subtitles (e.g. OpenRouter's chosen model) redraw at once.
+    @State private var modelRevision = 0
     /// Whether this Mac has Apple's on-device transcriber at all. Read once:
     /// both the card and the setup rows ask, and neither should call into the
     /// framework while laying out.
@@ -1171,7 +1232,8 @@ struct TranscriptionServiceSection: View {
             parakeetPreparing = note.object as? ParakeetModel.Readiness == .preparing
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            switch note.object as? String {
+            let key = note.object as? String
+            switch key {
             case "transcriptionProvider":
                 provider = settings.transcriptionProvider
             case "apiKey":
@@ -1182,7 +1244,16 @@ struct TranscriptionServiceSection: View {
             case "parakeetVariant":
                 parakeetVariant = settings.parakeetVariant
                 modelInstalled = ParakeetModel.isInstalled
+                modelRevision += 1
                 refreshReadiness()
+            case "ggufModel":
+                ggufModelID = settings.ggufModel?.id
+                modelRevision += 1
+                refreshReadiness()
+            case "appleSpeechLocale", "appleSpeechInstalled":
+                refreshAppleSpeech()
+            case _ where key?.hasPrefix("modelOverride.") == true:
+                modelRevision += 1
             default:
                 break
             }
@@ -1226,8 +1297,12 @@ struct TranscriptionServiceSection: View {
                 spacing: JotUI.Spacing.s
             ) {
                 ForEach(options, id: \.self) { option in
+                    let _ = modelRevision
                     ServiceCard(
-                        provider: option, selected: option == provider, ready: readiness[option] ?? false,
+                        provider: option,
+                        modelName: option.modelName,
+                        selected: option == provider,
+                        ready: readiness[option] ?? false,
                         blocker: blocker(for: option),
                         preparing: (option == .parakeet && parakeetPreparing)
                             || (option == .appleSpeech && appleInstalling)
@@ -1494,6 +1569,13 @@ struct TranscriptionServiceSection: View {
                 .foregroundStyle(JotUI.Colors.error)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        idleUnloadRows
+    }
+
+    /// Shared by Parakeet and GGUF: both hold hundreds of megabytes of resident
+    /// buffers and are unloaded by the same idle sweeper.
+    @ViewBuilder
+    private var idleUnloadRows: some View {
         Toggle("Give the model back when idle", isOn: $unloadWhenIdle)
             .onChange(of: unloadWhenIdle) { _, on in
                 settings.setUnloadLocalModelWhenIdle(on)
@@ -1591,6 +1673,7 @@ struct TranscriptionServiceSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        idleUnloadRows
     }
 
     private func downloadGGUF(_ model: GGUFCatalog.Artifact) {
@@ -1672,6 +1755,12 @@ struct TranscriptionServiceSection: View {
                     Label("Language ready on this Mac", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(JotUI.Colors.success)
                     Spacer()
+                } else if appleLanguageTag == nil, appleDefaultChecked, appleDefaultResolvedTag == nil {
+                    Text("Apple Speech has no model for this Mac's language — pick one above.")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
                 } else {
                     Button("Download language") { installAppleSpeech() }
                     Spacer()
@@ -1689,9 +1778,10 @@ struct TranscriptionServiceSection: View {
     /// Whether the language this provider would actually use is installed.
     private var appleSpeechReady: Bool {
         guard let chosen = appleLanguageTag else {
-            // Following the Mac's language: any installed locale means the
-            // resolver has something to land on.
-            return !appleInstalled.isEmpty
+            // Following the Mac's language: the Mac's OWN resolved locale must
+            // be installed, not merely any preinstalled locale like en-US.
+            guard let resolved = appleDefaultResolvedTag else { return false }
+            return appleInstalled.contains(resolved)
         }
         return appleInstalled.contains(chosen)
     }
@@ -1701,12 +1791,15 @@ struct TranscriptionServiceSection: View {
         Task {
             let supported = await AppleSpeech.supportedLocales()
             let installed = await AppleSpeech.installedLocales()
+            let defaultResolved = await AppleSpeech.resolvedLocale(for: .current)
             await MainActor.run {
                 appleLocales = supported.sorted {
                     ($0.localizedString(forIdentifier: $0.identifier) ?? $0.identifier)
                         < ($1.localizedString(forIdentifier: $1.identifier) ?? $1.identifier)
                 }
                 appleInstalled = Set(installed.map { $0.identifier(.bcp47) })
+                appleDefaultResolvedTag = defaultResolved?.identifier(.bcp47)
+                appleDefaultChecked = true
                 appleLanguageTag = settings.appleSpeechLocale?.identifier(.bcp47)
                 refreshReadiness()
             }
@@ -1801,7 +1894,7 @@ struct TranscriptionServiceSection: View {
             return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with vocabulary boosting on it also guides the model while it transcribes."
                 + Self.sharedNote(provider)
         case .appleSpeech:
-            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. Your Dictionary guides the model while it transcribes, as a hint rather than a correction afterwards."
+            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. Your Dictionary guides the model while it transcribes and corrects spellings afterwards."
                 + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes."
@@ -1930,6 +2023,7 @@ private struct ServiceCard: View {
     typealias Provider = SettingsStore.TranscriptionProvider
 
     let provider: Provider
+    let modelName: String
     let selected: Bool
     let ready: Bool
     /// What this service is waiting for, shown when it is not ready.
@@ -1951,7 +2045,7 @@ private struct ServiceCard: View {
                         Text(provider.displayName)
                             .font(JotUI.TypeScale.title())
                             .foregroundStyle(JotUI.Colors.onSurface)
-                        Text(provider.modelName)
+                        Text(modelName)
                             .font(JotUI.TypeScale.labelSmall())
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                             .lineLimit(1)
@@ -1991,7 +2085,7 @@ private struct ServiceCard: View {
         .onHover { hovering = $0 }
         .animation(JotMotion.fastEffects, value: hovering)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(provider.displayName), \(provider.modelName), \(readinessText)")
+        .accessibilityLabel("\(provider.displayName), \(modelName), \(readinessText)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 

@@ -107,15 +107,24 @@ public enum AudioLimits {
         guard let ceiling = durationCeiling(provider), seconds > ceiling else { return }
         throw TranscriptionError.badRequest(
             "This recording is \(minutes(seconds)) long and \(label(provider)) accepts \(minutes(ceiling)). "
-            + "The audio is in History — switch provider in Settings to transcribe it."
+            + Self.limitAdvice
         )
     }
+
+    /// True when a `.badRequest` message came from our own pre-flight size or
+    /// duration check (not the remote server rejecting custom keywords), so
+    /// callers skip retrying without keywords and avoid re-encoding the CAF.
+    public static func isLimitMessage(_ message: String) -> Bool {
+        message.hasSuffix(Self.limitAdvice)
+    }
+
+    private static let limitAdvice = "The audio is in History — switch provider in Settings to transcribe it."
 
     private static func tooLarge(provider: Provider, bytes: Int, ceiling: Int) -> TranscriptionError {
         .badRequest(
             "This recording is too large for \(label(provider)) "
             + "(\(megabytes(bytes)) of audio against a \(megabytes(ceiling)) request limit). "
-            + "The audio is in History — switch provider in Settings to transcribe it."
+            + Self.limitAdvice
         )
     }
 

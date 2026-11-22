@@ -193,7 +193,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     ) async throws -> String {
         do {
             return try await send(plan.combined)
-        } catch TranscriptionError.badRequest(let message) where !plan.combined.isEmpty {
+        } catch TranscriptionError.badRequest(let message) where !plan.combined.isEmpty && !AudioLimits.isLimitMessage(message) {
             if plan.combined != plan.dictionary, !plan.dictionary.isEmpty {
                 Log.transcription.error("transcribe rejected with screen vocabulary (\(message, privacy: .private)) — retrying with dictionary only")
                 do {

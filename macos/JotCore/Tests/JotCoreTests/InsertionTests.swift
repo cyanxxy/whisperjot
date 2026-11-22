@@ -511,6 +511,23 @@ final class InsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(returns, 0)
     }
 
+    /// Manual "Paste Last Transcript" passes `allowSubmit: false` so it never
+    /// presses Return into whatever app is frontmost.
+    func testNoReturnWhenAllowSubmitIsFalse() async {
+        submits = true
+        axResult = .landed
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: false)
+        XCTAssertEqual(outcome, .inserted)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testPasteSubmitDelayCoversReadGrace() {
+        XCTAssertGreaterThanOrEqual(
+            InsertionCoordinator.pasteSubmitDelay,
+            .milliseconds(Int(PasteInserter.readGrace * 1_000))
+        )
+    }
+
     /// A ⌘V that only went out: sending now could send the message without
     /// the words in it.
     func testNoReturnAfterAPasteNobodyCanVouchFor() async {

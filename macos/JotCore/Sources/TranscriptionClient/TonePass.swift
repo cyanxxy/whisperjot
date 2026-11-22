@@ -19,8 +19,65 @@ import Foundation
 /// in, and on the way out the validation gate, the Dictionary's guarantee and
 /// the raw transcript whenever there is any doubt. One copy, so a second
 /// model cannot end up with a weaker gate than the first.
-struct TonePass {
+public struct TonePass: Sendable {
     let settings: SettingsStore
+
+    public init(settings: SettingsStore = SettingsStore()) {
+        self.settings = settings
+    }
+
+    /// Applies the user's configured tone pass (Gemini or on-device Apple
+    /// Intelligence) to a finished live transcript, matching the batch paths.
+    public static func applyToLive(
+        _ result: TranscriptionResult,
+        context: DictationContext,
+        gemini: GeminiTranscriptionService,
+        onDevice: any OnDeviceRewriter = AppleIntelligenceRewriter(),
+        settings: SettingsStore = SettingsStore()
+    ) async -> TranscriptionResult {
+        guard settings.formattingPolicy.cleanupPass else { return result }
+        let provider = settings.transcriptionProvider
+        if provider == .gemini {
+            let config = settings.geminiConfig
+            let cleaned = await gemini.cleanupOrFallback(
+                raw: result.rawTranscript, context: context, config: config
+            )
+            return TranscriptionResult(
+                rawTranscript: result.rawTranscript,
+                cleanedTranscript: cleaned,
+                modelID: "\(result.modelID)+\(config.cleanupModel)"
+            )
+        }
+        let route = EngineTranscriptionService.toneRoute(
+            passOn: true,
+            choice: settings.toneModel,
+            hasGeminiKey: KeychainStore.hasAPIKey,
+            onDeviceTakesIt: onDevice.isAvailable && onDevice.takes(result.rawTranscript)
+        )
+        switch route {
+        case .none:
+            return result
+        case .gemini:
+            let config = settings.geminiConfig
+            let cleaned = await gemini.cleanupOrFallback(
+                raw: result.rawTranscript, context: context, config: config
+            )
+            return TranscriptionResult(
+                rawTranscript: result.rawTranscript,
+                cleanedTranscript: cleaned,
+                modelID: "\(result.modelID)+\(config.cleanupModel)"
+            )
+        case .onDevice:
+            let cleaned = await TonePass(settings: settings).run(raw: result.rawTranscript, context: context) { instructions, request in
+                try await onDevice.rewrite(instructions: instructions, request: request)
+            }
+            return TranscriptionResult(
+                rawTranscript: result.rawTranscript,
+                cleanedTranscript: cleaned,
+                modelID: "\(result.modelID)+\(onDevice.modelID)"
+            )
+        }
+    }
 
     /// `rewrite` gets the prompt in its two halves (`PromptV1`) and returns
     /// the model's answer. Whatever it throws costs the pass, never the

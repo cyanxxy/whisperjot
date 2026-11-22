@@ -95,9 +95,8 @@ final class ParakeetVocabularyTests: XCTestCase {
     }
 
     /// Biasing uses the Dictionary and only the Dictionary, never the screen
-    /// terms that `EngineTranscriptionService` merges into `keywords`: those
-    /// change with the frontmost window, and rebuilding the rescorer
-    /// re-tokenizes the whole list through the CTC tokenizer. An empty
+    /// terms that `EngineTranscriptionService` merges into `keywords`: every
+    /// term is spotted against the audio, and those are guesses. An empty
     /// Dictionary means no biasing, not "bias towards the screen".
     func testBiasTermsAreTheDictionaryOnly() {
         XCTAssertEqual(ParakeetEngine.biasTerms, DictionaryStore().sanitizedVocabulary())
@@ -139,5 +138,37 @@ final class ParakeetVocabularyProbeTests: XCTestCase {
             silence, variant: variant, keywords: ["WhisperJot", "Mansour"]
         )
         print("boosted transcript: \(text.debugDescription)")
+    }
+
+    /// The second dictation, which is the one that broke: the boosted path
+    /// kept its `SlidingWindowAsrManager` between clips, and one of those
+    /// takes audio once. Every dictation after the first came back empty in
+    /// 0 ms, on clear speech. Point it at a 16 kHz mono Int16 CAF.
+    ///
+    ///     JOT_VOCAB_PROBE=1 JOT_VOCAB_CLIP=/path/to/speech.caf \
+    ///       swift test --package-path macos/JotCore --filter ParakeetVocabularyProbeTests/testEveryClip
+    func testEveryClipIsTranscribedNotOnlyTheFirst() async throws {
+        guard ProcessInfo.processInfo.environment["JOT_VOCAB_PROBE"] == "1",
+              let path = ProcessInfo.processInfo.environment["JOT_VOCAB_CLIP"] else {
+            throw XCTSkip("opt-in: set JOT_VOCAB_PROBE=1 and JOT_VOCAB_CLIP=<caf>")
+        }
+        let variant = ParakeetModel.selected
+        guard ParakeetModel.isInstalled(variant) else { throw XCTSkip("\(variant.rawValue) is not downloaded") }
+        guard ParakeetVocabulary.isInstalled else { throw XCTSkip("the word-spotting model is not downloaded") }
+        SettingsStore().setParakeetVocabularyBoosting(true)
+        defer { UserDefaults.standard.removeObject(forKey: "parakeetVocabularyBoosting") }
+
+        let clip = URL(fileURLWithPath: path)
+        let keywords = ["WhisperJot", "Mansour"]
+        var transcripts: [String] = []
+        for _ in 0..<3 {
+            let started = ContinuousClock.now
+            let text = try await ParakeetRuntime.shared.transcribe(clip, variant: variant, keywords: keywords)
+            print("boosted transcript in \(ContinuousClock.now - started): \(text.debugDescription)")
+            transcripts.append(text)
+        }
+        XCTAssertFalse(transcripts[0].isEmpty, "the clip must be speech the model can hear")
+        XCTAssertEqual(transcripts[1], transcripts[0], "the second dictation must be transcribed like the first")
+        XCTAssertEqual(transcripts[2], transcripts[0])
     }
 }

@@ -44,6 +44,19 @@
         "cool",
         "stuff"
       ]
+    },
+    {
+      "input" : "今天天气，Swiftテスト",
+      "words" : [
+        "今",
+        "天",
+        "天",
+        "气",
+        "swift",
+        "テ",
+        "ス",
+        "ト"
+      ]
     }
   ],
   "normalize" : [
@@ -300,6 +313,27 @@
       "cleaned" : "Quantum chromodynamics describes strong force interactions.",
       "raw" : "buy milk and eggs tomorrow morning please",
       "reason" : "content_divergence_c0.00_t0.03"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We are evaluating a large language model today.",
+      "raw" : "we are evaluating a large language model today"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "As an AI researcher, I build evals.",
+      "raw" : "as an ai researcher I build evals"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "今天天气很好，我们去公园吧。明天再工作！",
+      "raw" : "今天天气很好我们去公园吧明天再工作"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "今天天气非常好，我觉得我们应该一起去公园散步然后吃午饭。",
+      "raw" : "今天天气",
+      "reason" : "expansion_ratio_6.50"
     }
   ]
 }

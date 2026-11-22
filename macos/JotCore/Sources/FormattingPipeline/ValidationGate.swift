@@ -72,9 +72,11 @@ public enum ValidationGate {
            cleanWords.first != rawWords.first {
             return .fail("answer_pattern")
         }
-        if cleaned.range(of: "as an ai", options: .caseInsensitive) != nil
-            || cleaned.range(of: "language model", options: .caseInsensitive) != nil {
-            return .fail("ai_selfreference")
+        for phrase in ["as an ai", "language model"] {
+            if cleaned.range(of: phrase, options: .caseInsensitive) != nil,
+               raw.range(of: phrase, options: .caseInsensitive) == nil {
+                return .fail("ai_selfreference")
+            }
         }
         guard !rawWords.isEmpty else { return .ok }
 
@@ -109,11 +111,44 @@ public enum ValidationGate {
     )
 
     /// Lowercased alphanumeric words with spoken numbers normalized to digits so
-    /// "three" (raw) matches "3" (cleaned ITN output).
+    /// "three" (raw) matches "3" (cleaned ITN output). Space-less CJK ideographs
+    /// and kana are counted individually so inserting punctuation never inflates
+    /// word count or breaks containment.
     static func contentWords(of text: String) -> [String] {
-        normalize(text)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
+        var words: [String] = []
+        var current = ""
+        for scalar in normalize(text).unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                if isSpacelessScript(scalar) {
+                    if !current.isEmpty {
+                        words.append(current)
+                        current = ""
+                    }
+                    words.append(String(scalar))
+                } else {
+                    current.unicodeScalars.append(scalar)
+                }
+            } else if !current.isEmpty {
+                words.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        return words
+    }
+
+    private static func isSpacelessScript(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3040...0x309F, // Hiragana
+             0x30A0...0x30FF, // Katakana
+             0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+             0x4E00...0x9FFF, // CJK Unified Ideographs
+             0xF900...0xFAFF, // CJK Compatibility Ideographs
+             0x20000...0x2FA1F: // CJK Extensions B–G & Compatibility Supplement
+            return true
+        default:
+            return false
+        }
     }
 
     static func normalize(_ text: String) -> String {

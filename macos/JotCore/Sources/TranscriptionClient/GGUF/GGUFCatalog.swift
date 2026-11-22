@@ -212,6 +212,11 @@ public enum GGUFCatalog {
     public static func remove(_ artifact: Artifact) {
         try? FileManager.default.removeItem(at: fileURL(artifact))
         try? FileManager.default.removeItem(at: partialURL(artifact))
+        GGUFReceipt.forget(artifact)
+        Task.detached(priority: .utility) { await GGUFRuntime.shared.unload() }
+        Task { @MainActor in
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "ggufModel")
+        }
     }
 
     // MARK: - Verifying

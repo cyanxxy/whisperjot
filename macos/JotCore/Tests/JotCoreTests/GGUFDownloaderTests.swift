@@ -272,8 +272,11 @@ final class GGUFDownloaderTests: XCTestCase {
         do {
             try await downloader(server).install(artifact)
             XCTFail("expected a failure")
-        } catch {
+        } catch let failure as GGUFDownloader.Failure {
+            XCTAssertEqual(failure, .rangeMismatch, "integrity failure must not be masked as .unreachable")
             XCTAssertFalse(GGUFCatalog.isInstalled(artifact))
+        } catch {
+            XCTFail("unexpected \(error)")
         }
     }
 
@@ -296,9 +299,20 @@ final class GGUFDownloaderTests: XCTestCase {
         do {
             try await downloader(server).install(artifact)
             XCTFail("expected a failure")
-        } catch {
+        } catch let failure as GGUFDownloader.Failure {
+            XCTAssertEqual(failure, .tooMuchData, "integrity failure must not be masked as .unreachable")
             XCTAssertFalse(GGUFCatalog.isInstalled(artifact))
+        } catch {
+            XCTFail("unexpected \(error)")
         }
+    }
+
+    func testRemoveAlsoDeletesVerifiedReceipt() async throws {
+        try await downloader(Server(payload: payload)).install(artifact)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: GGUFReceipt.url(artifact).path))
+        GGUFCatalog.remove(artifact)
+        XCTAssertFalse(GGUFCatalog.isInstalled(artifact))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: GGUFReceipt.url(artifact).path))
     }
 
     // MARK: - Keeping a model that fails verification

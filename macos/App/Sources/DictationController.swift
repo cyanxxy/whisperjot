@@ -111,15 +111,15 @@ final class DictationController {
         // passes the next dictation probes, a success clears the streak and a
         // failure pauses again — so a bad hotel wifi heals itself without anyone
         // touching a setting.
-        let stats = LiveStats()
+        let provider = settings.transcriptionProvider
+        let stats = LiveStats(provider: provider)
         if let until = stats.pausedUntil {
             Log.transcription.info(
-                "live paused after \(stats.consecutiveFailures) consecutive failures until \(until, privacy: .public) — uploading instead"
+                "live paused for \(provider.rawValue, privacy: .public) after \(stats.consecutiveFailures) consecutive failures until \(until, privacy: .public) — falling back to batch"
             )
             return nil
         }
         let dictionary = DictionaryStore()
-        let provider = settings.transcriptionProvider
         if provider == .parakeet {
             // Local streaming: no socket, no key, nothing leaves the Mac. It
             // still goes through the same breaker and the same
@@ -127,7 +127,8 @@ final class DictationController {
             return ParakeetLiveTranscriber(
                 variant: settings.parakeetVariant,
                 biasTerms: dictionary.sanitizedVocabulary(),
-                replacementRules: { DictionaryStore().replacementRules() }
+                replacementRules: { DictionaryStore().replacementRules() },
+                stats: stats
             )
         }
         let useScreen = settings.useScreenContext
@@ -143,7 +144,8 @@ final class DictationController {
             }
             return LiveTranscriber(
                 session: live.session, modelID: live.modelID,
-                replacementRules: { DictionaryStore().replacementRules() }
+                replacementRules: { DictionaryStore().replacementRules() },
+                stats: stats
             )
         }
         // Presence from memory; the key itself is read by the transport when it
@@ -175,7 +177,8 @@ final class DictationController {
         return LiveTranscriber(
             session: session,
             modelID: "gemini-3.5-transcribe-live",
-            replacementRules: { DictionaryStore().replacementRules() }
+            replacementRules: { DictionaryStore().replacementRules() },
+            stats: stats
         )
     }
 
@@ -189,10 +192,14 @@ final class DictationController {
         // The speech detector wraps the router, not one engine: a hold with no
         // speech in it must not become a Gemini request either, and every
         // model invents text for silence. One detector, every service.
+        // One Silero speech detector shared by batch and live paths so silent
+        // holds over background noise never hallucinate text in either mode.
+        let speechDetector = SileroSpeechDetector()
         let service = SpeechGatedTranscriptionService(
             wrapping: RoutingTranscriptionService(
                 gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
-            )
+            ),
+            detector: speechDetector
         )
         transcriptionService = service
         // Does nothing unless the user turned on giving the model back when
@@ -218,7 +225,14 @@ final class DictationController {
                 )
             },
             makeLiveSessionWithScreenTerms: Self.makeLiveSession,
-            screenTerms: { await Self.screenTerms($0) }
+            screenTerms: { await Self.screenTerms($0) },
+            shouldDiscardAsNoSpeech: { cafURL in
+                guard SettingsStore().speechGate else { return false }
+                return await speechDetector.containsSpeech(cafURL: cafURL) == false
+            },
+            postProcessLive: { result, context in
+                await TonePass.applyToLive(result, context: context, gemini: gemini)
+            }
         )
     }
 
@@ -602,11 +616,11 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey", "transcriptionProvider", "parakeetVariant":
+        case "apiKey", "transcriptionProvider", "parakeetVariant", "ggufModel":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
-            // Parakeet loads as soon as it is chosen (or released when it no
-            // longer is), so the first dictation is not the slow one.
+            // Parakeet and GGUF load as soon as chosen (or release when another
+            // service is picked), so the first dictation is not the slow one.
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
             if SettingsStore().hasTranscriptionKey {
@@ -614,13 +628,13 @@ final class DictationController {
                 // If it is no better, the next dictation raises it again.
                 keyProblem = nil
                 // Covers the "I'll add it later" onboarding path, where the
-                // engine was never started: a key arriving in Settings must
-                // bring the whole app to life, not just flip a badge.
+                // engine was never started: a key or local model arriving in
+                // Settings must bring the whole app to life, not just flip a badge.
                 // engine.start() is reentrant; hud.show() is idempotent.
                 activateEngine()
                 // Fires only on a SUCCESSFUL save. Dictations parked behind a
-                // rejected key (queued, or failed "auth") retry now — that is
-                // the promise the queue made.
+                // rejected key or missing model retry now — that is the promise
+                // the queue made.
                 Task { await retryQueue?.drain(trigger: .apiKeyChanged) }
             } else {
                 // Through the one writer, never around it: painting the gap
@@ -629,6 +643,16 @@ final class DictationController {
                 // menu stayed on "Add your Gemini API key" for good.
                 refreshStatus()
             }
+        case "appleSpeechLocale", "appleSpeechInstalled":
+            if keyProblem == .modelAccess {
+                keyProblem = nil
+            }
+            if SettingsStore().hasTranscriptionKey {
+                activateEngine()
+            } else {
+                refreshStatus()
+            }
+            Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
         case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint", "microsoftResource",
              _ where key?.hasPrefix("modelOverride.") == true:
             // The only thing that can rescue rows that failed "model": the user
@@ -865,7 +889,9 @@ final class DictationController {
                 targetAppName: app?.localizedName,
                 targetPID: app?.processIdentifier
             )
-            switch await InsertionCoordinator().insert(text, context: context) {
+            // Never auto-submit on manual "Paste Last Transcript": the user
+            // asked to paste text, not press Return in whatever app is frontmost.
+            switch await InsertionCoordinator().insert(text, context: context, allowSubmit: false) {
             case .inserted:
                 break
             case .fellBackToClipboard, .frontmostChanged:

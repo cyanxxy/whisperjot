@@ -174,8 +174,6 @@ public enum ParakeetModel {
                 if await ParakeetRuntime.shared.unloadIfIdle(after: idle) {
                     announce(.idle)
                 }
-                // Every tick, not only the one that unloads: a session that
-                // was mid-stream then is let go on the next one.
                 await releaseSessionsIfUnloaded()
                 // "Local model" is the setting's word, and a GGUF model is
                 // one: hundreds of megabytes of Metal buffers, held the same way.
@@ -184,17 +182,15 @@ public enum ParakeetModel {
         }
     }
 
-    /// Lets go of the boosting and streaming sessions once the model itself
-    /// is unloaded.
+    /// Lets go of the word-spotting model once the model itself is unloaded.
     ///
-    /// Both hold the same compiled bundles `ParakeetRuntime` does, and the
-    /// boosting one a second model besides, so dropping the runtime's
-    /// reference alone gave back nothing for anyone who had used either:
-    /// the memory stayed resident behind a status that said "idle".
+    /// Boosting holds that second model for as long as it is asked to, so
+    /// dropping the runtime's reference alone left it resident behind a
+    /// status that said "idle". (The boosting and streaming sessions are
+    /// built per dictation and hold nothing between two.)
     static func releaseSessionsIfUnloaded() async {
         guard await !ParakeetRuntime.shared.holdsModel else { return }
         await ParakeetVocabulary.shared.forget()
-        await ParakeetLive.shared.releaseUnlessStreaming()
     }
 
     @MainActor
@@ -350,6 +346,13 @@ actor ParakeetRuntime {
             Log.transcription.info(
                 "Parakeet \(variant.rawValue, privacy: .public) with \(keywords.count, privacy: .public) biased terms in \(Self.milliseconds(since: started), privacy: .public) ms"
             )
+            // The boosted path decodes in sliding windows, a different
+            // decoder from the one every other dictation gets. Nothing from
+            // it is not yet "no speech": the plain decoder has the last word.
+            guard !text.isEmpty else {
+                Log.transcription.info("vocabulary boosting heard nothing — transcribing without it")
+                return try await transcribe(cafURL, variant: variant)
+            }
             return text
         } catch {
             Log.transcription.error(
@@ -499,13 +502,9 @@ public struct ParakeetEngine: TranscriptionEngine {
 
     public var modelID: String { ParakeetModel.modelID }
 
-    /// The plain decoder starts from a fresh state every clip, so it repeats
-    /// itself. The boosted one runs through a session that is kept between
-    /// dictations; an empty answer from it gets the second look a cloud
-    /// model's would.
-    public var answersTheSameTwice: Bool {
-        !ParakeetVocabulary.shouldBoost(keywords: Self.biasTerms)
-    }
+    /// Every clip starts from a fresh decoder state, boosted or not, so it
+    /// repeats itself.
+    public var answersTheSameTwice: Bool { true }
 
     /// The terms worth biasing the decoder towards: the user's own Dictionary,
     /// without the screen terms `keywords` also carries.
@@ -513,18 +512,16 @@ public struct ParakeetEngine: TranscriptionEngine {
     /// `keywords` arrives as the Dictionary plus whatever terms were on screen
     /// (`EngineTranscriptionService` builds it with
     /// `sanitizedVocabulary(adding: context.screenTerms)`), and the screen
-    /// half is dropped here. Reconfiguring the rescorer re-tokenizes the
-    /// whole list through the CTC tokenizer, so a list that changes with the
-    /// frontmost window pays that on every single dictation — for hints that
-    /// are speculative by nature. The Dictionary is the list the user
-    /// deliberately wrote and it is stable, so one configured session serves
-    /// dictation after dictation.
+    /// half is dropped here. Every term is tokenized and spotted against the
+    /// audio on every dictation, so the cost grows with the list, and screen
+    /// terms would spend it on hints that are speculative by nature. The
+    /// Dictionary is the list the user deliberately wrote.
     ///
     /// An empty Dictionary therefore means no biasing at all, not "bias
     /// towards the screen": `ParakeetVocabulary.shouldBoost` sees no usable
     /// terms and the plain decoder path runs. The other engines are handed
     /// `keywords` whole, screen terms included, because their biasing is a
-    /// per-run parameter with no session to rebuild.
+    /// request parameter that costs them nothing.
     static var biasTerms: [String] {
         DictionaryStore().sanitizedVocabulary()
     }

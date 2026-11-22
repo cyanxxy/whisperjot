@@ -75,12 +75,6 @@ public actor ParakeetVocabulary {
     static let variant: CtcModelVariant = .ctc110m
 
     private var ctcModels: CtcModels?
-    private var manager: SlidingWindowAsrManager?
-    /// The term list the manager is currently configured with. Reconfiguring
-    /// builds a new boosting session (it tokenizes every term), so it is done
-    /// only when the list actually changes — and it does change per dictation
-    /// when screen terms are switched on.
-    private var configuredTerms: [String]?
 
     private init() {}
 
@@ -142,8 +136,6 @@ public actor ParakeetVocabulary {
 
     func forget() {
         ctcModels = nil
-        manager = nil
-        configuredTerms = nil
     }
 
     // MARK: - Transcribing
@@ -154,10 +146,12 @@ public actor ParakeetVocabulary {
     /// (`ParakeetRuntime.transcribe`) owns the fallback, so that one place
     /// decides what happens when an optional accuracy feature fails.
     func transcribe(_ cafURL: URL, models: AsrModels, keywords: [String]) async throws -> String {
-        let terms = Self.usableTerms(from: keywords)
-        let manager = try await configured(models: models, terms: terms)
+        // Opened first: a clip that cannot be read (a cancelled dictation's
+        // is already gone) should fail before a session is built for it.
+        let file = try AVAudioFile(forReading: cafURL)
+        let manager = try await session(models: models, terms: Self.usableTerms(from: keywords))
+        try await manager.startStreaming()
         do {
-            try await manager.startStreaming()
             // The whole clip, in order, then finish. This is a batch use of a
             // pseudo-streaming API: `finish()` drains what is buffered and
             // returns the complete transcript.
@@ -168,7 +162,6 @@ public actor ParakeetVocabulary {
             // cannot let us send piecemeal. One buffer at a time is sent and
             // never touched again, which is exactly what region isolation
             // allows.
-            let file = try AVAudioFile(forReading: cafURL)
             let format = file.processingFormat
             while file.framePosition < file.length {
                 let remaining = AVAudioFrameCount(file.length - file.framePosition)
@@ -179,47 +172,35 @@ public actor ParakeetVocabulary {
                 guard buffer.frameLength > 0 else { break }
                 await manager.streamAudio(buffer)
             }
-            let text = try await manager.finish()
-            // The session is stateful across clips (decoder state,
-            // accumulated tokens), so it is reset rather than carrying this
-            // dictation's tail into the next one.
-            try await manager.reset()
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return try await manager.finish().trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
-            // A failure anywhere above leaves the session in a state we
-            // cannot describe — mid-stream, half-drained — and it is cached
-            // across dictations. Dropping it costs a reload; keeping it could
-            // put this clip's words into the next transcript.
-            dropSession()
+            // The session's own task waits on its input until that is ended,
+            // and holds the session and the models behind it while it waits.
+            await manager.cancel()
             throw error
         }
     }
 
-    /// Lets go of the streaming session, keeping the loaded CTC models: the
-    /// session is what carries state between clips, and reloading the models
-    /// is the expensive half.
-    private func dropSession() {
-        manager = nil
-        configuredTerms = nil
-    }
-
-    private func configured(models: AsrModels, terms: [String]) async throws -> SlidingWindowAsrManager {
-        if let manager, configuredTerms == terms { return manager }
+    /// A session for one clip, over the models already in memory.
+    ///
+    /// One per clip because a `SlidingWindowAsrManager` takes audio once: its
+    /// input stream is made in `init` and ended by `finish()` and `cancel()`,
+    /// and nothing reopens it — `reset()` clears the transcript, not the
+    /// stream (FluidAudio 0.17.7, `SlidingWindowAsrManager.swift`). A kept
+    /// one answered the first dictation and returned "" in 0 ms for every
+    /// one after it. Building one is cheap: the Core ML bundles are shared,
+    /// and what is rebuilt is the decoder state and the term tokenization.
+    private func session(models: AsrModels, terms: [String]) async throws -> SlidingWindowAsrManager {
         let ctc = try await loadedCtcModels()
-        let manager = self.manager ?? SlidingWindowAsrManager()
-        if self.manager == nil {
-            try await manager.loadModels(models)
-        }
-        let context = CustomVocabularyContext(
-            terms: terms.map { CustomVocabularyTerm(text: $0) }
-        )
+        let manager = SlidingWindowAsrManager()
+        try await manager.loadModels(models)
         // Plain terms carry no CTC token IDs; the session tokenizes them with
         // the CTC tokenizer at configure time (FluidAudio #851), so building
         // the context in code is enough.
-        try await manager.configureVocabularyBoosting(vocabulary: context, ctcModels: ctc)
-        self.manager = manager
-        configuredTerms = terms
-        Log.transcription.info("vocabulary boosting configured with \(terms.count, privacy: .public) terms")
+        try await manager.configureVocabularyBoosting(
+            vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
+            ctcModels: ctc
+        )
         return manager
     }
 

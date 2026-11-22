@@ -149,7 +149,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     private func send(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         do {
             return try await engine.transcribe(cafURL: audioURL, keywords: keywords, deadline: deadline)
-        } catch TranscriptionError.badRequest(let message) where !keywords.isEmpty {
+        } catch TranscriptionError.badRequest(let message) where !keywords.isEmpty && !AudioLimits.isLimitMessage(message) {
             Log.transcription.error("\(engine.modelID, privacy: .public) rejected the request with keywords (\(message, privacy: .private)) — retrying without them")
             return try await engine.transcribe(cafURL: audioURL, keywords: [], deadline: deadline)
         }

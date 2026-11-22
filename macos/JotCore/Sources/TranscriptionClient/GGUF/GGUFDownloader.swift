@@ -147,6 +147,9 @@ public actor GGUFDownloader {
             // It finished but never got promoted — maybe we crashed between.
             if (try? promote(partial, to: destination, artifact: artifact)) != nil {
                 progress(1)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .gtSettingDidChange, object: "ggufModel")
+                }
                 return
             }
             try? FileManager.default.removeItem(at: partial)
@@ -175,6 +178,17 @@ public actor GGUFDownloader {
                     "download piece failed (\(failures, privacy: .public)/\(Self.attempts, privacy: .public)): \(error.localizedDescription, privacy: .public)"
                 )
                 guard failures < Self.attempts else {
+                    // Preserve integrity/protocol failures so Settings can
+                    // show its specific "didn't arrive intact" advice instead
+                    // of masking them as network unreachability.
+                    if let failure = error as? Failure {
+                        switch failure {
+                        case .rangeMismatch, .tooMuchData, .emptyPiece, .install, .cancelled:
+                            throw failure
+                        case .unreachable:
+                            break
+                        }
+                    }
                     throw Failure.unreachable(
                         "Couldn't download \(artifact.displayName).\n\n\(Self.failureAdvice)"
                     )
@@ -187,6 +201,9 @@ public actor GGUFDownloader {
         try promote(partial, to: destination, artifact: artifact)
         progress(1)
         Log.transcription.info("installed \(artifact.id, privacy: .public)")
+        await MainActor.run {
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "ggufModel")
+        }
     }
 
     /// Appends one response to the partial, refusing anything that would

@@ -96,6 +96,9 @@ public enum AppleSpeech {
         try await request.downloadAndInstall()
         await Reservations.shared.reserve(locale)
         Log.transcription.info("Apple Speech installed \(locale.identifier(.bcp47), privacy: .public)")
+        await MainActor.run {
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "appleSpeechInstalled")
+        }
     }
 
     /// Hands a locale's assets back, so the OS may reclaim them.

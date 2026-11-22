@@ -44,11 +44,14 @@ public struct LiveStats: Sendable {
         case noFinal
     }
 
-    private static let attemptsKey = "liveAttempts"
-    private static let successesKey = "liveSuccesses"
-    private static let reasonPrefix = "liveFallback_"
-    private static let consecutiveKey = "liveConsecutiveFailures"
-    private static let trippedAtKey = "liveBreakerTrippedAt"
+    private let prefix: String
+    private let isLocal: Bool
+
+    private var attemptsKey: String { prefix + "liveAttempts" }
+    private var successesKey: String { prefix + "liveSuccesses" }
+    private var reasonPrefix: String { prefix + "liveFallback_" }
+    private var consecutiveKey: String { prefix + "liveConsecutiveFailures" }
+    private var trippedAtKey: String { prefix + "liveBreakerTrippedAt" }
 
     /// `UserDefaults` is thread-safe but Foundation does not mark it
     /// `Sendable`, and the injection seam the tests use needs the instance
@@ -58,36 +61,52 @@ public struct LiveStats: Sendable {
     private let now: @Sendable () -> Date
 
     public init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.prefix = ""
+        self.isLocal = false
+        self.defaults = defaults
+        self.now = now
+    }
+
+    /// Scoped per provider so 3 failures on one provider never trip the
+    /// 30-minute breaker for a different provider, and local models get local
+    /// phrasing instead of network-socket copy.
+    public init(
+        provider: SettingsStore.TranscriptionProvider,
+        defaults: UserDefaults = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.prefix = "live.\(provider.rawValue)."
+        self.isLocal = provider.isOnDevice
         self.defaults = defaults
         self.now = now
     }
 
     public func recordSuccess() {
-        defaults.set(defaults.integer(forKey: Self.attemptsKey) + 1, forKey: Self.attemptsKey)
-        defaults.set(defaults.integer(forKey: Self.successesKey) + 1, forKey: Self.successesKey)
-        defaults.set(0, forKey: Self.consecutiveKey)
-        defaults.removeObject(forKey: Self.trippedAtKey)
+        defaults.set(defaults.integer(forKey: attemptsKey) + 1, forKey: attemptsKey)
+        defaults.set(defaults.integer(forKey: successesKey) + 1, forKey: successesKey)
+        defaults.set(0, forKey: consecutiveKey)
+        defaults.removeObject(forKey: trippedAtKey)
     }
 
     public func recordFallback(_ reason: Fallback) {
-        defaults.set(defaults.integer(forKey: Self.attemptsKey) + 1, forKey: Self.attemptsKey)
-        let key = Self.reasonPrefix + reason.rawValue
+        defaults.set(defaults.integer(forKey: attemptsKey) + 1, forKey: attemptsKey)
+        let key = reasonPrefix + reason.rawValue
         defaults.set(defaults.integer(forKey: key) + 1, forKey: key)
-        let streak = defaults.integer(forKey: Self.consecutiveKey) + 1
-        defaults.set(streak, forKey: Self.consecutiveKey)
+        let streak = defaults.integer(forKey: consecutiveKey) + 1
+        defaults.set(streak, forKey: consecutiveKey)
         // Tripping, or a probe after the cooldown failing: either way the pause
         // starts again from now.
         if streak >= Self.failureLimit {
-            defaults.set(now().timeIntervalSince1970, forKey: Self.trippedAtKey)
+            defaults.set(now().timeIntervalSince1970, forKey: trippedAtKey)
         }
     }
 
-    public var attempts: Int { defaults.integer(forKey: Self.attemptsKey) }
-    public var successes: Int { defaults.integer(forKey: Self.successesKey) }
-    public var consecutiveFailures: Int { defaults.integer(forKey: Self.consecutiveKey) }
+    public var attempts: Int { defaults.integer(forKey: attemptsKey) }
+    public var successes: Int { defaults.integer(forKey: successesKey) }
+    public var consecutiveFailures: Int { defaults.integer(forKey: consecutiveKey) }
 
     public func count(of reason: Fallback) -> Int {
-        defaults.integer(forKey: Self.reasonPrefix + reason.rawValue)
+        defaults.integer(forKey: reasonPrefix + reason.rawValue)
     }
 
     /// Pause live after this many failures in a row.
@@ -113,7 +132,7 @@ public struct LiveStats: Sendable {
     /// live should be attempted.
     public var pausedUntil: Date? {
         guard consecutiveFailures >= Self.failureLimit,
-              let stamp = defaults.object(forKey: Self.trippedAtKey) as? Double
+              let stamp = defaults.object(forKey: trippedAtKey) as? Double
         else {
             // A streak with no trip time was written before the pause existed.
             // Let it probe rather than stay off with no way back.
@@ -131,17 +150,17 @@ public struct LiveStats: Sendable {
     /// Clears the streak without clearing the history — used when the user turns
     /// live mode on again, which is an explicit "try once more".
     public func clearStreak() {
-        defaults.set(0, forKey: Self.consecutiveKey)
-        defaults.removeObject(forKey: Self.trippedAtKey)
+        defaults.set(0, forKey: consecutiveKey)
+        defaults.removeObject(forKey: trippedAtKey)
     }
 
     public func reset() {
-        defaults.removeObject(forKey: Self.attemptsKey)
-        defaults.removeObject(forKey: Self.successesKey)
-        defaults.removeObject(forKey: Self.consecutiveKey)
-        defaults.removeObject(forKey: Self.trippedAtKey)
+        defaults.removeObject(forKey: attemptsKey)
+        defaults.removeObject(forKey: successesKey)
+        defaults.removeObject(forKey: consecutiveKey)
+        defaults.removeObject(forKey: trippedAtKey)
         for reason in Fallback.allCases {
-            defaults.removeObject(forKey: Self.reasonPrefix + reason.rawValue)
+            defaults.removeObject(forKey: reasonPrefix + reason.rawValue)
         }
     }
 
@@ -159,7 +178,7 @@ public struct LiveStats: Sendable {
             .filter { $0.1 > 0 }
             .max { $0.1 < $1.1 }
         if let worst, successes < attempts {
-            line += " Most fell back because \(Self.phrase(for: worst.0))."
+            line += " Most fell back because \(Self.phrase(for: worst.0, isLocal: isLocal))."
         }
         return line
     }
@@ -171,15 +190,16 @@ public struct LiveStats: Sendable {
         guard let until = pausedUntil else { return nil }
         let minutes = max(1, Int((until.timeIntervalSince(now()) / 60).rounded(.up)))
         let when = minutes == 1 ? "a minute" : "\(minutes) minutes"
-        return "Live is paused after \(consecutiveFailures) failures in a row — dictations upload as usual. "
+        let fallbackAction = isLocal ? "dictations transcribe from the clip as usual" : "dictations upload as usual"
+        return "Live is paused after \(consecutiveFailures) failures in a row — \(fallbackAction). "
             + "It will try again in about \(when), or now if you switch it off and on."
     }
 
-    static func phrase(for reason: Fallback) -> String {
+    static func phrase(for reason: Fallback, isLocal: Bool = false) -> String {
         switch reason {
-        case .neverOpened: return "the connection could not be opened"
-        case .droppedMidSession: return "the connection dropped mid-sentence"
-        case .truncated: return "audio arrived faster than it could be sent"
+        case .neverOpened: return isLocal ? "the local stream could not start" : "the connection could not be opened"
+        case .droppedMidSession: return isLocal ? "the local stream stopped mid-sentence" : "the connection dropped mid-sentence"
+        case .truncated: return isLocal ? "audio arrived faster than the model could keep up" : "audio arrived faster than it could be sent"
         case .noFinal: return "the transcript did not arrive in time"
         }
     }

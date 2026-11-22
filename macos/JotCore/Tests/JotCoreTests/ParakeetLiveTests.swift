@@ -93,10 +93,14 @@ final class ParakeetLiveTests: XCTestCase {
 
     /// With no model loaded, the stream cannot start, and that must be a
     /// throw the coordinator reads as "fall back", not a crash.
-    func testBeginWithoutALoadedModelThrows() async {
+    func testBeginWithoutALoadedModelThrows() async throws {
         await ParakeetRuntime.shared.unload(nil)
+        let suite = "parakeet-live-cold-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stats = LiveStats(provider: .parakeet, defaults: defaults)
         let transcriber = ParakeetLiveTranscriber(
-            variant: .v3, biasTerms: [], replacementRules: { [] }
+            variant: .v3, biasTerms: [], replacementRules: { [] }, stats: stats
         )
         do {
             try await transcriber.begin()
@@ -105,7 +109,22 @@ final class ParakeetLiveTests: XCTestCase {
             await transcriber.abort()
         } catch {
             XCTAssertTrue(error is ParakeetLive.LiveError)
+            XCTAssertEqual(stats.attempts, 0, "cold-start .notReady must not count against the live breaker")
+            XCTAssertFalse(stats.shouldStopTrying)
         }
+    }
+
+    func testFinishWithDeadlineTimesOutPromptlyOnStalledOperation() async {
+        let started = Date()
+        let outcome = await ParakeetLiveTranscriber.finishWithDeadline(seconds: 0.05) {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            return "too late"
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        guard case .timedOut = outcome else {
+            return XCTFail("expected .timedOut")
+        }
+        XCTAssertLessThan(elapsed, 1.0, "deadline must return promptly without waiting on a stalled finish")
     }
 }
 
@@ -190,6 +209,59 @@ final class ParakeetLiveProbeTests: XCTestCase {
         print("streamed \(framesFed) frames -> \(result?.rawTranscript.debugDescription ?? "nil")")
         let transcript = try XCTUnwrap(result?.rawTranscript, "real speech must stream to text")
         XCTAssertFalse(transcript.isEmpty)
+    }
+
+    /// The second held key, which is the one that broke: the session was
+    /// kept between dictations and takes audio once, so every stream after
+    /// the first produced nothing and quietly fell back to the clip.
+    ///
+    ///     JOT_LIVE_PROBE=1 JOT_LIVE_CLIP=/path/to/speech.caf \
+    ///       swift test --package-path macos/JotCore --filter ParakeetLiveProbeTests/testEveryDictation
+    func testEveryDictationStreamsNotOnlyTheFirst() async throws {
+        guard ProcessInfo.processInfo.environment["JOT_LIVE_PROBE"] == "1",
+              let path = ProcessInfo.processInfo.environment["JOT_LIVE_CLIP"] else {
+            throw XCTSkip("opt-in: set JOT_LIVE_PROBE=1 and JOT_LIVE_CLIP=<caf>")
+        }
+        let variant = ParakeetModel.selected
+        guard ParakeetModel.isInstalled(variant) else { throw XCTSkip("\(variant.rawValue) is not downloaded") }
+        try await ParakeetRuntime.shared.prewarm(variant)
+
+        let clip = URL(fileURLWithPath: path)
+        let first = try await Self.stream(clip, variant: variant)
+        // An aborted dictation in between must not cost the next one either.
+        let aborted = ParakeetLiveTranscriber(variant: variant, biasTerms: [], replacementRules: { [] })
+        try await aborted.begin()
+        aborted.enqueue(Data(count: 1_600 * 2))
+        await aborted.abort()
+        let second = try await Self.stream(clip, variant: variant)
+
+        XCTAssertFalse(try XCTUnwrap(first, "real speech must stream to text").isEmpty)
+        XCTAssertEqual(second, first, "the second dictation must stream like the first")
+    }
+
+    /// One dictation through the streaming path: the clip fed in 100 ms
+    /// chunks, the way the capture engine delivers them. nil = fell back.
+    private static func stream(_ clip: URL, variant: ParakeetVariant) async throws -> String? {
+        // Int16 explicitly: `AVAudioFile`'s default processing format is
+        // Float32, so `int16ChannelData` would be nil and nothing would be fed.
+        let file = try AVAudioFile(forReading: clip, commonFormat: .pcmFormatInt16, interleaved: true)
+        let transcriber = ParakeetLiveTranscriber(variant: variant, biasTerms: [], replacementRules: { [] })
+        try await transcriber.begin()
+        var framesFed: Int64 = 0
+        let chunkFrames: AVAudioFrameCount = 1_600
+        while file.framePosition < file.length {
+            let remaining = AVAudioFrameCount(file.length - file.framePosition)
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: min(chunkFrames, remaining)
+            ) else { break }
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let channel = buffer.int16ChannelData else { break }
+            transcriber.enqueue(Data(bytes: channel[0], count: Int(buffer.frameLength) * 2))
+            framesFed += Int64(buffer.frameLength)
+        }
+        let result = await transcriber.finish(deadline: 30, framesWritten: framesFed)
+        print("streamed \(framesFed) frames -> \(result?.rawTranscript.debugDescription ?? "nil")")
+        return result?.rawTranscript
     }
 
     /// Deliberately under-reporting the frames written must be caught: this is

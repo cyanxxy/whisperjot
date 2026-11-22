@@ -104,8 +104,10 @@ public static partial class ValidationGate
         {
             return GateVerdict.Fail("answer_pattern");
         }
-        if (cleaned.Contains("as an ai", StringComparison.OrdinalIgnoreCase)
-            || cleaned.Contains("language model", StringComparison.OrdinalIgnoreCase))
+        if ((cleaned.Contains("as an ai", StringComparison.OrdinalIgnoreCase)
+                && !raw.Contains("as an ai", StringComparison.OrdinalIgnoreCase))
+            || (cleaned.Contains("language model", StringComparison.OrdinalIgnoreCase)
+                && !raw.Contains("language model", StringComparison.OrdinalIgnoreCase)))
         {
             return GateVerdict.Fail("ai_selfreference");
         }
@@ -141,7 +143,9 @@ public static partial class ValidationGate
 
     /// <summary>
     /// Lowercased alphanumeric words with spoken numbers turned into digits, so
-    /// "three" in the raw matches "3" in the cleaned output.
+    /// "three" in the raw matches "3" in the cleaned output. Space-less CJK
+    /// ideographs and kana are emitted individually so inserting punctuation
+    /// never inflates word count or breaks containment.
     /// </summary>
     internal static List<string> ContentWords(string text)
     {
@@ -151,7 +155,19 @@ public static partial class ValidationGate
         {
             if (TextElements.IsAlphanumeric(rune))
             {
-                current.Append(rune.ToString());
+                if (IsSpacelessScript(rune))
+                {
+                    if (current.Length > 0)
+                    {
+                        words.Add(current.ToString());
+                        current.Clear();
+                    }
+                    words.Add(rune.ToString());
+                }
+                else
+                {
+                    current.Append(rune.ToString());
+                }
             }
             else if (current.Length > 0)
             {
@@ -165,6 +181,14 @@ public static partial class ValidationGate
         }
         return words;
     }
+
+    private static bool IsSpacelessScript(Rune rune) => rune.Value is
+        (>= 0x3040 and <= 0x309F)
+        or (>= 0x30A0 and <= 0x30FF)
+        or (>= 0x3400 and <= 0x4DBF)
+        or (>= 0x4E00 and <= 0x9FFF)
+        or (>= 0xF900 and <= 0xFAFF)
+        or (>= 0x20000 and <= 0x2FA1F);
 
     /// <summary>Lowercases and turns spoken number words into digits.</summary>
     internal static string Normalize(string text) =>

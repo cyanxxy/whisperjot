@@ -62,7 +62,7 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
         variant: ParakeetVariant,
         biasTerms: [String],
         replacementRules: @escaping @Sendable () -> [ReplacementEngine.Rule],
-        stats: LiveStats = LiveStats()
+        stats: LiveStats = LiveStats(provider: .parakeet)
     ) {
         self.variant = variant
         self.biasTerms = biasTerms
@@ -103,7 +103,12 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
                 }
             }
         } catch {
-            record { $0.recordFallback(.neverOpened) }
+            // Cold launch or post-idle unload (`notReady`) means the model
+            // hasn't finished warming yet — not that live streaming is broken.
+            // Counting it would trip the 30-minute breaker after 3 cold starts.
+            if (error as? ParakeetLive.LiveError) != .notReady {
+                record { $0.recordFallback(.neverOpened) }
+            }
             throw error
         }
     }
@@ -115,12 +120,13 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
     }
 
     public func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
+        let wallDeadline = Date().addingTimeInterval(deadline)
         // No more audio is coming; let the pump drain what it has.
         pcmInput.finish()
         let drained = await withTaskGroup(of: Bool.self) { [pump] group in
             group.addTask { await pump?.value; return true }
             group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(max(0, deadline) * 1_000_000_000))
                 return false
             }
             let first = await group.next() ?? false
@@ -137,17 +143,27 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             return nil
         }
 
-        let text: String
-        do {
-            text = try await ParakeetLive.shared.finish()
-        } catch {
-            Log.transcription.info("local stream failed (\(error.localizedDescription, privacy: .public)) — transcribing the clip instead")
-            record { $0.recordFallback(.truncated) }
-            partialInput.finish()
-            return nil
+        let remaining = max(0.2, wallDeadline.timeIntervalSinceNow)
+        let finishOutcome = await Self.finishWithDeadline(seconds: remaining) {
+            try await ParakeetLive.shared.finish()
         }
         partialPump?.cancel()
         partialInput.finish()
+
+        let text: String
+        switch finishOutcome {
+        case .completed(let finished):
+            text = finished
+        case .timedOut:
+            Log.transcription.info("local stream finish timed out after \(deadline, privacy: .public)s — transcribing the clip instead")
+            record { $0.recordFallback(.noFinal) }
+            await ParakeetLive.shared.cancel()
+            return nil
+        case .failed(let error):
+            Log.transcription.info("local stream failed (\(error.localizedDescription, privacy: .public)) — transcribing the clip instead")
+            record { $0.recordFallback(.truncated) }
+            return nil
+        }
 
         // The reconciliation: every byte the CAF got, the model got.
         let expected = framesWritten * 2
@@ -159,10 +175,9 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             record { $0.recordFallback(.truncated) }
             return nil
         }
-        // An empty stream is not a silent dictation — the gate and the peak
-        // checks decide that. Here it only means the stream produced nothing
-        // usable, so the clip gets its turn.
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Apply the same artifact stripping batch ParakeetEngine runs, so live
+        // never inserts "[BLANK_AUDIO]" or similar model noise.
+        let trimmed = LocalTranscriptHygiene.strip(text)
         guard !trimmed.isEmpty else {
             Log.transcription.info("local stream produced no text — transcribing the clip instead")
             record { $0.recordFallback(.noFinal) }
@@ -178,6 +193,37 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             rawTranscript: trimmed, cleanedTranscript: corrected,
             modelID: "\(variant.modelID)-live"
         )
+    }
+
+    enum FinishOutcome: Sendable {
+        case completed(String)
+        case timedOut
+        case failed(Error)
+    }
+
+    /// Races a Core ML `finish()` against a wall-clock deadline without waiting
+    /// on a stalled child task if the timeout fires first.
+    static func finishWithDeadline(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async throws -> String
+    ) async -> FinishOutcome {
+        let gate = ParakeetFinishGate()
+        let runner = Task {
+            do {
+                let text = try await operation()
+                await gate.resolve(.completed(text))
+            } catch {
+                await gate.resolve(.failed(error))
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            await gate.resolve(.timedOut)
+        }
+        let outcome = await gate.wait()
+        timer.cancel()
+        if case .timedOut = outcome { runner.cancel() }
+        return outcome
     }
 
     public func abort() async {
@@ -235,27 +281,24 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
     }
 }
 
-/// The one streaming session, so a dictation does not build a decoder per
-/// press. It holds a `SlidingWindowAsrManager` over the models
-/// `ParakeetRuntime` already loaded.
+/// The streaming session of the dictation in progress: a
+/// `SlidingWindowAsrManager` over the models `ParakeetRuntime` already
+/// loaded.
+///
+/// A new one per dictation, because one takes audio once: its input stream is
+/// made in `init` and ended by `finish()` and `cancel()`, and nothing reopens
+/// it — `reset()` clears the transcript, not the stream (FluidAudio 0.17.7,
+/// `SlidingWindowAsrManager.swift`). A kept one streamed the first held key
+/// and nothing after it, so every later dictation fell back to the clip.
+/// The Core ML bundles are shared, so a new session costs a decoder state
+/// and, with boosting, the term tokenization.
 actor ParakeetLive {
     static let shared = ParakeetLive()
 
+    /// Set from `start` until `finish` or `cancel`.
     private var manager: SlidingWindowAsrManager?
-    private var configuredTerms: [String]?
-    /// Between `start` and `finish`/`cancel`: audio is being fed in.
-    private var streaming = false
 
     private init() {}
-
-    /// Drops the session and with it this actor's hold on the model, unless a
-    /// dictation is streaming into it — that one finishes first, and the next
-    /// idle check lets go.
-    func releaseUnlessStreaming() {
-        guard !streaming else { return }
-        manager = nil
-        configuredTerms = nil
-    }
 
     /// Prepares the session and returns its update stream. Throws when the
     /// model is not loaded yet — the caller falls back to the batch path,
@@ -266,52 +309,27 @@ actor ParakeetLive {
         guard let models = await ParakeetRuntime.shared.models(for: variant) else {
             throw LiveError.notReady
         }
-        // Claimed before the first suspension below, not once streaming has
-        // begun: a release that slipped in between would nil the manager this
-        // call is about to stream into, and every buffer would be dropped.
-        streaming = true
-        do {
-            return try await begin(models: models, biasTerms: biasTerms)
-        } catch {
-            streaming = false
-            throw error
-        }
-    }
-
-    private func begin(
-        models: AsrModels, biasTerms: [String]
-    ) async throws -> AsyncStream<SlidingWindowTranscriptionUpdate> {
         // A dictation that only ever streams runs nothing on the runtime, so
         // it has to say the model is in use — or the idle sweeper takes it
         // back between two presses of someone dictating all along.
         await ParakeetRuntime.shared.noteUse()
+        // A dictation that was neither finished nor aborted left its session
+        // waiting for audio, holding the models while it waits.
+        await cancel()
+        let manager = SlidingWindowAsrManager()
+        // Kept before the first suspension below, so an abort that arrives
+        // while the session is still being set up ends this one.
+        self.manager = manager
+        try await manager.loadModels(models)
         // Live and boosting compose: a held key gets the user's vocabulary
         // too, when they have switched it on.
-        let terms = ParakeetVocabulary.shouldBoost(keywords: biasTerms)
-            ? ParakeetVocabulary.usableTerms(from: biasTerms) : []
-        // A session that was configured with terms cannot be told to forget
-        // them, so switching boosting off rebuilds it. Reusing it would keep
-        // biasing every held-key dictation after the setting said not to.
-        if terms.isEmpty, configuredTerms?.isEmpty == false {
-            manager = nil
-            configuredTerms = nil
-        }
-        let manager: SlidingWindowAsrManager
-        if let existing = self.manager {
-            manager = existing
-            try await manager.reset()
-        } else {
-            manager = SlidingWindowAsrManager()
-            try await manager.loadModels(models)
-            self.manager = manager
-        }
-        if configuredTerms != terms, !terms.isEmpty,
+        if ParakeetVocabulary.shouldBoost(keywords: biasTerms),
            let ctc = try? await ParakeetVocabulary.shared.ctcModelsIfInstalled() {
+            let terms = ParakeetVocabulary.usableTerms(from: biasTerms)
             try await manager.configureVocabularyBoosting(
                 vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
                 ctcModels: ctc
             )
-            configuredTerms = terms
         }
         let updates = await manager.transcriptionUpdates
         try await manager.startStreaming()
@@ -328,18 +346,36 @@ actor ParakeetLive {
 
     func finish() async throws -> String {
         guard let manager else { throw LiveError.notReady }
-        defer { streaming = false }
+        self.manager = nil
         await ParakeetRuntime.shared.noteUse()
         return try await manager.finish()
     }
 
     func cancel() async {
-        await manager?.cancel()
-        streaming = false
+        guard let manager else { return }
+        self.manager = nil
+        await manager.cancel()
     }
 
-    enum LiveError: Error {
+    enum LiveError: Error, Equatable {
         /// The model is not loaded, so there is nothing to stream into.
         case notReady
+    }
+}
+
+private actor ParakeetFinishGate {
+    private var continuation: CheckedContinuation<ParakeetLiveTranscriber.FinishOutcome, Never>?
+    private var resolved: ParakeetLiveTranscriber.FinishOutcome?
+
+    func wait() async -> ParakeetLiveTranscriber.FinishOutcome {
+        if let resolved { return resolved }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resolve(_ outcome: ParakeetLiveTranscriber.FinishOutcome) {
+        guard resolved == nil else { return }
+        resolved = outcome
+        continuation?.resume(returning: outcome)
+        continuation = nil
     }
 }

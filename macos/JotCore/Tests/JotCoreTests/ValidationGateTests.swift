@@ -97,6 +97,26 @@ final class ValidationGateTests: XCTestCase {
         XCTAssertFalse(ValidationGate.validate(raw: raw, cleaned: "As an AI language model, I can summarize the quarterly numbers.").accepted)
     }
 
+    func testAcceptsDictatedLanguageModelAndAsAnAIPhrases() {
+        let rawLM = "we are evaluating a large language model for dictation"
+        let cleanLM = "We are evaluating a large language model for dictation."
+        XCTAssertTrue(ValidationGate.validate(raw: rawLM, cleaned: cleanLM).accepted)
+
+        let rawAI = "as an ai researcher I work on speech models"
+        let cleanAI = "As an AI researcher, I work on speech models."
+        XCTAssertTrue(ValidationGate.validate(raw: rawAI, cleaned: cleanAI).accepted)
+    }
+
+    func testAcceptsSpacelessCJKPunctuationAndRejectsExpansion() {
+        let raw = "今天天气很好我们去公园吧明天再工作"
+        let clean = "今天天气很好，我们去公园吧。明天再工作！"
+        XCTAssertTrue(ValidationGate.validate(raw: raw, cleaned: clean).accepted)
+
+        let shortRaw = "今天天气"
+        let expanded = "今天天气非常好，我觉得我们应该一起去公园散步然后吃午饭。"
+        XCTAssertFalse(ValidationGate.validate(raw: shortRaw, cleaned: expanded).accepted)
+    }
+
     // MARK: Artifact stripping
 
     func testStripsCodeFences() {

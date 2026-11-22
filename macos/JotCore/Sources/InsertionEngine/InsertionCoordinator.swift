@@ -38,11 +38,14 @@ import Foundation
 ///           follows the user to another app, or into a launcher panel, sends
 ///           or runs something they never looked at.
 public struct InsertionCoordinator: TextInserting {
-    /// The pause between the insert and the Return, so an app still working
-    /// through its paste does not see the Return first. 50 ms is Handy's
-    /// figure (`cjpais/Handy`, `clipboard.rs`, MIT), carried over on their
-    /// evidence, not ours.
+    /// The pause between an AX insert and the Return. 50 ms is Handy's figure
+    /// (`cjpais/Handy`, `clipboard.rs`, MIT), carried over on their evidence.
     public static let submitDelay: Duration = .milliseconds(50)
+    /// The pause between a confirmed paste (`.read`) and Return: matches
+    /// `PasteInserter.readGrace` (200 ms) so if a clipboard manager fulfilled
+    /// the promise first, a slower target app still finishes pasting before
+    /// Return lands.
+    public static let pasteSubmitDelay: Duration = .milliseconds(Int(PasteInserter.readGrace * 1_000))
 
     private let paster: PasteInserter
     private let axInsert: @MainActor (String, DictationContext) async -> AXInserter.Result
@@ -51,6 +54,7 @@ public struct InsertionCoordinator: TextInserting {
     private let canPostKeystrokes: @MainActor () -> Bool
     private let submits: @MainActor () -> Bool
     private let submitDelay: Duration
+    private let pasteSubmitDelay: Duration
     private let postReturn: @MainActor () async -> Bool
 
     /// Every coordinator shares `PasteInserter.shared` — the pending clipboard
@@ -70,6 +74,8 @@ public struct InsertionCoordinator: TextInserting {
             },
             canPostKeystrokes: { CGPreflightPostEventAccess() },
             submits: { SettingsStore().submitsAfterInsert },
+            submitDelay: InsertionCoordinator.submitDelay,
+            pasteSubmitDelay: InsertionCoordinator.pasteSubmitDelay,
             postReturn: Self.postReturn
         )
     }
@@ -82,6 +88,7 @@ public struct InsertionCoordinator: TextInserting {
         canPostKeystrokes: @escaping @MainActor () -> Bool,
         submits: @escaping @MainActor () -> Bool = { false },
         submitDelay: Duration = InsertionCoordinator.submitDelay,
+        pasteSubmitDelay: Duration? = nil,
         postReturn: @escaping @MainActor () async -> Bool = { false }
     ) {
         self.paster = paster
@@ -91,11 +98,20 @@ public struct InsertionCoordinator: TextInserting {
         self.canPostKeystrokes = canPostKeystrokes
         self.submits = submits
         self.submitDelay = submitDelay
+        self.pasteSubmitDelay = pasteSubmitDelay ?? submitDelay
         self.postReturn = postReturn
     }
 
     @MainActor
     public func insert(_ text: String, context: DictationContext) async -> InsertionOutcome {
+        await insert(text, context: context, allowSubmit: true)
+    }
+
+    /// Inserts `text` at the cursor. Pass `allowSubmit: false` for manual
+    /// re-pastes ("Paste Last Transcript") so `submitsAfterInsert` never sends
+    /// an unexpected Return into whatever app happens to be frontmost.
+    @MainActor
+    public func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
         // Secure input — the transcript stays in History only.
         if isSecureInputActive() {
             Log.insertion.warning("secure input active at insert time — refusing (text in History only)")
@@ -105,7 +121,7 @@ public struct InsertionCoordinator: TextInserting {
         // The target is the app in front now; the session's screen terms ride along.
         var target = context
         let front = frontmostApp()
-        var mayEndWithReturn = context.targetPID != nil && front?.targetPID == context.targetPID
+        var mayEndWithReturn = allowSubmit && context.targetPID != nil && front?.targetPID == context.targetPID
         if let front, front.targetPID != context.targetPID {
             Log.insertion.info("frontmost changed since dictation began — inserting into \(front.targetAppName ?? "?", privacy: .private) instead")
             target = DictationContext(
@@ -120,7 +136,7 @@ public struct InsertionCoordinator: TextInserting {
         switch await axInsert(text, target) {
         case .landed:
             Log.insertion.info("inserted via AX")
-            if mayEndWithReturn { await submit(in: target) }
+            if mayEndWithReturn { await submit(in: target, after: submitDelay) }
             return .inserted
         case .secureField:
             // A password field without system secure input — same refusal,
@@ -167,7 +183,7 @@ public struct InsertionCoordinator: TextInserting {
             return .inserted
         case .read:
             Log.insertion.info("⌘V posted and the clipboard was read")
-            if mayEndWithReturn { await submit(in: target) }
+            if mayEndWithReturn { await submit(in: target, after: max(submitDelay, pasteSubmitDelay)) }
             return .inserted
         case .unread:
             // Already the clipboard floor, and not via `copyOnly`: that would
@@ -187,9 +203,9 @@ public struct InsertionCoordinator: TextInserting {
     /// secure input are checked again after the pause: either can change in
     /// it, and this keystroke is the one that cannot be taken back.
     @MainActor
-    private func submit(in target: DictationContext) async {
+    private func submit(in target: DictationContext, after delay: Duration) async {
         guard submits() else { return }
-        try? await Task.sleep(for: submitDelay)
+        try? await Task.sleep(for: delay)
         guard frontmostApp()?.targetPID == target.targetPID, !isSecureInputActive() else {
             Log.insertion.info("the app in front, or secure input, changed after the insert — not pressing Return")
             return

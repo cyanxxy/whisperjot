@@ -226,6 +226,13 @@ public final class DictationCoordinator: ObservableObject {
     /// isn't ready when the recording ends is skipped rather than allowed to
     /// delay the words.
     private let screenTerms: @Sendable (DictationContext) async -> [String]
+    /// Runs Silero VAD on the finished CAF before accepting a live transcript,
+    /// matching the batch `SpeechGatedTranscriptionService` gate so live does
+    /// not hallucinate text over background noise.
+    private let shouldDiscardAsNoSpeech: @Sendable (URL) async -> Bool
+    /// Applies Tone Matching (when enabled) to a clean live transcript so live
+    /// mode respects the same formatting pipeline as batch mode.
+    private let postProcessLive: @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult
     /// Maximum wait a live handshake gives screen hints before connecting with
     /// Dictionary-only vocabulary. Audio buffers in the ring meanwhile.
     static let liveScreenTermsGrace: TimeInterval = 0.25
@@ -265,7 +272,9 @@ public final class DictationCoordinator: ObservableObject {
         noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
         makeLiveSessionWithScreenTerms: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing?,
-        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
+        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
+        shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false },
+        postProcessLive: @escaping @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult = { result, _ in result }
     ) {
         self.audioFactory = audioFactory
         self.transcription = transcription
@@ -276,6 +285,8 @@ public final class DictationCoordinator: ObservableObject {
         self.makeLiveSession = makeLiveSessionWithScreenTerms
         self.secureInputActive = secureInputActive
         self.screenTerms = screenTerms
+        self.shouldDiscardAsNoSpeech = shouldDiscardAsNoSpeech
+        self.postProcessLive = postProcessLive
     }
 
     // MARK: - Hotkey entry point
@@ -865,6 +876,19 @@ public final class DictationCoordinator: ObservableObject {
                     )
                     guard !Task.isCancelled else { return }
                     if let liveResult {
+                        // Speech gate (Silero VAD) applies to live too: a hold
+                        // over background noise must not hallucinate straight
+                        // to the cursor.
+                        let cafURL = FileLayout.audioCAF(in: session.folder)
+                        if await self.shouldDiscardAsNoSpeech(cafURL) {
+                            guard !Task.isCancelled else { return }
+                            await self.failTranscription(sessionID: sessionID, error: TranscriptionError.noSpeech)
+                            return
+                        }
+                        guard !Task.isCancelled else { return }
+                        let liveContext = self.session?.id == sessionID ? (self.session?.context ?? session.context) : session.context
+                        let finalResult = await self.postProcessLive(liveResult, liveContext)
+                        guard !Task.isCancelled else { return }
                         // Show the finished text in place of the guess before the
                         // pill moves on. This is the beat the landing page sells:
                         // the sentence visibly becomes the polished one.
@@ -874,13 +898,13 @@ public final class DictationCoordinator: ObservableObject {
                         // aligned, and either way the HUD just shows the sentence.
                         let diff = TranscriptDiff.segments(
                             verbatim: self.lastInterim,
-                            cleaned: liveResult.cleanedTranscript
+                            cleaned: finalResult.cleanedTranscript
                         )
                         self.correctionSegments = diff.contains(where: \.isCut) ? diff : []
-                        self.partialTranscript = liveResult.cleanedTranscript
-                        self.correctedTranscript = liveResult.cleanedTranscript
+                        self.partialTranscript = finalResult.cleanedTranscript
+                        self.correctedTranscript = finalResult.cleanedTranscript
                         await self.completeTranscription(
-                            sessionID: sessionID, outcome: liveResult, startedAt: finalizeStartedAt
+                            sessionID: sessionID, outcome: finalResult, startedAt: finalizeStartedAt
                         )
                         return
                     }

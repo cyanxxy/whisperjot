@@ -1087,6 +1087,7 @@ private struct AccessibilityScreen: View {
     let onNext: () -> Void
     @State private var granted = AccessibilityTrust.isTrusted
     @State private var pollTimer: Timer?
+    @State private var slowGrantTimer: Timer?
     @State private var slowGrant = false
 
     var body: some View {
@@ -1146,13 +1147,21 @@ private struct AccessibilityScreen: View {
                     granted = trusted
                 }
             }
-            Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
+            slowGrantTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
                 Task { @MainActor in slowGrant = true }
             }
         }
-        .onDisappear {
-            pollTimer?.invalidate()
+        .onDisappear(perform: stopTimers)
+        .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+            stopTimers()
         }
+    }
+
+    private func stopTimers() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        slowGrantTimer?.invalidate()
+        slowGrantTimer = nil
     }
 }
 
@@ -1205,6 +1214,11 @@ private struct GlobeKeyScreen: View {
         }
         .onDisappear {
             pollTimer?.invalidate()
+            pollTimer = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+            pollTimer?.invalidate()
+            pollTimer = nil
         }
     }
 }

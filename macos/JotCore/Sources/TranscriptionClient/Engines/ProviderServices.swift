@@ -103,6 +103,12 @@ public enum ProviderServices {
             let resource = settings.microsoftResource
             guard Microsoft.resourceNameProblem(resource) == nil, KeychainStore.hasKey(.microsoft) else { return nil }
             let deployment = settings.microsoftStreamingDeployment
+            // Microsoft Learn's `/mai/v1/realtime?intent=transcription` docs
+            // (checked 2026-11-22) do not document `phrase_list` inside
+            // `session.audio.input.transcription` (only Voice Live's
+            // `session.input_audio_transcription` documents it), so vocabulary
+            // is intentionally not sent in `session.update`; `ReplacementEngine`
+            // still applies all Dictionary rules post-transcript.
             let transport = WebSocketTransport(request: {
                 var request = URLRequest(url: MicrosoftLiveDialect.url(resource: resource))
                 request.setValue(KeychainStore.loadAPIKey(.microsoft) ?? "", forHTTPHeaderField: "api-key")

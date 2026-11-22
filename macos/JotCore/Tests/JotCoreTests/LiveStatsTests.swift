@@ -204,4 +204,18 @@ final class LiveStatsTests: XCTestCase {
         XCTAssertEqual(stats.count(of: .noFinal), 0)
         XCTAssertNil(stats.summary)
     }
+
+    func testPerProviderBreakersAreIsolatedAndLocalUsesLocalCopy() throws {
+        let gemini = LiveStats(provider: .gemini, defaults: defaults)
+        let parakeet = LiveStats(provider: .parakeet, defaults: defaults)
+        for _ in 0..<LiveStats.failureLimit { gemini.recordFallback(.neverOpened) }
+        XCTAssertTrue(gemini.shouldStopTrying)
+        XCTAssertFalse(parakeet.shouldStopTrying, "Gemini failures must not pause Parakeet live")
+
+        for _ in 0..<LiveStats.failureLimit { parakeet.recordFallback(.neverOpened) }
+        let summary = try XCTUnwrap(parakeet.summary)
+        XCTAssertTrue(summary.contains("local stream could not start"), summary)
+        let notice = try XCTUnwrap(parakeet.pauseNotice)
+        XCTAssertTrue(notice.contains("transcribe from the clip"), notice)
+    }
 }

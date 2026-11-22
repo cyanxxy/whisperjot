@@ -82,4 +82,43 @@ final class AudioLimitsTests: XCTestCase {
             XCTAssertNoThrow(try AudioLimits.checkDuration(5, provider: provider))
         }
     }
+
+    /// An AudioLimits refusal is a local size/duration cap, not the remote API
+    /// rejecting keywords — EngineTranscriptionService must not re-encode and
+    /// retry with `keywords: []`.
+    func testEngineServiceDoesNotRetryAudioLimitErrorsWithoutKeywords() async {
+        final class CountingEngine: TranscriptionEngine, @unchecked Sendable {
+            let modelID = "limit-test"
+            private let lock = NSLock()
+            private var _calls = 0
+            var calls: Int { lock.withLock { _calls } }
+            func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+                lock.withLock { _calls += 1 }
+                try AudioLimits.checkDuration(605, provider: .meta)
+                return ""
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+        DictionaryStore().add(term: "WhisperJot")
+        defer { UserDefaults.standard.removeObject(forKey: "dictionaryEntries") }
+
+        let engine = CountingEngine()
+        let service = EngineTranscriptionService(
+            engine: engine,
+            gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
+        )
+        do {
+            _ = try await service.transcribe(
+                audioURL: URL(fileURLWithPath: "/dev/null"),
+                durationSeconds: 605,
+                context: DictationContext()
+            )
+            XCTFail("expected AudioLimits error")
+        } catch TranscriptionError.badRequest(let message) {
+            XCTAssertTrue(AudioLimits.isLimitMessage(message))
+            XCTAssertEqual(engine.calls, 1, "must not re-encode and retry without keywords on a local size/duration limit")
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
 }

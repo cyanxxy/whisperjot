@@ -33,6 +33,7 @@ struct HistoryPane: View {
     @State private var detailRecord: DictationRecord?
     @State private var showAllAttention = false
     @State private var confirmingDiscardAll = false
+    @State private var hotkeyName = SettingsStore().hotkeyKey.displayName
     @Environment(\.colorScheme) private var scheme
     private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
@@ -46,6 +47,11 @@ struct HistoryPane: View {
             }
         }
         .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
+            if note.object as? String == "hotkeyKey" {
+                hotkeyName = SettingsStore().hotkeyKey.displayName
+            }
+        }
         // Live pane: dictations landing, retries draining, and deletions all
         // announce themselves — no polling, no guessed delays.
         .onReceive(
@@ -209,21 +215,35 @@ struct HistoryPane: View {
 
     private func attentionRow(_ record: DictationRecord) -> some View {
         HStack(spacing: JotUI.Spacing.s) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(attentionTitle(record))
-                    .font(JotUI.TypeScale.body(grad: grad))
-                    .foregroundStyle(.primary)
-                HStack(spacing: JotUI.Spacing.xs) {
-                    if let app = record.targetAppName { Text(app) }
-                    if let duration = record.durationSeconds {
-                        Text(String(format: "%.0fs of audio", duration))
+            Button {
+                detailRecord = record
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(attentionTitle(record))
+                        .font(JotUI.TypeScale.body(grad: grad))
+                        .foregroundStyle(.primary)
+                    if let message = record.errorMessage, !message.isEmpty {
+                        Text(message)
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .foregroundStyle(JotUI.Colors.error)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
+                    HStack(spacing: JotUI.Spacing.xs) {
+                        if let app = record.targetAppName { Text(app) }
+                        if let duration = record.durationSeconds {
+                            Text(String(format: "%.0fs of audio", duration))
+                        }
+                        Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(.secondary)
                 }
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
-                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .help("Open details and audio")
             // Retry needs something to retry: no audio and no transcript is a
             // dead-end button that can only re-fail (production pass 2).
             if audioExists(record) || record.rawTranscript != nil {
@@ -379,7 +399,7 @@ struct HistoryPane: View {
             }
             Text("Nothing here yet")
                 .font(JotUI.TypeScale.title(grad: grad))
-            Text("Hold fn and say hello.")
+            Text("Hold \(hotkeyName) and say hello.")
                 .font(JotUI.TypeScale.body(grad: grad))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -433,7 +453,7 @@ private struct RecordDetailSheet: View {
     @State private var draftBase = ""
     /// The fix just saved; the record handed in predates it.
     @State private var savedText: String?
-    @State private var player: AVAudioPlayer?
+    @StateObject private var audioPlayer = AudioClipPlayer()
     private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
     var body: some View {
@@ -475,12 +495,14 @@ private struct RecordDetailSheet: View {
                         }
                         .help("Correct a word and \(AppIdentity.displayName) learns it for next time")
                     }
-                    Button {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        pasteboard.setString(shownText, forType: .string)
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
+                    if !editableText.isEmpty {
+                        Button {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(shownText, forType: .string)
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
                     }
                 }
             }
@@ -501,6 +523,15 @@ private struct RecordDetailSheet: View {
                 Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
                     .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
+            } else if editableText.isEmpty, let message = record.errorMessage, !message.isEmpty {
+                ScrollView {
+                    Text(message)
+                        .font(JotUI.TypeScale.body(grad: grad))
+                        .foregroundStyle(JotUI.Colors.error)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 80, maxHeight: 200)
             } else {
                 ScrollView {
                     Text(shownText)
@@ -557,10 +588,11 @@ private struct RecordDetailSheet: View {
         }
         .padding(JotUI.Spacing.l)
         .frame(width: 520)
-        .onDisappear { player?.stop() }
+        .onDisappear { audioPlayer.stop() }
         // The pane hands in the row as it is now. Once that carries the saved
         // fix, or a retry's newer text, the local copy would only mask it.
         .onChange(of: record) { savedText = nil }
+        .onChange(of: record.id) { audioPlayer.stop() }
     }
 
     private func startEditing() {
@@ -589,16 +621,14 @@ private struct RecordDetailSheet: View {
         let cafURL = FileLayout.audioCAF(in: record.folderURL)
         if FileManager.default.fileExists(atPath: cafURL.path) {
             Button {
-                if player?.isPlaying == true {
-                    player?.stop()
-                    player = nil
+                if audioPlayer.isPlaying {
+                    audioPlayer.stop()
                 } else {
-                    player = try? AVAudioPlayer(contentsOf: cafURL)
-                    player?.play()
+                    audioPlayer.play(url: cafURL)
                 }
             } label: {
-                Label(player?.isPlaying == true ? "Stop" : "Play Audio",
-                      systemImage: player?.isPlaying == true ? "stop.fill" : "play.fill")
+                Label(audioPlayer.isPlaying ? "Stop" : "Play Audio",
+                      systemImage: audioPlayer.isPlaying ? "stop.fill" : "play.fill")
             }
         } else {
             Text("Audio removed by retention policy")
@@ -613,5 +643,49 @@ private struct RecordDetailSheet: View {
 
     private func metaValue(_ text: String) -> some View {
         Text(text).font(JotUI.TypeScale.labelSmall(grad: grad))
+    }
+}
+
+/// Bridges `AVAudioPlayerDelegate` into SwiftUI state so the Play/Stop button
+/// resets cleanly when a clip finishes playing on its own.
+@MainActor
+private final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var isPlaying = false
+    private var player: AVAudioPlayer?
+
+    func play(url: URL) {
+        stop()
+        guard let next = try? AVAudioPlayer(contentsOf: url) else { return }
+        next.delegate = self
+        if next.play() {
+            player = next
+            isPlaying = true
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        isPlaying = false
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedID = ObjectIdentifier(player)
+        Task { @MainActor in
+            if let current = self.player, ObjectIdentifier(current) == finishedID {
+                self.player = nil
+                self.isPlaying = false
+            }
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let finishedID = ObjectIdentifier(player)
+        Task { @MainActor in
+            if let current = self.player, ObjectIdentifier(current) == finishedID {
+                self.player = nil
+                self.isPlaying = false
+            }
+        }
     }
 }

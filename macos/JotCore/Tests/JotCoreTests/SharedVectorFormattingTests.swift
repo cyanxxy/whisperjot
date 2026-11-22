@@ -65,6 +65,10 @@ final class SharedVectorFormattingTests: XCTestCase {
         ("of course we can meet", "Of course we can meet."),
         ("we can meet of course", "Of course, we can meet."),
         ("buy milk and eggs tomorrow morning please", "Quantum chromodynamics describes strong force interactions."),
+        ("we are evaluating a large language model today", "We are evaluating a large language model today."),
+        ("as an ai researcher I build evals", "As an AI researcher, I build evals."),
+        ("今天天气很好我们去公园吧明天再工作", "今天天气很好，我们去公园吧。明天再工作！"),
+        ("今天天气", "今天天气非常好，我觉得我们应该一起去公园散步然后吃午饭。"),
     ]
 
     static let stripInputs = [
@@ -77,7 +81,7 @@ final class SharedVectorFormattingTests: XCTestCase {
         "meet at three", "Twenty-One", "ONE two Three", "someone", "it's ten past nine", "Fifty hundred",
     ]
 
-    static let wordInputs = ["three o'clock", "Hello, WORLD! 42", "naïve café", "e.g. c++", "  ", "über-cool_stuff"]
+    static let wordInputs = ["three o'clock", "Hello, WORLD! 42", "naïve café", "e.g. c++", "  ", "über-cool_stuff", "今天天气，Swiftテスト"]
 
     static let trigramPairs: [(String, String)] = [
         ("hello world", "hello world"), ("hello world", "completely different text"), ("ab", "ab"),

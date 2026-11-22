@@ -179,6 +179,14 @@ enum JotUI {
         static let lineGap: CGFloat = 2
     }
 
+    // MARK: - Dictionary
+
+    enum Dictionary {
+        /// Popover listing words the user undid (skipped by auto-learn).
+        static let skippedPopoverWidth: CGFloat = 260
+        static let skippedListMaxHeight: CGFloat = 200
+    }
+
     // MARK: - Onboarding
 
     enum Onboarding {

@@ -22,8 +22,11 @@ import JotCore
 /// deterministically after every dictation, whichever service heard it.
 struct DictionaryView: View {
     private let store = DictionaryStore()
+    private let learningStore = LearningStore()
 
     @State private var entries: [DictionaryEntry] = []
+    @State private var declined: [String] = []
+    @State private var showingSkipped = false
     @State private var newTerm = ""
     @State private var newMisspelling = ""
     @State private var editingID: UUID?
@@ -56,6 +59,9 @@ struct DictionaryView: View {
         // show up without a relaunch.
         .onReceive(NotificationCenter.default.publisher(for: .jotDictionaryDidChange).receive(on: RunLoop.main)) { _ in
             reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jotLearningDidChange).receive(on: RunLoop.main)) { _ in
+            declined = learningStore.load().declined
         }
     }
 
@@ -296,6 +302,16 @@ struct DictionaryView: View {
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(feedback == nil ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.primary)
                 .help(feedback == nil ? footerHelp : "")
+            if !declined.isEmpty {
+                Button("\(declined.count) skipped") {
+                    showingSkipped.toggle()
+                }
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .help("Words you undid — auto-learn won't add them again unless you allow them")
+                .popover(isPresented: $showingSkipped, arrowEdge: .top) {
+                    skippedPopover
+                }
+            }
             Spacer()
             Button("Import CSV…", action: importCSV)
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
@@ -305,6 +321,53 @@ struct DictionaryView: View {
         }
         .buttonStyle(.link)
         .padding(JotUI.Spacing.m)
+    }
+
+    private var skippedPopover: some View {
+        VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
+            HStack {
+                Text("Skipped by auto-learn")
+                    .font(JotUI.TypeScale.label(grad: grad))
+                    .foregroundStyle(JotUI.Colors.onSurface)
+                Spacer()
+                if declined.count > 1 {
+                    Button("Allow all") {
+                        learningStore.allowAll()
+                        declined = []
+                        showingSkipped = false
+                    }
+                    .buttonStyle(.link)
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                }
+            }
+            Text("Words you undid won't be learned again automatically.")
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
+                    ForEach(declined.reversed(), id: \.self) { term in
+                        HStack {
+                            Text(term)
+                                .font(JotUI.TypeScale.body(grad: grad))
+                                .foregroundStyle(JotUI.Colors.onSurface)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Allow") {
+                                learningStore.allow(term: term)
+                                declined = learningStore.load().declined
+                                if declined.isEmpty { showingSkipped = false }
+                            }
+                            .buttonStyle(.link)
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: JotUI.Dictionary.skippedListMaxHeight)
+        }
+        .padding(JotUI.Spacing.s)
+        .frame(width: JotUI.Dictionary.skippedPopoverWidth)
     }
 
     // MARK: - Actions
@@ -383,6 +446,7 @@ struct DictionaryView: View {
 
     private func reload() {
         entries = store.entries()
+        declined = learningStore.load().declined
         if let editingID, !entries.contains(where: { $0.id == editingID }) {
             cancelEdit()
         }

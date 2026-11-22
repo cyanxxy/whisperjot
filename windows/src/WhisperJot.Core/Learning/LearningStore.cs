@@ -86,6 +86,16 @@ public sealed class LearningEvidence
         }
     }
 
+    /// <summary>Re-allows a previously undone <paramref name="term"/> so auto-learn can learn it again.</summary>
+    public void Allow(string term)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        _declined.Remove(TextElements.Lowercased(term));
+    }
+
+    /// <summary>Re-allows all previously undone terms.</summary>
+    public void AllowAll() => _declined.Clear();
+
     internal int Bump(LearnedCorrection correction, DateTimeOffset now)
     {
         var index = _pending.FindIndex(p => p.Correction.EvidenceKey == correction.EvidenceKey);
@@ -171,6 +181,24 @@ public sealed class LearningStore : IDisposable
             return true;
         });
     }
+
+    /// <summary>Re-allows a previously undone <paramref name="term"/>.</summary>
+    public void Allow(string term)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        Change(evidence =>
+        {
+            evidence.Allow(term);
+            return true;
+        });
+    }
+
+    /// <summary>Clears the never-learn-again list while keeping pending sightings.</summary>
+    public void AllowAll() => Change(evidence =>
+    {
+        evidence.AllowAll();
+        return true;
+    });
 
     /// <summary>Wipes pending evidence and the undo list (Delete all History).</summary>
     public void Reset() => _file.Update(document => document.Pending.Count == 0 && document.Declined.Count == 0 ? document : new LearningDocument());

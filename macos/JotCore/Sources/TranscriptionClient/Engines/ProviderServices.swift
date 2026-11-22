@@ -88,6 +88,15 @@ public enum ProviderServices {
     public static func liveSession(
         for provider: SettingsStore.TranscriptionProvider, vocabulary: [String]
     ) -> (session: LiveTranscriptionSession, modelID: String)? {
+        liveSession(for: provider, vocabulary: { vocabulary })
+    }
+
+    /// Async-vocabulary variant so live sessions can pick up screen-context
+    /// hints that resolve while audio buffers in the ring.
+    public static func liveSession(
+        for provider: SettingsStore.TranscriptionProvider,
+        vocabulary: @escaping @Sendable () async -> [String]
+    ) -> (session: LiveTranscriptionSession, modelID: String)? {
         let settings = SettingsStore()
         switch provider {
         case .microsoft:
@@ -103,13 +112,18 @@ public enum ProviderServices {
                     "\(deployment)-live")
         case .xai:
             guard KeychainStore.hasKey(.xai) else { return nil }
-            let url = GrokLiveDialect.url(keywords: vocabulary, clean: settings.smartTranscriptionEnabled)
-            let transport = WebSocketTransport(request: {
-                var request = URLRequest(url: url)
-                request.setValue("Bearer \(KeychainStore.loadAPIKey(.xai) ?? "")", forHTTPHeaderField: "Authorization")
-                return request
+            let clean = settings.smartTranscriptionEnabled
+            let session = LiveTranscriptionSession(build: {
+                let terms = await vocabulary()
+                let url = GrokLiveDialect.url(keywords: terms, clean: clean)
+                let transport = WebSocketTransport(request: {
+                    var request = URLRequest(url: url)
+                    request.setValue("Bearer \(KeychainStore.loadAPIKey(.xai) ?? "")", forHTTPHeaderField: "Authorization")
+                    return request
+                })
+                return (transport, GrokLiveDialect())
             })
-            return (LiveTranscriptionSession(transport: transport, dialect: GrokLiveDialect()), "\(Grok.model)-live")
+            return (session, "\(Grok.model)-live")
         case .gemini, .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf:
             return nil
         }

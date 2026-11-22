@@ -87,7 +87,7 @@ public sealed class EditLearningCoordinator
         {
             return null;
         }
-        var found = _learner.Corrections(original, contextBefore: "", window: corrected, windowIsClipped: false);
+        var found = _learner.Corrections(original, contextBefore: "", window: corrected, windowIsClipped: false, explicitFix: true);
         var deliberate = found.Where(c => !NeedsSecondSighting(c)).ToList();
         var everyday = found.Where(NeedsSecondSighting).ToList();
         var learned = Store([.. _evidence.RecordExplicit(deliberate), .. _evidence.Record(everyday, _time.GetUtcNow())]);

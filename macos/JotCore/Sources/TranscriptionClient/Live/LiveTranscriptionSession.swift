@@ -76,8 +76,9 @@ public actor LiveTranscriptionSession {
         case endActivity
     }
 
-    private let transport: LiveTransport
-    private let dialect: any LiveDialect
+    private var transport: LiveTransport?
+    private var dialect: (any LiveDialect)?
+    private let buildSession: (@Sendable () async -> (transport: LiveTransport, dialect: any LiveDialect))?
     public let ring: PCMRing
 
     private let commands: AsyncStream<Command>
@@ -117,10 +118,26 @@ public actor LiveTranscriptionSession {
     public init(transport: LiveTransport, dialect: any LiveDialect, ring: PCMRing = PCMRing()) {
         self.transport = transport
         self.dialect = dialect
+        self.buildSession = nil
         self.ring = ring
         // Control items must never be dropped, so this stream is unbounded — it
         // carries at most a handful of wakeups, not audio. The audio is in the
         // ring, which is the only thing with a drop policy.
+        (self.commands, self.commandSink) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
+        (self.partials, self.partialSink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    /// Defers constructing the transport and dialect until `start()`, so
+    /// asynchronous inputs (like screen vocabulary hints) can resolve while
+    /// audio already accumulates in `ring` — never delaying mic start.
+    public init(
+        ring: PCMRing = PCMRing(),
+        build: @escaping @Sendable () async -> (transport: LiveTransport, dialect: any LiveDialect)
+    ) {
+        self.transport = nil
+        self.dialect = nil
+        self.buildSession = build
+        self.ring = ring
         (self.commands, self.commandSink) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
         (self.partials, self.partialSink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -141,6 +158,15 @@ public actor LiveTranscriptionSession {
     public func start(setupTimeout: TimeInterval = 5.0) async throws {
         // Abandoned before it began: never open a socket nobody will close.
         guard !closed else { throw LiveError.abandoned }
+        if transport == nil || dialect == nil, let buildSession {
+            let built = await buildSession()
+            if closed {
+                built.transport.close()
+                throw LiveError.abandoned
+            }
+            self.transport = built.transport
+            self.dialect = built.dialect
+        }
         do {
             try await handshake(setupTimeout: setupTimeout)
         } catch {
@@ -151,6 +177,7 @@ public actor LiveTranscriptionSession {
     }
 
     private func handshake(setupTimeout: TimeInterval) async throws {
+        guard let transport, let dialect else { throw LiveError.abandoned }
         try await transport.connect()
         for frame in dialect.openingFrames() {
             try await transport.send(frame)
@@ -234,6 +261,7 @@ public actor LiveTranscriptionSession {
     }
 
     private func runSendLoop() async {
+        guard let transport, let dialect else { return }
         for await command in commands {
             if closed { return }
             // Drain the ring FIRST, on every command. This is what keeps
@@ -263,6 +291,7 @@ public actor LiveTranscriptionSession {
     }
 
     private func runReceiveLoop() async {
+        guard let transport, let dialect else { return }
         while !closed {
             do {
                 let frame = try await transport.receive()
@@ -361,7 +390,7 @@ public actor LiveTranscriptionSession {
         guard turnEnded else { return .unusable("no final transcript before deadline: turn never completed") }
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
 
-        let joined = dialect.joinFinals(finals)
+        let joined = dialect?.joinFinals(finals) ?? LiveProtocol.joinFinals(finals)
         guard !joined.isEmpty else { return .unusable("final transcript was empty") }
         return .completed(joined)
     }
@@ -380,7 +409,7 @@ public actor LiveTranscriptionSession {
         receiveLoop?.cancel()
         commandSink.finish()
         partialSink.finish()
-        transport.close()
+        transport?.close()
     }
 
     /// Whether the handshake ever completed — the line between "never opened"

@@ -314,4 +314,31 @@ public sealed class DictionaryStoreTests : IDisposable
         store.Add("Other");
         Assert.Null(store.AddLearnedMisspelling("Other", "Cooper Netties"));
     }
+
+    [Fact]
+    public void Screen_hints_are_reserved_inside_the_hundred_term_budget_without_evicting_starred()
+    {
+        using var store = Open();
+        for (var i = 0; i < 5; i++)
+        {
+            store.Add($"Star{i}");
+            var id = store.Entries.Single(e => e.Term == $"Star{i}").Id;
+            store.ToggleStar(id);
+        }
+        for (var i = 0; i < 100; i++)
+        {
+            store.Add($"Word{i}");
+        }
+        var screen = Enumerable.Range(0, 20).Select(i => $"Screen{i}").ToList();
+        var vocab = store.SanitizedVocabulary(screen);
+        Assert.Equal(DictionaryStore.MaxVocabularyTerms, vocab.Count);
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Contains($"Star{i}", vocab);
+        }
+        foreach (var term in screen)
+        {
+            Assert.Contains(term, vocab);
+        }
+    }
 }

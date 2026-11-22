@@ -367,4 +367,58 @@ final class EditLearningCoordinatorTests: XCTestCase {
         XCTAssertEqual(reverted.enforcesCasing, false)
         XCTAssertNil(reverted.misspelling)
     }
+
+    func testAllowReenablesPreviouslyUndoneWord() throws {
+        let coordinator = makeCoordinator()
+        let first = try XCTUnwrap(coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today"))
+        coordinator.undo(first)
+        XCTAssertTrue(evidence.load().isDeclined("Mansour"))
+        XCTAssertNil(coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today"))
+
+        evidence.allow(term: "Mansour")
+        XCTAssertFalse(evidence.load().isDeclined("Mansour"))
+        let second = try XCTUnwrap(coordinator.learnFromFix(original: "ask Mansur today", corrected: "ask Mansour today"))
+        XCTAssertEqual(second.headline, "Mansour")
+    }
+
+    func testMergingLearnedBatchesPreservesEntriesAndUndoSemantics() throws {
+        DictionaryStore().add(term: "Existing", enforceCasing: false)
+        let existing = try XCTUnwrap(DictionaryStore().entries().first)
+        let added = try XCTUnwrap(DictionaryStore().addLearned(term: "Mansour"))
+
+        let first = EditLearningCoordinator.Learned(entries: [added])
+        let second = EditLearningCoordinator.Learned(
+            entries: [existing, added],
+            casingTurnedOn: [existing.id],
+            misspellingAdded: [added.id]
+        )
+        let merged = first.merging(second)
+        XCTAssertEqual(merged.entries.map(\.id), [added.id, existing.id])
+        XCTAssertEqual(merged.casingTurnedOn, [existing.id])
+        XCTAssertTrue(merged.misspellingAdded.isEmpty, "newly added entry must still be removed whole on undo")
+    }
+
+    func testHistoryFixLearnsEndOfSentencePhoneticMergeAndBrands() throws {
+        let brandLearner = EditLearner(isOrdinaryWord: { ["claude", "apple", "speech", "linear", "deploy"].contains($0) })
+        let coordinator = EditLearningCoordinator(
+            reader: reader, learner: brandLearner, evidence: evidence, isEnabled: { true }
+        )
+        let k8s = try XCTUnwrap(coordinator.learnFromFix(
+            original: "Let's deploy to cooper netties",
+            corrected: "Let's deploy to Kubernetes"
+        ))
+        XCTAssertEqual(k8s.headline, "Kubernetes")
+
+        let claude = try XCTUnwrap(coordinator.learnFromFix(
+            original: "ask claude about it",
+            corrected: "ask Claude about it"
+        ))
+        XCTAssertEqual(claude.headline, "Claude")
+
+        let appleSpeech = try XCTUnwrap(coordinator.learnFromFix(
+            original: "use apple speech",
+            corrected: "use Apple Speech"
+        ))
+        XCTAssertEqual(appleSpeech.headline, "Apple Speech")
+    }
 }

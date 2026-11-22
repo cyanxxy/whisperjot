@@ -32,6 +32,7 @@ final class SharedVectorLearningTests: XCTestCase {
             var contextBefore: String
             var window: String
             var clipped: Bool
+            var explicit: Bool
             var expect: [Correction]
         }
         struct Distance: Codable, Equatable {
@@ -96,38 +97,54 @@ final class SharedVectorLearningTests: XCTestCase {
         LearnedCorrection(wrong: correction.wrong, right: correction.right, kind: correction.kind == "casing" ? .casing : .spelling)
     }
 
-    /// (name, inserted, contextBefore, field now, clipped)
-    private static let diffInputs: [(String, String, String, String, Bool)] = [
-        ("casing fix", "we should move to kubernetes soon", context, context + "we should move to Kubernetes soon", false),
-        ("spelling swap", "ping Amar about it", context, context + "ping Ammaar about it", false),
-        ("transposition", "the Kubernetse cluster", context, context + "the Kubernetes cluster", false),
-        ("punctuation is not the word", "it runs on grpc.", context, context + "it runs on gRPC.", false),
-        ("one word, no anchors", "kubernetes", context, context + "Kubernetes and then some", false),
-        ("split word joined", "push it to git hub today", context, context + "push it to GitHub today", false),
-        ("mishearing anchored both sides", "deploy the cooper netties cluster", context, context + "deploy the Kubernetes cluster", false),
-        ("mishearing anchored one side", "deploy the cooper netties", context, context + "deploy the Kubernetes", false),
-        ("unrelated words swapped", "deploy the big red cluster", context, context + "deploy the Kubernetes cluster", false),
-        ("stopword", "teh plan is fine", context, context + "the plan is fine", false),
-        ("ordinary word", "I will recieve it", context, context + "I will receive it", false),
-        ("ordinary word capitalised", "meeting at noon", context, context + "Meeting at noon", false),
-        ("number", "meet at 1030 tomorrow", context, context + "meet at 1045 tomorrow", false),
-        ("starts with a digit", "turn on 2fa now", context, context + "turn on 2FA now", false),
-        ("too short", "use the ui kit", context, context + "use the UI kit", false),
-        ("whole word swap", "feed the cat later", context, context + "feed the dog later", false),
+    /// (name, inserted, contextBefore, field now, clipped, explicit)
+    private static let diffInputs: [(String, String, String, String, Bool, Bool)] = [
+        ("casing fix", "we should move to kubernetes soon", context, context + "we should move to Kubernetes soon", false, false),
+        ("spelling swap", "ping Amar about it", context, context + "ping Ammaar about it", false, false),
+        ("transposition", "the Kubernetse cluster", context, context + "the Kubernetes cluster", false, false),
+        ("punctuation is not the word", "it runs on grpc.", context, context + "it runs on gRPC.", false, false),
+        ("one word, no anchors", "kubernetes", context, context + "Kubernetes and then some", false, false),
+        ("split word joined", "push it to git hub today", context, context + "push it to GitHub today", false, false),
+        ("mishearing anchored both sides", "deploy the cooper netties cluster", context, context + "deploy the Kubernetes cluster", false, false),
+        ("mishearing at unclipped end", "deploy the cooper netties", context, context + "deploy the Kubernetes", false, false),
+        ("mishearing with trailing words", "deploy the cooper netties", context, context + "deploy the Kubernetes and more", false, false),
+        ("mishearing in clipped window", "deploy the cooper netties", context, context + "deploy the Kubernetes ", true, false),
+        ("unrelated words swapped", "deploy the big red cluster", context, context + "deploy the Kubernetes cluster", false, false),
+        ("stopword", "teh plan is fine", context, context + "the plan is fine", false, false),
+        ("ordinary word", "I will recieve it", context, context + "I will receive it", false, false),
+        ("ordinary word capitalised", "meeting at noon", context, context + "Meeting at noon", false, false),
+        ("ordinary word capitalised explicit", "meeting at noon", "", "Meeting at noon", false, true),
+        ("number", "meet at 1030 tomorrow", context, context + "meet at 1045 tomorrow", false, false),
+        ("time of day", "meet at 3pm tomorrow", context, context + "meet at 3PM tomorrow", false, false),
+        ("digit brand acronym", "turn on 2fa now", context, context + "turn on 2FA now", false, false),
+        ("digit brand merge", "open one password now", context, context + "open 1Password now", false, false),
+        ("short acronym", "use the ui kit", context, context + "use the UI kit", false, false),
+        ("short lowercase swap", "use the ab kit", context, context + "use the cd kit", false, false),
+        ("symbol casing", "write c++ today", context, context + "write C++ today", false, false),
+        ("symbol spoken merge c++", "write c plus plus", context, context + "write C++", false, false),
+        ("symbol spoken merge c#", "write c sharp", context, context + "write C#", false, false),
+        ("symbol spoken merge .net", "built on dot net", context, context + "built on .NET", false, false),
+        ("whole word swap", "feed the cat later", context, context + "feed the dog later", false, false),
         ("rewritten sentence", "please send the deck to the team before friday", context,
-         context + "deck is postponed, I will tell everyone on Monday", false),
-        ("context moved", "move to kubernetes", context, "NOTES FROM STANDUP: move to Kubernetes", false),
-        ("text deleted", "kubernetes", context, context, false),
-        ("clipped fragment", "ask amar", context, context + "ask Kubern", true),
-        ("unchanged", "deploy to Kubernetes", context, context + "deploy to Kubernetes and more", false),
-        ("accents", "flying to zurich soon", context, context + "flying to Zürich soon", false),
-        ("accented casing", "thanks émilie", context, context + "thanks Émilie", false),
-        ("emoji in context", "ship kubernetes", "done 🎉🎉 next: ", "done 🎉🎉 next: ship Kubernetes", false),
-        ("inner connectors", "we use node.js and e-mail", context, context + "we use Node.js and E-mail", false),
-        ("too many fixes", "alpha bravo charlie delta", context, context + "Alpha Bravo Charlie Delta", false),
-        ("history fix, no context", "ask Mansur about the release", "", "ask Mansour about the release", false),
-        ("ordinary wrong form", "thanks to clod for the build", "", "thanks to Claude for the build", false),
-        ("same fix twice", "kubernetes and kubernetes", "", "Kubernetes and Kubernetes", false),
+         context + "deck is postponed, I will tell everyone on Monday", false, false),
+        ("context moved", "move to kubernetes", context, "NOTES FROM STANDUP: move to Kubernetes", false, false),
+        ("text deleted", "kubernetes", context, context, false, false),
+        ("clipped fragment", "ask amar", context, context + "ask Kubern", true, false),
+        ("unchanged", "deploy to Kubernetes", context, context + "deploy to Kubernetes and more", false, false),
+        ("accents", "flying to zurich soon", context, context + "flying to Zürich soon", false, false),
+        ("accented casing", "thanks émilie", context, context + "thanks Émilie", false, false),
+        ("emoji in context", "ship kubernetes", "done 🎉🎉 next: ", "done 🎉🎉 next: ship Kubernetes", false, false),
+        ("inner connectors", "we use node.js and e-mail", context, context + "we use Node.js and E-mail", false, false),
+        ("too many fixes", "alpha bravo charlie delta", context, context + "Alpha Bravo Charlie Delta", false, false),
+        ("history fix, no context", "ask Mansur about the release", "", "ask Mansour about the release", false, true),
+        ("ordinary wrong form to brand", "thanks to clod for the build", "", "thanks to Claude for the build", false, false),
+        ("brand casing auto skipped", "ask claude for the build", "", "ask Claude for the build", false, false),
+        ("brand casing explicit learned", "ask claude for the build", "", "ask Claude for the build", false, true),
+        ("multi-word proper name", "use apple speech today", "", "use Apple Speech today", false, false),
+        ("split to proper name", "ask openai today", "", "ask Open AI today", false, false),
+        ("ordinary split rejected", "thanks alot today", "", "thanks a lot today", false, false),
+        ("sentence start greeting not glued", "hello kubernetes", "", "Hello Kubernetes", false, true),
+        ("same fix twice", "kubernetes and kubernetes", "", "Kubernetes and Kubernetes", false, false),
     ]
 
     private static let distanceInputs: [(String, String)] = [
@@ -181,10 +198,12 @@ final class SharedVectorLearningTests: XCTestCase {
 
     private func generate() throws -> LearningVector {
         let learner = Self.learner
-        let diffs = Self.diffInputs.map { name, inserted, before, window, clipped in
+        let diffs = Self.diffInputs.map { name, inserted, before, window, clipped, explicit in
             LearningVector.Diff(
-                name: name, inserted: inserted, contextBefore: before, window: window, clipped: clipped,
-                expect: learner.corrections(inserted: inserted, contextBefore: before, window: window, windowIsClipped: clipped).map(Self.encode)
+                name: name, inserted: inserted, contextBefore: before, window: window, clipped: clipped, explicit: explicit,
+                expect: learner.corrections(
+                    inserted: inserted, contextBefore: before, window: window, windowIsClipped: clipped, explicit: explicit
+                ).map(Self.encode)
             )
         }
         let distances = Self.distanceInputs.map { lhs, rhs in
@@ -252,7 +271,10 @@ final class SharedVectorLearningTests: XCTestCase {
     }
 }
 
-private let learningVectorLexicon: Set<String> = ["receive", "meeting", "cluster", "deploy", "great", "clod", "release", "build"]
+private let learningVectorLexicon: Set<String> = [
+    "receive", "meeting", "cluster", "deploy", "great", "clod", "release", "build",
+    "claude", "apple", "speech", "hello", "lot",
+]
 
 /// History fixes never read a field.
 private struct NoReader: EditReading {

@@ -195,4 +195,22 @@ final class OnDeviceToneTests: XCTestCase {
         XCTAssertTrue(model.takes(String(repeating: "a", count: 600)))
         XCTAssertFalse(model.takes(String(repeating: "a", count: 601)))
     }
+
+    func testTonePassIncludesScreenContextTermsInPrompt() async throws {
+        var rewriter = FakeRewriter()
+        rewriter.answer = .success("Check WhisperJot today.")
+        let service = EngineTranscriptionService(
+            engine: FixedEngine(text: "check whisper jot today"),
+            gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil })),
+            onDevice: rewriter
+        )
+        _ = try await service.transcribe(
+            audioURL: URL(fileURLWithPath: "/dev/null"),
+            durationSeconds: 2,
+            context: DictationContext(targetAppBundleID: "com.apple.mail", screenTerms: ["WhisperJot"])
+        )
+        let sent = await rewriter.requests.prompts
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertTrue(sent[0].instructions.contains("WhisperJot"))
+    }
 }

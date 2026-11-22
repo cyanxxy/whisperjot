@@ -297,18 +297,21 @@ struct PillView: View {
                     // Bounces as the toast lands, and again if another word is
                     // learned while it is still up.
                     .symbolEffect(.bounce, options: .nonRepeating, value: term)
+                    .fixedSize()
                     .accessibilityHidden(true)
                 Text(more > 0 ? "Learned \u{2018}\(term)\u{2019} and \(more) more" : "Learned \u{2018}\(term)\u{2019}")
                     .font(JotUI.TypeScale.label())
                     .foregroundStyle(JotUI.Colors.onSurface)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.middle)
                 Button("Undo") {
                     NotificationCenter.default.post(name: .pillUndoLearnedTapped, object: nil)
                 }
                 .buttonStyle(.plain)
                 .font(JotUI.TypeScale.label())
                 .foregroundStyle(JotUI.Colors.primary)
+                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Undo — remove \(term) from your dictionary")
             }
             .padding(.horizontal, JotUI.Spacing.xxs)

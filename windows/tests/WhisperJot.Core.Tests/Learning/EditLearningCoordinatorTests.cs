@@ -158,4 +158,19 @@ public sealed class EditLearningCoordinatorTests : IDisposable
         Assert.False(reverted.EnforcesCasing);
         Assert.Null(reverted.Misspelling);
     }
+
+    [Fact]
+    public void Allow_and_AllowAll_re_enable_previously_declined_terms()
+    {
+        _evidence.Decline("Kubernetes");
+        _evidence.Decline("Ammaar");
+        Assert.True(_evidence.Load().IsDeclined("Kubernetes"));
+
+        _evidence.Allow("kubernetes");
+        Assert.False(_evidence.Load().IsDeclined("Kubernetes"));
+        Assert.True(_evidence.Load().IsDeclined("Ammaar"));
+
+        _evidence.AllowAll();
+        Assert.Empty(_evidence.Load().Declined);
+    }
 }

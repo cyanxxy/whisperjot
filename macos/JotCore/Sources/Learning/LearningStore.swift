@@ -14,6 +14,12 @@
 
 import Foundation
 
+public extension Notification.Name {
+    /// Posted after learning evidence (including the declined/undone list)
+    /// changes, so DictionaryView can keep its skipped-words list current.
+    static let jotLearningDidChange = Notification.Name("com.ammaar.jot.learning-changed")
+}
+
 /// Corrections seen but not yet learned, plus terms the user has undone.
 ///
 /// Persisted because the spelling rule needs TWO sightings and those can be
@@ -51,6 +57,17 @@ public struct LearningEvidence: Codable, Equatable, Sendable {
         if declined.count > Self.maxDeclined {
             declined.removeFirst(declined.count - Self.maxDeclined)
         }
+    }
+
+    /// Re-allow a previously undone term so auto-learn can learn it again.
+    public mutating func allow(term: String) {
+        let folded = term.lowercased()
+        declined.removeAll { $0 == folded }
+    }
+
+    /// Re-allow all previously undone terms.
+    public mutating func allowAll() {
+        declined.removeAll()
     }
 
     mutating func bump(_ correction: LearnedCorrection, now: Date) -> Int {
@@ -99,6 +116,7 @@ public struct LearningStore: @unchecked Sendable {
     public func save(_ evidence: LearningEvidence) {
         if let data = try? JSONEncoder().encode(evidence) {
             defaults.set(data, forKey: Self.key)
+            NotificationCenter.default.post(name: .jotLearningDidChange, object: nil)
         }
     }
 
@@ -127,8 +145,25 @@ public struct LearningStore: @unchecked Sendable {
         save(evidence)
     }
 
+    /// Remove `term` from the never-learn-again list so edits can teach it again.
+    public func allow(term: String) {
+        var evidence = load()
+        guard evidence.isDeclined(term) else { return }
+        evidence.allow(term: term)
+        save(evidence)
+    }
+
+    /// Clear the entire never-learn-again list while keeping pending sightings.
+    public func allowAll() {
+        var evidence = load()
+        guard !evidence.declined.isEmpty else { return }
+        evidence.allowAll()
+        save(evidence)
+    }
+
     /// Wipes pending evidence and the undo list (Delete all history).
     public func reset() {
         defaults.removeObject(forKey: Self.key)
+        NotificationCenter.default.post(name: .jotLearningDidChange, object: nil)
     }
 }

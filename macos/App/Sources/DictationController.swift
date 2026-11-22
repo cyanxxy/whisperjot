@@ -62,24 +62,46 @@ final class DictationController {
     /// needs both the Keychain and the Dictionary, and the coordinator should
     /// know about neither.
     /// Hints from the window being dictated into, only with "Use words on
-    /// screen" on. The read runs off the main actor; the lexicon, which lives
-    /// on it, sees only the candidate words.
+    /// screen" on. Reading, scrubbing and ranking run off the main actor; only
+    /// small chunks of lexicon lookups hop onto the main actor so NSSpellChecker
+    /// never stalls recording frames or pill animations.
     nonisolated private static func screenTerms(_ context: DictationContext) async -> [String] {
         guard SettingsStore().useScreenContext, let pid = context.targetPID,
               let text = await ScreenTextReader().read(pid: pid) else { return [] }
         let known = Set(DictionaryStore().vocabulary().map { $0.lowercased() })
-        let terms = await MainActor.run {
-            ScreenVocabulary.terms(
-                in: text, excluding: known,
-                learner: EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
-            )
+        let candidates = ScreenVocabulary.rankedCandidates(in: text, excluding: known)
+        guard !candidates.isEmpty else { return [] }
+
+        let chunkSize = 16
+        var terms: [String] = []
+        var index = 0
+        while index < candidates.count, terms.count < ScreenVocabulary.maxTerms, !Task.isCancelled {
+            let end = min(index + chunkSize, candidates.count)
+            let batch = Array(candidates[index..<end])
+            let remaining = ScreenVocabulary.maxTerms - terms.count
+            let accepted = await MainActor.run { () -> [String] in
+                let learner = EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
+                var out: [String] = []
+                for candidate in batch {
+                    guard out.count < remaining else { break }
+                    if !learner.isOrdinary(candidate) { out.append(candidate) }
+                }
+                return out
+            }
+            terms.append(contentsOf: accepted)
+            index = end
+            if index < candidates.count, terms.count < ScreenVocabulary.maxTerms {
+                await Task.yield()
+            }
         }
         Log.learning.info("screen hints: \(terms.count) from \(context.targetAppBundleID ?? "unknown app", privacy: .public)")
         return terms
     }
 
     @MainActor
-    private static func makeLiveSession() -> LiveTranscribing? {
+    private static func makeLiveSession(
+        screenTerms: @escaping @Sendable () async -> [String]
+    ) -> LiveTranscribing? {
         let settings = SettingsStore()
         guard settings.liveTranscriptionActive else { return nil }
         // A live path that is reliably broken is worse than one that is off: every
@@ -108,10 +130,15 @@ final class DictationController {
                 replacementRules: { DictionaryStore().replacementRules() }
             )
         }
+        let useScreen = settings.useScreenContext
+        let vocabulary: @Sendable () async -> [String] = {
+            let extra = useScreen ? await screenTerms() : []
+            return DictionaryStore().sanitizedVocabulary(adding: extra)
+        }
         if provider != .gemini {
             // Each service's own streaming API (Microsoft, Grok); same rules —
             // key presence from memory, the key itself read at connect.
-            guard let live = ProviderServices.liveSession(for: provider, vocabulary: dictionary.sanitizedVocabulary()) else {
+            guard let live = ProviderServices.liveSession(for: provider, vocabulary: vocabulary) else {
                 return nil
             }
             return LiveTranscriber(
@@ -123,17 +150,28 @@ final class DictationController {
         // connects, off the main actor. This runs between the key press and
         // engine.start(), so a Keychain query here is latency before the mic.
         guard KeychainStore.hasAPIKey else { return nil }
-        let session = LiveTranscriptionSession(
-            transport: WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" }),
-            setup: LiveSetup(
-                smart: settings.smartTranscriptionEnabled,
-                // The same terms the batch path biases with, so switching modes
-                // does not quietly change how someone's name gets spelled — and
-                // through the same sanitizer, so a CSV-imported entry cannot
-                // carry a newline or an unbounded size onto this wire either.
-                customVocabulary: dictionary.sanitizedVocabulary()
+        let smart = settings.smartTranscriptionEnabled
+        let session: LiveTranscriptionSession
+        if useScreen {
+            session = LiveTranscriptionSession(build: {
+                let vocab = await vocabulary()
+                let transport = WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" })
+                let setup = LiveSetup(smart: smart, customVocabulary: vocab)
+                return (transport, GeminiLiveDialect(setup: setup))
+            })
+        } else {
+            session = LiveTranscriptionSession(
+                transport: WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" }),
+                setup: LiveSetup(
+                    smart: smart,
+                    // The same terms the batch path biases with, so switching modes
+                    // does not quietly change how someone's name gets spelled — and
+                    // through the same sanitizer, so a CSV-imported entry cannot
+                    // carry a newline or an unbounded size onto this wire either.
+                    customVocabulary: dictionary.sanitizedVocabulary()
+                )
             )
-        )
+        }
         return LiveTranscriber(
             session: session,
             modelID: "gemini-3.5-transcribe-live",
@@ -179,7 +217,7 @@ final class DictationController {
                     targetPID: app?.processIdentifier
                 )
             },
-            makeLiveSession: Self.makeLiveSession,
+            makeLiveSessionWithScreenTerms: Self.makeLiveSession,
             screenTerms: { await Self.screenTerms($0) }
         )
     }
@@ -1205,7 +1243,7 @@ final class DictationController {
     }
 
     private func showLearned(_ learned: EditLearningCoordinator.Learned) {
-        pendingLearned = learned
+        pendingLearned = pendingLearned.map { $0.merging(learned) } ?? learned
         scheduleLearnedToast(after: 0)
     }
 

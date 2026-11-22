@@ -74,16 +74,22 @@ final class EditLearnerTests: XCTestCase {
     }
 
     /// The canonical mishearing. Its edit distance is well past 3, so it is only
-    /// accepted with unchanged words on BOTH sides — the strongest evidence that
-    /// the user replaced exactly these words with exactly that one.
-    func testPhoneticMishearingNeedsAnchorsOnBothSides() {
+    /// accepted when bounded on both sides — by an unchanged word OR the
+    /// unclipped end of the field/transcript.
+    func testPhoneticMishearingNeedsRightBoundary() {
         let anchored = corrections(inserted: "deploy the cooper netties cluster", now: "deploy the Kubernetes cluster")
         XCTAssertEqual(anchored, [LearnedCorrection(wrong: "cooper netties", right: "Kubernetes", kind: .spelling)])
 
-        // At the very end of the dictation there is no right-hand anchor —
-        // the replacement could just as well be new trailing text.
-        let trailing = corrections(inserted: "deploy the cooper netties", now: "deploy the Kubernetes")
-        XCTAssertEqual(trailing, [])
+        // At the unclipped end of the dictation with no trailing words, the end
+        // of the field/transcript itself bounds the replacement on the right.
+        let endOfField = corrections(inserted: "deploy the cooper netties", now: "deploy the Kubernetes", clipped: false)
+        XCTAssertEqual(endOfField, [LearnedCorrection(wrong: "cooper netties", right: "Kubernetes", kind: .spelling)])
+
+        // With trailing words or a clipped window, there is no right boundary.
+        let withTrailing = corrections(inserted: "deploy the cooper netties", now: "deploy the Kubernetes and more", clipped: false)
+        XCTAssertEqual(withTrailing, [])
+        let clipped = corrections(inserted: "deploy the cooper netties", now: "deploy the Kubernetes ", clipped: true)
+        XCTAssertEqual(clipped, [])
     }
 
     func testUnrelatedMultiWordReplacementIsIgnored() {
@@ -102,13 +108,116 @@ final class EditLearnerTests: XCTestCase {
         XCTAssertEqual(corrections(inserted: "meeting at noon", now: "Meeting at noon"), [])
     }
 
-    func testNumbersAreIgnored() {
+    func testNumbersTimesAndOrdinalsAreIgnoredWhileDigitBrandsAreLearned() {
         XCTAssertEqual(corrections(inserted: "meet at 1030 tomorrow", now: "meet at 1045 tomorrow"), [])
-        XCTAssertEqual(corrections(inserted: "turn on 2fa now", now: "turn on 2FA now"), [])
+        XCTAssertEqual(corrections(inserted: "meet at 3pm tomorrow", now: "meet at 3PM tomorrow"), [])
+        XCTAssertEqual(corrections(inserted: "finished 2nd overall", now: "finished 2ND overall"), [])
+        XCTAssertEqual(
+            corrections(inserted: "turn on 2fa now", now: "turn on 2FA now"),
+            [LearnedCorrection(wrong: "2fa", right: "2FA", kind: .casing)]
+        )
+        XCTAssertEqual(
+            corrections(inserted: "open one password now", now: "open 1Password now"),
+            [LearnedCorrection(wrong: "one password", right: "1Password", kind: .spelling)]
+        )
     }
 
-    func testShortTargetsAreIgnored() {
-        XCTAssertEqual(corrections(inserted: "use the ui kit", now: "use the UI kit"), [])
+    func testShortAcronymsAreLearnedWhileShortLowercaseAndStopwordsAreIgnored() {
+        XCTAssertEqual(
+            corrections(inserted: "use the ui kit", now: "use the UI kit"),
+            [LearnedCorrection(wrong: "ui", right: "UI", kind: .casing)]
+        )
+        XCTAssertEqual(
+            corrections(inserted: "review the pr today", now: "review the PR today"),
+            [LearnedCorrection(wrong: "pr", right: "PR", kind: .casing)]
+        )
+        XCTAssertEqual(corrections(inserted: "use the ab kit", now: "use the cd kit"), [])
+        XCTAssertEqual(corrections(inserted: "say ok now", now: "say OK now"), [])
+    }
+
+    func testSymbolTermsAndSpokenSymbolMergesAreLearned() {
+        XCTAssertEqual(
+            corrections(inserted: "write c++ today", now: "write C++ today"),
+            [LearnedCorrection(wrong: "c++", right: "C++", kind: .casing)]
+        )
+        XCTAssertEqual(
+            corrections(inserted: "write c plus plus", now: "write C++"),
+            [LearnedCorrection(wrong: "c plus plus", right: "C++", kind: .spelling)]
+        )
+        XCTAssertEqual(
+            corrections(inserted: "write c sharp", now: "write C#"),
+            [LearnedCorrection(wrong: "c sharp", right: "C#", kind: .spelling)]
+        )
+        XCTAssertEqual(
+            corrections(inserted: "built on dot net", now: "built on .NET"),
+            [LearnedCorrection(wrong: "dot net", right: ".NET", kind: .spelling)]
+        )
+    }
+
+    func testLexiconBrandsMultiWordNamesAndSplitsAreLearned() {
+        let brandLexicon = EditLearner(isOrdinaryWord: {
+            ["claude", "apple", "speech", "code", "meta", "muse", "linear", "meeting", "receive", "clod", "hello"].contains($0)
+        })
+        // Mid-sentence spelling swap to a brand in NSSpellChecker ("clod" → "Claude") works in both auto & explicit.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "thanks to clod today", contextBefore: "", window: "thanks to Claude today", windowIsClipped: false
+            ),
+            [LearnedCorrection(wrong: "clod", right: "Claude", kind: .spelling)]
+        )
+        // Mid-sentence casing fix of a lexicon brand waits for explicit History Fix, avoiding prose false positives.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "ask claude today", contextBefore: "", window: "ask Claude today", windowIsClipped: false, explicit: false
+            ),
+            []
+        )
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "ask claude today", contextBefore: "", window: "ask Claude today", windowIsClipped: false, explicit: true
+            ),
+            [LearnedCorrection(wrong: "claude", right: "Claude", kind: .casing)]
+        )
+        // Sentence-start ordinary word is still ignored even in explicit History Fix.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "meeting at noon", contextBefore: "", window: "Meeting at noon", windowIsClipped: false, explicit: true
+            ),
+            []
+        )
+        // Multi-word capitalized proper names are learned whole, even when every component is ordinary.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "use apple speech today", contextBefore: "", window: "use Apple Speech today", windowIsClipped: false
+            ),
+            [LearnedCorrection(wrong: "apple speech", right: "Apple Speech", kind: .casing)]
+        )
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "try claude code", contextBefore: "", window: "try Claude Code", windowIsClipped: false
+            ),
+            [LearnedCorrection(wrong: "claude code", right: "Claude Code", kind: .casing)]
+        )
+        // Sentence-start "Hello Kubernetes" must not glue the greeting onto Kubernetes.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "hello kubernetes", contextBefore: "", window: "Hello Kubernetes", windowIsClipped: false, explicit: true
+            ),
+            [LearnedCorrection(wrong: "kubernetes", right: "Kubernetes", kind: .casing)]
+        )
+        // 1 → 2 split into a proper name works while ordinary splits ("alot" → "a lot") stay rejected.
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "ask openai today", contextBefore: "", window: "ask Open AI today", windowIsClipped: false
+            ),
+            [LearnedCorrection(wrong: "openai", right: "Open AI", kind: .spelling)]
+        )
+        XCTAssertEqual(
+            brandLexicon.corrections(
+                inserted: "thanks alot today", contextBefore: "", window: "thanks a lot today", windowIsClipped: false
+            ),
+            []
+        )
     }
 
     /// Distance ≤ 3 alone would let a three-letter word turn into any other

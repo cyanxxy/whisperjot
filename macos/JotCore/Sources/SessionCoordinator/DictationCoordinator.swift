@@ -218,15 +218,21 @@ public final class DictationCoordinator: ObservableObject {
     /// their change.
     private let secureInputActive: @MainActor () -> Bool
     /// Returns a live session, or nil when live mode is off or unavailable.
-    /// Injected so the coordinator never needs to know about sockets or keys,
-    /// and so tests can drive every live failure mode with no network.
-    private let makeLiveSession: @MainActor () -> LiveTranscribing?
+    /// Receives an async getter for the current session's screen vocabulary
+    /// hints (bounded so a slow AX read never stalls a live handshake).
+    private let makeLiveSession: @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing?
     /// Vocabulary hints from the target window, gathered off the main actor
-    /// while the user speaks. Never awaited: a hint that isn't ready when the
-    /// recording ends is skipped rather than allowed to delay the words.
+    /// while the user speaks. Never awaited on the audio path: a hint that
+    /// isn't ready when the recording ends is skipped rather than allowed to
+    /// delay the words.
     private let screenTerms: @Sendable (DictationContext) async -> [String]
+    /// Maximum wait a live handshake gives screen hints before connecting with
+    /// Dictionary-only vocabulary. Audio buffers in the ring meanwhile.
+    static let liveScreenTermsGrace: TimeInterval = 0.25
 
-    public init(
+    private var screenTermsTask: Task<[String], Never>?
+
+    public convenience init(
         audioFactory: @escaping @MainActor () -> AudioCapturing,
         transcription: TranscriptionServicing,
         insertion: TextInserting,
@@ -237,13 +243,37 @@ public final class DictationCoordinator: ObservableObject {
         makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
     ) {
+        self.init(
+            audioFactory: audioFactory,
+            transcription: transcription,
+            insertion: insertion,
+            contextProvider: contextProvider,
+            now: now,
+            noiseHandlingEnabled: noiseHandlingEnabled,
+            secureInputActive: secureInputActive,
+            makeLiveSessionWithScreenTerms: { _ in makeLiveSession() },
+            screenTerms: screenTerms
+        )
+    }
+
+    public init(
+        audioFactory: @escaping @MainActor () -> AudioCapturing,
+        transcription: TranscriptionServicing,
+        insertion: TextInserting,
+        contextProvider: @escaping @MainActor () -> DictationContext = { DictationContext() },
+        now: @escaping () -> Date = Date.init,
+        noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
+        secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
+        makeLiveSessionWithScreenTerms: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing?,
+        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
+    ) {
         self.audioFactory = audioFactory
         self.transcription = transcription
         self.insertion = insertion
         self.contextProvider = contextProvider
         self.now = now
         self.noiseHandlingEnabled = noiseHandlingEnabled
-        self.makeLiveSession = makeLiveSession
+        self.makeLiveSession = makeLiveSessionWithScreenTerms
         self.secureInputActive = secureInputActive
         self.screenTerms = screenTerms
     }
@@ -402,10 +432,12 @@ public final class DictationCoordinator: ObservableObject {
             meta.targetAppName = context.targetAppName
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
-            Task { [weak self, screenTerms] in
+            screenTermsTask?.cancel()
+            screenTermsTask = Task { [weak self, screenTerms] () -> [String] in
                 let terms = await screenTerms(context)
-                guard let self, !terms.isEmpty, self.session?.id == id else { return }
+                guard let self, !terms.isEmpty, self.session?.id == id else { return terms }
                 self.session?.context.screenTerms = terms
+                return terms
             }
 
             noiseFloor = NoiseFloorEstimator()
@@ -489,7 +521,11 @@ public final class DictationCoordinator: ObservableObject {
         do {
             // Latched once, here: the user flipping the setting mid-dictation
             // must not produce a recording that is half streamed and half not.
-            let live = makeLiveSession()
+            let termsTask = screenTermsTask
+            let live = makeLiveSession {
+                guard let termsTask else { return [] }
+                return await Self.boundedScreenTerms(from: termsTask, timeout: Self.liveScreenTermsGrace)
+            }
             liveSession = live
             liveActiveForSession = live != nil
 
@@ -853,10 +889,14 @@ public final class DictationCoordinator: ObservableObject {
                     // whole time, so this costs latency and nothing else.
                     Log.transcription.info("live result unusable — uploading the recording instead")
                 }
+                // Re-read the live session's context rather than the stale value
+                // copy captured before `live.finish()`, so screen hints that
+                // arrived during recording or live fallback still ride along.
+                let latestContext = self.session?.id == sessionID ? (self.session?.context ?? session.context) : session.context
                 let outcome = try await self.transcription.transcribe(
                     audioURL: FileLayout.audioCAF(in: session.folder),
                     durationSeconds: result.durationSeconds,
-                    context: session.context
+                    context: latestContext
                 )
                 guard !Task.isCancelled else { return }
                 await self.completeTranscription(sessionID: sessionID, outcome: outcome, startedAt: finalizeStartedAt)
@@ -1089,5 +1129,44 @@ public final class DictationCoordinator: ObservableObject {
         session.meta.write(to: session.folder)
         self.session = session
         onSessionUpdate?(session.meta, session.folder)
+    }
+
+    /// Waits up to `timeout` for `task` without cancelling it: if the AX read
+    /// is slow, the live socket connects with Dictionary-only terms while the
+    /// task keeps running for any batch fallback.
+    nonisolated private static func boundedScreenTerms(
+        from task: Task<[String], Never>,
+        timeout: TimeInterval
+    ) async -> [String] {
+        let gate = BoundedResult<[String]>()
+        let waiter = Task {
+            let terms = await task.value
+            await gate.resolve(terms)
+        }
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+            await gate.resolve([])
+        }
+        let result = await gate.wait()
+        timer.cancel()
+        waiter.cancel()
+        return result
+    }
+}
+
+private actor BoundedResult<T: Sendable> {
+    private var continuation: CheckedContinuation<T, Never>?
+    private var value: T?
+
+    func wait() async -> T {
+        if let value { return value }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resolve(_ result: T) {
+        guard value == nil else { return }
+        value = result
+        continuation?.resume(returning: result)
+        continuation = nil
     }
 }

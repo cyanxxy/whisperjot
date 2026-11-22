@@ -1121,4 +1121,61 @@ extension DictationCoordinatorTests {
         await settle()
         XCTAssertNotEqual(c.state, .done(.silent))
     }
+
+    /// Screen terms arriving after finalize starts (while live is finishing)
+    /// must still be forwarded to the batch fallback rather than lost on a
+    /// stale value copy of `session`.
+    func testLateScreenTermsReachBatchFallbackAfterLiveFinish() async {
+        final class SlowFallbackLive: LiveTranscribing, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _receivedTerms: [String] = []
+            var receivedTerms: [String] { lock.withLock { _receivedTerms } }
+            let fetchTerms: @Sendable () async -> [String]
+            init(fetchTerms: @escaping @Sendable () async -> [String]) { self.fetchTerms = fetchTerms }
+            func begin() async throws {
+                let terms = await fetchTerms()
+                lock.withLock { _receivedTerms = terms }
+            }
+            nonisolated func enqueue(_ pcm: Data) {}
+            func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                return nil // force batch fallback
+            }
+            func abort() async {}
+            var partials: AsyncStream<String> { AsyncStream { $0.finish() } }
+        }
+
+        capture = FakeCapture()
+        inserter = FakeInserter()
+        let seenContext = ContextBox()
+        var transcription = FakeTranscription()
+        transcription.seenContext = seenContext
+        var liveBox: SlowFallbackLive?
+        let c = DictationCoordinator(
+            audioFactory: { [unowned self] in self.capture },
+            transcription: transcription,
+            insertion: inserter,
+            noiseHandlingEnabled: { false },
+            secureInputActive: { false },
+            makeLiveSessionWithScreenTerms: { getter in
+                let live = SlowFallbackLive(fetchTerms: getter)
+                liveBox = live
+                return live
+            },
+            screenTerms: { _ in
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                return ["WhisperJot", "EditLearner"]
+            }
+        )
+        capture.result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0, peakLevel: 0.5)
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        await settle()
+
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(liveBox?.receivedTerms, ["WhisperJot", "EditLearner"])
+        XCTAssertEqual(seenContext.value?.screenTerms, ["WhisperJot", "EditLearner"])
+    }
 }

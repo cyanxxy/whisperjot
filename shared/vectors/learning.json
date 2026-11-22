@@ -10,6 +10,7 @@
           "wrong" : "kubernetes"
         }
       ],
+      "explicit" : false,
       "inserted" : "we should move to kubernetes soon",
       "name" : "casing fix",
       "window" : "notes from standup: we should move to Kubernetes soon"
@@ -24,6 +25,7 @@
           "wrong" : "Amar"
         }
       ],
+      "explicit" : false,
       "inserted" : "ping Amar about it",
       "name" : "spelling swap",
       "window" : "notes from standup: ping Ammaar about it"
@@ -38,6 +40,7 @@
           "wrong" : "Kubernetse"
         }
       ],
+      "explicit" : false,
       "inserted" : "the Kubernetse cluster",
       "name" : "transposition",
       "window" : "notes from standup: the Kubernetes cluster"
@@ -52,6 +55,7 @@
           "wrong" : "grpc"
         }
       ],
+      "explicit" : false,
       "inserted" : "it runs on grpc.",
       "name" : "punctuation is not the word",
       "window" : "notes from standup: it runs on gRPC."
@@ -66,6 +70,7 @@
           "wrong" : "kubernetes"
         }
       ],
+      "explicit" : false,
       "inserted" : "kubernetes",
       "name" : "one word, no anchors",
       "window" : "notes from standup: Kubernetes and then some"
@@ -80,6 +85,7 @@
           "wrong" : "git hub"
         }
       ],
+      "explicit" : false,
       "inserted" : "push it to git hub today",
       "name" : "split word joined",
       "window" : "notes from standup: push it to GitHub today"
@@ -94,6 +100,7 @@
           "wrong" : "cooper netties"
         }
       ],
+      "explicit" : false,
       "inserted" : "deploy the cooper netties cluster",
       "name" : "mishearing anchored both sides",
       "window" : "notes from standup: deploy the Kubernetes cluster"
@@ -102,10 +109,15 @@
       "clipped" : false,
       "contextBefore" : "notes from standup: ",
       "expect" : [
-
+        {
+          "kind" : "spelling",
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        }
       ],
+      "explicit" : false,
       "inserted" : "deploy the cooper netties",
-      "name" : "mishearing anchored one side",
+      "name" : "mishearing at unclipped end",
       "window" : "notes from standup: deploy the Kubernetes"
     },
     {
@@ -114,6 +126,29 @@
       "expect" : [
 
       ],
+      "explicit" : false,
+      "inserted" : "deploy the cooper netties",
+      "name" : "mishearing with trailing words",
+      "window" : "notes from standup: deploy the Kubernetes and more"
+    },
+    {
+      "clipped" : true,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "explicit" : false,
+      "inserted" : "deploy the cooper netties",
+      "name" : "mishearing in clipped window",
+      "window" : "notes from standup: deploy the Kubernetes "
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "explicit" : false,
       "inserted" : "deploy the big red cluster",
       "name" : "unrelated words swapped",
       "window" : "notes from standup: deploy the Kubernetes cluster"
@@ -124,6 +159,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "teh plan is fine",
       "name" : "stopword",
       "window" : "notes from standup: the plan is fine"
@@ -134,6 +170,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "I will recieve it",
       "name" : "ordinary word",
       "window" : "notes from standup: I will receive it"
@@ -144,9 +181,21 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "meeting at noon",
       "name" : "ordinary word capitalised",
       "window" : "notes from standup: Meeting at noon"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+
+      ],
+      "explicit" : true,
+      "inserted" : "meeting at noon",
+      "name" : "ordinary word capitalised explicit",
+      "window" : "Meeting at noon"
     },
     {
       "clipped" : false,
@@ -154,6 +203,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "meet at 1030 tomorrow",
       "name" : "number",
       "window" : "notes from standup: meet at 1045 tomorrow"
@@ -164,18 +214,54 @@
       "expect" : [
 
       ],
+      "explicit" : false,
+      "inserted" : "meet at 3pm tomorrow",
+      "name" : "time of day",
+      "window" : "notes from standup: meet at 3PM tomorrow"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "2FA",
+          "wrong" : "2fa"
+        }
+      ],
+      "explicit" : false,
       "inserted" : "turn on 2fa now",
-      "name" : "starts with a digit",
+      "name" : "digit brand acronym",
       "window" : "notes from standup: turn on 2FA now"
     },
     {
       "clipped" : false,
       "contextBefore" : "notes from standup: ",
       "expect" : [
-
+        {
+          "kind" : "spelling",
+          "right" : "1Password",
+          "wrong" : "one password"
+        }
       ],
+      "explicit" : false,
+      "inserted" : "open one password now",
+      "name" : "digit brand merge",
+      "window" : "notes from standup: open 1Password now"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "UI",
+          "wrong" : "ui"
+        }
+      ],
+      "explicit" : false,
       "inserted" : "use the ui kit",
-      "name" : "too short",
+      "name" : "short acronym",
       "window" : "notes from standup: use the UI kit"
     },
     {
@@ -184,6 +270,78 @@
       "expect" : [
 
       ],
+      "explicit" : false,
+      "inserted" : "use the ab kit",
+      "name" : "short lowercase swap",
+      "window" : "notes from standup: use the cd kit"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "C++",
+          "wrong" : "c++"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "write c++ today",
+      "name" : "symbol casing",
+      "window" : "notes from standup: write C++ today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "C++",
+          "wrong" : "c plus plus"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "write c plus plus",
+      "name" : "symbol spoken merge c++",
+      "window" : "notes from standup: write C++"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "C#",
+          "wrong" : "c sharp"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "write c sharp",
+      "name" : "symbol spoken merge c#",
+      "window" : "notes from standup: write C#"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : ".NET",
+          "wrong" : "dot net"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "built on dot net",
+      "name" : "symbol spoken merge .net",
+      "window" : "notes from standup: built on .NET"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "notes from standup: ",
+      "expect" : [
+
+      ],
+      "explicit" : false,
       "inserted" : "feed the cat later",
       "name" : "whole word swap",
       "window" : "notes from standup: feed the dog later"
@@ -194,6 +352,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "please send the deck to the team before friday",
       "name" : "rewritten sentence",
       "window" : "notes from standup: deck is postponed, I will tell everyone on Monday"
@@ -204,6 +363,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "move to kubernetes",
       "name" : "context moved",
       "window" : "NOTES FROM STANDUP: move to Kubernetes"
@@ -214,6 +374,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "kubernetes",
       "name" : "text deleted",
       "window" : "notes from standup: "
@@ -224,6 +385,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "ask amar",
       "name" : "clipped fragment",
       "window" : "notes from standup: ask Kubern"
@@ -234,6 +396,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "deploy to Kubernetes",
       "name" : "unchanged",
       "window" : "notes from standup: deploy to Kubernetes and more"
@@ -248,6 +411,7 @@
           "wrong" : "zurich"
         }
       ],
+      "explicit" : false,
       "inserted" : "flying to zurich soon",
       "name" : "accents",
       "window" : "notes from standup: flying to Zürich soon"
@@ -262,6 +426,7 @@
           "wrong" : "émilie"
         }
       ],
+      "explicit" : false,
       "inserted" : "thanks émilie",
       "name" : "accented casing",
       "window" : "notes from standup: thanks Émilie"
@@ -276,6 +441,7 @@
           "wrong" : "kubernetes"
         }
       ],
+      "explicit" : false,
       "inserted" : "ship kubernetes",
       "name" : "emoji in context",
       "window" : "done 🎉🎉 next: ship Kubernetes"
@@ -295,6 +461,7 @@
           "wrong" : "e-mail"
         }
       ],
+      "explicit" : false,
       "inserted" : "we use node.js and e-mail",
       "name" : "inner connectors",
       "window" : "notes from standup: we use Node.js and E-mail"
@@ -305,6 +472,7 @@
       "expect" : [
 
       ],
+      "explicit" : false,
       "inserted" : "alpha bravo charlie delta",
       "name" : "too many fixes",
       "window" : "notes from standup: Alpha Bravo Charlie Delta"
@@ -319,6 +487,7 @@
           "wrong" : "Mansur"
         }
       ],
+      "explicit" : true,
       "inserted" : "ask Mansur about the release",
       "name" : "history fix, no context",
       "window" : "ask Mansour about the release"
@@ -333,8 +502,9 @@
           "wrong" : "clod"
         }
       ],
+      "explicit" : false,
       "inserted" : "thanks to clod for the build",
-      "name" : "ordinary wrong form",
+      "name" : "ordinary wrong form to brand",
       "window" : "thanks to Claude for the build"
     },
     {
@@ -343,6 +513,93 @@
       "expect" : [
 
       ],
+      "explicit" : false,
+      "inserted" : "ask claude for the build",
+      "name" : "brand casing auto skipped",
+      "window" : "ask Claude for the build"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Claude",
+          "wrong" : "claude"
+        }
+      ],
+      "explicit" : true,
+      "inserted" : "ask claude for the build",
+      "name" : "brand casing explicit learned",
+      "window" : "ask Claude for the build"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Apple Speech",
+          "wrong" : "apple speech"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "use apple speech today",
+      "name" : "multi-word proper name",
+      "window" : "use Apple Speech today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "spelling",
+          "right" : "Open AI",
+          "wrong" : "openai"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "ask openai today",
+      "name" : "split to proper name",
+      "window" : "ask Open AI today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+
+      ],
+      "explicit" : false,
+      "inserted" : "thanks alot today",
+      "name" : "ordinary split rejected",
+      "window" : "thanks a lot today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Kubernetes",
+          "wrong" : "kubernetes"
+        }
+      ],
+      "explicit" : true,
+      "inserted" : "hello kubernetes",
+      "name" : "sentence start greeting not glued",
+      "window" : "Hello Kubernetes"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "Kubernetes",
+          "wrong" : "kubernetes"
+        }
+      ],
+      "explicit" : false,
       "inserted" : "kubernetes and kubernetes",
       "name" : "same fix twice",
       "window" : "Kubernetes and Kubernetes"
@@ -980,14 +1237,19 @@
     }
   ],
   "ordinaryWords" : [
+    "apple",
     "build",
+    "claude",
     "clod",
     "cluster",
     "deploy",
     "great",
+    "hello",
+    "lot",
     "meeting",
     "receive",
-    "release"
+    "release",
+    "speech"
   ],
   "stopwords" : [
     "a",

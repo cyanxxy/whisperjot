@@ -33,6 +33,16 @@ public struct AXReadBack: EditReading {
     static let messagingTimeout: Float = 0.25
     /// The whole-value fallback is refused above this many characters.
     static let wholeValueCap = 4_000
+    /// Extra UTF-16 units read past `inserted` to allow a trailing Return
+    /// (`submitsAfterInsert`) plus optional auto-indent spaces/tabs.
+    static let maxTrailingIndent = 16
+    private static let maxTrailingSlack = maxTrailingIndent + 2
+
+    struct MatchedInsertion: Equatable, Sendable {
+        var location: Int
+        var inserted: String
+        var contextBefore: String
+    }
 
     public init() {}
 
@@ -46,33 +56,132 @@ public struct AXReadBack: EditReading {
         if let expectedPID, pid != expectedPID { return .failure(.otherApp) }
         guard Self.isReadableTextElement(element) else { return .failure(.notTextElement) }
 
-        // Right after an insert the cursor sits just past the inserted text.
-        // A selection, or a cursor too close to the start, means something
-        // else happened in between — don't guess.
+        // Right after an insert the cursor sits just past the inserted text —
+        // or one line break past it when "Press Return after inserting" is on.
+        // A selection, or a cursor at the start, means something else happened
+        // in between — don't guess.
         guard let cursor = Self.selectedRange(of: element) else { return .failure(.noCursor) }
         guard cursor.length == 0 else { return .failure(.selection) }
-        let length = inserted.utf16.count
-        let start = cursor.location - length
-        guard start >= 0 else { return .failure(.cursorBeforeText) }
-        let before = min(EditLearner.contextRadius, start)
-        guard let text = Self.string(in: element, range: NSRange(location: start - before, length: before + length)) else {
+        guard !inserted.isEmpty, cursor.location > 0 else { return .failure(.cursorBeforeText) }
+        let readLength = min(cursor.location, inserted.utf16.count + EditLearner.contextRadius + Self.maxTrailingSlack)
+        let readStart = cursor.location - readLength
+        guard let text = Self.string(in: element, range: NSRange(location: readStart, length: readLength)) else {
             return .failure(.unreadable)
         }
         // Prove the text is where we think it is. A paste that hasn't landed
-        // yet, or an app that reformatted it, fails here and the caller retries
-        // or gives up — a wrong location would diff against the wrong words.
-        let units = Array(text.utf16)
-        guard units.count == before + length, Array(units[before...]) == Array(inserted.utf16) else {
-            return .failure(.textNotAtCursor)
+        // yet, or an app that reformatted it beyond smart typography, fails
+        // here and the caller retries or gives up — a wrong location would
+        // diff against the wrong words.
+        guard text.utf16.count == readLength,
+              let matched = Self.matchInserted(inserted: inserted, in: text, windowStart: readStart) else {
+            return cursor.location < inserted.utf16.count ? .failure(.cursorBeforeText) : .failure(.textNotAtCursor)
         }
         return .success(InsertionObservation(
             pid: pid,
             bundleID: bundleID,
             element: AXElementRef(element),
-            inserted: inserted,
-            location: start,
-            contextBefore: String(decoding: units[..<before], as: UTF16.self)
+            inserted: matched.inserted,
+            location: matched.location,
+            contextBefore: matched.contextBefore
         ))
+    }
+
+    /// Finds `inserted` immediately before the end of `windowText` (or right
+    /// before a single trailing line break + optional auto-indent, when Return
+    /// ran after insertion), tolerating macOS smart quotes, dashes and ellipsis.
+    ///
+    /// Returns the field's *actual* text at that span so later range reads and
+    /// LCS anchors match what the app wrote (e.g. curly apostrophes stay anchors
+    /// instead of looking like edits).
+    static func matchInserted(inserted: String, in windowText: String, windowStart: Int) -> MatchedInsertion? {
+        guard !inserted.isEmpty, !windowText.isEmpty else { return nil }
+        let target = canonicalCharacters(of: inserted)
+        guard !target.isEmpty else { return nil }
+
+        var candidateEnds: [String.Index] = [windowText.endIndex]
+        if let beforeBreak = indexBeforeTrailingReturn(in: windowText) {
+            candidateEnds.append(beforeBreak)
+        }
+
+        for candidateEnd in candidateEnds {
+            if let matchStart = matchSuffix(canonicalTarget: target, endingAt: candidateEnd, in: windowText) {
+                let startOffset = windowText.utf16.distance(from: windowText.startIndex, to: matchStart)
+                let prefixUnits = Array(windowText[..<matchStart].utf16)
+                let contextCount = min(EditLearner.contextRadius, prefixUnits.count)
+                let contextBefore = String(
+                    decoding: prefixUnits[(prefixUnits.count - contextCount)...],
+                    as: UTF16.self
+                )
+                return MatchedInsertion(
+                    location: windowStart + startOffset,
+                    inserted: String(windowText[matchStart..<candidateEnd]),
+                    contextBefore: contextBefore
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func indexBeforeTrailingReturn(in text: String) -> String.Index? {
+        var idx = text.endIndex
+        var indent = 0
+        while idx > text.startIndex, indent < maxTrailingIndent {
+            let prev = text.index(before: idx)
+            let char = text[prev]
+            if char == " " || char == "\t" {
+                idx = prev
+                indent += 1
+            } else {
+                break
+            }
+        }
+        guard idx > text.startIndex else { return nil }
+        let prev = text.index(before: idx)
+        let char = text[prev]
+        guard char == "\n" || char == "\r" || char == "\r\n" else { return nil }
+        return prev
+    }
+
+    private static func matchSuffix(
+        canonicalTarget: [Character],
+        endingAt end: String.Index,
+        in text: String
+    ) -> String.Index? {
+        var targetPos = canonicalTarget.count
+        var idx = end
+        while targetPos > 0, idx > text.startIndex {
+            idx = text.index(before: idx)
+            let piece = canonicalCharacters(for: text[idx])
+            guard piece.count <= targetPos else { return nil }
+            let start = targetPos - piece.count
+            for offset in 0..<piece.count where canonicalTarget[start + offset] != piece[offset] {
+                return nil
+            }
+            targetPos = start
+        }
+        return targetPos == 0 ? idx : nil
+    }
+
+    /// Normalizes Apple's automatic typographic substitutions (smart quotes,
+    /// dashes, ellipsis) so Notes, Mail, Messages and Slack match what was
+    /// inserted.
+    private static func canonicalCharacters(of string: String) -> [Character] {
+        var out: [Character] = []
+        out.reserveCapacity(string.count)
+        for char in string {
+            out.append(contentsOf: canonicalCharacters(for: char))
+        }
+        return out
+    }
+
+    private static func canonicalCharacters(for char: Character) -> [Character] {
+        switch char {
+        case "\u{2018}", "\u{2019}": return ["'"]
+        case "\u{201C}", "\u{201D}": return ["\""]
+        case "\u{2013}", "\u{2014}": return ["-", "-"]
+        case "\u{2026}": return [".", ".", "."]
+        default: return [char]
+        }
     }
 
     public func read(_ observation: InsertionObservation) async -> ObservedWindow? {

@@ -41,21 +41,40 @@ final class ScreenVocabularyTests: XCTestCase {
         }
     }
 
-    /// Keys, hashes and IDs on screen must never ride along with a dictation.
+    /// Keys, hashes and IDs on screen must never ride along with a dictation —
+    /// including secrets with zero digits and bearer/header values.
     func testDropsAnythingThatCouldBeASecretOrAnID() {
         let found = terms("""
         export GEMINI_API_KEY=AIzaSyD3x9QkLm2vB7nR4tW8yZ0aC5eF1gH6iJ
+        API_KEY=mySuperSecretToken
+        Authorization: Bearer anotherPureAlphaSecretValue
+        password: correctHorseBatteryStaple
         commit 4dcbec016d2cca27ed7445074cc95f7efd9d9a14
         session 0f8b2c1e-77aa-4b0e-9d3c-5a6b7c8d9e0f
         token sk-proj-Ab12Cd34Ef56Gh78Ij90Kl
+        alpha sk-proj-AbCdEfGhIjKlMnOpQrSt
+        jwt eyJhbGciOiJIUzI1NiJ9
+        noise aBcDeFgHiJkLmNoPqRsT
         """)
-        XCTAssertEqual(found, ["GEMINI_API_KEY"])
+        XCTAssertEqual(Set(found), ["GEMINI_API_KEY", "API_KEY"])
     }
 
-    func testDropsLinksAndEmailAddressesWhole() {
-        let found = terms("see https://docs.wisprflow.ai/articles/Teach-Flow and write to Mansour.Damanpak@example.com or www.SomeSite.com")
+    func testDropsLinksBareDomainsAndEmailAddressesWhole() {
+        let found = terms("""
+        see https://docs.wisprflow.ai/articles/Teach-Flow
+        visit docs.wisprflow.ai/articles/Teach-Flow or api.openai.com or localhost:8080/health
+        write to Mansour.Damanpak@example.com or www.SomeSite.com
+        keep EditLearningCoordinator.swift and Node.js
+        """)
         XCTAssertFalse(found.contains { $0.lowercased().contains("wisprflow") || $0 == "Teach-Flow" })
+        XCTAssertFalse(found.contains { $0.lowercased().contains("openai") || $0.lowercased().contains("localhost") })
         XCTAssertFalse(found.contains { $0.contains("Damanpak") || $0 == "SomeSite" })
+        XCTAssertTrue(found.contains("EditLearningCoordinator"))
+    }
+
+    func testRankedCandidatesMatchesTermsWithoutLexicon() {
+        let candidates = ScreenVocabulary.rankedCandidates(in: "Alpha Bravo Bravo", excluding: ["alpha"])
+        XCTAssertEqual(candidates, ["Bravo"])
     }
 
     /// A plain lowercase word seen once is as likely a typo as a term; seen

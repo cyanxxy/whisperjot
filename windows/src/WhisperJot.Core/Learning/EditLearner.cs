@@ -64,6 +64,9 @@ public sealed class EditLearner
     public const int MaxCorrectionsPerCheck = 3;
 
     private static readonly FrozenSet<char> InnerConnectors = FrozenSet.Create('\'', '’', '-', '_', '.');
+    private static readonly FrozenSet<string> SentenceEnders = FrozenSet.Create(StringComparer.Ordinal, ".", "!", "?", "\n", "\r", "\r\n");
+    private static readonly FrozenSet<string> ContextSentenceEnders = FrozenSet.Create(StringComparer.Ordinal, ".", "!", "?", "\n", "\r", "\r\n", ":");
+    private static readonly FrozenSet<string> NumberSuffixes = FrozenSet.Create(StringComparer.Ordinal, "am", "pm", "st", "nd", "rd", "th");
 
     private readonly Func<string, bool> _lexicon;
 
@@ -112,7 +115,9 @@ public sealed class EditLearner
     /// <param name="contextBefore">The text that sat immediately before it at insertion time.</param>
     /// <param name="window">The text as read now, starting at the same offset as <paramref name="contextBefore"/> did.</param>
     /// <param name="windowIsClipped">The read stopped before the end of the text, so the final word may be a fragment.</param>
-    public IReadOnlyList<LearnedCorrection> Corrections(string inserted, string contextBefore, string window, bool windowIsClipped)
+    /// <param name="explicitFix">True when the user deliberately opened History → Fix to correct this transcript.</param>
+    public IReadOnlyList<LearnedCorrection> Corrections(
+        string inserted, string contextBefore, string window, bool windowIsClipped, bool explicitFix = false)
     {
         ArgumentNullException.ThrowIfNull(inserted);
         ArgumentNullException.ThrowIfNull(contextBefore);
@@ -129,8 +134,9 @@ public sealed class EditLearner
         }
         var body = window[contextBefore.Length..];
 
-        var before = Words(inserted);
-        var after = Words(body);
+        var startsAtSentence = EndsWithSentenceBoundary(contextBefore);
+        var before = Words(inserted, startsAtSentence);
+        var after = Words(body, startsAtSentence);
         if (windowIsClipped && after.Count > 0 && after[^1].EndsAtTextEnd)
         {
             after.RemoveAt(after.Count - 1); // "Kubern…" is the window edge, not an edit
@@ -143,8 +149,9 @@ public sealed class EditLearner
         var beforeText = before.ConvertAll(w => w.Text);
         var afterText = after.ConvertAll(w => w.Text);
         var anchors = LongestCommonSubsequence(beforeText, afterText);
-        // A long dictation that mostly no longer matches was rewritten, not corrected.
-        if (before.Count >= 3 && anchors.Count * 2 < before.Count)
+        // A longer dictation that mostly no longer matches was rewritten, not
+        // corrected. Short takes (≤ 4 words) can have a single 2–3 word term fixed.
+        if (before.Count >= 5 && anchors.Count * 2 < before.Count)
         {
             return [];
         }
@@ -154,18 +161,29 @@ public sealed class EditLearner
         var lastAfter = 0;
         foreach (var (beforeIndex, afterIndex) in anchors)
         {
-            found.AddRange(Pair(beforeText[lastBefore..beforeIndex], afterText[lastAfter..afterIndex], rightAnchored: true));
+            found.AddRange(Pair(
+                before[lastBefore..beforeIndex],
+                after[lastAfter..afterIndex],
+                rightAnchored: true,
+                atEndOfText: false,
+                explicitFix: explicitFix));
             lastBefore = beforeIndex + 1;
             lastAfter = afterIndex + 1;
         }
-        found.AddRange(Pair(beforeText[lastBefore..], afterText[lastAfter..], rightAnchored: false));
+        found.AddRange(Pair(
+            before[lastBefore..],
+            after[lastAfter..],
+            rightAnchored: false,
+            atEndOfText: !windowIsClipped,
+            explicitFix: explicitFix));
 
         var unique = found.Distinct().ToList();
         return unique.Count > MaxCorrectionsPerCheck ? [] : unique;
     }
 
     /// <summary>One gap: the inserted words <paramref name="wrong"/> were replaced by the observed <paramref name="right"/>.</summary>
-    private List<LearnedCorrection> Pair(List<string> wrong, List<string> right, bool rightAnchored)
+    private List<LearnedCorrection> Pair(
+        List<Word> wrong, List<Word> right, bool rightAnchored, bool atEndOfText, bool explicitFix)
     {
         if (wrong.Count == 0 || right.Count == 0)
         {
@@ -175,33 +193,52 @@ public sealed class EditLearner
         {
             if (wrong.Count == right.Count && wrong.Count <= MaxCorrectionsPerCheck)
             {
-                return Classify(wrong, right);
+                if (wrong.Count is >= 2 and <= 3 && ProperPhrase(wrong, right, explicitFix) is { } phrase)
+                {
+                    return [phrase];
+                }
+                return Classify(wrong, right, explicitFix);
             }
             if (right.Count == 1 && wrong.Count is >= 2 and <= 3)
             {
-                return Merge(wrong, right[0], anchoredBothSides: true) is { } joined ? [joined] : [];
+                return Merge(wrong, right[0], anchoredBothSides: true, explicitFix) is { } joined ? [joined] : [];
+            }
+            if (wrong.Count == 1 && right.Count is >= 2 and <= 3)
+            {
+                return Split(wrong[0], right) is { } splitted ? [splitted] : [];
             }
             return []; // a different number of words on each side is rephrasing
         }
-        // The last gap also holds whatever trailing text the window caught,
-        // so only its START lines up with the inserted words.
-        if (wrong.Count is >= 2 and <= 3 && Merge(wrong, right[0], anchoredBothSides: false) is { } merged)
+        // The last gap may also hold trailing text the window caught, except
+        // when the read reached the end of the text and only the replacement sits there.
+        if (wrong.Count is >= 2 and <= 3
+            && Merge(wrong, right[0], anchoredBothSides: atEndOfText && right.Count == 1, explicitFix) is { } merged)
         {
             return [merged];
+        }
+        if (wrong.Count == 1 && atEndOfText && right.Count is >= 2 and <= 3
+            && Split(wrong[0], right) is { } tailSplit)
+        {
+            return [tailSplit];
         }
         if (wrong.Count > MaxCorrectionsPerCheck || right.Count < wrong.Count)
         {
             return [];
         }
-        return Classify(wrong, right);
+        var alignedRight = right[..wrong.Count];
+        if (wrong.Count is >= 2 and <= 3 && ProperPhrase(wrong, alignedRight, explicitFix) is { } tailPhrase)
+        {
+            return [tailPhrase];
+        }
+        return Classify(wrong, alignedRight, explicitFix);
     }
 
-    private List<LearnedCorrection> Classify(List<string> wrong, List<string> right)
+    private List<LearnedCorrection> Classify(List<Word> wrong, List<Word> right, bool explicitFix)
     {
         var output = new List<LearnedCorrection>();
         for (var i = 0; i < wrong.Count; i++)
         {
-            if (Classify(wrong[i], right[i]) is { } correction)
+            if (Classify(wrong[i], right[i], explicitFix) is { } correction)
             {
                 output.Add(correction);
             }
@@ -210,55 +247,213 @@ public sealed class EditLearner
     }
 
     /// <summary>Word → word.</summary>
-    private LearnedCorrection? Classify(string wrong, string right)
+    private LearnedCorrection? Classify(Word wrong, Word right, bool explicitFix)
     {
-        if (string.Equals(wrong, right, StringComparison.Ordinal) || !IsLearnableTerm(right))
+        if (string.Equals(wrong.Text, right.Text, StringComparison.Ordinal))
         {
             return null;
         }
-        var foldedWrong = TextElements.Lowercased(wrong);
-        var foldedRight = TextElements.Lowercased(right);
-        if (string.Equals(foldedWrong, foldedRight, StringComparison.Ordinal))
+        var foldedWrong = TextElements.Lowercased(wrong.Text);
+        var foldedRight = TextElements.Lowercased(right.Text);
+        var isCasing = string.Equals(foldedWrong, foldedRight, StringComparison.Ordinal);
+        if (!IsLearnableTerm(right.Text, right.StartsSentence, isSpellingSwap: !isCasing, explicitFix))
         {
-            return new LearnedCorrection(wrong, right, LearnedCorrectionKind.Casing);
+            return null;
+        }
+        if (isCasing)
+        {
+            return new LearnedCorrection(wrong.Text, right.Text, LearnedCorrectionKind.Casing);
         }
         // Never more than half the word: three edits turn "cat" into "dog",
         // which is a different word, not a misspelling.
-        return EditDistance(foldedWrong, foldedRight) <= SpellingBudget(right)
-            ? new LearnedCorrection(wrong, right, LearnedCorrectionKind.Spelling)
+        return EditDistance(foldedWrong, foldedRight) <= SpellingBudget(TextElements.Length(right.Text))
+            ? new LearnedCorrection(wrong.Text, right.Text, LearnedCorrectionKind.Spelling)
             : null;
     }
 
     /// <summary>
-    /// Several words → one ("git hub" → "GitHub", "cooper netties" → "Kubernetes").
-    /// A phonetic mishearing is far past the spelling budget, so it is accepted
-    /// only with unchanged words on both sides, and only within half the longer
-    /// length, which still rejects unrelated swaps ("big red" → "Kubernetes").
+    /// Several words → one ("git hub" → "GitHub", "cooper netties" → "Kubernetes",
+    /// "c sharp" → "C#", "dot net" → ".NET").
     /// </summary>
-    private LearnedCorrection? Merge(List<string> wrong, string right, bool anchoredBothSides)
+    private LearnedCorrection? Merge(List<Word> wrong, Word right, bool anchoredBothSides, bool explicitFix)
     {
-        if (!IsLearnableTerm(right))
+        if (!IsLearnableTerm(right.Text, right.StartsSentence, isSpellingSwap: true, explicitFix))
         {
             return null;
         }
-        var joined = TextElements.Lowercased(string.Concat(wrong));
-        var distance = EditDistance(joined, TextElements.Lowercased(right));
-        var close = distance <= SpellingBudget(right);
-        var similar = anchoredBothSides && distance * 2 <= Math.Max(TextElements.Length(joined), TextElements.Length(right));
-        return close || similar ? new LearnedCorrection(string.Join(' ', wrong), right, LearnedCorrectionKind.Spelling) : null;
+        var wrongTexts = wrong.ConvertAll(w => w.Text);
+        var joined = TextElements.Lowercased(string.Concat(wrongTexts));
+        var foldedRight = TextElements.Lowercased(right.Text);
+        var spokenRight = SpokenSymbolForm(foldedRight);
+        var rawDistance = EditDistance(joined, foldedRight);
+        var spokenDistance = string.Equals(spokenRight, foldedRight, StringComparison.Ordinal)
+            ? rawDistance
+            : EditDistance(joined, spokenRight);
+        var distance = Math.Min(rawDistance, spokenDistance);
+        var targetLength = spokenDistance < rawDistance
+            ? TextElements.Length(spokenRight)
+            : TextElements.Length(right.Text);
+        var close = distance <= SpellingBudget(targetLength);
+        var similar = anchoredBothSides && distance * 2 <= Math.Max(TextElements.Length(joined), targetLength);
+        return close || similar
+            ? new LearnedCorrection(string.Join(' ', wrongTexts), right.Text, LearnedCorrectionKind.Spelling)
+            : null;
     }
 
-    private static int SpellingBudget(string right) => Math.Min(3, Math.Max(1, TextElements.Length(right) / 2));
+    /// <summary>One word → 2–3 word proper name ("openai" → "Open AI", "claudecode" → "Claude Code").</summary>
+    private static LearnedCorrection? Split(Word wrong, List<Word> right)
+    {
+        var rightTexts = right.ConvertAll(w => w.Text);
+        if (!rightTexts.Any(StartsWithUppercase)
+            || !rightTexts.All(t => TextElements.Split(t).Any(IsLetter))
+            || Stopwords.Contains(TextElements.Lowercased(rightTexts[0]))
+            || Stopwords.Contains(TextElements.Lowercased(rightTexts[^1])))
+        {
+            return null;
+        }
+        var joinedRight = TextElements.Lowercased(string.Concat(rightTexts));
+        var foldedWrong = TextElements.Lowercased(wrong.Text);
+        return EditDistance(foldedWrong, joinedRight) <= SpellingBudget(TextElements.Length(joinedRight))
+            ? new LearnedCorrection(wrong.Text, string.Join(' ', rightTexts), LearnedCorrectionKind.Spelling)
+            : null;
+    }
 
-    /// <summary>Length ≥ 3, has letters, not a number ("1045", "2FA", "3pm"), not ordinary.</summary>
-    private bool IsLearnableTerm(string word)
+    /// <summary>2–3 adjacent words fixed into a capitalized proper name ("apple speech" → "Apple Speech").</summary>
+    private LearnedCorrection? ProperPhrase(List<Word> wrong, List<Word> right, bool explicitFix)
+    {
+        var wrongTexts = wrong.ConvertAll(w => w.Text);
+        var rightTexts = right.ConvertAll(w => w.Text);
+        if (wrongTexts.SequenceEqual(rightTexts, StringComparer.Ordinal)
+            || !rightTexts.All(t => StartsWithUppercase(t) && TextElements.Split(t).Any(IsLetter))
+            || Stopwords.Contains(TextElements.Lowercased(rightTexts[0]))
+            || Stopwords.Contains(TextElements.Lowercased(rightTexts[^1])))
+        {
+            return null;
+        }
+        if (right[0].StartsSentence)
+        {
+            if (!explicitFix)
+            {
+                return null;
+            }
+            if (IsOrdinary(right[0].Text) && right.Skip(1).Any(w => !IsOrdinary(w.Text)))
+            {
+                return null;
+            }
+        }
+        for (var i = 0; i < wrongTexts.Count; i++)
+        {
+            var fw = TextElements.Lowercased(wrongTexts[i]);
+            var fr = TextElements.Lowercased(rightTexts[i]);
+            if (!string.Equals(fw, fr, StringComparison.Ordinal)
+                && EditDistance(fw, fr) > SpellingBudget(TextElements.Length(rightTexts[i])))
+            {
+                return null;
+            }
+        }
+        var wrongJoined = string.Join(' ', wrongTexts);
+        var rightJoined = string.Join(' ', rightTexts);
+        var kind = string.Equals(TextElements.Lowercased(wrongJoined), TextElements.Lowercased(rightJoined), StringComparison.Ordinal)
+            ? LearnedCorrectionKind.Casing
+            : LearnedCorrectionKind.Spelling;
+        return new LearnedCorrection(wrongJoined, rightJoined, kind);
+    }
+
+    private static int SpellingBudget(int length) => Math.Min(3, Math.Max(1, length / 2));
+
+    private static string SpokenSymbolForm(string lowered)
+    {
+        if (!lowered.Contains('+', StringComparison.Ordinal)
+            && !lowered.Contains('#', StringComparison.Ordinal)
+            && !lowered.StartsWith('.'))
+        {
+            return lowered;
+        }
+        var sb = new StringBuilder(lowered.Length + 8);
+        for (var i = 0; i < lowered.Length; i++)
+        {
+            var c = lowered[i];
+            if (i == 0 && c == '.')
+            {
+                sb.Append("dot");
+            }
+            else if (c == '+')
+            {
+                sb.Append("plus");
+            }
+            else if (c == '#')
+            {
+                sb.Append("sharp");
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static bool StartsWithUppercase(string word)
     {
         var elements = TextElements.Split(word);
-        if (elements.Count < 3 || IsNumber(elements[0]) || !elements.Any(IsLetter))
+        return elements.Count > 0 && IsUppercase(elements[0]);
+    }
+
+    private bool IsLearnableTerm(string word, bool startsSentence, bool isSpellingSwap, bool explicitFix)
+    {
+        var elements = TextElements.Split(word);
+        if (elements.Count == 0 || !elements.Any(IsLetter))
         {
             return false;
         }
-        return !IsOrdinary(word);
+        var folded = TextElements.Lowercased(word);
+        if (Stopwords.Contains(folded))
+        {
+            return false;
+        }
+
+        if (IsNumber(elements[0]))
+        {
+            if (elements.Count < 3)
+            {
+                return false;
+            }
+            var letters = elements.Where(IsLetter).ToList();
+            if (letters.Count < 2 || !letters.Any(IsUppercase))
+            {
+                return false;
+            }
+            var firstNonDigit = 0;
+            while (firstNonDigit < elements.Count && IsNumber(elements[firstNonDigit]))
+            {
+                firstNonDigit++;
+            }
+            var trailing = TextElements.Lowercased(string.Concat(elements.Skip(firstNonDigit)));
+            return !NumberSuffixes.Contains(trailing);
+        }
+
+        if (elements.Count == 2)
+        {
+            if (IsLetter(elements[0]) && IsUppercase(elements[0]) && elements[1] is "#" or "+")
+            {
+                return true;
+            }
+            if (elements.All(e => IsLetter(e) && IsUppercase(e)))
+            {
+                return explicitFix || !IsOrdinary(word);
+            }
+            return false;
+        }
+
+        if (elements.Count < 3)
+        {
+            return false;
+        }
+        if (!IsOrdinary(word))
+        {
+            return true;
+        }
+        return !startsSentence && IsUppercase(elements[0]) && (isSpellingSwap || explicitFix);
     }
 
     // MARK: - Evidence
@@ -304,23 +499,50 @@ public sealed class EditLearner
 
     // MARK: - Tokens
 
-    internal readonly record struct Word(string Text, bool EndsAtTextEnd);
+    internal readonly record struct Word(string Text, bool EndsAtTextEnd, bool StartsSentence);
+
+    internal static bool EndsWithSentenceBoundary(string contextBefore)
+    {
+        var elements = TextElements.Split(contextBefore);
+        var end = elements.Count;
+        while (end > 0 && elements[end - 1] is " " or "\t")
+        {
+            end--;
+        }
+        return end == 0 || ContextSentenceEnders.Contains(elements[end - 1]);
+    }
 
     /// <summary>
     /// Words with their outer punctuation stripped. Inner connectors stay when
-    /// they sit between word characters, so "don't", "e-mail", "Node.js" and
-    /// "snake_case" are one word, while "end." and "(gRPC)" lose the dressing.
+    /// they sit between word characters, leading `.` stays before a letter
+    /// (".NET"), and trailing `+`/`#` stay attached ("C++", "C#", "F#").
     /// </summary>
-    internal static List<Word> Words(string text)
+    internal static List<Word> Words(string text, bool startsAtSentenceBoundary = true)
     {
         var elements = TextElements.Split(text);
         var words = new List<Word>();
         var current = new StringBuilder();
+        var currentHasLetter = false;
+        var sentenceBoundary = startsAtSentenceBoundary;
+        var wordStartsSentence = startsAtSentenceBoundary;
+
         for (var i = 0; i < elements.Count; i++)
         {
             var element = elements[i];
             if (IsWordElement(element))
             {
+                StartIfNeeded();
+                current.Append(element);
+                if (IsLetter(element))
+                {
+                    currentHasLetter = true;
+                }
+            }
+            else if (current.Length == 0 && element == "."
+                && (i == 0 || elements[i - 1] != ".")
+                && i + 1 < elements.Count && IsLetter(elements[i + 1]))
+            {
+                StartIfNeeded();
                 current.Append(element);
             }
             else if (element.Length == 1 && InnerConnectors.Contains(element[0]) && current.Length > 0
@@ -328,22 +550,51 @@ public sealed class EditLearner
             {
                 current.Append(element);
             }
+            else if (element is "+" or "#" && current.Length > 0
+                && currentHasLetter && IsTrailingSymbolRun(elements, i))
+            {
+                current.Append(element);
+            }
             else
             {
                 Flush(atEnd: false);
+                if (SentenceEnders.Contains(element))
+                {
+                    sentenceBoundary = true;
+                }
             }
         }
         Flush(atEnd: true);
         return words;
 
+        void StartIfNeeded()
+        {
+            if (current.Length == 0)
+            {
+                wordStartsSentence = sentenceBoundary;
+                sentenceBoundary = false;
+            }
+        }
+
         void Flush(bool atEnd)
         {
             if (current.Length > 0)
             {
-                words.Add(new Word(current.ToString(), atEnd));
+                words.Add(new Word(current.ToString(), atEnd, wordStartsSentence));
                 current.Clear();
+                currentHasLetter = false;
             }
         }
+    }
+
+    private static bool IsTrailingSymbolRun(List<string> elements, int index)
+    {
+        var cursor = index;
+        while (cursor < elements.Count && elements[cursor] is "+" or "#")
+        {
+            cursor++;
+        }
+        return cursor == elements.Count || !IsWordElement(elements[cursor]);
     }
 
     private static bool IsWordElement(string element) => IsLetter(element) || IsNumber(element);
@@ -352,6 +603,9 @@ public sealed class EditLearner
     private static bool IsLetter(string element) =>
         element.Length > 0 && (Rune.IsLetter(Rune.GetRuneAt(element, 0))
             || Rune.GetUnicodeCategory(Rune.GetRuneAt(element, 0)) == System.Globalization.UnicodeCategory.LetterNumber);
+
+    /// <summary>As Swift's <c>Character.isUppercase</c>: judged by the cluster's first scalar.</summary>
+    private static bool IsUppercase(string element) => element.Length > 0 && Rune.IsUpper(Rune.GetRuneAt(element, 0));
 
     /// <summary>As Swift's <c>Character.isNumber</c>: judged by the cluster's first scalar.</summary>
     private static bool IsNumber(string element) => element.Length > 0 && Rune.IsNumber(Rune.GetRuneAt(element, 0));

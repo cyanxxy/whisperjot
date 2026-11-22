@@ -57,14 +57,24 @@ public struct ScreenTextReader: Sendable {
             let range = NSRange(location: visible.location + visible.length - length, length: length)
             if let text = AXReadBack.string(in: element, range: range) { return text }
         }
-        guard let cursor = AXReadBack.selectedRange(of: element) else { return nil }
+        guard let cursor = AXReadBack.selectedRange(of: element), cursor.location >= 0 else { return nil }
         let start = max(0, cursor.location - maxCharacters * 3 / 4)
+        let total = AXReadBack.characterCount(of: element)
         var length = maxCharacters
-        if let total = AXReadBack.characterCount(of: element) {
+        if let total {
             length = min(length, total - start)
         }
         guard length > 0 else { return nil }
-        return AXReadBack.string(in: element, range: NSRange(location: start, length: length))
+        if let text = AXReadBack.string(in: element, range: NSRange(location: start, length: length)) {
+            return text
+        }
+        // Unknown length and the 6,000-char read overshot: some apps reject a
+        // range past the end instead of clamping. Retry clamped to the cursor,
+        // which we know lies inside the field.
+        guard total == nil else { return nil }
+        let clamped = cursor.location - start
+        guard clamped > 0 else { return nil }
+        return AXReadBack.string(in: element, range: NSRange(location: start, length: clamped))
     }
 
     private static func element(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {

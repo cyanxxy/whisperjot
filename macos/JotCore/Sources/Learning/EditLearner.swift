@@ -89,11 +89,16 @@ public struct EditLearner: Sendable {
     ///     `contextBefore` did.
     ///   - windowIsClipped: the read stopped before the end of the field, so
     ///     the final word may be a fragment.
+    ///   - explicit: true when the user deliberately opened History → Fix to
+    ///     correct this transcript (lets mid-sentence casing fixes of known
+    ///     brands and 2-letter acronyms through without risking auto-learn
+    ///     false positives in prose).
     public func corrections(
         inserted: String,
         contextBefore: String,
         window: String,
-        windowIsClipped: Bool
+        windowIsClipped: Bool,
+        explicit: Bool = false
     ) -> [LearnedCorrection] {
         guard !inserted.isEmpty, inserted.utf16.count <= Self.maxInsertedUTF16 else { return [] }
 
@@ -107,18 +112,21 @@ public struct EditLearner: Sendable {
               Array(windowUnits[0..<prefixUnits.count]) == prefixUnits else { return [] }
         let body = String(decoding: windowUnits[prefixUnits.count...], as: UTF16.self)
 
-        let before = Self.words(in: inserted)
-        var after = Self.words(in: body)
+        let startsAtSentence = Self.endsWithSentenceBoundary(contextBefore)
+        let before = Self.words(in: inserted, startsAtSentenceBoundary: startsAtSentence)
+        var after = Self.words(in: body, startsAtSentenceBoundary: startsAtSentence)
         if windowIsClipped, let last = after.last, last.endsAtTextEnd {
             after.removeLast() // "Kubern…" is the window edge, not an edit
         }
         guard !before.isEmpty, !after.isEmpty else { return [] }
 
         let anchors = Self.longestCommonSubsequence(before.map(\.text), after.map(\.text))
-        // A long dictation that mostly no longer matches was rewritten, not
-        // corrected. Short ones have too few words for a ratio to mean anything;
-        // the per-word filters below carry them.
-        if before.count >= 3, anchors.count * 2 < before.count { return [] }
+        // A longer dictation that mostly no longer matches was rewritten, not
+        // corrected. Short takes (≤ 4 words) can have a single 2–3 word term
+        // fixed ("write c plus plus" → "write C++", "use apple speech" →
+        // "use Apple Speech"), leaving fewer than half the words as anchors;
+        // the per-word/merge filters below carry those.
+        if before.count >= 5, anchors.count * 2 < before.count { return [] }
 
         // Walk the gaps between anchors. Every gap is anchored on the left (by
         // the previous match, or by the verified prefix); all but the last are
@@ -128,17 +136,21 @@ public struct EditLearner: Sendable {
         var lastAfter = 0
         for (beforeIndex, afterIndex) in anchors {
             found += pair(
-                Array(before[lastBefore..<beforeIndex]).map(\.text),
-                Array(after[lastAfter..<afterIndex]).map(\.text),
-                rightAnchored: true
+                Array(before[lastBefore..<beforeIndex]),
+                Array(after[lastAfter..<afterIndex]),
+                rightAnchored: true,
+                atEndOfText: false,
+                explicit: explicit
             )
             lastBefore = beforeIndex + 1
             lastAfter = afterIndex + 1
         }
         found += pair(
-            Array(before[lastBefore...]).map(\.text),
-            Array(after[lastAfter...]).map(\.text),
-            rightAnchored: false
+            Array(before[lastBefore...]),
+            Array(after[lastAfter...]),
+            rightAnchored: false,
+            atEndOfText: !windowIsClipped,
+            explicit: explicit
         )
 
         var seen = Set<LearnedCorrection>()
@@ -147,68 +159,236 @@ public struct EditLearner: Sendable {
     }
 
     /// One gap: the inserted words `wrong` were replaced by the observed `right`.
-    private func pair(_ wrong: [String], _ right: [String], rightAnchored: Bool) -> [LearnedCorrection] {
+    private func pair(
+        _ wrong: [Word],
+        _ right: [Word],
+        rightAnchored: Bool,
+        atEndOfText: Bool,
+        explicit: Bool
+    ) -> [LearnedCorrection] {
         guard !wrong.isEmpty, !right.isEmpty else { return [] }
         if rightAnchored {
             if wrong.count == right.count, wrong.count <= Self.maxCorrectionsPerCheck {
-                return zip(wrong, right).compactMap(classify)
+                if (2...3).contains(wrong.count),
+                   let phrase = properPhrase(wrong, right, explicit: explicit) {
+                    return [phrase]
+                }
+                return zip(wrong, right).compactMap { classify($0, $1, explicit: explicit) }
             }
             if right.count == 1, (2...3).contains(wrong.count) {
-                return merge(wrong, into: right[0], anchoredBothSides: true).map { [$0] } ?? []
+                return merge(wrong, into: right[0], anchoredBothSides: true, explicit: explicit).map { [$0] } ?? []
+            }
+            if wrong.count == 1, (2...3).contains(right.count) {
+                return split(wrong[0], into: right, explicit: explicit).map { [$0] } ?? []
             }
             return [] // a different number of words on each side is rephrasing
         }
-        // The last gap also holds whatever trailing context the window caught,
-        // so only its START lines up with the inserted words.
-        if (2...3).contains(wrong.count), let merged = merge(wrong, into: right[0], anchoredBothSides: false) {
+        // The last gap may also hold trailing text the window caught, so only
+        // its start lines up — EXCEPT when the read reached the end of the
+        // field/transcript (`atEndOfText`) and only the replacement sits there.
+        if (2...3).contains(wrong.count),
+           let merged = merge(
+               wrong, into: right[0],
+               anchoredBothSides: atEndOfText && right.count == 1,
+               explicit: explicit
+           ) {
             return [merged]
         }
+        if wrong.count == 1, atEndOfText, (2...3).contains(right.count),
+           let splitted = split(wrong[0], into: right, explicit: explicit) {
+            return [splitted]
+        }
         guard wrong.count <= Self.maxCorrectionsPerCheck, right.count >= wrong.count else { return [] }
-        return zip(wrong, right).compactMap(classify)
+        let alignedRight = Array(right.prefix(wrong.count))
+        if (2...3).contains(wrong.count),
+           let phrase = properPhrase(wrong, alignedRight, explicit: explicit) {
+            return [phrase]
+        }
+        return zip(wrong, alignedRight).compactMap { classify($0, $1, explicit: explicit) }
     }
 
     /// Word → word.
-    private func classify(_ wrong: String, _ right: String) -> LearnedCorrection? {
-        guard wrong != right, isLearnableTerm(right) else { return nil }
-        let foldedWrong = wrong.lowercased()
-        let foldedRight = right.lowercased()
-        if foldedWrong == foldedRight {
-            return LearnedCorrection(wrong: wrong, right: right, kind: .casing)
+    private func classify(_ wrong: Word, _ right: Word, explicit: Bool) -> LearnedCorrection? {
+        guard wrong.text != right.text else { return nil }
+        let foldedWrong = wrong.text.lowercased()
+        let foldedRight = right.text.lowercased()
+        let isCasing = foldedWrong == foldedRight
+        guard isLearnableTerm(
+            right.text,
+            startsSentence: right.startsSentence,
+            isSpellingSwap: !isCasing,
+            explicit: explicit
+        ) else { return nil }
+        if isCasing {
+            return LearnedCorrection(wrong: wrong.text, right: right.text, kind: .casing)
         }
         // ≤ 3 per spec, and never more than half the word: three edits turn
         // "cat" into "dog", which is a different word, not a misspelling.
         let distance = Self.editDistance(foldedWrong, foldedRight)
-        guard distance <= Self.spellingBudget(for: right) else { return nil }
-        return LearnedCorrection(wrong: wrong, right: right, kind: .spelling)
+        guard distance <= Self.spellingBudget(forLength: right.text.count) else { return nil }
+        return LearnedCorrection(wrong: wrong.text, right: right.text, kind: .spelling)
     }
 
-    /// Several words → one ("git hub" → "GitHub", "cooper netties" → "Kubernetes").
+    /// Several words → one ("git hub" → "GitHub", "cooper netties" → "Kubernetes",
+    /// "c sharp" → "C#", "dot net" → ".NET").
     ///
     /// The joined form within the usual budget is always accepted. A phonetic
-    /// mishearing is far past it by edit distance, so it is accepted only with
-    /// unchanged words on both sides — then the user demonstrably replaced
-    /// exactly these words with exactly this one — and only within half the
-    /// longer length, which still rejects unrelated swaps ("big red" → "Kubernetes").
-    private func merge(_ wrong: [String], into right: String, anchoredBothSides: Bool) -> LearnedCorrection? {
-        guard isLearnableTerm(right) else { return nil }
-        let joined = wrong.joined().lowercased()
-        let distance = Self.editDistance(joined, right.lowercased())
-        let close = distance <= Self.spellingBudget(for: right)
-        let similar = anchoredBothSides && distance * 2 <= max(joined.count, right.count)
+    /// mishearing is far past it by edit distance, so it is accepted only when
+    /// bounded on both sides (unchanged word or end-of-field on the right) and
+    /// only within half the longer length, which still rejects unrelated swaps
+    /// ("big red" → "Kubernetes").
+    private func merge(
+        _ wrong: [Word],
+        into right: Word,
+        anchoredBothSides: Bool,
+        explicit: Bool
+    ) -> LearnedCorrection? {
+        guard isLearnableTerm(
+            right.text,
+            startsSentence: right.startsSentence,
+            isSpellingSwap: true,
+            explicit: explicit
+        ) else { return nil }
+        let joined = wrong.map(\.text).joined().lowercased()
+        let foldedRight = right.text.lowercased()
+        let spokenRight = Self.spokenSymbolForm(foldedRight)
+        let rawDistance = Self.editDistance(joined, foldedRight)
+        let spokenDistance = spokenRight == foldedRight ? rawDistance : Self.editDistance(joined, spokenRight)
+        let distance = min(rawDistance, spokenDistance)
+        let targetLength = spokenDistance < rawDistance ? spokenRight.count : right.text.count
+        let close = distance <= Self.spellingBudget(forLength: targetLength)
+        let similar = anchoredBothSides && distance * 2 <= max(joined.count, targetLength)
         guard close || similar else { return nil }
-        return LearnedCorrection(wrong: wrong.joined(separator: " "), right: right, kind: .spelling)
+        return LearnedCorrection(
+            wrong: wrong.map(\.text).joined(separator: " "),
+            right: right.text,
+            kind: .spelling
+        )
     }
 
-    private static func spellingBudget(for right: String) -> Int {
-        min(3, max(1, right.count / 2))
+    /// One word → 2–3 word proper name ("openai" → "Open AI",
+    /// "claudecode" → "Claude Code").
+    private func split(_ wrong: Word, into right: [Word], explicit: Bool) -> LearnedCorrection? {
+        let rightTexts = right.map(\.text)
+        guard rightTexts.contains(where: Self.startsWithUppercase),
+              rightTexts.allSatisfy({ $0.contains(where: \.isLetter) }),
+              let first = rightTexts.first, let last = rightTexts.last,
+              !Self.stopwords.contains(first.lowercased()),
+              !Self.stopwords.contains(last.lowercased()) else { return nil }
+        let joinedRight = rightTexts.joined().lowercased()
+        let foldedWrong = wrong.text.lowercased()
+        guard Self.editDistance(foldedWrong, joinedRight) <= Self.spellingBudget(forLength: joinedRight.count) else {
+            return nil
+        }
+        return LearnedCorrection(
+            wrong: wrong.text,
+            right: rightTexts.joined(separator: " "),
+            kind: .spelling
+        )
     }
 
-    /// Length ≥ 3, has letters, not a number ("1045", "2FA", "3pm"), not ordinary.
-    private func isLearnableTerm(_ word: String) -> Bool {
-        guard word.count >= 3, let first = word.first,
-              !first.isNumber, word.contains(where: \.isLetter) else { return false }
-        return !isOrdinary(word)
+    /// 2–3 adjacent words fixed into a capitalized proper name ("apple speech" →
+    /// "Apple Speech", "claude code" → "Claude Code", "meta muse" → "Meta Muse",
+    /// "clod code" → "Claude Code").
+    private func properPhrase(_ wrong: [Word], _ right: [Word], explicit: Bool) -> LearnedCorrection? {
+        let wrongTexts = wrong.map(\.text)
+        let rightTexts = right.map(\.text)
+        guard wrongTexts != rightTexts,
+              rightTexts.allSatisfy({ Self.startsWithUppercase($0) && $0.contains(where: \.isLetter) }),
+              let first = rightTexts.first, let last = rightTexts.last,
+              !Self.stopwords.contains(first.lowercased()),
+              !Self.stopwords.contains(last.lowercased()) else { return nil }
+        if right[0].startsSentence {
+            // At a sentence start, auto-learn avoids gluing Title Case headings;
+            // even in History Fix, "Hello Kubernetes" falls through to per-word
+            // so "Hello" isn't glued onto an already-unknown term.
+            guard explicit else { return nil }
+            if isOrdinary(right[0].text), right.dropFirst().contains(where: { !isOrdinary($0.text) }) {
+                return nil
+            }
+        }
+        for (w, r) in zip(wrongTexts, rightTexts) {
+            let fw = w.lowercased()
+            let fr = r.lowercased()
+            if fw != fr, Self.editDistance(fw, fr) > Self.spellingBudget(forLength: r.count) {
+                return nil
+            }
+        }
+        let wrongJoined = wrongTexts.joined(separator: " ")
+        let rightJoined = rightTexts.joined(separator: " ")
+        let kind: LearnedCorrection.Kind = wrongJoined.lowercased() == rightJoined.lowercased() ? .casing : .spelling
+        return LearnedCorrection(wrong: wrongJoined, right: rightJoined, kind: kind)
     }
+
+    private static func spellingBudget(forLength length: Int) -> Int {
+        min(3, max(1, length / 2))
+    }
+
+    /// Expands programming-language symbols to their spoken form for `merge`
+    /// comparison only ("C#" → "csharp", "C++" → "cplusplus", ".NET" → "dotnet").
+    private static func spokenSymbolForm(_ lowered: String) -> String {
+        guard lowered.contains("+") || lowered.contains("#") || lowered.hasPrefix(".") else { return lowered }
+        var out = ""
+        for (index, char) in lowered.enumerated() {
+            if index == 0, char == "." {
+                out += "dot"
+            } else if char == "+" {
+                out += "plus"
+            } else if char == "#" {
+                out += "sharp"
+            } else {
+                out.append(char)
+            }
+        }
+        return out
+    }
+
+    private static func startsWithUppercase(_ word: String) -> Bool {
+        word.first?.isUppercase == true
+    }
+
+    /// Learnable terms:
+    /// - 3+ chars not starting with a digit: anything outside the system
+    ///   lexicon, OR a mid-sentence capitalized proper noun/brand ("Claude",
+    ///   "Gemini", "Linear", "Stripe") in a spelling swap or explicit History Fix.
+    /// - Digit-prefixed brands with uppercase letters ("1Password", "2FA"),
+    ///   excluding bare numbers, times ("3PM") and ordinals ("2nd").
+    /// - 2-letter ALL-CAPS acronyms ("UI", "AI", "PR") and 2-char symbol
+    ///   names ("C#", "F#").
+    private func isLearnableTerm(
+        _ word: String,
+        startsSentence: Bool,
+        isSpellingSwap: Bool,
+        explicit: Bool
+    ) -> Bool {
+        guard !word.isEmpty, let first = word.first, word.contains(where: \.isLetter) else { return false }
+        let folded = word.lowercased()
+        guard !Self.stopwords.contains(folded) else { return false }
+
+        if first.isNumber {
+            guard word.count >= 3 else { return false }
+            let letters = word.filter(\.isLetter)
+            guard letters.count >= 2, letters.contains(where: \.isUppercase) else { return false }
+            let trailing = word.drop(while: \.isNumber).lowercased()
+            return !Self.numberSuffixes.contains(trailing)
+        }
+
+        if word.count == 2 {
+            if first.isLetter && first.isUppercase, let second = word.last, second == "#" || second == "+" {
+                return true
+            }
+            if word.allSatisfy({ $0.isLetter && $0.isUppercase }) {
+                return explicit || !isOrdinary(word)
+            }
+            return false
+        }
+
+        guard word.count >= 3 else { return false }
+        if !isOrdinary(word) { return true }
+        return !startsSentence && Self.startsWithUppercase(word) && (isSpellingSwap || explicit)
+    }
+
+    private static let numberSuffixes: Set<String> = ["am", "pm", "st", "nd", "rd", "th"]
 
     // MARK: - Evidence
 
@@ -252,38 +432,85 @@ public struct EditLearner: Sendable {
     struct Word {
         var text: String
         var endsAtTextEnd: Bool
+        var startsSentence: Bool
+    }
+
+    static func endsWithSentenceBoundary(_ contextBefore: String) -> Bool {
+        var trimmed = contextBefore[...]
+        while let last = trimmed.last, last == " " || last == "\t" {
+            trimmed = trimmed.dropLast()
+        }
+        guard let last = trimmed.last else { return true }
+        return Self.contextSentenceEnders.contains(last)
     }
 
     /// Words with their outer punctuation stripped. Inner connectors stay when
-    /// they sit between word characters, so "don't", "e-mail", "Node.js" and
-    /// "snake_case" are one word, while "end." and "(gRPC)" lose the dressing.
-    static func words(in text: String) -> [Word] {
+    /// they sit between word characters ("don't", "e-mail", "Node.js",
+    /// "snake_case"), leading `.` stays before a letter (".NET"), and trailing
+    /// `+`/`#` stay attached to a letter-bearing word ("C++", "C#", "F#"),
+    /// while "end." and "(gRPC)" lose the dressing.
+    static func words(in text: String, startsAtSentenceBoundary: Bool = true) -> [Word] {
         let chars = Array(text)
         var words: [Word] = []
         var current = ""
+        var sentenceBoundary = startsAtSentenceBoundary
+        var wordStartsSentence = startsAtSentenceBoundary
         func isWordChar(_ char: Character) -> Bool {
             char.isLetter || char.isNumber
         }
+        func startIfNeeded() {
+            if current.isEmpty {
+                wordStartsSentence = sentenceBoundary
+                sentenceBoundary = false
+            }
+        }
         func flush(at index: Int) {
             guard !current.isEmpty else { return }
-            words.append(Word(text: current, endsAtTextEnd: index == chars.count))
+            words.append(Word(
+                text: current,
+                endsAtTextEnd: index == chars.count,
+                startsSentence: wordStartsSentence
+            ))
             current = ""
         }
         for (index, char) in chars.enumerated() {
             if isWordChar(char) {
+                startIfNeeded()
+                current.append(char)
+            } else if current.isEmpty, char == ".",
+                      index == 0 || chars[index - 1] != ".",
+                      index + 1 < chars.count, chars[index + 1].isLetter {
+                startIfNeeded()
                 current.append(char)
             } else if Self.innerConnectors.contains(char), !current.isEmpty,
                       index + 1 < chars.count, isWordChar(chars[index + 1]) {
                 current.append(char)
+            } else if (char == "+" || char == "#"), !current.isEmpty,
+                      current.contains(where: \.isLetter),
+                      Self.isTrailingSymbolRun(in: chars, from: index) {
+                current.append(char)
             } else {
                 flush(at: index)
+                if Self.sentenceEnders.contains(char) {
+                    sentenceBoundary = true
+                }
             }
         }
         flush(at: chars.count)
         return words
     }
 
+    private static func isTrailingSymbolRun(in chars: [Character], from index: Int) -> Bool {
+        var cursor = index
+        while cursor < chars.count, chars[cursor] == "+" || chars[cursor] == "#" {
+            cursor += 1
+        }
+        return cursor == chars.count || !(chars[cursor].isLetter || chars[cursor].isNumber)
+    }
+
     private static let innerConnectors: Set<Character> = ["'", "\u{2019}", "-", "_", "."]
+    private static let sentenceEnders: Set<Character> = [".", "!", "?", "\n", "\r", "\r\n"]
+    private static let contextSentenceEnders: Set<Character> = [".", "!", "?", "\n", "\r", "\r\n", ":"]
 
     /// Index pairs of the longest common subsequence, in order. Exact match:
     /// a casing fix must surface as a gap, not be swallowed as an anchor.

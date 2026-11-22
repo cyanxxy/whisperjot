@@ -367,18 +367,48 @@ public struct DictionaryStore: Sendable {
     ///
     /// `extra` (screen hints) goes after the Dictionary, so the user's own terms
     /// keep the budget first, and a hint the Dictionary already has is dropped.
+    /// When the Dictionary plus screen hints exceed `maxVocabularyTerms` (100),
+    /// non-starred tail entries yield up to `ScreenVocabulary.maxTerms` (30)
+    /// slots so engines that cap at 100 do not silently drop every screen hint.
+    /// Starred entries are never evicted.
     public func sanitizedVocabulary(adding extra: [String] = [], maxBytes: Int = 2_048) -> [String] {
-        let own = vocabulary()
-        let known = Set(own.map { $0.lowercased() })
-        var used = 0
-        var out: [String] = []
-        for term in own + extra.filter({ !known.contains($0.lowercased()) }) {
-            let clean = String(
+        let ranked = Array(prioritized().prefix(Self.maxVocabularyTerms))
+        func sanitize(_ term: String) -> String {
+            String(
                 term.replacingOccurrences(of: "\n", with: " ")
                     .replacingOccurrences(of: "\r", with: " ")
                     .prefix(60)
             ).trimmingCharacters(in: .whitespaces)
-            guard !clean.isEmpty else { continue }
+        }
+        var ownTerms: [String] = []
+        var seen = Set<String>()
+        var ownStarred = 0
+        for entry in ranked {
+            let clean = sanitize(entry.term)
+            guard !clean.isEmpty, seen.insert(clean.lowercased()).inserted else { continue }
+            ownTerms.append(clean)
+            if entry.starred { ownStarred += 1 }
+        }
+        var extraTerms: [String] = []
+        for term in extra {
+            let clean = sanitize(term)
+            guard !clean.isEmpty, seen.insert(clean.lowercased()).inserted else { continue }
+            extraTerms.append(clean)
+        }
+        let combined: [String]
+        if ownTerms.count + extraTerms.count <= Self.maxVocabularyTerms {
+            combined = ownTerms + extraTerms
+        } else {
+            let reserve = min(
+                extraTerms.count,
+                min(ScreenVocabulary.maxTerms, max(0, Self.maxVocabularyTerms - ownStarred))
+            )
+            let ownBudget = Self.maxVocabularyTerms - reserve
+            combined = Array(ownTerms.prefix(ownBudget)) + Array(extraTerms.prefix(reserve))
+        }
+        var used = 0
+        var out: [String] = []
+        for clean in combined {
             let cost = clean.utf8.count + 1
             guard used + cost <= maxBytes else { break } // truncate from the END: starred survive
             used += cost

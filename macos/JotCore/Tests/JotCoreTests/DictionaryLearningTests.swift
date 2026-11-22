@@ -176,6 +176,40 @@ final class DictionaryLearningTests: XCTestCase {
         XCTAssertEqual(store.sanitizedVocabulary(adding: ["Terraform"], maxBytes: 12), ["Kubernetes"])
     }
 
+    func testScreenHintsAreReservedInsideTheHundredTermBudget() {
+        for i in 0..<5 {
+            store.add(term: "Star\(i)")
+            if let entry = store.entries().first(where: { $0.term == "Star\(i)" }) {
+                store.toggleStar(id: entry.id)
+            }
+        }
+        for i in 0..<100 {
+            store.add(term: "Word\(i)")
+        }
+        let screen = (0..<20).map { "Screen\($0)" }
+        let vocab = store.sanitizedVocabulary(adding: screen)
+        XCTAssertEqual(vocab.count, DictionaryStore.maxVocabularyTerms)
+        for i in 0..<5 {
+            XCTAssertTrue(vocab.contains("Star\(i)"), "starred entries must never be evicted")
+        }
+        for term in screen {
+            XCTAssertTrue(vocab.contains(term), "screen term \(term) must survive the 100-term cap")
+        }
+    }
+
+    func testHundredStarredEntriesAreNeverEvictedByScreenHints() {
+        var entries: [DictionaryEntry] = []
+        for i in 0..<DictionaryStore.maxVocabularyTerms {
+            var entry = DictionaryEntry(term: "S\(i)")
+            entry.starred = true
+            entries.append(entry)
+        }
+        store.save(entries)
+        let vocab = store.sanitizedVocabulary(adding: ["ScreenHint"])
+        XCTAssertEqual(vocab.count, DictionaryStore.maxVocabularyTerms)
+        XCTAssertFalse(vocab.contains("ScreenHint"))
+    }
+
     // MARK: - Editing & learned rules on existing entries
 
     func testUpdateEditsInPlaceAndPromotesAutoEntries() throws {

@@ -38,7 +38,7 @@ public sealed class LearningVectorTests
         public static Correction From(LearnedCorrection c) => new(c.Wrong, c.Right, c.Kind == LearnedCorrectionKind.Casing ? "casing" : "spelling");
     }
 
-    public sealed record Diff(string Name, string Inserted, string ContextBefore, string Window, bool Clipped, IReadOnlyList<Correction> Expect)
+    public sealed record Diff(string Name, string Inserted, string ContextBefore, string Window, bool Clipped, bool Explicit, IReadOnlyList<Correction> Expect)
     {
         public override string ToString() => Name;
     }
@@ -75,7 +75,7 @@ public sealed class LearningVectorTests
     [MemberData(nameof(Diffs))]
     public void CorrectionsMatchSwift(Diff diff)
     {
-        var found = Learner.Corrections(diff.Inserted, diff.ContextBefore, diff.Window, diff.Clipped);
+        var found = Learner.Corrections(diff.Inserted, diff.ContextBefore, diff.Window, diff.Clipped, diff.Explicit);
         Assert.Equal(diff.Expect, found.Select(Correction.From).ToList());
     }
 

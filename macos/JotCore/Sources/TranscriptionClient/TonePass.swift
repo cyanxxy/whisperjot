@@ -34,7 +34,7 @@ struct TonePass {
         let dictionary = DictionaryStore()
         let instructions = PromptV1.cleanupInstructions(
             tone: tone,
-            vocabulary: dictionary.sanitizedVocabulary(),
+            vocabulary: dictionary.sanitizedVocabulary(adding: context.screenTerms),
             spellings: dictionary.spellings()
         )
         do {

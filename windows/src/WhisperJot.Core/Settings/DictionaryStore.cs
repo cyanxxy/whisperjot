@@ -423,6 +423,9 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// <inheritdoc/>
     IReadOnlyList<string> IDictionarySource.SanitizedVocabulary(IReadOnlyList<string> extra) => SanitizedVocabulary(extra);
 
+    /// <summary>The most screen-context hints reserved inside the 100-term vocabulary budget.</summary>
+    private const int MaxScreenHintReserve = 30;
+
     /// <summary>
     /// Vocabulary as it goes over the wire: the shared sanitizer for both the
     /// cleanup prompt and the transcription request's custom vocabulary.
@@ -431,22 +434,59 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// the prompt), and a total byte ceiling bounds the request. Only correct
     /// terms, never misspellings: biasing a recogniser toward "cooper netties"
     /// is actively harmful. <paramref name="extra"/> (screen hints) follows the
-    /// Dictionary, so the user's own terms keep the budget, and a hint the
-    /// Dictionary already has is dropped.
+    /// Dictionary, reserving up to 30 slots inside <see cref="MaxVocabularyTerms"/>
+    /// without evicting starred entries so engines capping at 100 do not drop
+    /// every screen hint.
     /// </summary>
     public IReadOnlyList<string> SanitizedVocabulary(IEnumerable<string>? extra = null, int maxBytes = DefaultVocabularyBytes)
     {
-        var own = Vocabulary();
-        var known = new HashSet<string>(own, StringComparer.OrdinalIgnoreCase);
-        var used = 0;
-        var output = new List<string>();
-        foreach (var term in own.Concat((extra ?? []).Where(t => !known.Contains(t))))
+        static string Sanitize(string term) =>
+            TextElements.Prefix(term.Replace('\n', ' ').Replace('\r', ' '), MaxTermLength).Trim();
+
+        var ranked = Prioritized().Take(MaxVocabularyTerms).ToList();
+        var ownTerms = new List<string>(ranked.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ownStarred = 0;
+        foreach (var entry in ranked)
         {
-            var clean = TextElements.Prefix(term.Replace('\n', ' ').Replace('\r', ' '), MaxTermLength).Trim();
-            if (clean.Length == 0)
+            var clean = Sanitize(entry.Term);
+            if (clean.Length == 0 || !seen.Add(clean))
             {
                 continue;
             }
+            ownTerms.Add(clean);
+            if (entry.Starred)
+            {
+                ownStarred++;
+            }
+        }
+        var extraTerms = new List<string>();
+        foreach (var term in extra ?? [])
+        {
+            var clean = Sanitize(term);
+            if (clean.Length == 0 || !seen.Add(clean))
+            {
+                continue;
+            }
+            extraTerms.Add(clean);
+        }
+
+        IEnumerable<string> combined;
+        if (ownTerms.Count + extraTerms.Count <= MaxVocabularyTerms)
+        {
+            combined = ownTerms.Concat(extraTerms);
+        }
+        else
+        {
+            var reserve = Math.Min(extraTerms.Count, Math.Min(MaxScreenHintReserve, Math.Max(0, MaxVocabularyTerms - ownStarred)));
+            var ownBudget = MaxVocabularyTerms - reserve;
+            combined = ownTerms.Take(ownBudget).Concat(extraTerms.Take(reserve));
+        }
+
+        var used = 0;
+        var output = new List<string>();
+        foreach (var clean in combined)
+        {
             var cost = Encoding.UTF8.GetByteCount(clean) + 1;
             if (used + cost > maxBytes)
             {

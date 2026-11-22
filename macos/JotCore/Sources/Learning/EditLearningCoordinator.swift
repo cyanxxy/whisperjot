@@ -67,6 +67,32 @@ public final class EditLearningCoordinator {
             self.casingTurnedOn = casingTurnedOn
             self.misspellingAdded = misspellingAdded
         }
+
+        /// Combines two batches that arrived before the pill could announce
+        /// the first, preserving entry order and undo semantics for both.
+        public func merging(_ other: Learned) -> Learned {
+            var combined = entries
+            for entry in other.entries {
+                if let index = combined.firstIndex(where: { $0.id == entry.id }) {
+                    combined[index] = entry
+                } else {
+                    combined.append(entry)
+                }
+            }
+            let newlyAdded = Set(entries.map(\.id))
+                .subtracting(casingTurnedOn)
+                .subtracting(misspellingAdded)
+                .union(
+                    Set(other.entries.map(\.id))
+                        .subtracting(other.casingTurnedOn)
+                        .subtracting(other.misspellingAdded)
+                )
+            return Learned(
+                entries: combined,
+                casingTurnedOn: casingTurnedOn.union(other.casingTurnedOn).subtracting(newlyAdded),
+                misspellingAdded: misspellingAdded.union(other.misspellingAdded).subtracting(newlyAdded)
+            )
+        }
     }
 
     public var onLearned: ((Learned) -> Void)?
@@ -162,10 +188,17 @@ public final class EditLearningCoordinator {
 
     /// The user corrected a transcript in History. This is the route for apps
     /// the field re-read can never see into — terminals, canvases — so the
-    /// same diff and word filters apply, only the two-sightings rule does not.
+    /// same diff and word filters apply, only the two-sightings rule does not
+    /// (and deliberate fixes of brands/acronyms are accepted).
     public func learnFromFix(original: String, corrected: String) -> Learned? {
         guard isEnabled() else { return nil }
-        let found = learner.corrections(inserted: original, contextBefore: "", window: corrected, windowIsClipped: false)
+        let found = learner.corrections(
+            inserted: original,
+            contextBefore: "",
+            window: corrected,
+            windowIsClipped: false,
+            explicit: true
+        )
         let learned = store(evidence.recordExplicit(found))
         Log.learning.info("history fix: \(found.count) correction(s), learned \(learned.entries.count)")
         return learned.entries.isEmpty ? nil : learned

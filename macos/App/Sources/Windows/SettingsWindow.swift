@@ -480,7 +480,10 @@ struct DictationPane: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Fix a name \(AppIdentity.displayName) got wrong and it's added to your Dictionary. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
-                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service, so they're spelled right. Never from password fields; never anything with long numbers, links or email addresses. Off by default.")
+                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service (and tone matching, if on), so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
+                    if provider == .parakeet {
+                        Text("Parakeet uses your Dictionary only and ignores words on screen (they still ride in tone matching if that's on).")
+                    }
                 }
             }
 
@@ -682,7 +685,7 @@ struct PrivacyPane: View {
                     confirmingDelete = true
                 }
                 .confirmationDialog(
-                    "Delete all dictation history? Audio and transcripts will be removed from this Mac.",
+                    "Delete all dictation history? Audio, transcripts, and auto-learn memory (including undone words) will be removed from this Mac. Your Dictionary stays.",
                     isPresented: $confirmingDelete
                 ) {
                     Button("Delete Everything", role: .destructive) { onDeleteAllHistory() }

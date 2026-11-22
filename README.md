@@ -360,10 +360,10 @@ The Xcode project is generated from `macos/project.yml` (`cd macos && xcodegen
 generate`); it is not checked in, so never edit or commit the `.xcodeproj`.
 
 Rules both apps implement — the session state machine, the hotkey grammar, the
-validation gate, error mapping, request shapes, the Dictionary — are pinned by
-JSON in `shared/vectors/`: the Swift suite generates and checks it, the C# suite
-replays it, so the two can't quietly drift apart. Change the Swift first, then
-regenerate:
+validation gate, error mapping, request shapes, the Dictionary, and edit
+learning — are pinned by JSON in `shared/vectors/`: the Swift suite generates
+and checks it, the C# suite replays it, so the two can't quietly drift apart.
+Change the Swift first, then regenerate:
 
 ```bash
 JOT_WRITE_VECTORS=1 swift test --package-path macos/JotCore --filter SharedVector

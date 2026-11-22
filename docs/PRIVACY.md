@@ -36,8 +36,10 @@ The app does not check for updates unless you turn that on. See
    but entirely on this Mac — nothing leaves it either way.
 
    The speech check that decides whether a recording holds any speech at all
-   runs on this Mac, before anything is sent, on a model that ships inside the
-   app. A recording it judges silent reaches no service at all.
+   runs on this Mac, on a model that ships inside the app. For uploads, a
+   recording it judges silent reaches no service at all; for live streaming, it
+   runs when you finish speaking so background noise isn't typed as a
+   hallucination.
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct
@@ -51,9 +53,10 @@ The app does not check for updates unless you turn that on. See
 3. **The formatting prompt**, *only if* "Match tone to the app you're in" is on
    in Settings → Dictation — off by default. It contains the transcript being
    formatted, the formatting rules, a coarse tone category derived from the
-   frontmost app's *category* (e.g. "chat message"), and your dictionary terms.
-   With that setting off, your transcript text never leaves this Mac at all.
-   Never window contents, never screenshots, never surrounding text.
+   frontmost app's *category* (e.g. "chat message"), your dictionary terms, and
+   (only if "Use words on screen" is also on) the picked screen terms for that
+   one dictation. With that setting off, your transcript text never leaves this
+   Mac at all. Never window contents, never screenshots, never surrounding text.
    With another service transcribing, tone matching can run on this Mac
    instead (Settings → Dictation → **Tone matching runs on** → This Mac): the
    same prompt goes to Apple Intelligence's on-device model and nothing is
@@ -88,7 +91,8 @@ The app does not check for updates unless you turn that on. See
 - One folder per dictation (`~/Library/Application Support/WhisperJot/recordings/`):
   crash-safe audio, transcript, metadata — this is what makes Retry and recovery work.
 - Settings → Privacy & Storage: audio retention (24h / 7d / 30d / forever / never —
-  "never" disables Retry), plus one-click **Delete all history**.
+  "never" disables Retry), plus one-click **Delete all history** (which also
+  clears auto-learn memory).
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).
 
@@ -137,7 +141,7 @@ from your edits**. Here is exactly what it does:
   system log records that a word was learned, with the word itself redacted.
 - Every learned word shows a ✨ in the Dictionary and a "Learned '…'" message
   with **Undo**. Undoing, or removing a ✨ word, also stops WhisperJot from learning
-  it again.
+  it again until you allow it again in the Dictionary's skipped-words list.
 - Some apps can't be re-read at all — terminals and other apps that draw their
   own text. There, open the dictation in History, click **Fix**, and correct
   it. The fixed text replaces the transcript in History, and the corrected
@@ -157,11 +161,14 @@ does:
 - On your Mac, it picks up to 30 names and terms from that text: capitalised
   names, identifiers like `snake_case` or `CamelCase`, and unusual words seen
   more than once. Everyday words are skipped, and so is anything that could be
-  a secret or personal data: words with long runs of digits (keys, hashes,
-  IDs), links and email addresses.
+  a secret or personal data: tokens with long runs of digits (keys, hashes,
+  IDs), digit-less secrets and auth headers, links, bare domains, and email
+  addresses.
 - Those terms — never the text they came from — are sent with that one
-  dictation to your transcription service, as vocabulary hints, the same way
-  your dictionary terms are. With on-device Parakeet, nothing is sent at all.
+  dictation to your transcription service (and to Gemini's formatting prompt if
+  Gemini tone matching is also on), as vocabulary hints, the same way your
+  dictionary terms are. With an on-device service and tone matching off (or on
+  this Mac), nothing is sent at all.
 - The screen text is held in memory only while the terms are picked, and the
   terms only for that dictation. Neither is written to disk or stored in
   History, and a retry later transcribes without them. The system log records

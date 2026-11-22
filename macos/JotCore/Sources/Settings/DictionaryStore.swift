@@ -168,14 +168,42 @@ public struct DictionaryStore: Sendable {
         return true
     }
 
-    /// A "heard as" form worth keeping as a rule: within the term limit and
-    /// not the term itself. A rule from a word to the same word (or to its own
-    /// casing, which the casing flag handles) only rewrites text for nothing,
-    /// and the row would show it as a correction. The same rule `addLearned`
-    /// applies to a learned wrong form.
+    /// Updates an existing entry's term and/or "heard as" misspelling in place,
+    /// preserving its star, timestamp and casing toggle. Editing a learned
+    /// entry promotes it to manual so the user's change takes user priority.
+    /// Returns false if the entry is missing, the term is empty/over-long, or
+    /// another entry already owns that term (case-insensitively).
+    @discardableResult
+    public func update(id: UUID, term: String, misspelling: String?) -> Bool {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(trimmed.count) else { return false }
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.id == id }) else { return false }
+        guard !current.contains(where: { $0.id != id && $0.term.lowercased() == trimmed.lowercased() }) else {
+            return false
+        }
+        let cleanMisspelling = Self.usableMisspelling(misspelling, for: trimmed)
+        guard current[index].term != trimmed || current[index].misspelling != cleanMisspelling else {
+            return true
+        }
+        current[index].term = trimmed
+        current[index].misspelling = cleanMisspelling
+        if current[index].source == .auto {
+            current[index].source = .manual
+        }
+        save(current)
+        return true
+    }
+
+    /// A "heard as" form worth keeping as a rule: within the term limit,
+    /// single-line, and not the term itself. A rule from a word to the same
+    /// word (or to its own casing, which the casing flag handles) only rewrites
+    /// text for nothing, and the row would show it as a correction. Shared by
+    /// manual entry, CSV import, and learned rules.
     static func usableMisspelling(_ misspelling: String?, for term: String) -> String? {
         guard let trimmed = misspelling?.trimmingCharacters(in: .whitespacesAndNewlines),
               (1...60).contains(trimmed.count),
+              !trimmed.contains(where: \.isNewline),
               trimmed.lowercased() != term.lowercased() else { return nil }
         return trimmed
     }
@@ -246,6 +274,16 @@ public struct DictionaryStore: Sendable {
         save(current)
     }
 
+    /// Sets or clears an entry's "heard as" misspelling.
+    public func setMisspelling(id: UUID, misspelling: String?) {
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.id == id }) else { return }
+        let clean = Self.usableMisspelling(misspelling, for: current[index].term)
+        guard current[index].misspelling != clean else { return }
+        current[index].misspelling = clean
+        save(current)
+    }
+
     /// A casing fix the learner saw for a term the Dictionary already has,
     /// spelled exactly as the user fixed it: turns that entry's casing on.
     /// Returns it when this changed anything.
@@ -264,7 +302,31 @@ public struct DictionaryStore: Sendable {
         return current[index]
     }
 
+    /// A spelling fix the learner saw for a term the Dictionary already has,
+    /// spelled exactly as the user fixed it, when that entry has no "heard as"
+    /// rule yet: attaches the rule and returns the updated entry.
+    ///
+    /// `addLearned` adds nothing for a term already here, so without this a
+    /// user who already added "Kubernetes" without a misspelling and keeps
+    /// fixing "cooper netties" → "Kubernetes" taught nothing. An existing
+    /// misspelling, a differently cased entry, or a wrong form already mapped
+    /// elsewhere is left alone: the user's own choices win.
+    @discardableResult
+    public func addLearnedMisspelling(term: String, wrongForm: String) -> DictionaryEntry? {
+        guard let rule = Self.usableMisspelling(wrongForm, for: term) else { return nil }
+        var current = entries()
+        guard let index = current.firstIndex(where: { $0.term == term }),
+              current[index].misspelling?.isEmpty ?? true,
+              !current.contains(where: { $0.misspelling?.lowercased() == rule.lowercased() }) else { return nil }
+        current[index].misspelling = rule
+        save(current)
+        return current[index]
+    }
+
     // MARK: - Pipeline inputs
+
+    /// Vocabulary terms sent per request.
+    public static let maxVocabularyTerms = 100
 
     /// The order every capped pipeline input is cut in: starred, then the
     /// words the user typed or imported, then learned ones; newest first
@@ -274,8 +336,8 @@ public struct DictionaryStore: Sendable {
     /// them against a 100-term request, so ranking by date alone let a
     /// long-lived install's guesses push every unstarred word the user wrote
     /// out of the request. A guess never outranks the user's own entry.
-    private func prioritized() -> [DictionaryEntry] {
-        entries().sorted {
+    public static func prioritized(_ entries: [DictionaryEntry]) -> [DictionaryEntry] {
+        entries.sorted {
             if $0.starred != $1.starred { return $0.starred }
             let learned = ($0.source == .auto, $1.source == .auto)
             if learned.0 != learned.1 { return learned.1 }
@@ -283,9 +345,13 @@ public struct DictionaryStore: Sendable {
         }
     }
 
+    public func prioritized() -> [DictionaryEntry] {
+        Self.prioritized(entries())
+    }
+
     /// Vocabulary for the cleanup prompt, in `prioritized()` order. Cap 100.
     public func vocabulary() -> [String] {
-        prioritized().prefix(100).map(\.term)
+        prioritized().prefix(Self.maxVocabularyTerms).map(\.term)
     }
 
     /// Vocabulary as it goes over the wire — the SHARED sanitizer for both the
@@ -405,7 +471,10 @@ public struct DictionaryStore: Sendable {
     /// (`DictionaryEntry.defaultEnforcesCasing`).
     @discardableResult
     public func importCSV(_ csv: String, isOrdinaryWord: ((String) -> Bool)? = nil) -> Int {
-        var lines = splitRecords(csv)
+        // Strip a leading UTF-8 BOM (Excel and Sheets prepend one), so a header
+        // row isn't imported as "\u{feff}term" and the first term stays clean.
+        let stripped = csv.hasPrefix("\u{FEFF}") ? String(csv.dropFirst()) : csv
+        var lines = splitRecords(stripped)
         // Only drop the first line when its first CELL is exactly a header word —
         // hasPrefix("term") would eat a real first entry like "terminal" from a
         // headerless file (audit L30 + settings live-audit).
@@ -425,7 +494,7 @@ public struct DictionaryStore: Sendable {
             guard let rawTerm = columns.first else { continue }
             let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...60).contains(term.count), !seen.contains(term.lowercased()) else { continue }
-            let misspelling = columns.count > 1 && !columns[1].isEmpty ? columns[1] : nil
+            let misspelling = columns.count > 1 ? Self.usableMisspelling(columns[1], for: term) : nil
             let casing = (columns.count > 2 ? Self.parseCasing(columns[2]) : nil)
                 ?? DictionaryEntry.defaultEnforcesCasing(term, isOrdinaryWord: isOrdinaryWord ?? { _ in true })
             current.append(DictionaryEntry(term: term, misspelling: misspelling, source: .csv, enforceCasing: casing))

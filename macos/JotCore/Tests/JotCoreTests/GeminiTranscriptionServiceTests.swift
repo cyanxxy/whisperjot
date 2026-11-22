@@ -141,3 +141,128 @@ final class EngineSecondChanceTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 }
+
+/// Vocabulary fail-open and suppression: a strange screen-context token must
+/// never suppress the user's Dictionary, and an empty Dictionary must never be
+/// suppressed at all.
+final class GeminiVocabularyFallbackTests: XCTestCase {
+    private let store = DictionaryStore()
+
+    override func setUp() {
+        UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
+    }
+
+    private actor Attempts {
+        private(set) var seen: [[String]] = []
+        func record(_ terms: [String]) { seen.append(terms) }
+    }
+
+    func testBadScreenTermRetriesDictionaryOnlyAndNeverSuppressesDictionary() async throws {
+        store.add(term: "Kubernetes")
+        let suppression = GeminiTranscriptionService.Suppression()
+        let attempts = Attempts()
+        let plan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["bad<token>"], suppression: suppression
+        )
+
+        let text = try await GeminiTranscriptionService.sendWithVocabularyFallback(plan: plan, suppression: suppression) { terms in
+            await attempts.record(terms)
+            if terms.contains("bad<token>") {
+                throw TranscriptionError.badRequest("bad token")
+            }
+            return "hello"
+        }
+
+        let seen = await attempts.seen
+        XCTAssertEqual(text, "hello")
+        XCTAssertEqual(seen, [["Kubernetes", "bad<token>"], ["Kubernetes"]])
+        XCTAssertFalse(suppression.isBlocked(["Kubernetes"]), "dictionary succeeded and must stay enabled")
+
+        let nextPlan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["Spanner"], suppression: suppression
+        )
+        XCTAssertEqual(nextPlan.dictionary, ["Kubernetes"])
+        XCTAssertEqual(nextPlan.combined, ["Kubernetes", "Spanner"])
+    }
+
+    func testBadDictionaryWithScreenTermsFallsBackToEmptyAndSuppressesUntilEdited() async throws {
+        store.add(term: "weird<entry>")
+        let suppression = GeminiTranscriptionService.Suppression()
+        let attempts = Attempts()
+        let plan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["Spanner"], suppression: suppression
+        )
+
+        let text = try await GeminiTranscriptionService.sendWithVocabularyFallback(plan: plan, suppression: suppression) { terms in
+            await attempts.record(terms)
+            if !terms.isEmpty {
+                throw TranscriptionError.badRequest("bad vocab")
+            }
+            return "hello"
+        }
+
+        let seen = await attempts.seen
+        XCTAssertEqual(text, "hello")
+        XCTAssertEqual(seen, [["weird<entry>", "Spanner"], ["weird<entry>"], []])
+        XCTAssertTrue(suppression.isBlocked(["weird<entry>"]))
+
+        let suppressedPlan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["Other"], suppression: suppression
+        )
+        XCTAssertEqual(suppressedPlan, .init(dictionary: [], combined: []))
+
+        store.add(term: "Edited")
+        let afterEdit = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["Other"], suppression: suppression
+        )
+        XCTAssertEqual(afterEdit.dictionary, ["Edited", "weird<entry>"])
+    }
+
+    func testBadScreenTermWithEmptyDictionaryNeverSuppressesFutureScreenTerms() async throws {
+        let suppression = GeminiTranscriptionService.Suppression()
+        let attempts = Attempts()
+        let plan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["bad<token>"], suppression: suppression
+        )
+
+        let text = try await GeminiTranscriptionService.sendWithVocabularyFallback(plan: plan, suppression: suppression) { terms in
+            await attempts.record(terms)
+            if !terms.isEmpty {
+                throw TranscriptionError.badRequest("bad token")
+            }
+            return "hello"
+        }
+
+        let seen = await attempts.seen
+        XCTAssertEqual(text, "hello")
+        XCTAssertEqual(seen, [["bad<token>"], []])
+        XCTAssertFalse(suppression.isBlocked([]))
+
+        let nextPlan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: ["Spanner"], suppression: suppression
+        )
+        XCTAssertEqual(nextPlan.combined, ["Spanner"])
+    }
+
+    func testBadRequestOnEmptyVocabularyNeverSuppressesDictionary() async {
+        store.add(term: "Kubernetes")
+        let suppression = GeminiTranscriptionService.Suppression()
+        let plan = GeminiTranscriptionService.vocabularyPlan(
+            dictionary: store, screenTerms: [], suppression: suppression
+        )
+
+        do {
+            _ = try await GeminiTranscriptionService.sendWithVocabularyFallback(plan: plan, suppression: suppression) { _ in
+                throw TranscriptionError.badRequest("invalid API key")
+            }
+            XCTFail("expected badRequest")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .badRequest("invalid API key"))
+        }
+        XCTAssertFalse(suppression.isBlocked(["Kubernetes"]))
+    }
+}

@@ -228,6 +228,50 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         return added;
     }
 
+    /// <summary>
+    /// Updates an existing entry's term and/or "heard as" misspelling in place,
+    /// preserving its star, timestamp and casing toggle. Editing a learned
+    /// entry promotes it to manual so the user's change takes user priority.
+    /// </summary>
+    /// <returns>
+    /// False if the entry is missing, the term is empty or over-long, or
+    /// another entry already owns that term (case-insensitively).
+    /// </returns>
+    public bool Update(Guid id, string term, string? misspelling)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        var trimmed = term.Trim();
+        if (!IsValidLength(trimmed))
+        {
+            return false;
+        }
+        var updated = false;
+        Mutate(entries =>
+        {
+            updated = false;
+            var match = entries.FirstOrDefault(e => e.Id == id);
+            if (match is null || entries.Any(e => e.Id != id && SameTerm(e.Term, trimmed)))
+            {
+                return entries;
+            }
+            var cleanMisspelling = UsableMisspelling(misspelling, trimmed);
+            updated = true;
+            if (string.Equals(match.Term, trimmed, StringComparison.Ordinal)
+                && string.Equals(match.Misspelling, cleanMisspelling, StringComparison.Ordinal))
+            {
+                return entries;
+            }
+            var next = match with
+            {
+                Term = trimmed,
+                Misspelling = cleanMisspelling,
+                Source = match.Source == DictionarySource.Auto ? DictionarySource.Manual : match.Source,
+            };
+            return [.. entries.Select(e => e.Id == id ? next : e)];
+        });
+        return updated;
+    }
+
     /// <summary>Removes the entry with <paramref name="id"/>.</summary>
     public void Remove(Guid id) => Mutate(entries => entries.Any(e => e.Id == id) ? [.. entries.Where(e => e.Id != id)] : entries);
 
@@ -279,6 +323,22 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         ? [.. entries.Select(e => e.Id == id ? e with { EnforceCasing = enforced } : e)]
         : entries);
 
+    /// <summary>Sets or clears an entry's "heard as" misspelling.</summary>
+    public void SetMisspelling(Guid id, string? misspelling) => Mutate(entries =>
+    {
+        var match = entries.FirstOrDefault(e => e.Id == id);
+        if (match is null)
+        {
+            return entries;
+        }
+        var clean = UsableMisspelling(misspelling, match.Term);
+        if (string.Equals(match.Misspelling, clean, StringComparison.Ordinal))
+        {
+            return entries;
+        }
+        return [.. entries.Select(e => e.Id == id ? e with { Misspelling = clean } : e)];
+    });
+
     /// <summary>
     /// A casing fix the learner saw for a term the Dictionary already has,
     /// spelled exactly as the user fixed it: turns that entry's casing on.
@@ -300,6 +360,39 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                 return entries;
             }
             changed = match with { EnforceCasing = true };
+            return [.. entries.Select(e => e.Id == match.Id ? changed : e)];
+        });
+        return changed;
+    }
+
+    /// <summary>
+    /// A spelling fix the learner saw for a term the Dictionary already has,
+    /// spelled exactly as the user fixed it, when that entry has no "heard as"
+    /// rule yet: attaches the rule and returns the updated entry. An existing
+    /// misspelling, a differently cased entry, or a wrong form already mapped
+    /// elsewhere is left alone: the user's own choices win.
+    /// </summary>
+    public DictionaryEntry? AddLearnedMisspelling(string term, string wrongForm)
+    {
+        ArgumentNullException.ThrowIfNull(term);
+        ArgumentNullException.ThrowIfNull(wrongForm);
+        var rule = UsableMisspelling(wrongForm, term);
+        if (rule is null)
+        {
+            return null;
+        }
+        DictionaryEntry? changed = null;
+        Mutate(entries =>
+        {
+            changed = null;
+            var match = entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal));
+            if (match is null
+                || !string.IsNullOrEmpty(match.Misspelling)
+                || entries.Any(e => e.Misspelling is { } m && SameTerm(m, rule)))
+            {
+                return entries;
+            }
+            changed = match with { Misspelling = rule };
             return [.. entries.Select(e => e.Id == match.Id ? changed : e)];
         });
         return changed;
@@ -421,7 +514,10 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     public int ImportCsv(string csv)
     {
         ArgumentNullException.ThrowIfNull(csv);
-        var records = SplitRecords(csv);
+        // Strip a leading UTF-8 BOM (Excel and Sheets prepend one), so a header
+        // row isn't imported as "\uFEFFterm" and the first term stays clean.
+        var stripped = csv.StartsWith('\uFEFF') ? csv[1..] : csv;
+        var records = SplitRecords(stripped);
         // Only drop the first line when its first cell is exactly a header
         // word: a prefix test would eat a real first entry like "terminal".
         if (records.Count > 0 && ParseCsvLine(records[0]) is [var firstCell, ..]
@@ -447,7 +543,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                 {
                     continue;
                 }
-                var misspelling = columns.Count > 1 && columns[1].Length > 0 ? columns[1] : null;
+                var misspelling = columns.Count > 1 ? UsableMisspelling(columns[1], term) : null;
                 var casing = (columns.Count > 2 ? ParseCasing(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
                 current.Add(NewEntry(term, misspelling, DictionarySource.Csv, casing));
                 imported++;
@@ -501,14 +597,14 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     private static bool SameTerm(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// A "heard as" form worth keeping as a rule: within the term limit and not
-    /// the term itself, which would only rewrite text for nothing. As the
-    /// macOS <c>DictionaryStore.usableMisspelling</c>.
+    /// A "heard as" form worth keeping as a rule: within the term limit,
+    /// single-line, and not the term itself, which would only rewrite text for
+    /// nothing. As the macOS <c>DictionaryStore.usableMisspelling</c>.
     /// </summary>
     private static string? UsableMisspelling(string? misspelling, string term)
     {
         var trimmed = misspelling?.Trim();
-        return trimmed is not null && IsValidLength(trimmed) && !SameTerm(trimmed, term) ? trimmed : null;
+        return trimmed is not null && IsValidLength(trimmed) && !ContainsLineBreak(trimmed) && !SameTerm(trimmed, term) ? trimmed : null;
     }
 
     private static bool ContainsLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\u0085\u2028\u2029") >= 0;

@@ -1250,7 +1250,30 @@ final class DictationController {
         guard let learned = shownLearned else { return }
         shownLearned = nil
         learning.undo(learned)
-        showNotice("Removed \u{2018}\(learned.headline)\u{2019} from your dictionary", for: JotMotion.Dwell.undoConfirmation, sound: nil)
+        showNotice(Self.undoLearnedNotice(for: learned), for: JotMotion.Dwell.undoConfirmation, sound: nil)
+    }
+
+    private static func undoLearnedNotice(for learned: EditLearningCoordinator.Learned) -> String {
+        guard learned.entries.count == 1, let entry = learned.entries.first else {
+            let anyUpdatedInPlace = learned.entries.contains {
+                learned.casingTurnedOn.contains($0.id) || learned.misspellingAdded.contains($0.id)
+            }
+            return anyUpdatedInPlace
+                ? "Undid \(learned.entries.count) learned dictionary updates"
+                : "Removed \(learned.entries.count) words from your dictionary"
+        }
+        let turnedOnCasing = learned.casingTurnedOn.contains(entry.id)
+        let addedMisspelling = learned.misspellingAdded.contains(entry.id)
+        switch (turnedOnCasing, addedMisspelling) {
+        case (true, true):
+            return "Reverted learned changes to \u{2018}\(entry.term)\u{2019}"
+        case (true, false):
+            return "Turned off casing for \u{2018}\(entry.term)\u{2019}"
+        case (false, true):
+            return "Removed learned spelling rule for \u{2018}\(entry.term)\u{2019}"
+        case (false, false):
+            return "Removed \u{2018}\(entry.term)\u{2019} from your dictionary"
+        }
     }
 
     // MARK: - Timers

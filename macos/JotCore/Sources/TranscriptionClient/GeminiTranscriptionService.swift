@@ -53,7 +53,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         let policy = settings.formattingPolicy
         // Read once per dictation: a toggle flipped mid-flight must not change
         // the rules this transcript is being produced under.
-        let vocabulary = Self.vocabularyIfEnabled(screenTerms: context.screenTerms)
+        let vocabulary = Self.vocabularyPlan(screenTerms: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
         let trimmedRaw = try await Self.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
@@ -128,39 +128,99 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
 
     /// Vocabulary is suppressed once it has PROVABLY broken a request.
     ///
-    /// Keyed on the vocabulary itself rather than a bare flag: editing the
-    /// Dictionary changes the key and we try again, so one bad entry cannot
-    /// disable the feature until relaunch with nothing telling the user why.
+    /// Keyed on the Dictionary's own vocabulary itself rather than a bare flag:
+    /// editing the Dictionary changes the key and we try again, so one bad
+    /// entry cannot disable the feature until relaunch with nothing telling
+    /// the user why. Empty vocabulary is never suppressed.
     private static let vocabularySuppressed = Suppression()
     final class Suppression: @unchecked Sendable {
         private let lock = NSLock()
-        private var blocked: Int?
+        private var blocked: [String]?
         func isBlocked(_ vocabulary: [String]) -> Bool {
+            guard !vocabulary.isEmpty else { return false }
             lock.lock(); defer { lock.unlock() }
-            return blocked != nil && blocked == vocabulary.hashValue
+            return blocked == vocabulary
         }
         func block(_ vocabulary: [String]) {
-            lock.lock(); blocked = vocabulary.hashValue; lock.unlock()
+            guard !vocabulary.isEmpty else { return }
+            lock.lock(); blocked = vocabulary; lock.unlock()
         }
+        func reset() {
+            lock.lock(); blocked = nil; lock.unlock()
+        }
+    }
+
+    /// What one dictation sends as `custom_vocabulary`, keeping the user's
+    /// Dictionary distinct from per-window screen hints so a bad screen token
+    /// can never blame or suppress the Dictionary.
+    struct VocabularyPlan: Equatable {
+        /// Sanitized terms from the Dictionary alone (empty when the Dictionary
+        /// is empty or its current snapshot is suppressed).
+        let dictionary: [String]
+        /// Dictionary terms plus sanitized screen hints within the byte cap.
+        let combined: [String]
     }
 
     /// Keyed on the Dictionary alone: screen hints change every dictation, so
     /// a key that included them would never match again.
-    private static func vocabularyIfEnabled(screenTerms: [String]) -> [String] {
-        let dictionary = DictionaryStore()
-        guard !vocabularySuppressed.isBlocked(dictionary.sanitizedVocabulary()) else { return [] }
-        return dictionary.sanitizedVocabulary(adding: screenTerms)
+    static func vocabularyPlan(
+        dictionary: DictionaryStore = DictionaryStore(),
+        screenTerms: [String],
+        suppression: Suppression = vocabularySuppressed
+    ) -> VocabularyPlan {
+        let own = dictionary.sanitizedVocabulary()
+        guard !suppression.isBlocked(own) else {
+            return VocabularyPlan(dictionary: [], combined: [])
+        }
+        return VocabularyPlan(
+            dictionary: own,
+            combined: dictionary.sanitizedVocabulary(adding: screenTerms)
+        )
+    }
+
+    /// Sends with `plan.combined`, failing open on `.badRequest`:
+    /// 1. If screen hints rode along with Dictionary terms, try the Dictionary
+    ///    alone first so a strange window token never drops or suppresses it.
+    /// 2. If the Dictionary itself fails (or there were only screen hints),
+    ///    retry without vocabulary.
+    /// 3. Suppress the Dictionary snapshot ONLY when it was in the failing
+    ///    request AND the vocabulary-free retry succeeded (so a bad API key's
+    ///    400, or a bad screen hint with an empty Dictionary, never latches).
+    static func sendWithVocabularyFallback(
+        plan: VocabularyPlan,
+        suppression: Suppression = vocabularySuppressed,
+        send: ([String]) async throws -> String
+    ) async throws -> String {
+        do {
+            return try await send(plan.combined)
+        } catch TranscriptionError.badRequest(let message) where !plan.combined.isEmpty {
+            if plan.combined != plan.dictionary, !plan.dictionary.isEmpty {
+                Log.transcription.error("transcribe rejected with screen vocabulary (\(message, privacy: .private)) — retrying with dictionary only")
+                do {
+                    return try await send(plan.dictionary)
+                } catch TranscriptionError.badRequest(let dictMessage) {
+                    Log.transcription.error("transcribe rejected with dictionary vocabulary (\(dictMessage, privacy: .private)) — retrying without it")
+                }
+            } else {
+                Log.transcription.error("transcribe rejected with vocabulary (\(message, privacy: .private)) — retrying without it")
+            }
+            let text = try await send([])
+            if !plan.dictionary.isEmpty {
+                suppression.block(plan.dictionary)
+            }
+            return text
+        }
     }
 
     /// The ONE place a transcription request is sent. Every caller — primary,
     /// silent retry, and the empty-transcript second chance — goes through here.
     private func sendTranscribe(
         flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
-        vocabulary: [String], deadline: TimeInterval
+        vocabulary: VocabularyPlan, deadline: TimeInterval
     ) async throws -> String {
         // The transport decision lives in ONE place so the fail-open retry below
         // cannot silently switch endpoints half way through a recovery.
-        func send(_ terms: [String]) async throws -> String {
+        try await Self.sendWithVocabularyFallback(plan: vocabulary) { terms in
             if settings.usesLegacyTranscribeEndpoint {
                 // Verbatim only — `mode` returns an empty transcript on this
                 // endpoint. The tone pass, if enabled, still runs on top.
@@ -174,28 +234,11 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 mode: policy.mode, customVocabulary: terms, deadline: deadline
             )
         }
-
-        do {
-            return try await send(vocabulary)
-        } catch TranscriptionError.badRequest(let message) where !vocabulary.isEmpty {
-            // Fail open. badRequest is deliberately terminal everywhere else, but
-            // one strange dictionary entry must never be able to break a user's
-            // own dictation. Covers BOTH transports — the legacy endpoint carries
-            // vocabulary too.
-            Log.transcription.error("transcribe rejected with vocabulary (\(message, privacy: .private)) — retrying without it")
-            let text = try await send([])
-            // Only latch once the vocabulary-free retry SUCCEEDS. If it also
-            // fails, the vocabulary was innocent — and a bad API key returns 400
-            // here, not 401, so latching eagerly would disable the Dictionary for
-            // the rest of the launch over an auth problem.
-            Self.vocabularySuppressed.block(DictionaryStore().sanitizedVocabulary())
-            return text
-        }
     }
 
     private func transcribeWithRetry(
         flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
-        vocabulary: [String], deadline: TimeInterval
+        vocabulary: VocabularyPlan, deadline: TimeInterval
     ) async throws -> String {
         do {
             return try await sendTranscribe(

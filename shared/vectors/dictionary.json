@@ -347,6 +347,77 @@
       ],
       "expectImported" : 4,
       "name" : "casing column overrides the default"
+    },
+    {
+      "csv" : "﻿term,misspelling\nKubernetes,cooper netties\ngRPC,",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        true
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        },
+        {
+          "right" : "gRPC",
+          "wrong" : ""
+        }
+      ],
+      "expectImported" : 2,
+      "name" : "utf-8 bom before header is dropped"
+    },
+    {
+      "csv" : "﻿Kubernetes,cooper netties",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        }
+      ],
+      "expectImported" : 1,
+      "name" : "utf-8 bom before headerless row is stripped"
+    },
+    {
+      "csv" : "Kubernetes,kubernetes\nMansour,xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAmmaar,\"two\nlines\"\ngRPC, g rpc ",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        false,
+        false,
+        true
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : ""
+        },
+        {
+          "right" : "Mansour",
+          "wrong" : ""
+        },
+        {
+          "right" : "Ammaar",
+          "wrong" : ""
+        },
+        {
+          "right" : "gRPC",
+          "wrong" : "g rpc"
+        }
+      ],
+      "expectImported" : 4,
+      "name" : "invalid misspellings are dropped on import"
     }
   ],
   "replacementRules" : [

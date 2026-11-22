@@ -78,7 +78,7 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         var encodeMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         TranscriptionLog.AudioEncoded(_logger, upload.Data.Length, upload.MimeType, encodeMilliseconds);
 
-        var vocabulary = VocabularyIfEnabled(context.Terms);
+        var vocabulary = BuildVocabularyPlan(context.Terms);
         var deadline = TimeoutPolicy.OverallDeadline(duration);
         // The primary, its silent retry and the second chance all go through
         // SendAsync, so a rare branch can never end up on a different pipeline.
@@ -103,27 +103,48 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         return new TranscriptionResult(raw, cleaned, $"{modelId}+{config.CleanupModel}");
     }
 
+    private readonly record struct VocabularyPlan(IReadOnlyList<string> Dictionary, IReadOnlyList<string> Combined);
+
     /// <summary>
     /// The ONE place a transcription request is sent. A 400 with vocabulary
-    /// attached fails open: one strange Dictionary entry must never break a
-    /// dictation, so it is re-sent once without vocabulary. Covers both
-    /// transports, because the legacy endpoint carries vocabulary too.
+    /// attached fails open: if screen hints rode along with Dictionary terms,
+    /// retry with the Dictionary alone first so one strange window token never
+    /// drops or suppresses the user's Dictionary; only suppress the Dictionary
+    /// snapshot when it was in the failing request and the vocabulary-free retry
+    /// succeeded. Covers both transports, because the legacy endpoint carries
+    /// vocabulary too.
     /// </summary>
     private async Task<string> SendAsync(
-        AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
+        AudioUpload upload, TranscriptionPolicy policy, VocabularyPlan vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         try
         {
-            return await TransportAsync(upload, policy, vocabulary, deadline, cancellationToken).ConfigureAwait(false);
+            return await TransportAsync(upload, policy, vocabulary.Combined, deadline, cancellationToken).ConfigureAwait(false);
         }
-        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Count > 0)
+        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Combined.Count > 0)
         {
+            if (vocabulary.Dictionary.Count > 0
+                && !vocabulary.Combined.SequenceEqual(vocabulary.Dictionary, StringComparer.Ordinal))
+            {
+                TranscriptionLog.ScreenVocabularyRejected(_logger, policy.Gemini.TranscribeModel);
+                try
+                {
+                    return await TransportAsync(upload, policy, vocabulary.Dictionary, deadline, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TranscriptionException dictError) when (dictError.Kind == TranscriptionErrorKind.BadRequest)
+                {
+                    // Dictionary itself failed too — fall through to the vocabulary-free retry.
+                }
+            }
             TranscriptionLog.VocabularyRejected(_logger, policy.Gemini.TranscribeModel);
             var text = await TransportAsync(upload, policy, [], deadline, cancellationToken).ConfigureAwait(false);
-            // Latch only once the vocabulary-free retry SUCCEEDS. If it also
-            // failed, the vocabulary was innocent; and a bad key is 400 here, not
-            // 401, so latching eagerly would disable the Dictionary over an auth problem.
-            Volatile.Write(ref _suppressedVocabulary, Key(_dictionary.SanitizedVocabulary([])));
+            // Latch only once the vocabulary-free retry SUCCEEDS and only when
+            // the Dictionary itself was in the failed request (never latch empty
+            // vocabulary over a bad screen hint, or over a 400 auth problem).
+            if (vocabulary.Dictionary.Count > 0)
+            {
+                Volatile.Write(ref _suppressedVocabulary, Key(vocabulary.Dictionary));
+            }
             return text;
         }
     }
@@ -143,15 +164,17 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     /// The vocabulary for this dictation, unless the Dictionary's own vocabulary
     /// is the one that broke a request. Keyed on the Dictionary alone: screen
     /// hints change every dictation, so a key that included them would never match.
+    /// Empty vocabulary is never suppressed.
     /// </summary>
-    private IReadOnlyList<string> VocabularyIfEnabled(IReadOnlyList<string> screenTerms)
+    private VocabularyPlan BuildVocabularyPlan(IReadOnlyList<string> screenTerms)
     {
+        var own = _dictionary.SanitizedVocabulary([]);
         var suppressed = Volatile.Read(ref _suppressedVocabulary);
-        if (suppressed is not null && suppressed == Key(_dictionary.SanitizedVocabulary([])))
+        if (own.Count > 0 && suppressed is not null && string.Equals(suppressed, Key(own), StringComparison.Ordinal))
         {
-            return [];
+            return new VocabularyPlan([], []);
         }
-        return _dictionary.SanitizedVocabulary(screenTerms);
+        return new VocabularyPlan(own, _dictionary.SanitizedVocabulary(screenTerms));
     }
 
     private static string Key(IReadOnlyList<string> vocabulary) => string.Join('\n', vocabulary);

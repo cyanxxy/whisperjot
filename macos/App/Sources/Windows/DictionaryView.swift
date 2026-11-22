@@ -26,6 +26,9 @@ struct DictionaryView: View {
     @State private var entries: [DictionaryEntry] = []
     @State private var newTerm = ""
     @State private var newMisspelling = ""
+    @State private var editingID: UUID?
+    @State private var editTerm = ""
+    @State private var editMisspelling = ""
     @State private var search = ""
     /// Transient feedback under the add row / in the footer ("Already in your
     /// dictionary", "Imported 12 words") — silence on a failed action reads as
@@ -47,7 +50,7 @@ struct DictionaryView: View {
         }
         .onAppear {
             reload()
-            focusedField = .term
+            focusedField = .addTerm
         }
         // A word learned (or undone from the pill) while this is open must
         // show up without a relaunch.
@@ -56,8 +59,8 @@ struct DictionaryView: View {
         }
     }
 
-    private enum AddField { case term, misspelling }
-    @FocusState private var focusedField: AddField?
+    private enum Field: Hashable { case addTerm, addMisspelling, editTerm, editMisspelling }
+    @FocusState private var focusedField: Field?
 
     private var hasTerm: Bool { !newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -66,7 +69,7 @@ struct DictionaryView: View {
             TextField("Add a word or phrase…", text: $newTerm)
                 .textFieldStyle(.plain)
                 .font(JotUI.TypeScale.body(grad: grad))
-                .focused($focusedField, equals: .term)
+                .focused($focusedField, equals: .addTerm)
                 .onSubmit(add)
             // Two plain fields in one strip read as one box: a click in the
             // middle landed in the optional one, and + stayed grey with no
@@ -76,7 +79,7 @@ struct DictionaryView: View {
                 .textFieldStyle(.plain)
                 .font(JotUI.TypeScale.body(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                .focused($focusedField, equals: .misspelling)
+                .focused($focusedField, equals: .addMisspelling)
                 .onSubmit(add)
             Button(action: add) {
                 Image(systemName: "plus.circle.fill")
@@ -93,10 +96,9 @@ struct DictionaryView: View {
     }
 
     private var filtered: [FilteredEntry] {
-        let base = entries.sorted {
-            if $0.starred != $1.starred { return $0.starred }
-            return $0.createdAt > $1.createdAt
-        }
+        // Same order the pipeline uses (starred, then manual/CSV, then learned,
+        // newest first within each) so the list reflects what gets prioritized.
+        let base = DictionaryStore.prioritized(entries)
         let matching = search.isEmpty ? base : base.filter {
             $0.term.localizedCaseInsensitiveContains(search)
                 || ($0.misspelling?.localizedCaseInsensitiveContains(search) ?? false)
@@ -112,73 +114,137 @@ struct DictionaryView: View {
     private var entryList: some View {
         List(filtered) { item in
             let entry = item.entry
-            HStack(spacing: JotUI.Spacing.s) {
-                Button {
-                    store.toggleStar(id: entry.id)
-                    reload()
-                } label: {
-                    Image(systemName: entry.starred ? "star.fill" : "star")
-                        .foregroundStyle(entry.starred ? JotUI.Colors.gYellow : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
-                }
-                .buttonStyle(.plain)
-                .help("Starred words are prioritized")
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: JotUI.Spacing.xxs) {
-                        Text(entry.term)
-                            .font(JotUI.TypeScale.body(grad: grad))
-                            .foregroundStyle(JotUI.Colors.onSurface)
-                        if entry.source == .auto {
-                            // Learned from an edit, not typed — say so, so a
-                            // surprising entry has an obvious explanation.
-                            Image(systemName: "sparkles")
-                                .font(JotUI.TypeScale.labelSmall(grad: grad))
-                                .foregroundStyle(JotUI.Colors.primary)
-                                .help("Learned from your edits — remove it to undo")
-                                .accessibilityLabel("Learned from your edits")
-                        }
-                    }
-                    if let misspelling = entry.misspelling, !misspelling.isEmpty {
-                        Text("\"\(misspelling)\" → \(entry.term)")
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                    }
-                }
-                Spacer()
-                Button {
-                    store.toggleCasing(id: entry.id)
-                    reload()
-                } label: {
-                    Image(systemName: "textformat")
-                        .font(JotUI.TypeScale.labelSmall(grad: grad))
-                        .foregroundStyle(entry.enforcesCasing ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
-                }
-                .buttonStyle(.plain)
-                .help(entry.enforcesCasing
-                      ? "Always written \"\(entry.term)\", whatever casing the model heard — click to stop"
-                      : "Casing not enforced — click to always write \"\(entry.term)\" exactly")
-                .accessibilityLabel(entry.enforcesCasing ? "Casing enforced" : "Casing not enforced")
-                Button {
-                    // Removing a learned word IS the undo: it also stops the
-                    // same edit from teaching it straight back.
-                    if entry.source == .auto {
-                        store.undoLearned(id: entry.id)
-                    } else {
-                        store.remove(id: entry.id)
-                    }
-                    reload()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10))
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                }
-                .buttonStyle(.plain)
+            if editingID == entry.id {
+                editRow(for: entry)
+            } else {
+                displayRow(for: entry)
             }
-            .padding(.vertical, 2)
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .searchable(text: $search, placement: .automatic, prompt: "Search")
+    }
+
+    private func displayRow(for entry: DictionaryEntry) -> some View {
+        HStack(spacing: JotUI.Spacing.s) {
+            Button {
+                store.toggleStar(id: entry.id)
+                reload()
+            } label: {
+                Image(systemName: entry.starred ? "star.fill" : "star")
+                    .foregroundStyle(entry.starred ? JotUI.Colors.gYellow : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
+            }
+            .buttonStyle(.plain)
+            .help("Starred words are prioritized")
+
+            VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+                HStack(spacing: JotUI.Spacing.xxs) {
+                    Text(entry.term)
+                        .font(JotUI.TypeScale.body(grad: grad))
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                    if entry.source == .auto {
+                        // Learned from an edit, not typed — say so, so a
+                        // surprising entry has an obvious explanation.
+                        Image(systemName: "sparkles")
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .foregroundStyle(JotUI.Colors.primary)
+                            .help("Learned from your edits — remove it to undo")
+                            .accessibilityLabel("Learned from your edits")
+                    }
+                }
+                if let misspelling = entry.misspelling, !misspelling.isEmpty {
+                    Text("\"\(misspelling)\" → \(entry.term)")
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { beginEdit(entry) }
+
+            Spacer()
+            Button {
+                beginEdit(entry)
+            } label: {
+                Image(systemName: "pencil")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
+            }
+            .buttonStyle(.plain)
+            .help("Edit word or \"heard as\" spelling")
+            .accessibilityLabel("Edit \(entry.term)")
+
+            Button {
+                store.toggleCasing(id: entry.id)
+                reload()
+            } label: {
+                Image(systemName: "textformat")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(entry.enforcesCasing ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
+            }
+            .buttonStyle(.plain)
+            .help(entry.enforcesCasing
+                  ? "Always written \"\(entry.term)\", whatever casing the model heard — click to stop"
+                  : "Casing not enforced — click to always write \"\(entry.term)\" exactly")
+            .accessibilityLabel(entry.enforcesCasing ? "Casing enforced" : "Casing not enforced")
+            Button {
+                // Removing a learned word IS the undo: it also stops the
+                // same edit from teaching it straight back.
+                if entry.source == .auto {
+                    store.undoLearned(id: entry.id)
+                } else {
+                    store.remove(id: entry.id)
+                }
+                reload()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, JotUI.Settings.lineGap)
+    }
+
+    private func editRow(for entry: DictionaryEntry) -> some View {
+        HStack(spacing: JotUI.Spacing.xs) {
+            TextField("Word or phrase…", text: $editTerm)
+                .textFieldStyle(.plain)
+                .font(JotUI.TypeScale.body(grad: grad))
+                .focused($focusedField, equals: .editTerm)
+                .onSubmit { saveEdit(for: entry) }
+            Divider()
+            TextField("Usually heard as… (optional)", text: $editMisspelling)
+                .textFieldStyle(.plain)
+                .font(JotUI.TypeScale.body(grad: grad))
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                .focused($focusedField, equals: .editMisspelling)
+                .onSubmit { saveEdit(for: entry) }
+            Button {
+                saveEdit(for: entry)
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(
+                        editTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? JotUI.Colors.onSurfaceVariant
+                            : JotUI.Colors.primary
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Save changes")
+            .accessibilityLabel("Save changes")
+            Button(action: cancelEdit) {
+                Image(systemName: "xmark.circle")
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            }
+            .buttonStyle(.plain)
+            .help("Cancel editing")
+            .accessibilityLabel("Cancel editing")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, JotUI.Spacing.xs)
+        .padding(.vertical, JotUI.Spacing.xxs)
+        .background(RoundedRectangle(cornerRadius: JotUI.Radius.small).fill(JotUI.Colors.surfaceContainer))
+        .onExitCommand(perform: cancelEdit)
     }
 
     private var emptyState: some View {
@@ -199,11 +265,37 @@ struct DictionaryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var autoEntryCount: Int {
+        entries.filter { $0.source == .auto }.count
+    }
+
+    private var footerSummary: String {
+        var parts = ["\(entries.count) \(entries.count == 1 ? "word" : "words")"]
+        if entries.count > DictionaryStore.maxVocabularyTerms {
+            parts.append("top \(DictionaryStore.maxVocabularyTerms) bias recognition")
+        }
+        if autoEntryCount >= DictionaryStore.maxLearnedEntries {
+            parts.append("auto-learn full (\(autoEntryCount)/\(DictionaryStore.maxLearnedEntries))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var footerHelp: String {
+        if entries.count > DictionaryStore.maxVocabularyTerms {
+            return "Starred and manual words come first in the \(DictionaryStore.maxVocabularyTerms)-word recognition bias; all \(entries.count) words still apply after transcription."
+        }
+        if autoEntryCount >= DictionaryStore.maxLearnedEntries {
+            return "Auto-learn stops at \(DictionaryStore.maxLearnedEntries) learned words. Remove or edit learned entries to free room."
+        }
+        return ""
+    }
+
     private var footer: some View {
         HStack {
-            Text(feedback ?? "\(entries.count) \(entries.count == 1 ? "word" : "words")")
+            Text(feedback ?? footerSummary)
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(feedback == nil ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.primary)
+                .help(feedback == nil ? footerHelp : "")
             Spacer()
             Button("Import CSV…", action: importCSV)
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
@@ -222,30 +314,78 @@ struct DictionaryView: View {
             // Only the "heard as" side is filled: say which box the word goes
             // in and put the cursor there, rather than doing nothing.
             showFeedback("Type the correct spelling in the first box")
-            focusedField = .term
+            focusedField = .addTerm
             return
         }
+        let trimmedTerm = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMisspelling = newMisspelling.trimmingCharacters(in: .whitespacesAndNewlines)
         // The spelling dictionary decides whether one capitalised word is a
         // name ("Mansour") or an ordinary word ("Apple"); the shape alone
         // cannot, and the user can flip it on the row either way.
         let casing = DictionaryEntry.defaultEnforcesCasing(
-            newTerm.trimmingCharacters(in: .whitespacesAndNewlines), isOrdinaryWord: SystemLexicon.isOrdinaryWord
+            trimmedTerm, isOrdinaryWord: SystemLexicon.isOrdinaryWord
         )
         guard store.add(
             term: newTerm, misspelling: newMisspelling.isEmpty ? nil : newMisspelling, enforceCasing: casing
         ) else {
-            let trimmed = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-            showFeedback(trimmed.count > 60 ? "Keep terms under 60 characters" : "Already in your dictionary")
+            showFeedback(trimmedTerm.count > 60 ? "Keep terms under 60 characters" : "Already in your dictionary")
             return
+        }
+        if !trimmedMisspelling.isEmpty,
+           let saved = store.entries().first(where: { $0.term.lowercased() == trimmedTerm.lowercased() }),
+           saved.misspelling == nil {
+            showFeedback("Added \"\(trimmedTerm)\" — ignored invalid \"heard as\" spelling")
         }
         newTerm = ""
         newMisspelling = ""
-        focusedField = .term
+        focusedField = .addTerm
+        reload()
+    }
+
+    private func beginEdit(_ entry: DictionaryEntry) {
+        editingID = entry.id
+        editTerm = entry.term
+        editMisspelling = entry.misspelling ?? ""
+        focusedField = .editTerm
+    }
+
+    private func cancelEdit() {
+        editingID = nil
+        editTerm = ""
+        editMisspelling = ""
+    }
+
+    private func saveEdit(for entry: DictionaryEntry) {
+        let trimmedTerm = editTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMisspelling = editMisspelling.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.update(
+            id: entry.id,
+            term: editTerm,
+            misspelling: editMisspelling.isEmpty ? nil : editMisspelling
+        ) else {
+            if trimmedTerm.isEmpty {
+                showFeedback("Word can't be empty")
+            } else if trimmedTerm.count > 60 {
+                showFeedback("Keep terms under 60 characters")
+            } else {
+                showFeedback("Already in your dictionary")
+            }
+            return
+        }
+        if !trimmedMisspelling.isEmpty,
+           let updated = store.entries().first(where: { $0.id == entry.id }),
+           updated.misspelling == nil {
+            showFeedback("Saved \"\(trimmedTerm)\" — ignored invalid \"heard as\" spelling")
+        }
+        cancelEdit()
         reload()
     }
 
     private func reload() {
         entries = store.entries()
+        if let editingID, !entries.contains(where: { $0.id == editingID }) {
+            cancelEdit()
+        }
     }
 
     private func showFeedback(_ message: String) {
@@ -274,7 +414,10 @@ struct DictionaryView: View {
 
     private func exportCSV() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "jot-dictionary.csv"
+        let prefix = AppIdentity.storageFolderName
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "-")
+        panel.nameFieldStringValue = "\(prefix)-dictionary.csv"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try store.exportCSV().write(to: url, atomically: true, encoding: .utf8)

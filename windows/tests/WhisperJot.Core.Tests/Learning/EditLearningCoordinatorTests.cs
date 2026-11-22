@@ -127,4 +127,35 @@ public sealed class EditLearningCoordinatorTests : IDisposable
         Assert.False(Coordinator().Forget(_dictionary.Entries[0].Id));
         Assert.Single(_dictionary.Entries);
     }
+
+    [Fact]
+    public void Spelling_fix_does_not_overwrite_an_existing_misspelling()
+    {
+        _dictionary.Add("Mansour", "Mansoor");
+        Assert.Null(Coordinator().LearnFromFix("ask Mansur about the release", "ask Mansour about the release"));
+        Assert.Equal("Mansoor", Assert.Single(_dictionary.Entries).Misspelling);
+    }
+
+    [Fact]
+    public void Combined_casing_and_spelling_fix_on_existing_entry_undoes_both()
+    {
+        _dictionary.Add("Kubernetes", enforceCasing: false);
+        var coordinator = Coordinator();
+        var learned = Assert.IsType<LearnedWords>(coordinator.LearnFromFix(
+            "deploy kubernetes and cooper netties cluster",
+            "deploy Kubernetes and Kubernetes cluster"));
+
+        var entry = Assert.Single(_dictionary.Entries);
+        Assert.Single(learned.Entries);
+        Assert.Contains(entry.Id, learned.CasingTurnedOn);
+        Assert.Contains(entry.Id, learned.MisspellingAdded);
+        Assert.True(entry.EnforcesCasing);
+        Assert.Equal("cooper netties", entry.Misspelling);
+
+        coordinator.Undo(learned);
+        var reverted = Assert.Single(_dictionary.Entries);
+        Assert.Equal(DictionarySource.Manual, reverted.Source);
+        Assert.False(reverted.EnforcesCasing);
+        Assert.Null(reverted.Misspelling);
+    }
 }

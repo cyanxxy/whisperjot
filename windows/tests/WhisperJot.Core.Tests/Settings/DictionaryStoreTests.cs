@@ -267,4 +267,51 @@ public sealed class DictionaryStoreTests : IDisposable
         Assert.Equal(["Say \"hi\"", "Multi\nline"], target.Entries.Select(e => e.Term));
         Assert.Equal(["hi", null], target.Entries.Select(e => e.Misspelling));
     }
+
+    [Fact]
+    public void Update_edits_in_place_and_promotes_auto_entries()
+    {
+        using var store = Open();
+        var learned = store.AddLearned("Kubernetes", wrongForm: "cooper netties", enforceCasing: true);
+        Assert.NotNull(learned);
+        store.ToggleStar(learned.Id);
+        store.Add("Docker");
+
+        Assert.False(store.Update(learned.Id, "   ", null));
+        Assert.False(store.Update(learned.Id, new string('x', 61), null));
+        Assert.False(store.Update(learned.Id, "docker", null));
+
+        Assert.True(store.Update(learned.Id, "K8s", "kate s"));
+        var edited = Assert.Single(store.Entries, e => e.Id == learned.Id);
+        Assert.Equal("K8s", edited.Term);
+        Assert.Equal("kate s", edited.Misspelling);
+        Assert.True(edited.Starred);
+        Assert.True(edited.EnforceCasing);
+        Assert.Equal(DictionarySource.Manual, edited.Source);
+
+        Assert.True(store.Update(learned.Id, "K8s", "k8s"));
+        Assert.Null(store.Entries.Single(e => e.Id == learned.Id).Misspelling);
+        Assert.True(store.Update(learned.Id, "K8s", "line\none"));
+        Assert.Null(store.Entries.Single(e => e.Id == learned.Id).Misspelling);
+    }
+
+    [Fact]
+    public void AddLearnedMisspelling_respects_user_choices()
+    {
+        using var store = Open();
+        store.Add("Kubernetes");
+        store.Add("Ammaar", "Amar");
+        store.Add("MANSOUR");
+
+        var attached = store.AddLearnedMisspelling("Kubernetes", "cooper netties");
+        Assert.NotNull(attached);
+        Assert.Equal("cooper netties", attached.Misspelling);
+        Assert.Equal(DictionarySource.Manual, attached.Source);
+
+        Assert.Null(store.AddLearnedMisspelling("Ammaar", "Ammer"));
+        Assert.Null(store.AddLearnedMisspelling("Mansour", "Mansur"));
+
+        store.Add("Other");
+        Assert.Null(store.AddLearnedMisspelling("Other", "Cooper Netties"));
+    }
 }

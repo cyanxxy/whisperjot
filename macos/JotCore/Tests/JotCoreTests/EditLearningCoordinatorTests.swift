@@ -313,4 +313,58 @@ final class EditLearningCoordinatorTests: XCTestCase {
         enabled = false
         XCTAssertNil(makeCoordinator().learnFromFix(original: "ask Mansur", corrected: "ask Mansour"))
     }
+
+    /// A spelling fix for a word the user already added (without a "heard as"
+    /// rule) attaches the rule to that entry. Undo clears only the rule and
+    /// leaves the user's own entry intact.
+    func testHistorySpellingFixAttachesRuleToExistingEntry() throws {
+        DictionaryStore().add(term: "Mansour")
+        let coordinator = makeCoordinator()
+        let learned = try XCTUnwrap(coordinator.learnFromFix(
+            original: "ask Mansur about the release", corrected: "ask Mansour about the release"
+        ))
+        XCTAssertEqual(learned.headline, "Mansour")
+        XCTAssertEqual(learned.misspellingAdded.count, 1)
+        let afterLearn = try XCTUnwrap(DictionaryStore().entries().first)
+        XCTAssertEqual(afterLearn.source, .manual)
+        XCTAssertEqual(afterLearn.misspelling, "Mansur")
+
+        coordinator.undo(learned)
+        let afterUndo = try XCTUnwrap(DictionaryStore().entries().first)
+        XCTAssertEqual(afterUndo.source, .manual, "undo must not remove the user's own entry")
+        XCTAssertNil(afterUndo.misspelling)
+        XCTAssertNil(coordinator.learnFromFix(
+            original: "ask Mansur about the release", corrected: "ask Mansour about the release"
+        ))
+    }
+
+    func testHistorySpellingFixDoesNotOverwriteAnExistingMisspelling() {
+        DictionaryStore().add(term: "Mansour", misspelling: "Mansoor")
+        let coordinator = makeCoordinator()
+        XCTAssertNil(coordinator.learnFromFix(
+            original: "ask Mansur about the release", corrected: "ask Mansour about the release"
+        ))
+        XCTAssertEqual(DictionaryStore().entries().first?.misspelling, "Mansoor")
+    }
+
+    func testCombinedCasingAndSpellingFixOnExistingEntryUndoesBoth() throws {
+        DictionaryStore().add(term: "Kubernetes", enforceCasing: false)
+        let coordinator = makeCoordinator()
+        let learned = try XCTUnwrap(coordinator.learnFromFix(
+            original: "deploy kubernetes and cooper netties cluster",
+            corrected: "deploy Kubernetes and Kubernetes cluster"
+        ))
+        XCTAssertEqual(learned.entries.count, 1)
+        let entry = try XCTUnwrap(DictionaryStore().entries().first)
+        XCTAssertTrue(learned.casingTurnedOn.contains(entry.id))
+        XCTAssertTrue(learned.misspellingAdded.contains(entry.id))
+        XCTAssertEqual(entry.enforcesCasing, true)
+        XCTAssertEqual(entry.misspelling, "cooper netties")
+
+        coordinator.undo(learned)
+        let reverted = try XCTUnwrap(DictionaryStore().entries().first)
+        XCTAssertEqual(reverted.source, .manual)
+        XCTAssertEqual(reverted.enforcesCasing, false)
+        XCTAssertNil(reverted.misspelling)
+    }
 }

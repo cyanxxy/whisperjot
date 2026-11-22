@@ -194,6 +194,69 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_bad_screen_term_retries_dictionary_only_and_never_suppresses_the_dictionary()
+    {
+        _dictionary.Vocabulary.Add("Kubernetes");
+        _handler
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Invalid custom_vocabulary"}}""")
+            .Respond(HttpStatusCode.OK, Completed)
+            .Respond(HttpStatusCode.OK, Completed);
+        var service = Service();
+
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["bad<token>"]), CancellationToken.None), _time);
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["Spanner"]), CancellationToken.None), _time);
+
+        var sent = _handler.Requests.Select(r =>
+            JsonNode.Parse(r.Body)?["generation_config"]?["transcription_config"]?["custom_vocabulary"]?
+                .AsArray().Select(n => n!.GetValue<string>()).ToList() ?? []).ToList();
+        Assert.Equal([["Kubernetes", "bad<token>"], ["Kubernetes"], ["Kubernetes", "Spanner"]], sent);
+    }
+
+    [Fact]
+    public async Task A_bad_screen_term_with_an_empty_dictionary_never_suppresses_future_screen_terms()
+    {
+        _handler
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Invalid custom_vocabulary"}}""")
+            .Respond(HttpStatusCode.OK, Completed)
+            .Respond(HttpStatusCode.OK, Completed);
+        var service = Service();
+
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["bad<token>"]), CancellationToken.None), _time);
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["Spanner"]), CancellationToken.None), _time);
+
+        var sent = _handler.Requests.Select(r =>
+            JsonNode.Parse(r.Body)?["generation_config"]?["transcription_config"]?["custom_vocabulary"]?
+                .AsArray().Select(n => n!.GetValue<string>()).ToList() ?? []).ToList();
+        Assert.Equal([["bad<token>"], [], ["Spanner"]], sent);
+    }
+
+    [Fact]
+    public async Task A_bad_dictionary_term_with_screen_terms_tries_dictionary_only_then_empty_and_suppresses()
+    {
+        _dictionary.Vocabulary.Add("weird<entry>");
+        _handler
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Invalid custom_vocabulary"}}""")
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Invalid custom_vocabulary"}}""")
+            .Respond(HttpStatusCode.OK, Completed)
+            .Respond(HttpStatusCode.OK, Completed);
+        var service = Service();
+
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["Spanner"]), CancellationToken.None), _time);
+        await Clock.DriveAsync(
+            service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext(ScreenTerms: ["Other"]), CancellationToken.None), _time);
+
+        var sent = _handler.Requests.Select(r =>
+            JsonNode.Parse(r.Body)?["generation_config"]?["transcription_config"]?["custom_vocabulary"]?
+                .AsArray().Select(n => n!.GetValue<string>()).ToList() ?? []).ToList();
+        Assert.Equal([["weird<entry>", "Spanner"], ["weird<entry>"], [], []], sent);
+    }
+
+    [Fact]
     public async Task The_legacy_endpoint_is_verbatim_generateContent()
     {
         _policy.Current = _policy.Current with { UsesLegacyTranscribeEndpoint = true, Mode = TranscriptionMode.Verbatim };

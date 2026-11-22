@@ -283,6 +283,9 @@ final class SharedVectorHistoryTests: XCTestCase {
         ("dedupes against existing and itself", ["Kubernetes"], "kubernetes,k8s\nDocker,\nDOCKER,\nPodman, pod man "),
         ("over-long and empty terms are skipped", [], "\(String(repeating: "y", count: 61)),\n,empty\n  ok  ,fine"),
         ("casing column overrides the default", [], "term,misspelling,casing\nMeta Muse,,off\nMansour,,on\niPhone,,\nAWS,,maybe"),
+        ("utf-8 bom before header is dropped", [], "\u{FEFF}term,misspelling\nKubernetes,cooper netties\ngRPC,"),
+        ("utf-8 bom before headerless row is stripped", [], "\u{FEFF}Kubernetes,cooper netties"),
+        ("invalid misspellings are dropped on import", [], "Kubernetes,kubernetes\nMansour,\(String(repeating: "x", count: 61))\nAmmaar,\"two\nlines\"\ngRPC, g rpc "),
     ]
 
     private func withDictionary<T>(_ entries: [DictionaryVector.Entry], _ body: (DictionaryStore) throws -> T) rethrows -> T {

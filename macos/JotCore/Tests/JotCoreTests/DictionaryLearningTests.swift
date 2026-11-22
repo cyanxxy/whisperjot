@@ -175,4 +175,56 @@ final class DictionaryLearningTests: XCTestCase {
         store.add(term: "Kubernetes")
         XCTAssertEqual(store.sanitizedVocabulary(adding: ["Terraform"], maxBytes: 12), ["Kubernetes"])
     }
+
+    // MARK: - Editing & learned rules on existing entries
+
+    func testUpdateEditsInPlaceAndPromotesAutoEntries() throws {
+        let learned = try XCTUnwrap(store.addLearned(term: "Kubernetes", wrongForm: "cooper netties", enforceCasing: true))
+        store.toggleStar(id: learned.id)
+        store.add(term: "Docker")
+
+        XCTAssertFalse(store.update(id: learned.id, term: "   ", misspelling: nil))
+        XCTAssertFalse(store.update(id: learned.id, term: String(repeating: "x", count: 61), misspelling: nil))
+        XCTAssertFalse(store.update(id: learned.id, term: "docker", misspelling: nil), "cannot collide with another term")
+
+        XCTAssertTrue(store.update(id: learned.id, term: "K8s", misspelling: "kate s"))
+        let edited = try XCTUnwrap(store.entries().first { $0.id == learned.id })
+        XCTAssertEqual(edited.term, "K8s")
+        XCTAssertEqual(edited.misspelling, "kate s")
+        XCTAssertTrue(edited.starred)
+        XCTAssertEqual(edited.enforceCasing, true)
+        XCTAssertEqual(edited.source, .manual, "editing a learned entry promotes it to manual")
+
+        // Self-mapping or multiline misspelling is dropped cleanly.
+        XCTAssertTrue(store.update(id: learned.id, term: "K8s", misspelling: "k8s"))
+        XCTAssertNil(store.entries().first { $0.id == learned.id }?.misspelling)
+        XCTAssertTrue(store.update(id: learned.id, term: "K8s", misspelling: "line\none"))
+        XCTAssertNil(store.entries().first { $0.id == learned.id }?.misspelling)
+    }
+
+    func testAddLearnedMisspellingRespectsExistingChoices() throws {
+        store.add(term: "Kubernetes")
+        store.add(term: "Ammaar", misspelling: "Amar")
+        store.add(term: "MANSOUR")
+
+        let attached = try XCTUnwrap(store.addLearnedMisspelling(term: "Kubernetes", wrongForm: "cooper netties"))
+        XCTAssertEqual(attached.misspelling, "cooper netties")
+        XCTAssertEqual(attached.source, .manual)
+
+        XCTAssertNil(store.addLearnedMisspelling(term: "Ammaar", wrongForm: "Ammer"), "never overwrites an existing misspelling")
+        XCTAssertNil(store.addLearnedMisspelling(term: "Mansour", wrongForm: "Mansur"), "leaves differently cased entry alone")
+
+        store.add(term: "Other")
+        XCTAssertNil(store.addLearnedMisspelling(term: "Other", wrongForm: "Cooper Netties"), "never steals a wrong form already mapped")
+    }
+
+    func testPrioritizedOrdersStarredThenManualThenAuto() {
+        store.add(term: "ManualOld")
+        store.add(term: "Starred")
+        if let starredID = store.entries().first(where: { $0.term == "Starred" })?.id {
+            store.toggleStar(id: starredID)
+        }
+        store.addLearned(term: "AutoNew")
+        XCTAssertEqual(store.prioritized().map(\.term), ["Starred", "ManualOld", "AutoNew"])
+    }
 }

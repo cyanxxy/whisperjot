@@ -913,6 +913,70 @@
           "original" : "deploy to kubernetes"
         }
       ]
+    },
+    {
+      "existing" : [
+        "Mansour"
+      ],
+      "name" : "spelling fix attaches rule to an existing entry",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour about the release",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "misspelling" : "Mansur",
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ],
+          "expectHeadline" : "Mansour",
+          "original" : "ask Mansur about the release"
+        },
+        {
+          "action" : "undo",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ]
+        },
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour about the release",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ],
+          "original" : "ask Mansur about the release"
+        }
+      ]
+    },
+    {
+      "existing" : [
+        "MANSOUR"
+      ],
+      "name" : "spelling fix leaves differently cased entry alone",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour about the release",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "source" : "manual",
+              "term" : "MANSOUR"
+            }
+          ],
+          "original" : "ask Mansur about the release"
+        }
+      ]
     }
   ],
   "ordinaryWords" : [

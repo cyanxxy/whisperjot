@@ -20,12 +20,19 @@ using WhisperJot.Core.Settings;
 namespace WhisperJot.Core.Learning;
 
 /// <summary>What one fix added to the Dictionary, usually a single word.</summary>
-/// <param name="Entries">The entries added, or whose casing was turned on.</param>
+/// <param name="Entries">The entries added, or updated in place with casing or a misspelling.</param>
 /// <param name="CasingTurnedOn">
 /// Entries that were already in the Dictionary and only had their casing turned
 /// on. Undo turns it off again rather than removing them.
 /// </param>
-public sealed record LearnedWords(IReadOnlyList<DictionaryEntry> Entries, IReadOnlySet<Guid> CasingTurnedOn)
+/// <param name="MisspellingAdded">
+/// Entries that were already in the Dictionary and only had a "heard as"
+/// misspelling attached. Undo clears it again rather than removing them.
+/// </param>
+public sealed record LearnedWords(
+    IReadOnlyList<DictionaryEntry> Entries,
+    IReadOnlySet<Guid> CasingTurnedOn,
+    IReadOnlySet<Guid> MisspellingAdded)
 {
     /// <summary>The word the notice names.</summary>
     public string Headline => Entries.Count > 0 ? Entries[0].Term : "";
@@ -105,16 +112,30 @@ public sealed class EditLearningCoordinator
 
     /// <summary>
     /// Undo from the notice: removes the words (or, for a word that was already
-    /// there, turns its casing back off) and never learns them again.
+    /// there, reverts the learned casing or misspelling) and never learns them again.
     /// </summary>
     public void Undo(LearnedWords learned)
     {
         ArgumentNullException.ThrowIfNull(learned);
+        var handled = new HashSet<Guid>();
         foreach (var entry in learned.Entries)
         {
-            if (learned.CasingTurnedOn.Contains(entry.Id))
+            if (!handled.Add(entry.Id))
             {
-                _dictionary.SetCasing(entry.Id, enforced: false);
+                continue;
+            }
+            var turnedOnCasing = learned.CasingTurnedOn.Contains(entry.Id);
+            var addedMisspelling = learned.MisspellingAdded.Contains(entry.Id);
+            if (turnedOnCasing || addedMisspelling)
+            {
+                if (turnedOnCasing)
+                {
+                    _dictionary.SetCasing(entry.Id, enforced: false);
+                }
+                if (addedMisspelling)
+                {
+                    _dictionary.SetMisspelling(entry.Id, misspelling: null);
+                }
                 _evidence.Decline(entry.Term);
             }
             else
@@ -142,26 +163,56 @@ public sealed class EditLearningCoordinator
 
     /// <summary>
     /// Writes accepted corrections into the Dictionary: a new entry each, or,
-    /// for a casing fix of a term already there, that entry's casing turned on.
+    /// for a casing or spelling fix of a term already there, that entry's casing
+    /// turned on or misspelling attached.
     /// </summary>
     private LearnedWords Store(IReadOnlyList<LearnedCorrection> corrections)
     {
         var entries = new List<DictionaryEntry>();
+        var newlyAdded = new HashSet<Guid>();
         var casingTurnedOn = new HashSet<Guid>();
+        var misspellingAdded = new HashSet<Guid>();
+
+        void Record(DictionaryEntry entry)
+        {
+            var index = entries.FindIndex(e => e.Id == entry.Id);
+            if (index >= 0)
+            {
+                entries[index] = entry;
+            }
+            else
+            {
+                entries.Add(entry);
+            }
+        }
+
         foreach (var correction in corrections)
         {
             var isCasing = correction.Kind == LearnedCorrectionKind.Casing;
             if (_dictionary.AddLearned(correction.Right, RuleForm(correction), isCasing ? true : null) is { } added)
             {
-                entries.Add(added);
+                newlyAdded.Add(added.Id);
+                Record(added);
             }
             else if (isCasing && _dictionary.EnforceLearnedCasing(correction.Right) is { } existing)
             {
-                entries.Add(existing);
-                casingTurnedOn.Add(existing.Id);
+                Record(existing);
+                if (!newlyAdded.Contains(existing.Id))
+                {
+                    casingTurnedOn.Add(existing.Id);
+                }
+            }
+            else if (!isCasing && RuleForm(correction) is { } rule
+                && _dictionary.AddLearnedMisspelling(correction.Right, rule) is { } withRule)
+            {
+                Record(withRule);
+                if (!newlyAdded.Contains(withRule.Id))
+                {
+                    misspellingAdded.Add(withRule.Id);
+                }
             }
         }
-        return new LearnedWords(entries, casingTurnedOn);
+        return new LearnedWords(entries, casingTurnedOn, misspellingAdded);
     }
 
     /// <summary>

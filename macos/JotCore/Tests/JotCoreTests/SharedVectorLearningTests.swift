@@ -169,6 +169,14 @@ final class SharedVectorLearningTests: XCTestCase {
         ("joined words keep their rule", [], [("fix", "push it to git hub today", "push it to GitHub today")]),
         ("rewrite learns nothing", [], [("fix", "we should ship the new build on Friday", "Deployment is postponed until further notice")]),
         ("existing term differently cased is left alone", ["KUBERNETES"], [("fix", "deploy to kubernetes", "deploy to Kubernetes")]),
+        ("spelling fix attaches rule to an existing entry", ["Mansour"], [
+            ("fix", "ask Mansur about the release", "ask Mansour about the release"),
+            ("undo", nil, nil),
+            ("fix", "ask Mansur about the release", "ask Mansour about the release"),
+        ]),
+        ("spelling fix leaves differently cased entry alone", ["MANSOUR"], [
+            ("fix", "ask Mansur about the release", "ask Mansour about the release"),
+        ]),
     ]
 
     private func generate() throws -> LearningVector {

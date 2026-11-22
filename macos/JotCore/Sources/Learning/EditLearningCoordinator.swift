@@ -53,11 +53,19 @@ public final class EditLearningCoordinator {
         /// Entries that were already in the Dictionary and only had their
         /// casing turned on. Undo turns it off again rather than removing them.
         public var casingTurnedOn: Set<UUID> = []
+        /// Entries that were already in the Dictionary and only had a "heard as"
+        /// misspelling attached. Undo clears it again rather than removing them.
+        public var misspellingAdded: Set<UUID> = []
         public var headline: String { entries.first?.term ?? "" }
 
-        public init(entries: [DictionaryEntry], casingTurnedOn: Set<UUID> = []) {
+        public init(
+            entries: [DictionaryEntry],
+            casingTurnedOn: Set<UUID> = [],
+            misspellingAdded: Set<UUID> = []
+        ) {
             self.entries = entries
             self.casingTurnedOn = casingTurnedOn
+            self.misspellingAdded = misspellingAdded
         }
     }
 
@@ -164,11 +172,20 @@ public final class EditLearningCoordinator {
     }
 
     /// Undo from the toast: remove the words — or, for a word that was
-    /// already there, turn its casing back off — and never learn them again.
+    /// already there, revert the learned casing or misspelling — and never
+    /// learn them again.
     public func undo(_ learned: Learned) {
-        for entry in learned.entries {
-            if learned.casingTurnedOn.contains(entry.id) {
-                dictionary.setCasing(id: entry.id, enforced: false)
+        var handled: Set<UUID> = []
+        for entry in learned.entries where handled.insert(entry.id).inserted {
+            let turnedOnCasing = learned.casingTurnedOn.contains(entry.id)
+            let addedMisspelling = learned.misspellingAdded.contains(entry.id)
+            if turnedOnCasing || addedMisspelling {
+                if turnedOnCasing {
+                    dictionary.setCasing(id: entry.id, enforced: false)
+                }
+                if addedMisspelling {
+                    dictionary.setMisspelling(id: entry.id, misspelling: nil)
+                }
                 evidence.decline(term: entry.term)
             } else {
                 dictionary.undoLearned(id: entry.id, evidence: evidence)
@@ -236,23 +253,41 @@ public final class EditLearningCoordinator {
     }
 
     /// Writes corrections that crossed their threshold into the Dictionary:
-    /// a new entry each, or — for a casing fix of a term already there —
-    /// that entry's casing turned on.
+    /// a new entry each, or — for a casing or spelling fix of a term already
+    /// there — that entry's casing turned on or misspelling attached.
     private func store(_ corrections: [LearnedCorrection]) -> Learned {
         var entries: [DictionaryEntry] = []
+        var newlyAdded: Set<UUID> = []
         var casingTurnedOn: Set<UUID> = []
+        var misspellingAdded: Set<UUID> = []
+        func record(_ entry: DictionaryEntry) {
+            if let index = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[index] = entry
+            } else {
+                entries.append(entry)
+            }
+        }
         for correction in corrections {
             let isCasing = correction.kind == .casing
             if let added = dictionary.addLearned(
                 term: correction.right, wrongForm: ruleForm(of: correction), enforceCasing: isCasing ? true : nil
             ) {
-                entries.append(added)
+                newlyAdded.insert(added.id)
+                record(added)
             } else if isCasing, let existing = dictionary.enforceLearnedCasing(term: correction.right) {
-                entries.append(existing)
-                casingTurnedOn.insert(existing.id)
+                record(existing)
+                if !newlyAdded.contains(existing.id) {
+                    casingTurnedOn.insert(existing.id)
+                }
+            } else if !isCasing, let rule = ruleForm(of: correction),
+                      let existing = dictionary.addLearnedMisspelling(term: correction.right, wrongForm: rule) {
+                record(existing)
+                if !newlyAdded.contains(existing.id) {
+                    misspellingAdded.insert(existing.id)
+                }
             }
         }
-        return Learned(entries: entries, casingTurnedOn: casingTurnedOn)
+        return Learned(entries: entries, casingTurnedOn: casingTurnedOn, misspellingAdded: misspellingAdded)
     }
 
     /// The wrong→right rule to store, if any. A casing fix needs none. A

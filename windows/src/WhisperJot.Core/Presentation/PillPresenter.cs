@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Globalization;
 using WhisperJot.Core.Session;
 
 namespace WhisperJot.Core.Presentation;
@@ -59,6 +60,9 @@ public sealed class PillPresenter
     private static readonly TimeSpan Notice = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan LongNotice = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long a held dictation runs before the pill shows its timer, as on macOS; hands-free shows it at once.</summary>
+    public static readonly TimeSpan TimerAppearsAfter = TimeSpan.FromSeconds(10);
+
     private readonly Func<string> _serviceName;
     private readonly Func<bool> _hasServiceKey;
     private readonly Func<string> _hotkeyName;
@@ -76,6 +80,14 @@ public sealed class PillPresenter
         _hasServiceKey = hasServiceKey;
         _hotkeyName = hotkeyName;
         _serviceRunsHere = serviceRunsHere ?? (() => false);
+    }
+
+    /// <summary>The timer's text: "0:07", "12:30".</summary>
+    /// <param name="elapsed">How long the dictation has run.</param>
+    public static string Timer(TimeSpan elapsed)
+    {
+        var seconds = (int)Math.Max(0, elapsed.TotalSeconds);
+        return string.Create(CultureInfo.InvariantCulture, $"{seconds / 60}:{seconds % 60:00}");
     }
 
     /// <summary>The pill for <paramref name="state"/>.</summary>

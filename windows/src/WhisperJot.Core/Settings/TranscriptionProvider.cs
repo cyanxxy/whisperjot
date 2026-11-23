@@ -124,6 +124,20 @@ public static class TranscriptionProviderInfo
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
+    /// <summary>Where a key for the service is made, for a link in Settings; null for the model on this PC.</summary>
+    public static Uri? KeyPage(this TranscriptionProvider provider) => provider switch
+    {
+        TranscriptionProvider.Gemini => new Uri("https://aistudio.google.com/apikey"),
+        TranscriptionProvider.Meta => new Uri("https://dev.meta.ai"),
+        TranscriptionProvider.Microsoft => new Uri("https://portal.azure.com"),
+        TranscriptionProvider.ElevenLabs => new Uri("https://elevenlabs.io/app/settings/api-keys"),
+        TranscriptionProvider.OpenAI => new Uri("https://platform.openai.com/api-keys"),
+        TranscriptionProvider.Xai => new Uri("https://console.x.ai"),
+        TranscriptionProvider.OpenRouter => new Uri("https://openrouter.ai/settings/keys"),
+        TranscriptionProvider.Parakeet => null,
+        _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
+    };
+
     /// <summary>Whether the service is a model on this PC: no key, and the audio never leaves.</summary>
     public static bool RunsOnThisPc(this TranscriptionProvider provider) =>
         provider == TranscriptionProvider.Parakeet;

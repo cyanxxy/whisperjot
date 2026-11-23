@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Globalization;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Presentation;
 
@@ -47,6 +48,36 @@ public sealed class HistoryRowPresenterTests
     {
         var row = Row(status, "words") with { ErrorMessage = "Meta Muse accepts 10 min." };
         Assert.Equal("", HistoryRowPresenter.For(row, audioExists: true, Now).Detail);
+    }
+
+    [Theory]
+    [InlineData(SessionStatus.Failed, true)]
+    [InlineData(SessionStatus.CopiedToClipboard, false)]
+    [InlineData(SessionStatus.Recovered, false)]
+    public void Only_a_failure_reads_as_a_problem(SessionStatus status, bool problem)
+    {
+        Assert.Equal(problem, HistoryRowPresenter.For(Row(status, "words"), audioExists: true, Now).IsProblem);
+    }
+
+    [Theory]
+    [InlineData("2026-11-23T00:05:00+01:00", "Today")]
+    [InlineData("2026-11-22T23:55:00+01:00", "Yesterday")]
+    [InlineData("2026-11-20T12:00:00+01:00", "Friday, 20 November 2026")]
+    public void A_day_turns_at_midnight_not_after_24_hours(string started, string day)
+    {
+        var now = DateTimeOffset.Parse("2026-11-23T00:10:00+01:00", CultureInfo.InvariantCulture);
+        var at = DateTimeOffset.Parse(started, CultureInfo.InvariantCulture);
+        Assert.Equal(day, HistoryRowPresenter.Day(at, now, CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void The_meta_line_leaves_out_what_is_not_known()
+    {
+        var at = DateTimeOffset.Parse("2026-11-23T14:05:00+01:00", CultureInfo.InvariantCulture);
+        var row = Row(SessionStatus.Inserted, "words") with { TargetAppName = "Slack", DurationSeconds = 12.4 };
+        Assert.Equal("14:05 · Slack · 12s", HistoryRowPresenter.Meta(row, at, CultureInfo.InvariantCulture));
+        Assert.Equal("14:05", HistoryRowPresenter.Meta(
+            row with { TargetAppName = null, DurationSeconds = null }, at, CultureInfo.InvariantCulture));
     }
 
     [Fact]

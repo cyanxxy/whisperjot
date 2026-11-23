@@ -297,6 +297,24 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             ? Secrets.Has(account)
             : GgufRuntime.IsPresent && IsParakeetInstalled;
 
+    /// <summary>
+    /// Whether <paramref name="account"/> has a key, for showing: a Credential
+    /// Manager that could not be read counts as "yes", so a hiccup never keeps
+    /// a page from opening or asks for a key that is already there.
+    /// </summary>
+    public bool HasKeyOrUnknown(SecretAccount account)
+    {
+        try
+        {
+            return Secrets.Has(account);
+        }
+        catch (Win32Exception e)
+        {
+            Log.KeyCheckFailed(_log, e);
+            return true;
+        }
+    }
+
     /// <summary>Whether Parakeet's model is on this PC.</summary>
     public bool IsParakeetInstalled => GgufCatalog.IsInstalled(new FileLayoutRoot(Layout.Root), ParakeetModel.V3);
 

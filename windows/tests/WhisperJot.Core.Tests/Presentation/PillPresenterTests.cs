@@ -28,6 +28,16 @@ public sealed class PillPresenterTests
     private PillContent Show(DictationState state, string? hint = null, SilenceReason silence = SilenceReason.NoSpeech) =>
         _pill.Present(state, hint, silence);
 
+    [Theory]
+    [InlineData(0, "0:00")]
+    [InlineData(7.9, "0:07")]
+    [InlineData(60, "1:00")]
+    [InlineData(750, "12:30")]
+    public void The_timer_counts_whole_seconds(double seconds, string text)
+    {
+        Assert.Equal(text, PillPresenter.Timer(TimeSpan.FromSeconds(seconds)));
+    }
+
     [Fact]
     public void Recording_shows_the_meter_and_hands_free_says_how_to_stop()
     {

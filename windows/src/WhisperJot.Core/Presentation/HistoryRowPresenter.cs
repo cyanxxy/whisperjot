@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Globalization;
 using WhisperJot.Core.History;
 
 namespace WhisperJot.Core.Presentation;
@@ -20,7 +21,8 @@ namespace WhisperJot.Core.Presentation;
 /// <param name="Status">The status line, or empty for a dictation that simply went in.</param>
 /// <param name="Detail">The service's own account of a failure, or empty.</param>
 /// <param name="CanRetry">Whether Retry has something to work with.</param>
-public sealed record HistoryRowView(string Status, string Detail, bool CanRetry);
+/// <param name="IsProblem">Whether the status is a failure, rather than news like "Copied to the clipboard".</param>
+public sealed record HistoryRowView(string Status, string Detail, bool CanRetry, bool IsProblem);
 
 /// <summary>
 /// The status line and Retry button for a History row, with the macOS app's
@@ -43,7 +45,39 @@ public static class HistoryRowPresenter
         // Retry needs something to work with: the audio to transcribe again, or
         // a transcript to clean up again. Neither is a dead-end button.
         var canRetry = audioExists || record.RawTranscript is not null;
-        return new HistoryRowView(Status(record, audioExists, now), Detail(record), canRetry);
+        return new HistoryRowView(
+            Status(record, audioExists, now), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
+    }
+
+    /// <summary>The day a row is listed under.</summary>
+    /// <param name="started">When the dictation started, in local time.</param>
+    /// <param name="now">Now, in local time.</param>
+    /// <param name="culture">For the date of an older day.</param>
+    public static string Day(DateTimeOffset started, DateTimeOffset now, CultureInfo culture) =>
+        (now.Date - started.Date).Days switch
+        {
+            0 => "Today",
+            1 => "Yesterday",
+            _ => started.ToString("D", culture),
+        };
+
+    /// <summary>When, where and how long, under the words: "14:05 · Slack · 12s".</summary>
+    /// <param name="record">The History row.</param>
+    /// <param name="started">When the dictation started, in local time.</param>
+    /// <param name="culture">For the time.</param>
+    public static string Meta(DictationRecord record, DateTimeOffset started, CultureInfo culture)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var parts = new List<string> { started.ToString("t", culture) };
+        if (record.TargetAppName is { Length: > 0 } app)
+        {
+            parts.Add(app);
+        }
+        if (record.DurationSeconds is { } seconds)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{Math.Max(1, Math.Round(seconds)):0}s"));
+        }
+        return string.Join(" · ", parts);
     }
 
     /// <summary>What an empty list says: a search with no match must not read as a History with nothing in it.</summary>

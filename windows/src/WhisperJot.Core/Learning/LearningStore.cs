@@ -154,6 +154,12 @@ public sealed class LearningStore : IDisposable
             time ?? TimeProvider.System);
     }
 
+    /// <summary>
+    /// Raised after every change, on the thread that made it: an undo from
+    /// History adds a skipped word an open Dictionary window must show.
+    /// </summary>
+    public event EventHandler? Changed;
+
     /// <summary>A copy of the evidence as stored now.</summary>
     public LearningEvidence Load() => FromDocument(_file.Current);
 
@@ -201,7 +207,7 @@ public sealed class LearningStore : IDisposable
     });
 
     /// <summary>Wipes pending evidence and the undo list (Delete all History).</summary>
-    public void Reset() => _file.Update(document => document.Pending.Count == 0 && document.Declined.Count == 0 ? document : new LearningDocument());
+    public void Reset() => Update(document => document.Pending.Count == 0 && document.Declined.Count == 0 ? document : new LearningDocument());
 
     /// <inheritdoc />
     public void Dispose() => _file.Dispose();
@@ -213,13 +219,22 @@ public sealed class LearningStore : IDisposable
     private TResult Change<TResult>(Func<LearningEvidence, TResult> change)
     {
         TResult result = default!;
-        _file.Update(document =>
+        Update(document =>
         {
             var evidence = FromDocument(document);
             result = change(evidence);
             return new LearningDocument { Pending = [.. evidence.Pending], Declined = [.. evidence.Declined] };
         });
         return result;
+    }
+
+    private void Update(Func<LearningDocument, LearningDocument> change)
+    {
+        var (before, after) = _file.Update(change);
+        if (!ReferenceEquals(before, after))
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private static LearningEvidence FromDocument(LearningDocument document) => new(document.Pending, document.Declined);

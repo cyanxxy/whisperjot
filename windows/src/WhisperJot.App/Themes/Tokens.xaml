@@ -88,6 +88,9 @@
   <x:Double x:Key="JotHistoryHeight">640</x:Double>
   <x:Double x:Key="JotDictionaryWidth">640</x:Double>
   <x:Double x:Key="JotDictionaryHeight">640</x:Double>
+  <!-- The words auto-learn skips (macOS JotUI.Dictionary). -->
+  <x:Double x:Key="JotSkippedFlyoutWidth">260</x:Double>
+  <x:Double x:Key="JotSkippedListMaxHeight">200</x:Double>
   <Thickness x:Key="JotRowPadding">0,8,0,8</Thickness>
   <!-- The History fix editor: a few lines of a dictation, as macOS's 120–260pt editor. -->
   <x:Double x:Key="JotFixEditorHeight">180</x:Double>

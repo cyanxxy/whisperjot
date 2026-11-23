@@ -119,7 +119,7 @@
             <TextBlock Text="Audio" />
             <TextBlock x:Name="LeavesAudio" Grid.Column="1" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             <TextBlock Text="Transcript text" Grid.Row="1" />
-            <TextBlock Text="Only if tone matching is on: then to Google, once. Otherwise it never leaves." Grid.Row="1" Grid.Column="1"
+            <TextBlock x:Name="LeavesTranscript" Grid.Row="1" Grid.Column="1"
                        TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             <TextBlock Text="Dictionary terms" Grid.Row="2" />
             <TextBlock x:Name="LeavesTerms" Grid.Row="2" Grid.Column="1"

@@ -19,8 +19,10 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using WhisperJot.Core.History;
+using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Learning;
 using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -40,6 +42,8 @@ public sealed partial class HistoryRow
         var view = HistoryRowPresenter.For(record, File.Exists(WhisperJot.Core.Storage.FileLayout.AudioPcm(record.Folder)), now);
         Status = view.Status;
         StatusVisibility = Status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Detail = view.Detail;
+        DetailVisibility = Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         CanRetry = view.CanRetry;
     }
 
@@ -57,6 +61,10 @@ public sealed partial class HistoryRow
 
     public Visibility StatusVisibility { get; }
 
+    public string Detail { get; }
+
+    public Visibility DetailVisibility { get; }
+
     public bool CanRetry { get; }
 }
 
@@ -67,6 +75,8 @@ public sealed partial class HistoryWindow : Window
     private readonly DispatcherQueueTimer _searchDebounce;
     private List<HistoryRow> _rows = [];
     private int _refreshGeneration;
+    /// <summary>The search the rows on screen answer.</summary>
+    private string _shownQuery = "";
     /// <summary>What the open "Learned" bar would undo.</summary>
     private LearnedWords? _shownLearned;
 
@@ -85,18 +95,31 @@ public sealed partial class HistoryWindow : Window
         _searchDebounce.IsRepeating = false;
         _searchDebounce.Tick += (_, _) => Refresh();
         _services.History.Changed += OnHistoryChanged;
+        _services.Settings.Changed += OnSettingsChanged;
         Closed += (_, _) =>
         {
             _searchDebounce.Stop();
             _services.History.Changed -= OnHistoryChanged;
+            _services.Settings.Changed -= OnSettingsChanged;
         };
         Refresh();
     }
 
     private void OnHistoryChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
 
+    /// <summary>The empty list names the dictation key, which Settings can change while this is open.</summary>
+    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        EmptyLine.Text = EmptyText(_shownQuery);
+    });
+
+    private string EmptyText(string query) =>
+        HistoryRowPresenter.Empty(query, _services.Settings.Current.HotkeyKey.DisplayName());
+
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
     {
+        // What the last action did is no longer what the user is looking at.
+        StatusLine.Text = "";
         _searchDebounce.Stop();
         _searchDebounce.Start();
     }
@@ -119,8 +142,12 @@ public sealed partial class HistoryWindow : Window
             return;
         }
         _rows = rows;
+        _shownQuery = query;
         Rows.ItemsSource = _rows;
-        StatusLine.Text = _rows.Count == 0 ? "Nothing here yet. Hold your dictation key and speak." : "";
+        // Its own line: every action ends in a refresh, which must not blank
+        // what the action just said on the status line.
+        EmptyLine.Text = EmptyText(query);
+        EmptyLine.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private HistoryRow? RowFor(object sender) =>
@@ -226,10 +253,10 @@ public sealed partial class HistoryWindow : Window
 
     private void ShowLearned(LearnedWords learned)
     {
-        _shownLearned = learned;
-        var more = learned.Entries.Count - 1;
-        LearnedBar.Title = more > 0 ? $"Learned \u2018{learned.Headline}\u2019 and {more} more" : $"Learned \u2018{learned.Headline}\u2019";
-        LearnedBar.Message = "Added to your Dictionary.";
+        // A second fix while the bar is up joins the first, whose Undo is here.
+        _shownLearned = _shownLearned?.Merging(learned) ?? learned;
+        LearnedBar.Title = LearnedNotice.Title(_shownLearned);
+        LearnedBar.Message = LearnedNotice.Message(_shownLearned);
         LearnedBar.IsOpen = true;
     }
 
@@ -239,7 +266,7 @@ public sealed partial class HistoryWindow : Window
         {
             _shownLearned = null;
             _services.Learning.Undo(learned);
-            StatusLine.Text = $"Removed \u2018{learned.Headline}\u2019; it won't be learned again.";
+            StatusLine.Text = $"{LearnedNotice.Undone(learned)}; it won't be learned again.";
         }
         LearnedBar.IsOpen = false;
     }

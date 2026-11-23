@@ -18,8 +18,9 @@ namespace WhisperJot.Core.Presentation;
 
 /// <summary>How one History row reads.</summary>
 /// <param name="Status">The status line, or empty for a dictation that simply went in.</param>
+/// <param name="Detail">The service's own account of a failure, or empty.</param>
 /// <param name="CanRetry">Whether Retry has something to work with.</param>
-public sealed record HistoryRowView(string Status, bool CanRetry);
+public sealed record HistoryRowView(string Status, string Detail, bool CanRetry);
 
 /// <summary>
 /// The status line and Retry button for a History row, with the macOS app's
@@ -42,8 +43,28 @@ public static class HistoryRowPresenter
         // Retry needs something to work with: the audio to transcribe again, or
         // a transcript to clean up again. Neither is a dead-end button.
         var canRetry = audioExists || record.RawTranscript is not null;
-        return new HistoryRowView(Status(record, audioExists, now), canRetry);
+        return new HistoryRowView(Status(record, audioExists, now), Detail(record), canRetry);
     }
+
+    /// <summary>What an empty list says: a search with no match must not read as a History with nothing in it.</summary>
+    /// <param name="query">The search, trimmed; empty for none.</param>
+    /// <param name="dictationKey">The dictation key's name.</param>
+    public static string Empty(string query, string dictationKey)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return query.Length > 0
+            ? $"No dictations match “{query}”."
+            : $"Nothing here yet. Hold {dictationKey} and say hello.";
+    }
+
+    /// <summary>
+    /// The failure in its own words ("accepts 10 min — switch provider in
+    /// Settings"), which the status line only summarises. Failed rows only: an
+    /// earlier failure's message stays in the details of a row that has since
+    /// been queued or recovered.
+    /// </summary>
+    private static string Detail(DictationRecord record) =>
+        record.Status == SessionStatus.Failed ? record.ErrorMessage ?? "" : "";
 
     private static string Status(DictationRecord record, bool audioExists, DateTimeOffset now) => record.Status switch
     {
@@ -74,6 +95,6 @@ public static class HistoryRowPresenter
         "quota" => "Daily quota reached — retries automatically tomorrow",
         "retry_exhausted" => "Couldn't transcribe after several tries — Retry to try again",
         "audio_unreadable" => "This recording's audio couldn't be read",
-        _ => record.ErrorMessage is { Length: > 0 } detail ? $"Transcription failed: {detail}" : "Transcription failed",
+        _ => "Transcription failed",
     };
 }

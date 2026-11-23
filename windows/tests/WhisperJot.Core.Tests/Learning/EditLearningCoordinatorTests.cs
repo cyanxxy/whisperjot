@@ -160,6 +160,51 @@ public sealed class EditLearningCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void A_second_fix_keeps_the_first_ones_undo()
+    {
+        _dictionary.Add("Kubernetes", enforceCasing: false);
+        var coordinator = Coordinator();
+        var first = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+        var second = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("deploy kubernetes today", "deploy Kubernetes today"));
+
+        var both = first.Merging(second);
+        Assert.Equal("Mansour", both.Headline);
+        coordinator.Undo(both);
+
+        var left = Assert.Single(_dictionary.Entries); // the learned word goes, the user's own stays
+        Assert.Equal("Kubernetes", left.Term);
+        Assert.False(left.EnforcesCasing);
+    }
+
+    [Fact]
+    public void A_word_one_batch_added_is_removed_by_undo_even_if_the_next_only_updated_it()
+    {
+        Assert.True(_dictionary.Add("Placeholder"));
+        var entry = _dictionary.Entries[0] with { Term = "Kubernetes", Source = DictionarySource.Auto };
+        _dictionary.Save([entry]);
+        var added = new LearnedWords([entry], new HashSet<Guid>(), new HashSet<Guid>());
+        var updated = new LearnedWords([entry], new HashSet<Guid> { entry.Id }, new HashSet<Guid> { entry.Id });
+
+        Coordinator().Undo(added.Merging(updated));
+
+        Assert.Empty(_dictionary.Entries);
+    }
+
+    [Fact]
+    public void An_undo_tells_an_open_dictionary_about_the_skipped_word()
+    {
+        var coordinator = Coordinator();
+        var learned = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+        var heard = 0;
+        _evidence.Changed += (_, _) => heard++;
+
+        coordinator.Undo(learned);
+
+        Assert.Equal(1, heard);
+        Assert.Equal(["mansour"], _evidence.Load().Declined);
+    }
+
+    [Fact]
     public void Allow_and_AllowAll_re_enable_previously_declined_terms()
     {
         _evidence.Decline("Kubernetes");

@@ -18,6 +18,7 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
+using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
@@ -81,8 +82,12 @@ public sealed partial class SettingsWindow : Window
             (int)((double)Application.Current.Resources["JotSettingsHeight"] * scale)));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         Title = $"{services.Identity.DisplayName} Settings";
+        _services.Settings.Changed += OnSettingsChanged;
+        _services.Secrets.Changed += OnSecretsChanged;
         Closed += (_, _) =>
         {
+            _services.Settings.Changed -= OnSettingsChanged;
+            _services.Secrets.Changed -= OnSecretsChanged;
             _keyCheck?.Cancel();
             _keyCheck?.Dispose();
             // Closing Settings stops the download; the bytes so far are kept for the next try.
@@ -308,21 +313,7 @@ public sealed partial class SettingsWindow : Window
         SmartToggle.IsEnabled = service.SupportsSmart();
         // The tone pass needs a Gemini key, whichever service transcribes.
         TonePassToggle.IsEnabled = _services.Secrets.Has(SecretAccount.Gemini);
-
-        var app = _services.Identity.DisplayName;
-        LeavesHeading.Text = "What leaves your PC";
-        LeavesAudio.Text = onThisPc
-            ? $"Never leaves this PC: {name} transcribes it here."
-            : service == TranscriptionProvider.OpenRouter
-            ? "Sent to OpenRouter, with your own key, and on to the company serving the model you pinned; your OpenRouter privacy settings decide which may receive it."
-            : $"Sent to {name}, with your own key, to be transcribed.";
-        LeavesTerms.Text = onThisPc
-            ? $"Never leave this PC. {name} takes no hints, so your Dictionary's replacements correct names after it transcribes."
-            : "Sent with the audio, so names are spelled right as you speak.";
-        LeavesOther.Text = "Never leaves this PC.";
-        LeavesFooter.Text = onThisPc
-            ? $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} downloaded {name} from huggingface.co once and needs no network to transcribe."
-            : $"No middleman server, no account, no analytics, no screenshots, no keystroke logging. {app} talks only to the service you picked, with your own key.";
+        RefreshPrivacy();
 
         // Gemini's model is pinned in its own fields; an on-device model has nothing to pin.
         ServiceModelBox.Visibility = service == TranscriptionProvider.Gemini || onThisPc ? Visibility.Collapsed : Visibility.Visible;
@@ -330,6 +321,41 @@ public sealed partial class SettingsWindow : Window
         ServiceModelBox.PlaceholderText = $"{service.ModelName()} (default)";
         ServiceModelBox.Text = _services.Settings.Current.ModelOverride(service) ?? "";
     }
+
+    /// <summary>What leaves the PC, which the service, the tone pass and the Gemini key decide together.</summary>
+    private void RefreshPrivacy()
+    {
+        var settings = _services.Settings.Current;
+        var summary = PrivacySummary.For(
+            settings.TranscriptionProvider,
+            toneMatching: settings.SmartCleanupPass && _services.Secrets.Has(SecretAccount.Gemini),
+            _services.Identity.DisplayName);
+        LeavesHeading.Text = "What leaves your PC";
+        LeavesAudio.Text = summary.Audio;
+        LeavesTranscript.Text = summary.Transcript;
+        LeavesTerms.Text = summary.DictionaryTerms;
+        LeavesOther.Text = "Never leaves this PC.";
+        LeavesFooter.Text = summary.Footer;
+    }
+
+    /// <summary>
+    /// Settings also change away from here: the tone pass turns itself off when
+    /// its answers cannot be trusted, and a switch still showing it on would
+    /// promise something that no longer happens.
+    /// </summary>
+    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        _loading = true;
+        TonePassToggle.IsOn = _services.Settings.Current.SmartCleanupPass;
+        _loading = false;
+        RefreshPrivacy();
+    });
+
+    private void OnSecretsChanged(object? sender, SecretChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        TonePassToggle.IsEnabled = _services.Secrets.Has(SecretAccount.Gemini);
+        RefreshPrivacy();
+    });
 
     /// <summary>
     /// Fills the OpenRouter model picker. The catalog is read once per window,
@@ -594,7 +620,7 @@ public sealed partial class SettingsWindow : Window
     {
         if (await ConfirmAsync(
                 "Delete all dictation history?",
-                "Audio and transcripts are removed from this PC. This can't be undone.",
+                "Audio, transcripts and what auto-learn remembers (including words you undid) are removed from this PC. Your Dictionary stays. This can't be undone.",
                 "Delete everything"))
         {
             var stayed = _services.DeleteAllHistory();

@@ -50,6 +50,7 @@
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Button Tag="{x:Bind Id}" Click="OnStar" ToolTipService.ToolTip="Starred words are prioritized"
                     Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
@@ -60,15 +61,50 @@
               <TextBlock Text="{x:Bind Detail}" Visibility="{x:Bind DetailVisibility}"
                          Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
             </StackPanel>
-            <Button Grid.Column="2" Content="{x:Bind CasingLabel}" Tag="{x:Bind Id}" Click="OnCasing" VerticalAlignment="Center"
+            <Button Grid.Column="2" Content="Edit" Tag="{x:Bind Id}" Click="OnEdit" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Edit the word or its &quot;heard as&quot; spelling" />
+            <Button Grid.Column="3" Content="{x:Bind CasingLabel}" Tag="{x:Bind Id}" Click="OnCasing" VerticalAlignment="Center"
                     ToolTipService.ToolTip="{x:Bind CasingHelp}" AutomationProperties.Name="{x:Bind CasingHelp}" />
-            <Button Grid.Column="3" Content="Remove" Tag="{x:Bind Id}" Click="OnRemove" VerticalAlignment="Center"
+            <Button Grid.Column="4" Content="Remove" Tag="{x:Bind Id}" Click="OnRemove" VerticalAlignment="Center"
                     ToolTipService.ToolTip="{x:Bind RemoveHelp}" />
           </Grid>
         </DataTemplate>
       </ListView.ItemTemplate>
     </ListView>
 
-    <TextBlock x:Name="StatusLine" Grid.Row="4" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+    <StackPanel Grid.Row="4" Spacing="{StaticResource JotSpacingXxs}">
+      <TextBlock x:Name="StatusLine" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+      <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+        <TextBlock x:Name="SummaryLine" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+        <!-- The words the user undid: auto-learn leaves them alone until they are allowed again. -->
+        <Button x:Name="SkippedButton" Visibility="Collapsed"
+                ToolTipService.ToolTip="Words you undid: auto-learn won't add them again unless you allow them">
+          <Button.Flyout>
+            <Flyout x:Name="SkippedFlyout" Placement="Top">
+              <StackPanel Width="{StaticResource JotSkippedFlyoutWidth}" Spacing="{StaticResource JotSpacingXs}">
+                <TextBlock Text="Words you undid won't be learned again automatically." TextWrapping="Wrap"
+                           Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
+                <ListView x:Name="SkippedRows" SelectionMode="None" MaxHeight="{StaticResource JotSkippedListMaxHeight}">
+                  <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Grid ColumnSpacing="{StaticResource JotSpacingS}">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <HyperlinkButton Grid.Column="1" Content="Allow" Tag="{x:Bind}" Click="OnAllow" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListView.ItemTemplate>
+                </ListView>
+                <HyperlinkButton x:Name="AllowAllButton" Content="Allow all" Click="OnAllowAll" />
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+      </StackPanel>
+    </StackPanel>
   </Grid>
 </Window>

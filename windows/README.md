@@ -16,12 +16,12 @@ and tested, on the Mac. Nothing has been tried by hand on a Windows PC yet.
 |---|---|
 | Core: session state machine, coordinator, hotkey grammar and router | Done, tested, vector-checked against macOS |
 | Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
-| Core: History index, retry queue, crash recovery, retention, settings | Done, tested, vector-checked |
+| Core: History index, retry queue (re-sends when the service, its model or its endpoint changes), crash recovery, retention, settings | Done, tested, vector-checked |
 | Core: insertion ladder and clipboard restore | Done, tested |
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, tested, vector-checked |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
 | Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
-| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary editor | Written; last built by CI on Windows on 2026-11-20 |
+| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary editor (edit in place, the words auto-learn skips) | Written; last built by CI on Windows on 2026-11-20, so the changes since are unbuilt there |
 | MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) last built by CI for x64 and Arm64 on 2026-11-20; signing next |
 | Earcons, start at sign-in | Done |
 | Guided first-run setup | Next |

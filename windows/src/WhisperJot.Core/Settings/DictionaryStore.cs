@@ -604,7 +604,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// Learned words are always the newest and can outnumber the 100-term
     /// request, so by date alone they pushed the user's own words out of it.
     /// </summary>
-    private IEnumerable<DictionaryEntry> Prioritized() => Entries
+    public IEnumerable<DictionaryEntry> Prioritized() => Entries
         .OrderByDescending(e => e.Starred)
         .ThenBy(e => e.Source == DictionarySource.Auto)
         .ThenByDescending(e => e.CreatedAt);

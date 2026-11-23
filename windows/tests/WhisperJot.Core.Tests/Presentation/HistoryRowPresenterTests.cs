@@ -33,6 +33,30 @@ public sealed class HistoryRowPresenterTests
     }
 
     [Fact]
+    public void A_failed_row_carries_the_advice_its_status_line_only_summarises()
+    {
+        var row = Row(SessionStatus.Failed, code: "bad_request") with { ErrorMessage = "Meta Muse accepts 10 min." };
+        var view = HistoryRowPresenter.For(row, audioExists: true, Now);
+        Assert.Equal(("Couldn't process this one", "Meta Muse accepts 10 min."), (view.Status, view.Detail));
+    }
+
+    [Theory]
+    [InlineData(SessionStatus.Recovered)]
+    [InlineData(SessionStatus.QueuedForRetry)]
+    public void An_earlier_failure_is_not_shown_on_a_row_that_moved_on(SessionStatus status)
+    {
+        var row = Row(status, "words") with { ErrorMessage = "Meta Muse accepts 10 min." };
+        Assert.Equal("", HistoryRowPresenter.For(row, audioExists: true, Now).Detail);
+    }
+
+    [Fact]
+    public void A_search_with_no_match_does_not_read_as_a_lost_history()
+    {
+        Assert.Equal("No dictations match “kubernetes”.", HistoryRowPresenter.Empty("kubernetes", "Right Ctrl"));
+        Assert.Equal("Nothing here yet. Hold Right Ctrl and say hello.", HistoryRowPresenter.Empty("", "Right Ctrl"));
+    }
+
+    [Fact]
     public void A_row_with_neither_audio_nor_text_offers_no_dead_end_retry()
     {
         Assert.False(HistoryRowPresenter.For(Row(SessionStatus.Failed), audioExists: false, Now).CanRetry);

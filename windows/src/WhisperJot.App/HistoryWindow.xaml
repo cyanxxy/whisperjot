@@ -37,6 +37,9 @@
               <TextBlock Text="{x:Bind Status}" Visibility="{x:Bind StatusVisibility}"
                          Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource JotErrorBrush}"
                          TextWrapping="Wrap" />
+              <TextBlock Text="{x:Bind Detail}" Visibility="{x:Bind DetailVisibility}"
+                         Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource JotOnSurfaceVariantBrush}"
+                         TextWrapping="Wrap" IsTextSelectionEnabled="True" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" VerticalAlignment="Top">
               <Button Content="Fix" Tag="{x:Bind Id}" Click="OnFix" IsEnabled="{x:Bind HasText}"
@@ -49,6 +52,9 @@
         </DataTemplate>
       </ListView.ItemTemplate>
     </ListView>
+
+    <TextBlock x:Name="EmptyLine" Grid.Row="2" Visibility="Collapsed" TextWrapping="Wrap"
+               Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
 
     <TextBlock x:Name="StatusLine" Grid.Row="3" TextWrapping="Wrap" Foreground="{ThemeResource JotOnSurfaceVariantBrush}" />
 

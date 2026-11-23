@@ -36,6 +36,41 @@ public sealed record LearnedWords(
 {
     /// <summary>The word the notice names.</summary>
     public string Headline => Entries.Count > 0 ? Entries[0].Term : "";
+
+    /// <summary>
+    /// This batch and <paramref name="other"/>, a later one, as one notice: a
+    /// second fix must not take away the first one's Undo. An entry the first
+    /// batch added stays an added one, whatever the second then did to it, so
+    /// undoing removes it.
+    /// </summary>
+    public LearnedWords Merging(LearnedWords other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        var combined = Entries.ToList();
+        foreach (var entry in other.Entries)
+        {
+            var index = combined.FindIndex(e => e.Id == entry.Id);
+            if (index >= 0)
+            {
+                combined[index] = entry;
+            }
+            else
+            {
+                combined.Add(entry);
+            }
+        }
+        var added = Added().Concat(other.Added()).ToHashSet();
+        return new LearnedWords(
+            combined,
+            CasingTurnedOn.Union(other.CasingTurnedOn).Except(added).ToHashSet(),
+            MisspellingAdded.Union(other.MisspellingAdded).Except(added).ToHashSet());
+    }
+
+    /// <summary>Whether <paramref name="entry"/> was the user's already and only updated in place.</summary>
+    internal bool UpdatedInPlace(DictionaryEntry entry) =>
+        CasingTurnedOn.Contains(entry.Id) || MisspellingAdded.Contains(entry.Id);
+
+    private IEnumerable<Guid> Added() => Entries.Where(e => !UpdatedInPlace(e)).Select(e => e.Id);
 }
 
 /// <summary>

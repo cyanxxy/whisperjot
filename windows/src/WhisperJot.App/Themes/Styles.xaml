@@ -45,6 +45,14 @@
     <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
     <Setter Property="Padding" Value="{StaticResource JotCardPadding}" />
   </Style>
+  <Style x:Key="JotChipStyle" TargetType="Border">
+    <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+    <Setter Property="BorderThickness" Value="{StaticResource JotCardBorder}" />
+    <Setter Property="CornerRadius" Value="{StaticResource JotRadiusSmall}" />
+    <Setter Property="Padding" Value="{StaticResource JotChipPadding}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
   <!-- A key as it looks on the keyboard: a thicker bottom edge. -->
   <Style x:Key="JotKeyCapStyle" TargetType="Border">
     <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
@@ -160,5 +168,11 @@
     <Setter Property="Margin" Value="{StaticResource JotRowMargin}" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="IsTabStop" Value="False" />
+  </Style>
+  <!-- The same, for a list one row of which is chosen. -->
+  <Style x:Key="JotChoiceRowStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+    <Setter Property="Padding" Value="{StaticResource JotNoPadding}" />
+    <Setter Property="Margin" Value="{StaticResource JotRowMargin}" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   </Style>
 </ResourceDictionary>

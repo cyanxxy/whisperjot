@@ -59,8 +59,14 @@ internal static partial class GgufTranscribeNative
     /// <summary>TRANSCRIBE_OK.</summary>
     internal const int Ok = 0;
 
+    /// <summary>TRANSCRIBE_ERR_OOM: the device ran out of memory. Recoverable like a failed device.</summary>
+    internal const int ErrOutOfMemory = 7;
+
     /// <summary>TRANSCRIBE_ERR_BACKEND: the compute device failed. Recoverable by reloading on the CPU.</summary>
     internal const int ErrBackend = 8;
+
+    /// <summary>TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE: the hint names a language the model does not have.</summary>
+    internal const int ErrUnsupportedLanguage = 10;
 
     /// <summary>TRANSCRIBE_ERR_ABORTED.</summary>
     internal const int ErrAborted = 13;
@@ -111,6 +117,8 @@ internal static partial class GgufTranscribeNative
         RunParams = 2,
         DeviceInfo = 13,
         BackendInitParams = 15,
+        VadParams = 26,
+        VadResult = 27,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -196,6 +204,29 @@ internal static partial class GgufTranscribeNative
         internal DeviceType Type;
     }
 
+    /// <summary><c>transcribe_vad_params</c> (<c>include/transcribe/vad.h</c> at the pinned revision, read 2026-11-23).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct VadParams
+    {
+        internal ulong StructSize;
+        internal double Threshold;
+        internal double NegativeThreshold;
+        internal int MinSpeechMs;
+        internal int MinSilenceMs;
+        internal int SpeechPadMs;
+        internal int MaxSpeechMs;
+    }
+
+    /// <summary><c>transcribe_vad_result</c>.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct VadResult
+    {
+        internal ulong StructSize;
+        internal int ProbabilityCount;
+        internal long FirstFrame;
+        internal int SegmentCount;
+    }
+
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [LibraryImport(Library, EntryPoint = "transcribe_version")]
     internal static partial IntPtr Version();
@@ -253,6 +284,44 @@ internal static partial class GgufTranscribeNative
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [LibraryImport(Library, EntryPoint = "transcribe_model_load_params_init")]
     internal static partial void ModelLoadParamsInit(ref ModelLoadParams parameters);
+
+    /// <summary>The device a loaded model runs on.</summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_model_device")]
+    internal static partial IntPtr ModelDevice(IntPtr model);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_model_load_file", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int ModelLoadFile(string path, ref ModelLoadParams loadParams, out IntPtr model);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_model_free")]
+    internal static partial void ModelFree(IntPtr model);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_params_init")]
+    internal static partial void VadParamsInit(ref VadParams parameters);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_result_init")]
+    internal static partial void VadResultInit(ref VadResult result);
+
+    /// <summary>A session on a speech-detection model, which must outlive it.</summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_session_init")]
+    internal static partial int VadSessionInit(IntPtr model, IntPtr sessionParams, out IntPtr session);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_session_free")]
+    internal static partial void VadSessionFree(IntPtr session);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_run")]
+    internal static partial int VadRun(IntPtr session, ReadOnlySpan<float> pcm, int sampleCount, ref VadParams parameters);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_vad_get_result")]
+    internal static partial int VadGetResult(IntPtr session, ref VadResult result);
 
     /// <summary>Loads a model and opens a session against it in one call.</summary>
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
@@ -314,6 +383,8 @@ internal static partial class GgufTranscribeNative
             ((int)AbiStruct.RunParams, sizeof(RunParams), nameof(RunParams)),
             ((int)AbiStruct.DeviceInfo, sizeof(DeviceInfo), nameof(DeviceInfo)),
             ((int)AbiStruct.BackendInitParams, sizeof(BackendInitParams), nameof(BackendInitParams)),
+            ((int)AbiStruct.VadParams, sizeof(VadParams), nameof(VadParams)),
+            ((int)AbiStruct.VadResult, sizeof(VadResult), nameof(VadResult)),
         })
         {
             var actual = (int)AbiStructSize(which);

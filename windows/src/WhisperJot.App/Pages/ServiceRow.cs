@@ -19,7 +19,7 @@ using WhisperJot.Core.Settings;
 
 namespace WhisperJot.App.Pages;
 
-/// <summary>One transcription service as its card shows it. Generic symbols, never the vendors' logos (trademarks).</summary>
+/// <summary>One cloud service as its card shows it. Generic symbols, never the vendors' logos (trademarks).</summary>
 public sealed partial class ServiceRow : INotifyPropertyChanged
 {
     private bool _ready;
@@ -28,12 +28,7 @@ public sealed partial class ServiceRow : INotifyPropertyChanged
     {
         Service = service;
         Name = service.DisplayName();
-        Place = (service.RunsOnThisPc(), service.SupportsSmart()) switch
-        {
-            (true, _) => "On this PC",
-            (false, true) => "Cloud · Smart",
-            _ => "Cloud",
-        };
+        Place = service.SupportsSmart() ? "Smart" : "Word for word";
         // Segoe Fluent Icons.
         (Glyph, var tile) = service switch
         {
@@ -55,7 +50,7 @@ public sealed partial class ServiceRow : INotifyPropertyChanged
 
     public string Name { get; }
 
-    /// <summary>Where it runs, and whether it has a smart mode.</summary>
+    /// <summary>Whether it has a smart mode.</summary>
     public string Place { get; }
 
     public string Glyph { get; }

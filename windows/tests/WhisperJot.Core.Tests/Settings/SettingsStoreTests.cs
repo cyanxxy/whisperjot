@@ -259,10 +259,10 @@ public sealed class SettingsStoreTests : IDisposable
     [Fact]
     public void Every_cloud_service_knows_which_key_it_needs()
     {
-        Assert.Null(TranscriptionProvider.Parakeet.SecretAccount());
         Assert.All(
-            Enum.GetValues<TranscriptionProvider>().Where(p => p != TranscriptionProvider.Parakeet),
-            p => Assert.NotNull(p.SecretAccount()));
+            Enum.GetValues<TranscriptionProvider>(),
+            p => Assert.Equal(p.RunsOnThisPc(), p.SecretAccount() is null));
+        Assert.True(TranscriptionProvider.Parakeet.RunsOnThisPc() && TranscriptionProvider.Gguf.RunsOnThisPc());
         Assert.Equal(SecretAccount.OpenAI, TranscriptionProvider.OpenAI.SecretAccount());
     }
 }

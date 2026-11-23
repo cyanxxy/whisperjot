@@ -79,12 +79,22 @@ Settings or setup, and stored in `~/Library/Application Support/FluidAudio`.
 | [Parakeet TDT 0.6B v3 (Core ML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by FluidInference | CC-BY-4.0 |
 | [Parakeet Ultra (Core ML)](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | Moondream's post-training of Parakeet v3 | CC-BY-4.0 |
 
-On Windows, Parakeet is downloaded the same way (only on Download in Settings)
+On Windows, models are downloaded the same way (only on Download in Settings)
 into the app's data folder, `Models\GGUF`:
 
 | Model | Origin | License |
 |---|---|---|
 | [Parakeet TDT 0.6B v3 (GGUF, Q8_0)](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by handy-computer | CC-BY-4.0 |
+| [Parakeet Ultra (GGUF, Q8_0)](https://huggingface.co/handy-computer/parakeet-ultra-gguf) | Moondream's post-training of Parakeet v3, converted by handy-computer | CC-BY-4.0 |
+| [Parakeet Unified English 0.6B (GGUF, Q8_0)](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) | NVIDIA `nvidia/parakeet-unified-en-0.6b`, converted by handy-computer. Licensed by NVIDIA Corporation under the NVIDIA Open Model License | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
+| [Cohere Transcribe 03-2026 (GGUF, Q8_0)](https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf) | Cohere, converted by handy-computer | Apache-2.0 |
+| [KB-Whisper Medium (Q5_0)](https://huggingface.co/KBLab/kb-whisper-medium) | National Library of Sweden (KBLab) | Apache-2.0 |
+| [Silero VAD v6.2 (GGUF)](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf) | Silero Team, converted by handy-computer | MIT |
+| The GGUF models of both apps (Whisper, Qwen3-ASR, SenseVoice, Granite, GigaAM, NB-Whisper, ivrit.ai) | named with their licences in `GgufCatalog` | MIT or Apache-2.0 |
+
+The table of which model suits which language, the GPU-health rules and the
+speech detector's thresholds follow [Hex](https://github.com/anomalyco/hex)
+(MIT, Copyright (c) 2026 Christopher Langton).
 
 ## Trademarks
 

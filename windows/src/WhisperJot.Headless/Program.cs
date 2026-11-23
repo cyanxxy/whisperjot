@@ -26,6 +26,8 @@ const string Usage = """
     whisperjot-headless              dictate: hold the dictation key, speak, release
     whisperjot-headless key <name>   save an API key (gemini, openai) in Credential Manager
     whisperjot-headless parakeet     dictate with Parakeet on this PC, downloading it first (740 MB, once)
+    whisperjot-headless local        list the models that run on this PC
+    whisperjot-headless local <id>   dictate with one of them, downloading it first
     whisperjot-headless --verbose    dictate, with debug logging
     """;
 
@@ -33,7 +35,7 @@ if (args is ["key", var name])
 {
     return SaveKey(name);
 }
-if (args is not ([] or ["--verbose"] or ["parakeet"]))
+if (args is not ([] or ["--verbose"] or ["parakeet"] or ["local"] or ["local", _]))
 {
     Console.Error.WriteLine(Usage);
     return 2;
@@ -46,23 +48,37 @@ var exitCode = 0;
 owner.Run(async () =>
 {
     await using var services = WhisperJotServices.Create(owner, loggers);
-    if (args is ["parakeet"])
+    if (args is ["local"])
     {
-        if (!services.Transcription.Providers.Contains(TranscriptionProvider.Parakeet))
+        ListModels(services);
+        return;
+    }
+    if (args is ["parakeet"] or ["local", _])
+    {
+        if (!WhisperJotServices.HasLocalEngine)
         {
             await Console.Error.WriteLineAsync(
                 "This build has no on-device runtime (transcribe.dll). Build it first: ./scripts/build-transcribe.ps1");
             exitCode = 1;
             return;
         }
-        services.Settings.Update(s => s with { TranscriptionProvider = TranscriptionProvider.Parakeet });
-        if (!await DownloadParakeetAsync(services))
+        var id = args is ["local", var named] ? named : ParakeetModel.V3.Id;
+        if (LocalModels.BuiltIn.Concat(services.Imported).FirstOrDefault(m => m.Id == id) is not { } model)
+        {
+            await Console.Error.WriteLineAsync($"No model is called {id}.");
+            ListModels(services);
+            exitCode = 2;
+            return;
+        }
+        if (!await DownloadAsync(services, model))
         {
             exitCode = 1;
             return;
         }
+        services.Settings.Update(s => LocalModels.Choose(s, model));
     }
-    else if (!services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
+    else if (!services.IsServiceReady(services.Settings.Current.TranscriptionProvider)
+        && !services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
     {
         await Console.Error.WriteLineAsync("No API key yet. Save one first: whisperjot-headless key gemini");
         exitCode = 1;
@@ -106,13 +122,22 @@ static void Report(DictationCoordinator coordinator)
     }
 }
 
-static async Task<bool> DownloadParakeetAsync(WhisperJotServices services)
+static void ListModels(WhisperJotServices services)
 {
-    if (services.IsParakeetInstalled)
+    foreach (var (model, badge) in LocalModelAdvice.Picker(services.DictationLanguage, services.Imported))
+    {
+        var notes = string.Join(", ", new[] { badge?.Label(), services.IsInstalled(model) ? "on this PC" : null }.OfType<string>());
+        Console.WriteLine($"{model.Id,-32} {model.DisplayName} — {model.Summary}{(notes.Length > 0 ? $" ({notes})" : "")}");
+    }
+}
+
+static async Task<bool> DownloadAsync(WhisperJotServices services, GgufModel model)
+{
+    if (services.IsInstalled(model))
     {
         return true;
     }
-    Console.WriteLine($"Downloading {ParakeetModel.V3.DisplayName} from huggingface.co…");
+    Console.WriteLine($"Downloading {model.DisplayName} from huggingface.co…");
     var lastPercent = -1;
     var progress = new Progress<double>(fraction =>
     {
@@ -125,7 +150,7 @@ static async Task<bool> DownloadParakeetAsync(WhisperJotServices services)
     });
     try
     {
-        await services.DownloadParakeetAsync(progress, CancellationToken.None);
+        await services.DownloadAsync(model, progress, CancellationToken.None);
         return true;
     }
     catch (GgufInstallException e)

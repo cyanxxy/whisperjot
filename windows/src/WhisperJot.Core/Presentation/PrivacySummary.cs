@@ -35,7 +35,7 @@ public sealed record PrivacySummary(string Audio, string Transcript, string Dict
     /// <param name="appName">The app's display name, from its identity.</param>
     public static PrivacySummary For(TranscriptionProvider service, bool toneMatching, string appName)
     {
-        var name = service.DisplayName();
+        var name = service == TranscriptionProvider.Gguf ? "the model you chose" : service.DisplayName();
         var onThisPc = service.RunsOnThisPc();
         // Gemini's own tone pass goes to the host the audio already went to.
         var alsoGoogle = toneMatching && service != TranscriptionProvider.Gemini;

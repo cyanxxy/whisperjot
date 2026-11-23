@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Window
             ["dictionary"] = () => new DictionaryPage(services, WinRT.Interop.WindowNative.GetWindowHandle(this)),
             [GeneralTag] = () => new GeneralPage(services),
             ["dictation"] = () => new DictationPage(services),
-            ["transcription"] = () => new TranscriptionPage(services),
+            ["transcription"] = () => new TranscriptionPage(services, WinRT.Interop.WindowNative.GetWindowHandle(this)),
             ["privacy"] = () => new PrivacyPage(services),
             ["advanced"] = () => new AdvancedPage(services, logFile),
             ["about"] = () => new AboutPage(services),

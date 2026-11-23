@@ -18,6 +18,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription.Gguf;
 
 namespace WhisperJot.Core.Settings;
 
@@ -232,6 +233,35 @@ internal sealed class HotkeyKeyJsonConverter() : StableIdJsonConverter<Hotkey.Ho
 
 internal sealed class DictionarySourceJsonConverter() : StableIdJsonConverter<DictionarySource>(
     DictionarySourceIds.StableId, DictionarySourceIds.TryParse, DictionarySource.Manual);
+
+internal sealed class GgufDeviceJsonConverter() : StableIdJsonConverter<GgufDevice>(
+    GgufDeviceIds.StableId, GgufDeviceIds.TryParse, GgufDevice.Auto);
+
+/// <summary>Stable names for where on-device models run, in settings.json.</summary>
+internal static class GgufDeviceIds
+{
+    public static string StableId(GgufDevice device) => device switch
+    {
+        GgufDevice.Auto => "auto",
+        GgufDevice.Gpu => "gpu",
+        GgufDevice.Cpu => "cpu",
+        _ => throw new ArgumentOutOfRangeException(nameof(device), device, null),
+    };
+
+    public static bool TryParse(string? id, out GgufDevice device)
+    {
+        foreach (var candidate in Enum.GetValues<GgufDevice>())
+        {
+            if (string.Equals(StableId(candidate), id, StringComparison.Ordinal))
+            {
+                device = candidate;
+                return true;
+            }
+        }
+        device = default;
+        return false;
+    }
+}
 
 /// <summary>Stable names for the hotkey choice in settings.json.</summary>
 internal static class HotkeyKeyIds

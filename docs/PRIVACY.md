@@ -195,16 +195,25 @@ the clipboard.
 
 The Windows app (in development) keeps every promise above. The hosts are the
 same: the transcription service you chose, Gemini for the optional tone pass,
-`huggingface.co` (and its download CDN) for the Parakeet model when you click
+`huggingface.co` (and its download CDN) for an on-device model when you click
 Download, and nothing else. Where Windows works differently:
 
-- **Parakeet** is the same NVIDIA Parakeet TDT 0.6B v3, as a 740 MB GGUF file
-  run by transcribe.cpp instead of Core ML. It is downloaded once, from a
-  pinned commit of `handy-computer/parakeet-tdt-0.6b-v3-gguf`, checked against
-  its published SHA-256 before it is used, and stored in the app's data folder
-  under `Models\GGUF`. After that no audio, text or Dictionary term leaves the
-  PC to transcribe. The download requests carry the app's name (no version)
-  and the byte range they ask for, nothing about you.
+- **On-device models** (Parakeet, Parakeet Ultra, Parakeet Unified English, Whisper, Qwen3-ASR, Cohere,
+  SenseVoice, Granite, GigaAM, NB-Whisper, KB-Whisper, ivrit.ai) are GGUF files
+  run by transcribe.cpp. Each is downloaded once, from a pinned commit, checked
+  against its published SHA-256 before it is used, and stored in the app's data
+  folder under `Models\GGUF`. The speech detector (Silero VAD, 1.2 MB) comes
+  with the first one, or from its own button in Dictation. After that no audio,
+  text or Dictionary term leaves the PC to transcribe. The download requests
+  carry the app's name (no version) and the byte range they ask for, nothing
+  about you.
+- **A model file of your own** is copied into that folder and read there. It is
+  never uploaded, and removing it leaves your original alone.
+- **The speech detector** listens to a finished recording on this PC, whichever
+  service transcribes, and a recording with nobody in it is dropped before
+  anything is sent. It is off until it is downloaded, and a switch in Dictation.
+- **Your graphics card.** Which one failed, or was slower than the processor, is
+  remembered in `gpu-failures.json` in the data folder, and goes nowhere else.
 
 - **API keys** are stored in Windows Credential Manager, encrypted by Windows
   with your logon credentials, never in files or settings. Unlike the macOS

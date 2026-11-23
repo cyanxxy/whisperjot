@@ -30,10 +30,12 @@ public interface ILocalSpeechRuntime
     /// <param name="model">An installed model.</param>
     /// <param name="samples">16 kHz mono, in [-1, 1].</param>
     /// <param name="vocabulary">Dictionary terms, in priority order; a model that cannot use them ignores them.</param>
+    /// <param name="language">The language to tell the model, or null to let it hear for itself.</param>
     /// <param name="cancellationToken">Cancels the wait for the runtime, not a run already started.</param>
     /// <returns>The transcript, possibly empty.</returns>
     /// <exception cref="TranscriptionException">With <see cref="TranscriptionErrorKind.LocalModel"/>: the load or the run failed.</exception>
-    Task<string> TranscribeAsync(GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, CancellationToken cancellationToken);
+    Task<string> TranscribeAsync(
+        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -45,33 +47,41 @@ public sealed class LocalModelEngine : ITranscriptionEngine
     /// <summary>
     /// Parakeet's shortest input: shorter clips are padded with silence to this
     /// length. From Hex (<c>dictation.rs</c>, <c>MINIMUM_PARAKEET_DURATION</c>),
-    /// which pads every Parakeet clip so a one-word dictation still decodes.
+    /// which pads every Parakeet clip so a one-word dictation still decodes. The
+    /// other families are given the same: Whisper pads to 30 s itself.
     /// </summary>
     internal static readonly TimeSpan MinimumInput = TimeSpan.FromMilliseconds(1500);
 
     /// <summary>Time for loading the model on top of the run itself.</summary>
     internal static readonly TimeSpan LoadAllowance = TimeSpan.FromMinutes(1);
 
-    private readonly GgufModel _model;
+    /// <summary>What History records when the chosen model is gone.</summary>
+    internal const string NoModel = "none";
+
+    private readonly Func<GgufModel?> _model;
+    private readonly Func<GgufModel, string?> _language;
     private readonly FileLayoutRoot _root;
     private readonly ILocalSpeechRuntime _runtime;
     private readonly TimeProvider _time;
 
     /// <summary>Creates the engine.</summary>
-    /// <param name="model">The pinned model it runs.</param>
+    /// <param name="model">The model chosen now, read per dictation; null when the chosen one is gone.</param>
+    /// <param name="language">The language to tell a model, or null.</param>
     /// <param name="root">The app's data folder, where models are installed.</param>
     /// <param name="runtime">The native runtime.</param>
     /// <param name="time">The clock for the deadline.</param>
-    public LocalModelEngine(GgufModel model, FileLayoutRoot root, ILocalSpeechRuntime runtime, TimeProvider? time = null)
+    public LocalModelEngine(
+        Func<GgufModel?> model, Func<GgufModel, string?> language, FileLayoutRoot root, ILocalSpeechRuntime runtime, TimeProvider? time = null)
     {
         _model = model;
+        _language = language;
         _root = root;
         _runtime = runtime;
         _time = time ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
-    public string ModelId => _model.Id;
+    public string ModelId => _model()?.Id ?? NoModel;
 
     /// <inheritdoc />
     public bool AnswersTheSameTwice => true;
@@ -81,14 +91,20 @@ public sealed class LocalModelEngine : ITranscriptionEngine
         AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(upload);
-        if (!GgufCatalog.IsInstalled(_root, _model))
+        // Once: the choice can change while this runs.
+        if (_model() is not { } model)
+        {
+            throw new TranscriptionException(
+                TranscriptionErrorKind.ModelUnavailable, "The model you chose is no longer on this PC. Pick another in Settings › Transcription", NoModel);
+        }
+        if (!GgufCatalog.IsInstalled(_root, model))
         {
             // ModelUnavailable, not LocalModel: the recording waits in History
             // for the download, which drains it, instead of being retried
             // against a model that is not there.
             throw new TranscriptionException(
                 TranscriptionErrorKind.ModelUnavailable,
-                $"Download {_model.DisplayName} in Settings › Transcription", _model.Id);
+                $"Download {model.DisplayName} in Settings › Transcription", model.Id);
         }
         if (upload.MimeType != RawPcmEncoder.MimeType)
         {
@@ -108,7 +124,7 @@ public sealed class LocalModelEngine : ITranscriptionEngine
         var budget = TimeSpan.FromTicks(Math.Max(deadline.Ticks, (duration + LoadAllowance).Ticks));
         try
         {
-            var text = await _runtime.TranscribeAsync(_model, samples, keywords, cancellationToken)
+            var text = await _runtime.TranscribeAsync(model, samples, keywords, _language(model), cancellationToken)
                 .WaitAsync(budget, _time, cancellationToken)
                 .ConfigureAwait(false);
             return text.Trim();
@@ -129,14 +145,20 @@ public sealed class LocalModelEngine : ITranscriptionEngine
     /// </summary>
     internal static float[] Samples(ReadOnlySpan<byte> pcm)
     {
-        var count = pcm.Length / 2;
-        if (count == 0)
-        {
-            return [];
-        }
+        var samples = Unpadded(pcm);
         var minimum = (int)(MinimumInput.TotalSeconds * FileLayout.SampleRate);
-        var samples = new float[Math.Max(count, minimum)];
-        for (var i = 0; i < count; i++)
+        if (samples.Length > 0 && samples.Length < minimum)
+        {
+            Array.Resize(ref samples, minimum);
+        }
+        return samples;
+    }
+
+    /// <summary>The master as floats, as long as it is.</summary>
+    internal static float[] Unpadded(ReadOnlySpan<byte> pcm)
+    {
+        var samples = new float[pcm.Length / 2];
+        for (var i = 0; i < samples.Length; i++)
         {
             samples[i] = BinaryPrimitives.ReadInt16LittleEndian(pcm[(2 * i)..]) / 32768f;
         }

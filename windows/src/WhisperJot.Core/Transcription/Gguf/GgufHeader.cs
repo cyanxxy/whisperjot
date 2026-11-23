@@ -1,0 +1,195 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+using System.Buffers.Binary;
+using System.Text;
+
+namespace WhisperJot.Core.Transcription.Gguf;
+
+/// <summary>What a GGUF file says it is, read from its header without loading it.</summary>
+/// <param name="Architecture">The model family (<c>general.architecture</c>), or null when it does not say.</param>
+/// <param name="Name">The publisher's name for it.</param>
+/// <param name="License">The licence it names.</param>
+/// <param name="Languages">The languages it declares, if any.</param>
+public sealed record GgufHeader(string? Architecture, string? Name, string? License, IReadOnlyList<string> Languages)
+{
+    /// <summary>One metadata string. Vocabularies live in arrays, so nothing legitimate approaches this.</summary>
+    internal const int MaxStringBytes = 1 << 16;
+
+    /// <summary>Metadata entries; the largest catalog model uses a few hundred.</summary>
+    internal const int MaxEntries = 4_096;
+
+    /// <summary>Entries in one metadata array: a vocabulary is the big one.</summary>
+    internal const int MaxArray = 1 << 20;
+
+    /// <summary>How far into the file the header may run, whatever the file claims.</summary>
+    internal const long MaxHeaderBytes = 64L << 20;
+
+    private const int MaxTensors = 200_000;
+
+    /// <summary>
+    /// Reads a file's header. The file is untrusted: every length is checked
+    /// against a cap before anything is reserved for it. The layout is ggml's
+    /// own (<c>gguf.h</c>), as the macOS app's GGUFHeader reads it.
+    /// </summary>
+    /// <param name="stream">The file, from its start.</param>
+    /// <exception cref="InvalidDataException">It is not a GGUF file, or not a sane one; the message says which.</exception>
+    public static GgufHeader Read(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var reader = new Reader(stream);
+        if (!reader.Bytes(4).SequenceEqual("GGUF"u8))
+        {
+            throw new InvalidDataException("it is not a GGUF file");
+        }
+        var version = reader.UInt32();
+        // ggml refuses v1 itself; v2 and v3 share this layout.
+        if (version is not (2 or 3))
+        {
+            throw new InvalidDataException($"it is GGUF version {version}, which this app cannot read");
+        }
+        reader.Count(MaxTensors, "tensors");
+        var entries = reader.Count(MaxEntries, "metadata entries");
+        var header = new GgufHeader(null, null, null, []);
+        for (var i = 0; i < entries; i++)
+        {
+            var key = reader.Text();
+            var type = reader.UInt32();
+            header = (key, type) switch
+            {
+                ("general.architecture", StringType) => header with { Architecture = reader.Text() },
+                ("general.name", StringType) => header with { Name = reader.Text() },
+                ("general.license", StringType) => header with { License = reader.Text() },
+                ("general.languages", ArrayType) => header with { Languages = reader.Texts() },
+                _ => reader.Skip(type, header),
+            };
+        }
+        return header;
+    }
+
+    private const uint StringType = 8;
+    private const uint ArrayType = 9;
+
+    private static int? Width(uint type) => type switch
+    {
+        0 or 1 or 7 => 1,
+        2 or 3 => 2,
+        4 or 5 or 6 => 4,
+        10 or 11 or 12 => 8,
+        _ => null,
+    };
+
+    private sealed class Reader(Stream stream)
+    {
+        private readonly byte[] _chunk = new byte[MaxStringBytes];
+        private long _consumed;
+
+        public ReadOnlySpan<byte> Bytes(int count)
+        {
+            Claim(count);
+            var span = _chunk.AsSpan(0, count);
+            try
+            {
+                stream.ReadExactly(span);
+            }
+            catch (EndOfStreamException e)
+            {
+                throw new InvalidDataException("it ends in the middle of its header", e);
+            }
+            return span;
+        }
+
+        public uint UInt32() => BinaryPrimitives.ReadUInt32LittleEndian(Bytes(4));
+
+        /// <summary>A 64-bit count, refused beyond <paramref name="limit"/> before it sizes anything.</summary>
+        public int Count(int limit, string what)
+        {
+            var raw = BinaryPrimitives.ReadUInt64LittleEndian(Bytes(8));
+            return raw <= (ulong)limit ? (int)raw : throw new InvalidDataException($"it claims {raw} {what}");
+        }
+
+        public string Text() => Encoding.UTF8.GetString(Bytes(Count(MaxStringBytes, "bytes of text")));
+
+        public List<string> Texts()
+        {
+            var type = UInt32();
+            var count = Count(MaxArray, "array entries");
+            var texts = new List<string>();
+            for (var i = 0; i < count; i++)
+            {
+                if (type == StringType)
+                {
+                    texts.Add(Text());
+                }
+                else
+                {
+                    SkipBytes(Width(type) ?? throw Unknown(type));
+                }
+            }
+            return texts;
+        }
+
+        /// <summary>Steps over a value, returning <paramref name="header"/> unchanged.</summary>
+        public GgufHeader Skip(uint type, GgufHeader header)
+        {
+            switch (type)
+            {
+                case StringType:
+                    SkipBytes(Count(MaxStringBytes, "bytes of text"));
+                    break;
+                case ArrayType:
+                    SkipArray();
+                    break;
+                default:
+                    SkipBytes(Width(type) ?? throw Unknown(type));
+                    break;
+            }
+            return header;
+        }
+
+        private void SkipArray()
+        {
+            var type = UInt32();
+            var count = Count(MaxArray, "array entries");
+            if (type != StringType)
+            {
+                SkipBytes((Width(type) ?? throw Unknown(type)) * (long)count);
+                return;
+            }
+            for (var i = 0; i < count; i++)
+            {
+                SkipBytes(Count(MaxStringBytes, "bytes of text"));
+            }
+        }
+
+        private void SkipBytes(long count)
+        {
+            while (count > 0)
+            {
+                count -= Bytes((int)Math.Min(count, _chunk.Length)).Length;
+            }
+        }
+
+        private void Claim(int count)
+        {
+            _consumed += count;
+            if (_consumed > MaxHeaderBytes)
+            {
+                throw new InvalidDataException("its header never ends");
+            }
+        }
+
+        private static InvalidDataException Unknown(uint type) => new($"it holds metadata of unknown type {type}");
+    }
+}

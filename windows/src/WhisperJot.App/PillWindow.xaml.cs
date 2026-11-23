@@ -81,7 +81,7 @@ public sealed partial class PillWindow : Window
         _coordinator = services.Coordinator;
         var settings = services.Settings;
         _presenter = new PillPresenter(
-            () => settings.Current.TranscriptionProvider.DisplayName(),
+            () => services.ServiceName,
             () => HasServiceKey(services),
             () => settings.Current.HotkeyKey.DisplayName(),
             () => settings.Current.TranscriptionProvider.RunsOnThisPc());

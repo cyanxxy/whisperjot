@@ -54,6 +54,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly WorkstationEvents _workstation;
     private readonly GgufRuntime _speechRuntime;
     private readonly GgufDownloader _models;
+    private readonly FileLayoutRoot _localRoot;
+    private readonly SemaphoreSlim _detectorGate = new(1, 1);
+    /// <summary>Stops what nobody waits for when the app quits.</summary>
+    private readonly CancellationTokenSource _lifetime = new();
+    private IReadOnlyList<GgufModel>? _imported;
 
     /// <summary>
     /// The newest hotkey press whose intent has reached the coordinator; the
@@ -100,7 +105,12 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         var models = new FileLayoutRoot(Layout.Root);
-        _speechRuntime = new GgufRuntime(models, BuildVersion(), loggers.CreateLogger<GgufRuntime>());
+        Imports = new ImportedModels(models);
+        _speechRuntime = new GgufRuntime(
+            models, BuildVersion(), () => Settings.Current.LocalDevice,
+            () => TimeSpan.FromMinutes(Settings.Current.LocalModelIdleMinutes),
+            () => LocalModels.BuiltIn.Concat(Imported).Any(IsInstalled), time, loggers.CreateLogger<GgufRuntime>());
+        _localRoot = models;
         _downloads = new HttpClient(
             new SocketsHttpHandler { ConnectTimeout = TimeoutPolicy.Connect, PooledConnectionLifetime = TimeSpan.FromMinutes(5) },
             disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
@@ -116,7 +126,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             loggers.CreateLogger<InsertionCoordinator>(), time);
 
         Coordinator = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
-            () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>(), time), Transcription, insertion, Layout)
+            () => new WasapiCapture(loggers.CreateLogger<WasapiCapture>(), time),
+            // A dictation is asked whether anyone spoke; a Retry from History is the user's own answer.
+            new SpeechGatedTranscriptionService(Transcription, _speechRuntime, () => Settings.Current.SpeechGate),
+            insertion, Layout)
         {
             ContextProvider = ForegroundWindow.CaptureContext,
             Time = time,
@@ -295,7 +308,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public bool IsServiceReady(TranscriptionProvider provider) =>
         provider.SecretAccount() is { } account
             ? Secrets.Has(account)
-            : GgufRuntime.IsPresent && IsParakeetInstalled;
+            : GgufRuntime.IsPresent && ChosenLocalModel(provider) is { } model && IsInstalled(model);
 
     /// <summary>
     /// Whether <paramref name="account"/> has a key, for showing: a Credential
@@ -315,37 +328,154 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         }
     }
 
-    /// <summary>Whether Parakeet's model is on this PC.</summary>
-    public bool IsParakeetInstalled => GgufCatalog.IsInstalled(new FileLayoutRoot(Layout.Root), ParakeetModel.V3);
+    /// <summary>The files the user imported.</summary>
+    public ImportedModels Imports { get; }
+
+    /// <summary>Whether this build can run models on this PC at all.</summary>
+    public static bool HasLocalEngine => GgufRuntime.IsPresent;
+
+    /// <summary>Whether it can run them on a GPU.</summary>
+    public static bool HasVulkan => GgufRuntime.HasVulkan;
+
+    /// <summary>What the on-device engine has loaded, and where.</summary>
+    public LocalEngineStatus LocalEngine => _speechRuntime.Status;
+
+    /// <summary>The on-device engine's status changed. Raised on the thread pool.</summary>
+    public event EventHandler? LocalEngineChanged
+    {
+        add => _speechRuntime.StatusChanged += value;
+        remove => _speechRuntime.StatusChanged -= value;
+    }
+
+    /// <summary>The imported models. Read from disk once, and again after a change.</summary>
+    public IReadOnlyList<GgufModel> Imported => _imported ??= Imports.List();
+
+    /// <summary>The language on-device models are chosen by and told.</summary>
+    public string DictationLanguage => DictationLanguages.Resolve(Settings.Current.DictationLanguage, DictationLanguages.System());
+
+    /// <summary>The model an on-device service runs; null when the chosen one is gone, and for a cloud service.</summary>
+    public GgufModel? ChosenLocalModel(TranscriptionProvider provider) => provider.RunsOnThisPc()
+        ? LocalModels.Chosen(provider, Settings.Current, Imported, DictationLanguages.System())
+        : null;
+
+    /// <summary>What to call the chosen service in a message: an on-device one by its model.</summary>
+    public string ServiceName
+    {
+        get
+        {
+            var provider = Settings.Current.TranscriptionProvider;
+            return ChosenLocalModel(provider)?.DisplayName ?? provider.DisplayName();
+        }
+    }
+
+    /// <summary>Whether a model is on this PC.</summary>
+    public bool IsInstalled(GgufModel model) => GgufCatalog.IsInstalled(_localRoot, model);
+
+    /// <summary>Whether recordings can be checked for speech: the engine and its detector are both here.</summary>
+    public bool HasSpeechDetector => HasLocalEngine && IsInstalled(LocalModels.SpeechDetector);
 
     /// <summary>
-    /// Downloads Parakeet's model, resuming whatever an earlier attempt left,
-    /// then sends the recordings that were waiting for it.
+    /// Downloads a model, resuming whatever an earlier attempt left, then sends
+    /// the recordings that were waiting for it. The speech detector, a megabyte,
+    /// follows on its own: a model that is here is used, whatever becomes of that.
     /// </summary>
+    /// <param name="model">The model.</param>
     /// <param name="progress">From 0 to 1; reported on the thread pool.</param>
     /// <param name="cancellationToken">Stops the download; the bytes so far are kept for the next try.</param>
     /// <exception cref="GgufInstallException">It could not be downloaded; the message is for the user.</exception>
-    public async Task DownloadParakeetAsync(IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task DownloadAsync(GgufModel model, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        await _models.InstallAsync(ParakeetModel.V3, progress, cancellationToken).ConfigureAwait(false);
-        if (Settings.Current.TranscriptionProvider == TranscriptionProvider.Parakeet)
+        await _models.InstallAsync(model, progress, cancellationToken).ConfigureAwait(false);
+        OnLocalModelArrived(model);
+        _ = FollowWithSpeechDetectorAsync();
+    }
+
+    /// <summary>Never faults, so it may be fired and forgotten; quitting stops it.</summary>
+    private async Task FollowWithSpeechDetectorAsync()
+    {
+        try
         {
-            // Dictations made before the download failed "model", and ones a cloud
-            // service refused may be why Parakeet was chosen: as on macOS, the
-            // model's arrival lifts what a new key would. With another service
-            // chosen there is nothing to re-send, and it would go to that service.
-            RetryQueue.RequestDrain(DrainTrigger.ApiKeyChanged);
+            await DownloadSpeechDetectorAsync(_lifetime.Token).ConfigureAwait(false);
         }
-        PrewarmIfChosen(Settings.Current);
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // Quitting; what arrived is kept for the next time.
+        }
+    }
+
+    /// <summary>Downloads the speech detector. Never a reason for a model's download to fail: without it nothing is dropped.</summary>
+    /// <returns>Whether it is here now.</returns>
+    public async Task<bool> DownloadSpeechDetectorAsync(CancellationToken cancellationToken)
+    {
+        // One at a time: two models arriving together would write one partial file.
+        await _detectorGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (HasSpeechDetector)
+            {
+                return true;
+            }
+            await _models.InstallAsync(LocalModels.SpeechDetector, progress: null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (GgufInstallException e)
+        {
+            Log.DetectorDownloadFailed(_log, e.Message);
+            return false;
+        }
+        finally
+        {
+            _detectorGate.Release();
+        }
+        LocalModelChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>Copies in a model file the user has.</summary>
+    /// <exception cref="GgufInstallException">It cannot be used; the message is for the user.</exception>
+    public async Task<GgufModel> ImportAsync(string path, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var model = await Imports.ImportAsync(path, progress, cancellationToken).ConfigureAwait(false);
+        _imported = null;
+        OnLocalModelArrived(model);
+        return model;
+    }
+
+    /// <summary>Unloads and deletes a model.</summary>
+    /// <exception cref="IOException">The file is held by another program.</exception>
+    public async Task RemoveAsync(GgufModel model, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        await _speechRuntime.UnloadAsync(model, cancellationToken).ConfigureAwait(false);
+        if (model.IsImported)
+        {
+            Imports.Remove(model);
+            _imported = null;
+        }
+        else
+        {
+            _models.Remove(model);
+        }
         LocalModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Unloads and deletes Parakeet's model.</summary>
-    /// <exception cref="IOException">The file is held by another program.</exception>
-    public async Task RemoveParakeetAsync(CancellationToken cancellationToken)
+    /// <summary>Forgets the GPUs that failed or were slow, so the next dictation tries again.</summary>
+    public async Task RetryGpuAsync(CancellationToken cancellationToken)
     {
-        await _speechRuntime.UnloadAsync(cancellationToken).ConfigureAwait(false);
-        _models.Remove(ParakeetModel.V3);
+        await _speechRuntime.RetryGpuAsync(cancellationToken).ConfigureAwait(false);
+        PrewarmIfChosen(Settings.Current);
+    }
+
+    private void OnLocalModelArrived(GgufModel model)
+    {
+        if (ChosenLocalModel(Settings.Current.TranscriptionProvider)?.Id == model.Id)
+        {
+            // Dictations made before the download failed "model", and ones a cloud
+            // service refused may be why it was chosen: as on macOS, the model's
+            // arrival lifts what a new key would. With another service chosen there
+            // is nothing to re-send, and it would go to that service.
+            RetryQueue.RequestDrain(DrainTrigger.ApiKeyChanged);
+        }
+        PrewarmIfChosen(Settings.Current);
         LocalModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -361,6 +491,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             return;
         }
         Settings.Changed -= OnSettingsChanged;
+        await _lifetime.CancelAsync();
         _switchDrain.Dispose();
         _retentionTimer?.Dispose();
         _workstation.Dispose();
@@ -378,6 +509,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Dictionary.Dispose();
         LearningEvidence.Dispose();
         _folderLock.Dispose();
+        _lifetime.Dispose();
+        _detectorGate.Dispose();
     }
 
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time, FileLayoutRoot models)
@@ -423,11 +556,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                     new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
                         loggers.CreateLogger<GrokEngine>(), _network),
                     flac),
-                // FLAC: listed by OpenRouter's guide and reference, half the bytes against its 25 MB cap.
+                // FLAC for most, half the bytes against its 25 MB cap; WAV for the models documented with it.
                 [TranscriptionProvider.OpenRouter] = Service(
                     new OpenRouterEngine(_http, Key(SecretAccount.OpenRouter), Pinned(TranscriptionProvider.OpenRouter), time,
                         loggers.CreateLogger<OpenRouterEngine>(), _network),
-                    flac),
+                    new OpenRouterEncoder(() => OpenRouterApi.ResolveModel(Settings.Current.ModelOverride(TranscriptionProvider.OpenRouter)))),
                 // WAV: the only container Meta's file endpoint takes.
                 [TranscriptionProvider.Meta] = Service(
                     new MetaEngine(_http, Key(SecretAccount.Meta), Pinned(TranscriptionProvider.Meta), time,
@@ -435,12 +568,18 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                     wav),
             };
         // Offered only when this build carries the runtime, so nobody downloads
-        // 740 MB for a model the app cannot run (scripts/build-transcribe.ps1).
+        // gigabytes for a model the app cannot run (scripts/build-transcribe.ps1).
         if (GgufRuntime.IsPresent)
         {
             // On this PC: the master as it is, since nothing is uploaded.
-            services[TranscriptionProvider.Parakeet] = Service(
-                new LocalModelEngine(ParakeetModel.V3, models, _speechRuntime, time), new RawPcmEncoder());
+            ITranscriptionService Local(TranscriptionProvider provider) => Service(
+                new LocalModelEngine(
+                    () => ChosenLocalModel(provider),
+                    model => LocalModels.LanguageHint(model, DictationLanguage, DictationLanguages.System()),
+                    models, _speechRuntime, time),
+                new RawPcmEncoder());
+            services[TranscriptionProvider.Parakeet] = Local(TranscriptionProvider.Parakeet);
+            services[TranscriptionProvider.Gguf] = Local(TranscriptionProvider.Gguf);
         }
         return new RoutingTranscriptionService(geminiService, services, () => Settings.Current.TranscriptionProvider);
     }
@@ -517,7 +656,6 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)
     {
-        PrewarmIfChosen(e.Settings);
         Hook.SetKey(e.Settings.HotkeyKey);
         Hook.SetDoubleTapLock(e.Settings.DoubleTapLock);
         if (Interlocked.Exchange(ref _retentionDays, e.Settings.AudioRetentionDays) != e.Settings.AudioRetentionDays)
@@ -525,12 +663,23 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             PurgeExpiredAudio();
         }
         var before = Interlocked.Exchange(ref _lastSettings, e.Settings);
+        if (before.LocalModelIdleMinutes != e.Settings.LocalModelIdleMinutes)
+        {
+            _speechRuntime.IdleChanged();
+        }
+        if (LocalModels.LoadsDifferently(before, e.Settings))
+        {
+            // Not for every switch: a model let go while idle is not loaded again by turning sounds off.
+            PrewarmIfChosen(e.Settings);
+        }
         if (before.TranscriptionProvider != e.Settings.TranscriptionProvider)
         {
             _switchDrain.ServiceChanged();
         }
-        else if (DrainTriggerRules.ForConfigChange(before, e.Settings) is { } trigger)
+        else if (DrainTriggerRules.ForConfigChange(before, e.Settings) is { } trigger
+            && (!e.Settings.TranscriptionProvider.RunsOnThisPc() || IsServiceReadyOrUnknown(e.Settings.TranscriptionProvider)))
         {
+            // (A local model still to be downloaded drains when it arrives.)
             // Rows waiting on the service's model or endpoint: this is what they waited for.
             RetryQueue.RequestDrain(trigger);
         }
@@ -557,12 +706,15 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// </summary>
     private void PrewarmIfChosen(SettingsSnapshot settings)
     {
-        if (settings.TranscriptionProvider != TranscriptionProvider.Parakeet || !GgufRuntime.IsPresent || !IsParakeetInstalled)
+        if (!GgufRuntime.IsPresent
+            || ChosenLocalModel(settings.TranscriptionProvider) is not { } model
+            || !IsInstalled(model))
         {
             return;
         }
         // Never faults: the runtime logs a failed load, and the next dictation reports it.
-        _ = _speechRuntime.PrewarmAsync(ParakeetModel.V3, CancellationToken.None);
+        _ = _speechRuntime.PrewarmAsync(
+            model, () => ChosenLocalModel(Settings.Current.TranscriptionProvider)?.Id == model.Id, CancellationToken.None);
     }
 
     /// <summary>
@@ -590,6 +742,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Reading whether a key is saved failed")]
         public static partial void KeyCheckFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The speech detector could not be downloaded; recordings are not checked for speech ({Reason})")]
+        public static partial void DetectorDownloadFailed(ILogger logger, string reason);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Sweeping expired recordings failed; the next sweep retries")]
         public static partial void PurgeFailed(ILogger logger, Exception exception);

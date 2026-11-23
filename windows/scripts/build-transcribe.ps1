@@ -17,13 +17,14 @@
 Builds transcribe.cpp for Windows: the on-device runtime Parakeet runs on.
 
 .DESCRIPTION
-    ./scripts/build-transcribe.ps1 [-Arch x64|arm64] [-Source <path-to-transcribe.cpp>]
+    ./scripts/build-transcribe.ps1 [-Arch x64|arm64] [-Source <path-to-transcribe.cpp>] [-CpuOnly]
 
 With no -Source it fetches the pinned revision into build/transcribe.cpp. The
 DLLs land in build/transcribe/<arch>/ (gitignored), where
 WhisperJot.Platform.Windows picks them up and copies them beside the app and
-the headless harness. Nothing requires them: without them the app builds,
-tests and runs, and simply does not offer Parakeet.
+the headless harness. The app project refuses to build without them
+(-p:AllowNoLocalEngine=true skips that), because an app without them looks the
+same and quietly has no on-device models. ./scripts/build.ps1 runs this first.
 
 Why it is built here: transcribe.cpp publishes no Windows release asset, the
 same reason macos/scripts/build-transcribe.sh exists.
@@ -44,8 +45,8 @@ The shape, and why:
     Arm with. It needs LLVM (winget install LLVM.LLVM) and Ninja.
   * Vulkan on x64, CPU on Arm64, as Hex ships them (anomalyco/hex,
     .github/workflows/check-windows.yml, read 2026-11-15). Vulkan needs the
-    LunarG SDK (VULKAN_SDK set); without it the x64 build is CPU-only, and
-    says so.
+    LunarG SDK, and an x64 build without it stops: a CPU-only engine is several
+    times slower and looks the same. -CpuOnly asks for one on purpose.
   * Every x64 CPU variant (GGML_CPU_ALL_VARIANTS): ggml picks the best one
     for the CPU it finds at run time, so one build is fast on a new CPU and
     does not crash with an illegal instruction on an old one.
@@ -57,7 +58,9 @@ The shape, and why:
 param(
     [ValidateSet('x64', 'arm64')]
     [string] $Arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }),
-    [string] $Source
+    [string] $Source,
+    # An engine with no GPU support, for a PC that cannot install the Vulkan SDK.
+    [switch] $CpuOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,6 +90,10 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     throw 'cmake not found: install the "C++ CMake tools for Windows" component of Visual Studio, or CMake itself.'
 }
 
+if (-not $Source -and (Test-Path $src) -and (git -C $src rev-parse HEAD 2>$null) -ne $Revision) {
+    # Left by an older pin; only a checkout made here is replaced.
+    Remove-Item -Recurse -Force $src, $obj -ErrorAction SilentlyContinue
+}
 if (-not (Test-Path $src)) {
     Write-Host "==> fetching transcribe.cpp @ $Revision"
     New-Item -ItemType Directory -Force -Path $src | Out-Null
@@ -110,10 +117,14 @@ if ($built -ne $Revision) {
 
 $vulkan = 'OFF'
 if ($Arch -eq 'x64') {
-    if ($env:VULKAN_SDK) {
+    # A shell opened before the SDK was installed does not have the variable yet.
+    if (-not $env:VULKAN_SDK) { $env:VULKAN_SDK = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine') }
+    if ($CpuOnly) {
+        Write-Warning 'Building a CPU-only engine, as asked.'
+    } elseif ($env:VULKAN_SDK -and (Test-Path $env:VULKAN_SDK)) {
         $vulkan = 'ON'
     } else {
-        Write-Warning 'VULKAN_SDK is not set: building CPU-only. Install the LunarG Vulkan SDK for GPU transcription.'
+        throw 'The Vulkan SDK was not found, and models need it to run on the GPU. Run ./scripts/setup.ps1, or pass -CpuOnly.'
     }
 }
 
@@ -173,6 +184,10 @@ if (-not (Test-Path (Join-Path $out 'transcribe.dll'))) {
     throw "transcribe.dll was not produced in $stage/bin"
 }
 
+if ($vulkan -eq 'ON' -and -not (Test-Path (Join-Path $out 'ggml-vulkan.dll'))) {
+    throw "ggml-vulkan.dll was not produced in $stage/bin"
+}
+
 # The Visual C++ runtime, from the toolset that built the DLLs.
 $crt = $null
 if ($env:VCToolsRedistDir) {
@@ -188,6 +203,9 @@ if (-not $crt) {
 }
 if (-not $crt) { throw "no Visual C++ runtime found for $Arch to deploy beside transcribe.dll" }
 Copy-Item (Join-Path $crt.FullName '*.dll') $out
+
+# What was built, so build.ps1 knows when it is out of date.
+Set-Content -Path (Join-Path $out 'built.txt') -Value "$built vulkan=$vulkan"
 
 Write-Host "==> $out"
 Get-ChildItem $out | ForEach-Object { Write-Host "    $($_.Name)" }

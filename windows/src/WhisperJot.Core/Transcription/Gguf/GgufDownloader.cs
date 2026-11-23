@@ -135,14 +135,20 @@ public sealed partial class GgufDownloader
             progress?.Report(1);
             return;
         }
-        Directory.CreateDirectory(GgufCatalog.Directory(_root));
         var partial = GgufCatalog.PartialPath(_root, model);
-
         var have = Math.Max(0, GgufCatalog.Size(partial));
-        if (have > model.Bytes)
+        try
         {
-            File.Delete(partial);
-            have = 0;
+            Directory.CreateDirectory(GgufCatalog.Directory(_root));
+            if (have > model.Bytes)
+            {
+                File.Delete(partial);
+                have = 0;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw NotSaved(model, e);
         }
         progress?.Report((double)have / model.Bytes);
 
@@ -185,11 +191,19 @@ public sealed partial class GgufDownloader
                 // The disk, not the network (a failed read of the response is
                 // an HttpIOException, above): retrying will not help, and
                 // network advice would send the user the wrong way.
-                throw new GgufInstallException($"Couldn't save {model.DisplayName} on this PC: {e.Message}", e);
+                throw NotSaved(model, e);
             }
         }
 
-        await PromoteAsync(partial, model, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await PromoteAsync(partial, model, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A scanner holding the fresh file, say. It is whole: a retry only has to rename it.
+            throw NotSaved(model, e);
+        }
         progress?.Report(1);
         Log.Installed(_logger, model.Id);
     }
@@ -284,6 +298,9 @@ public sealed partial class GgufDownloader
         }
         return written;
     }
+
+    private static GgufInstallException NotSaved(GgufModel model, Exception inner) =>
+        new($"Couldn't save {model.DisplayName} on this PC: {inner.Message}", inner);
 
     /// <summary>Verify, flush, then rename over the installed name in one step.</summary>
     private async Task PromoteAsync(string partial, GgufModel model, CancellationToken cancellationToken)

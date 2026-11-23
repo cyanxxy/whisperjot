@@ -35,6 +35,21 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" />
   </ItemGroup>
 
+  <!-- An app without the on-device engine builds and looks the same, and quietly
+       has no local models: once it was shipped that way by a build that forgot
+       a step. So a build without it, or on x64 without its GPU module, stops. -->
+  <Target Name="RequireLocalEngine" BeforeTargets="BeforeBuild" Condition="'$(OS)' == 'Windows_NT' and '$(AllowNoLocalEngine)' != 'true'">
+    <PropertyGroup>
+      <_EngineArch>x64</_EngineArch>
+      <_EngineArch Condition="'$(Platform)' == 'ARM64' or $(RuntimeIdentifier.EndsWith('-arm64'))">arm64</_EngineArch>
+      <_EngineDir>$(MSBuildThisFileDirectory)..\..\build\transcribe\$(_EngineArch)\</_EngineDir>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_EngineDir)transcribe.dll')"
+           Text="The on-device engine is not built for $(_EngineArch). Run scripts\build.ps1, or pass -p:AllowNoLocalEngine=true for an app without local models." />
+    <Error Condition="'$(_EngineArch)' == 'x64' and '$(AllowNoVulkan)' != 'true' and !Exists('$(_EngineDir)ggml-vulkan.dll')"
+           Text="The on-device engine was built without Vulkan. Run scripts\setup.ps1, then scripts\build.ps1, or pass -p:AllowNoVulkan=true for a CPU-only one." />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\WhisperJot.Platform.Windows\WhisperJot.Platform.Windows.csproj" />
   </ItemGroup>

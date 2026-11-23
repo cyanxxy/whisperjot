@@ -36,6 +36,8 @@ public enum TranscriptionProvider
     OpenRouter,
     /// <summary>NVIDIA Parakeet TDT 0.6B v3, on this PC. No key, no network once downloaded.</summary>
     Parakeet,
+    /// <summary>Another on-device model: a GGUF file on transcribe.cpp. No key, no network once downloaded.</summary>
+    Gguf,
 }
 
 /// <summary>Facts about each <see cref="TranscriptionProvider"/>.</summary>
@@ -51,6 +53,7 @@ public static class TranscriptionProviderInfo
         (TranscriptionProvider.Xai, "xai"),
         (TranscriptionProvider.OpenRouter, "openRouter"),
         (TranscriptionProvider.Parakeet, "parakeet"),
+        (TranscriptionProvider.Gguf, "gguf"),
     ];
 
     /// <summary>The stored name; the macOS app's raw values, which never change once shipped.</summary>
@@ -91,7 +94,7 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.OpenAI => Secrets.SecretAccount.OpenAI,
         TranscriptionProvider.Xai => Secrets.SecretAccount.Xai,
         TranscriptionProvider.OpenRouter => Secrets.SecretAccount.OpenRouter,
-        TranscriptionProvider.Parakeet => null,
+        TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf => null,
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
@@ -106,6 +109,7 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.Xai => "Grok",
         TranscriptionProvider.OpenRouter => "OpenRouter",
         TranscriptionProvider.Parakeet => "Parakeet",
+        TranscriptionProvider.Gguf => "Local model",
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
@@ -121,6 +125,7 @@ public static class TranscriptionProviderInfo
         // The slug is the only name every model in its catalog has.
         TranscriptionProvider.OpenRouter => Transcription.OpenRouterApi.DefaultModel,
         TranscriptionProvider.Parakeet => "NVIDIA Parakeet (on this PC)",
+        TranscriptionProvider.Gguf => "A model on this PC",
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
@@ -134,13 +139,13 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.OpenAI => new Uri("https://platform.openai.com/api-keys"),
         TranscriptionProvider.Xai => new Uri("https://console.x.ai"),
         TranscriptionProvider.OpenRouter => new Uri("https://openrouter.ai/settings/keys"),
-        TranscriptionProvider.Parakeet => null,
+        TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf => null,
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
     };
 
     /// <summary>Whether the service is a model on this PC: no key, and the audio never leaves.</summary>
     public static bool RunsOnThisPc(this TranscriptionProvider provider) =>
-        provider == TranscriptionProvider.Parakeet;
+        provider is TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf;
 
     /// <summary>Whether live transcription has a streaming API to use.</summary>
     public static bool SupportsLive(this TranscriptionProvider provider) =>

@@ -44,6 +44,7 @@ public static class TrayStatus
             DictationState.Finalizing or DictationState.Transcribing => "Transcribing…",
             DictationState.Inserting => "Inserting…",
             _ when serviceReady => null,
+            _ when service == TranscriptionProvider.Gguf => "Download your model in Settings",
             _ => service.RunsOnThisPc() ? $"Download {service.DisplayName()} in Settings" : "Add your API key in Settings",
         };
         return detail is null ? appName : $"{appName} — {detail}";

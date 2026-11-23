@@ -80,7 +80,8 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
         var value = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
         return provider switch
         {
-            TranscriptionProvider.Parakeet => Current,
+            // Chosen from the list of models on this PC (LocalModels.Choose), never typed.
+            TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf => Current,
             TranscriptionProvider.Gemini => Update(s => s with { TranscribeModelOverride = value }),
             _ => Update(s =>
             {

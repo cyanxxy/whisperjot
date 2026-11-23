@@ -224,6 +224,8 @@ public sealed class LocalModelEngineTests : IDisposable
     private readonly FakeTimeProvider _time = new();
     private readonly FakeRuntime _runtime = new();
 
+    public LocalModelEngineTests() => _chosen = _box.Model;
+
     public void Dispose() => _box.Dispose();
 
     private sealed class FakeRuntime : ILocalSpeechRuntime
@@ -234,15 +236,21 @@ public sealed class LocalModelEngineTests : IDisposable
 
         public IReadOnlyList<string>? Vocabulary { get; private set; }
 
-        public Task<string> TranscribeAsync(GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, CancellationToken cancellationToken)
+        public string? Language { get; private set; }
+
+        public Task<string> TranscribeAsync(
+            GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, CancellationToken cancellationToken)
         {
             Samples = samples;
+            Language = language;
             Vocabulary = vocabulary;
             return Answer();
         }
     }
 
-    private LocalModelEngine Engine() => new(_box.Model, _box.Root, _runtime, _time);
+    private GgufModel? _chosen;
+
+    private LocalModelEngine Engine() => new(() => _chosen, _ => "nl", _box.Root, _runtime, _time);
 
     private static AudioUpload Pcm(params short[] samples)
     {
@@ -252,6 +260,18 @@ public sealed class LocalModelEngineTests : IDisposable
     }
 
     private void InstallModel() => _box.Write(_box.Installed, _box.Bytes);
+
+    [Fact]
+    public async Task A_chosen_import_that_was_removed_waits_instead_of_running_another_model()
+    {
+        _chosen = null;
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(
+            () => Engine().TranscribeAsync(Pcm(1, 2, 3), [], TimeSpan.FromMinutes(1), CancellationToken.None));
+
+        Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
+        Assert.Null(_runtime.Samples);
+    }
 
     [Fact]
     public async Task A_model_not_yet_downloaded_is_a_model_failure_that_waits_for_it()
@@ -281,6 +301,7 @@ public sealed class LocalModelEngineTests : IDisposable
         Assert.Equal([0.5f, -1f, 0f], samples[..3]);
         Assert.All(samples[3..], s => Assert.Equal(0f, s));
         Assert.Equal(["Kubernetes"], _runtime.Vocabulary);
+        Assert.Equal("nl", _runtime.Language);
     }
 
     [Fact]

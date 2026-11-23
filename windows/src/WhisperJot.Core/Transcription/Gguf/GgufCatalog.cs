@@ -30,6 +30,10 @@ namespace WhisperJot.Core.Transcription.Gguf;
 /// <param name="Architecture">What the GGUF header must say.</param>
 /// <param name="Languages">The languages it transcribes; empty means "nearly all".</param>
 /// <param name="Licence">The licence the weights carry, for the credit Settings shows.</param>
+/// <param name="StoredAs">
+/// The name it has on this PC, when that must differ from <paramref name="FileName"/>:
+/// two publishers may call different files the same.
+/// </param>
 public sealed record GgufModel(
     string Id,
     string DisplayName,
@@ -41,8 +45,15 @@ public sealed record GgufModel(
     string Sha256,
     string Architecture,
     IReadOnlyList<string> Languages,
-    string Licence)
+    string Licence,
+    string? StoredAs = null)
 {
+    /// <summary>The name it has on this PC.</summary>
+    public string LocalName => StoredAs ?? FileName;
+
+    /// <summary>Whether the user brought the file: it has no repository to download it from.</summary>
+    public bool IsImported => Repository.Length == 0;
+
     /// <summary>Where the bytes come from. The revision is part of the path, so it cannot drift.</summary>
     public Uri DownloadUri => new(
         FormattableString.Invariant(
@@ -152,7 +163,7 @@ public static class GgufCatalog
 
     /// <summary>The installed model's path.</summary>
     public static string FilePath(FileLayoutRoot root, GgufModel model) =>
-        Path.Combine(Directory(root), model.FileName);
+        Path.Combine(Directory(root), model.LocalName);
 
     /// <summary>A download in progress, kept beside the final name so a resume finds it.</summary>
     public static string PartialPath(FileLayoutRoot root, GgufModel model) =>

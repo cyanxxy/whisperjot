@@ -10,9 +10,12 @@
       <controls:PageHeader Glyph="&#xE9D9;" Background="{StaticResource JotTileTranscription}" Title="Transcription"
                            Subtitle="Which service turns your voice into text, and its key." />
 
+      <InfoBar x:Name="StartBar" Severity="Informational" IsOpen="False" Title="Pick how you transcribe"
+               Message="Add your key for a cloud service, or download a model that runs on this PC. You can have both, and switch any time." />
       <InfoBar x:Name="MissingBar" Severity="Warning" IsClosable="False" IsOpen="False" />
 
-      <GridView x:Name="ServicePicker" Padding="{StaticResource JotNoPadding}" SelectionMode="Single" SelectionChanged="OnServiceChanged"
+      <TextBlock Text="Cloud" Style="{StaticResource JotSectionStyle}" />
+      <GridView x:Name="ServicePicker" Padding="{StaticResource JotNoPadding}" SelectionMode="Single" SelectionFollowsFocus="False" SelectionChanged="OnServiceChanged"
                 SizeChanged="OnServicesSizeChanged" Loaded="OnServicesLoaded" AutomationProperties.Name="Transcription service"
                 ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
         <GridView.Resources>
@@ -77,20 +80,6 @@
         </StackPanel>
       </Border>
 
-      <!-- Parakeet: no key, one download. -->
-      <Border x:Name="ParakeetPanel" Style="{StaticResource JotCardStyle}" Visibility="Collapsed">
-        <StackPanel Spacing="{StaticResource JotSpacingS}">
-          <TextBlock x:Name="ParakeetStatus" TextWrapping="Wrap" />
-          <ProgressBar x:Name="ParakeetProgress" Maximum="1" Visibility="Collapsed" />
-          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}">
-            <Button x:Name="ParakeetDownloadButton" Click="OnParakeetDownload" Style="{StaticResource AccentButtonStyle}" />
-            <Button x:Name="ParakeetRemoveButton" Content="Remove the model…" Click="OnParakeetRemove" />
-          </StackPanel>
-          <TextBlock Text="NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0), run by transcribe.cpp. Downloaded once from huggingface.co; after that it works offline, on your graphics card when it can."
-                     Style="{StaticResource JotHintStyle}" />
-        </StackPanel>
-      </Border>
-
       <Border x:Name="KeyPanel" Style="{StaticResource JotCardStyle}">
         <StackPanel Spacing="{StaticResource JotSpacingS}">
           <PasswordBox x:Name="KeyBox" Header="API key" KeyDown="OnKeyBoxKeyDown" />
@@ -103,6 +92,78 @@
         </StackPanel>
       </Border>
       <InfoBar x:Name="KeyBar" IsOpen="False" Closed="OnKeyBarClosed" />
+
+      <TextBlock Text="On this PC" Style="{StaticResource JotSectionStyle}" />
+      <InfoBar x:Name="NoEngineBar" Severity="Informational" IsClosable="False" IsOpen="False" Title="Not in this build"
+               Message="This copy of the app was built without its on-device engine, so models can't run on this PC. Cloud services work as usual." />
+      <StackPanel x:Name="LocalPanel" Spacing="{StaticResource JotSpacingXxs}">
+        <controls:SettingCard Glyph="&#xE774;" Header="Language you dictate in"
+                              Description="Puts the models that know it first, and tells them. Cloud services detect it themselves.">
+          <ComboBox x:Name="LanguagePicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnLanguageChanged"
+                    AutomationProperties.Name="Language you dictate in" />
+        </controls:SettingCard>
+
+        <!-- Arrow keys only move: passing a model on the way to another must not choose, load and re-send to it. -->
+        <ListView x:Name="LocalPicker" SelectionMode="Single" SelectionFollowsFocus="False" SelectionChanged="OnLocalChanged"
+                  ItemContainerStyle="{StaticResource JotChoiceRowStyle}" AutomationProperties.Name="Models on this PC"
+                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+          <ListView.ItemTemplate>
+            <DataTemplate x:DataType="pages:LocalModelRow">
+              <Border Style="{StaticResource JotCardStyle}">
+                <Grid ColumnSpacing="{StaticResource JotSpacingS}">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <controls:IconTile Glyph="&#xE950;" Background="{StaticResource JotTileParakeet}" Style="{StaticResource JotServiceTileStyle}" />
+                  <StackPanel Grid.Column="1" Spacing="{StaticResource JotLineGap}" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}">
+                      <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                      <Border Style="{StaticResource JotChipStyle}" Visibility="{x:Bind BadgeVisibility, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind Badge, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                      </Border>
+                    </StackPanel>
+                    <TextBlock Text="{x:Bind Summary}" Style="{StaticResource JotHintStyle}" />
+                    <TextBlock Text="{x:Bind Note, Mode=OneWay}" Visibility="{x:Bind NoteVisibility, Mode=OneWay}"
+                               Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" VerticalAlignment="Center">
+                    <ProgressBar Width="{StaticResource JotModelProgressWidth}" Maximum="1" Value="{x:Bind Progress, Mode=OneWay}"
+                                 Visibility="{x:Bind BusyVisibility, Mode=OneWay}" VerticalAlignment="Center" />
+                    <FontIcon Glyph="&#xE73E;" FontSize="{StaticResource JotStateGlyph}" Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                              Visibility="{x:Bind ReadyVisibility, Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind State, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button Content="{x:Bind DownloadLabel, Mode=OneWay}" Tag="{x:Bind Id}" Click="OnDownload"
+                            Visibility="{x:Bind DownloadVisibility, Mode=OneWay}" AutomationProperties.Name="{x:Bind DownloadName, Mode=OneWay}" />
+                    <Button Tag="{x:Bind Id}" Click="OnRemoveModel" Style="{StaticResource JotIconButtonStyle}"
+                            Visibility="{x:Bind RemoveVisibility, Mode=OneWay}" ToolTipService.ToolTip="Remove from this PC"
+                            AutomationProperties.Name="{x:Bind RemoveName}">
+                      <FontIcon Glyph="&#xE74D;" FontSize="{StaticResource JotIconButtonGlyph}" />
+                    </Button>
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListView.ItemTemplate>
+        </ListView>
+
+        <controls:SettingCard x:Name="ImportCard" Glyph="&#xE8B5;" Header="Use your own model file"
+                              Description="A GGUF file of Whisper, Parakeet, Qwen3-ASR, Cohere, SenseVoice or GigaAM. It is copied; the original stays where it is.">
+          <Button x:Name="ImportButton" Content="Choose a file…" Click="OnImport" />
+        </controls:SettingCard>
+        <controls:SettingCard x:Name="EngineCard" Glyph="&#xE964;" Header="Run models on">
+          <ComboBox x:Name="DevicePicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnDeviceChanged"
+                    AutomationProperties.Name="Run models on" />
+        </controls:SettingCard>
+        <controls:SettingCard Glyph="&#xE945;" Header="Keep the model loaded"
+                              Description="Loaded, it answers at once. Given back, its memory is free for other apps and the next dictation waits for it to load.">
+          <ComboBox x:Name="IdlePicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnIdleChanged"
+                    AutomationProperties.Name="Keep the model loaded" />
+        </controls:SettingCard>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

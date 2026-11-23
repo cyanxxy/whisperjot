@@ -19,6 +19,14 @@
                       AutomationProperties.Name="Show resting indicator" />
       </controls:SettingCard>
 
+      <controls:SettingCard x:Name="GateCard" Glyph="&#xE7F6;" Header="Skip recordings with no speech">
+        <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
+          <Button x:Name="DetectorButton" Content="Download (1.2 MB)" Click="OnDownloadDetector" Visibility="Collapsed" />
+          <ToggleSwitch x:Name="GateToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnGateToggled"
+                        AutomationProperties.Name="Skip recordings with no speech" />
+        </StackPanel>
+      </controls:SettingCard>
+
       <TextBlock Text="Your words" Style="{StaticResource JotSectionStyle}" />
       <controls:SettingCard x:Name="SmartCard" Glyph="&#xE945;" Header="Smart transcription">
         <ToggleSwitch x:Name="SmartToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnSmartToggled"
@@ -35,7 +43,7 @@
         <ToggleSwitch x:Name="ToneToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnToneToggled"
                       AutomationProperties.Name="Match tone to the app you're in" />
       </controls:SettingCard>
-      <controls:SettingCard Glyph="&#xE7F6;" Header="Better hearing in loud rooms"
+      <controls:SettingCard Glyph="&#xE995;" Header="Better hearing in loud rooms"
                             Description="Judges your voice against the room's own noise instead of a fixed level.">
         <ToggleSwitch x:Name="NoiseToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnNoiseToggled"
                       AutomationProperties.Name="Better hearing in loud rooms" />

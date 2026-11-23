@@ -16,6 +16,7 @@
 using System.Text.Json.Serialization;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Transcription;
+using WhisperJot.Core.Transcription.Gguf;
 
 namespace WhisperJot.Core.Settings;
 
@@ -134,6 +135,28 @@ public sealed record SettingsSnapshot
     /// <summary>The Foundry deployment name for live; null means the engine's default.</summary>
     public string? MicrosoftStreamingDeployment { get; init; }
 
+    /// <summary>Which Parakeet transcribes, by its id; null is the first one.</summary>
+    public string? ParakeetVariant { get; init; }
+
+    /// <summary>Which other on-device model transcribes, by its id; null is the first choice for the language.</summary>
+    public string? GgufModelId { get; init; }
+
+    /// <summary>The language the on-device models are told, or "auto"; empty follows Windows.</summary>
+    public string DictationLanguage { get; init; } = "";
+
+    /// <summary>Where on-device models run.</summary>
+    [JsonConverter(typeof(GgufDeviceJsonConverter))]
+    public GgufDevice LocalDevice { get; init; } = GgufDevice.Auto;
+
+    /// <summary>Minutes after which an unused on-device model gives its memory back; 0 keeps it loaded.</summary>
+    public int LocalModelIdleMinutes { get; init; }
+
+    /// <summary>
+    /// Drop a recording in which the speech detector hears nobody, before any
+    /// service is asked. On, as on macOS; without the detector it does nothing.
+    /// </summary>
+    public bool SpeechGate { get; init; } = true;
+
     /// <summary>When the validation gate rejected a cleanup; three within <see cref="GateTripWindow"/> auto-degrade.</summary>
     public IReadOnlyList<DateTimeOffset> GateTrips { get; init; } = [];
 
@@ -161,14 +184,16 @@ public sealed record SettingsSnapshot
 
     /// <summary>
     /// The model a service transcribes with when the user pinned one: Gemini's
-    /// is <see cref="TranscribeModelOverride"/>; Parakeet has none. The value is
+    /// is <see cref="TranscribeModelOverride"/>, an on-device service's is the
+    /// model chosen for it. The value is
     /// trimmed but not validated: the engine that splices it into a request owns
     /// that rule.
     /// </summary>
     public string? ModelOverride(TranscriptionProvider provider) => provider switch
     {
         TranscriptionProvider.Gemini => NonEmpty(TranscribeModelOverride),
-        TranscriptionProvider.Parakeet => null,
+        TranscriptionProvider.Parakeet => NonEmpty(ParakeetVariant),
+        TranscriptionProvider.Gguf => NonEmpty(GgufModelId),
         _ => ModelOverrides.TryGetValue(provider.StableId(), out var model) ? NonEmpty(model) : null,
     };
 

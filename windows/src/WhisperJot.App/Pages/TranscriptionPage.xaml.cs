@@ -22,12 +22,11 @@ using WhisperJot.Core.History;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
-using WhisperJot.Core.Transcription.Gguf;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App.Pages;
 
-/// <summary>Which service transcribes, and what it needs: a key, a resource, a model, or a download.</summary>
+/// <summary>Which service transcribes, and what it needs: a key or a resource for a cloud one, a download for a model on this PC.</summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
     Justification = "OnClosed cancels and disposes them when the window closes.")]
 public sealed partial class TranscriptionPage : UserControl, IWindowPage
@@ -39,11 +38,8 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     private readonly Dictionary<TranscriptionProvider, CancellationTokenSource> _keyChecks = [];
     /// <summary>What the last check or removal said, per service: it must still be there when the user comes back to it.</summary>
     private readonly Dictionary<TranscriptionProvider, (string Message, InfoBarSeverity Severity)> _keyNotes = [];
-    /// <summary>How the last download or removal ended, until the next one starts.</summary>
-    private string? _parakeetNote;
+    private readonly nint _window;
     private bool _shownHasKey;
-    /// <summary>The Parakeet download in progress, if any; its button cancels it.</summary>
-    private CancellationTokenSource? _download;
     private Task<IReadOnlyList<OpenRouterModel>>? _openRouterCatalogLoad;
     private List<OpenRouterModel> _openRouterEntries = [];
     /// <summary>The service whose setup is on screen.</summary>
@@ -51,18 +47,27 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     private bool _loading;
     private bool _fillingOpenRouterPicker;
 
-    public TranscriptionPage(WhisperJotServices services)
+    /// <param name="services">The app's services.</param>
+    /// <param name="window">The window the file picker opens over.</param>
+    public TranscriptionPage(WhisperJotServices services, nint window)
     {
         InitializeComponent();
         _services = services;
-        _rows = services.Transcription.Providers.Select(service => new ServiceRow(service)).ToList();
+        _window = window;
+        _rows = services.Transcription.Providers
+            .Where(service => !service.RunsOnThisPc())
+            .Select(service => new ServiceRow(service))
+            .ToList();
         _loading = true;
         ServicePicker.ItemsSource = _rows;
+        FillLocalPickers();
         _loading = false;
+        StartBar.IsOpen = !services.Settings.Current.HasCompletedOnboarding && !IsReady();
         Refresh();
         _services.Settings.Changed += OnSettingsChanged;
         _services.Secrets.Changed += OnSecretsChanged;
         _services.LocalModelChanged += OnLocalModelChanged;
+        _services.LocalEngineChanged += OnLocalEngineChanged;
     }
 
     void IWindowPage.OnShown() => Refresh();
@@ -72,12 +77,24 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _services.Settings.Changed -= OnSettingsChanged;
         _services.Secrets.Changed -= OnSecretsChanged;
         _services.LocalModelChanged -= OnLocalModelChanged;
+        _services.LocalEngineChanged -= OnLocalEngineChanged;
         // A name typed and not left is still what the user typed.
         SaveAzureResource();
-        // Closing the window stops the download; the bytes so far are kept for the next try.
-        _download?.Cancel();
+        // Closing the window stops downloads; the bytes so far are kept for the next try.
         _closing.Cancel();
         _closing.Dispose();
+    }
+
+    private bool IsReady()
+    {
+        try
+        {
+            return _services.IsServiceReady(Service);
+        }
+        catch (Win32Exception)
+        {
+            return true; // unreadable, not missing
+        }
     }
 
     private TranscriptionProvider Service => _services.Settings.Current.TranscriptionProvider;
@@ -140,11 +157,14 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _loading = true;
         ServicePicker.SelectedIndex = index;
         _loading = false;
-        // A service this build cannot run (Parakeet without its runtime) is said
+        ShowLocal();
+        StartBar.IsOpen &= !IsReady();
+        // A service this build cannot run (a local model without its engine) is said
         // to be missing, not shown as if another one were chosen.
-        MissingBar.IsOpen = index < 0;
-        MissingBar.Message = index < 0
-            ? $"{service.DisplayName()} isn't available in this build. Choose another service to dictate; what you said meanwhile is in History."
+        var missing = service.RunsOnThisPc() && !WhisperJotServices.HasLocalEngine;
+        MissingBar.IsOpen = missing;
+        MissingBar.Message = missing
+            ? $"{_services.ServiceName} can't run in this build. Choose a cloud service to dictate; what you said meanwhile is in History."
             : "";
         ShowSetup(service, index >= 0);
     }
@@ -158,7 +178,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     {
         if (service.SecretAccount() is not { } account)
         {
-            return _download is not null ? "Downloading…" : _services.IsParakeetInstalled ? null : "Not downloaded";
+            return null;
         }
         if (!_services.HasKeyOrUnknown(account))
         {
@@ -175,11 +195,10 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         var name = service.DisplayName();
         var account = service.SecretAccount();
         var hasKey = account is { } stored && _services.HasKeyOrUnknown(stored);
-        SetupHeading.Text = account is null ? "On-device model" : $"{name} setup";
+        SetupHeading.Text = $"{name} setup";
         SetupHeading.Visibility = Shown(offered);
         AzurePanel.Visibility = Shown(offered && service == TranscriptionProvider.Microsoft);
         OpenRouterPanel.Visibility = Shown(offered && service == TranscriptionProvider.OpenRouter);
-        ParakeetPanel.Visibility = Shown(offered && service == TranscriptionProvider.Parakeet);
         KeyPanel.Visibility = Shown(offered && account is not null);
         KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {name} API key";
         RemoveKeyButton.IsEnabled = hasKey;
@@ -204,10 +223,6 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         if (service == TranscriptionProvider.OpenRouter)
         {
             ShowOpenRouterModels();
-        }
-        if (service == TranscriptionProvider.Parakeet && _download is null)
-        {
-            ShowParakeetState();
         }
     }
 
@@ -363,104 +378,6 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _services.Settings.SetModelOverride(TranscriptionProvider.OpenRouter, chosen == OpenRouterApi.DefaultModel ? null : chosen);
     }
 
-    // Parakeet
-
-    /// <summary>
-    /// Whether Parakeet is on this PC, downloading, or neither, and what the
-    /// buttons do about it. How the last download or removal ended is shown
-    /// instead of the resting status, however often the page is refreshed.
-    /// </summary>
-    private void ShowParakeetState()
-    {
-        var model = ParakeetModel.V3;
-        var installed = _services.IsParakeetInstalled;
-        var downloading = _download is not null;
-        ParakeetProgress.Visibility = Shown(downloading);
-        ParakeetDownloadButton.Visibility = Shown(!installed);
-        ParakeetDownloadButton.Content = downloading ? "Cancel download" : "Download (740 MB)";
-        ParakeetRemoveButton.Visibility = Shown(installed);
-        if (!downloading)
-        {
-            var resting = installed
-                ? $"Ready. {model.Summary.Split(" · ")[0]}, detected as you speak, on this PC."
-                : $"{model.DisplayName} isn't on this PC yet. Dictations made before it is are kept in History and transcribed once it arrives.";
-            ParakeetStatus.Text = _parakeetNote ?? resting;
-        }
-    }
-
-    private async void OnParakeetDownload(object sender, RoutedEventArgs e)
-    {
-        if (_download is { } running)
-        {
-            running.Cancel();
-            return;
-        }
-        _download = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
-        _parakeetNote = null;
-        ParakeetProgress.Value = 0;
-        ParakeetStatus.Text = "Downloading from huggingface.co…";
-        ShowParakeetState();
-        Refresh();
-        // Created here, on the UI thread, so each report lands back on it.
-        var progress = new Progress<double>(fraction =>
-        {
-            ParakeetProgress.Value = fraction;
-            ParakeetStatus.Text = fraction < 1
-                ? $"Downloading from huggingface.co… {fraction:P0}"
-                : "Checking the download…";
-        });
-        try
-        {
-            await _services.DownloadParakeetAsync(progress, _download.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            _parakeetNote = "Download paused. What arrived is kept; download again to carry on.";
-        }
-        catch (GgufInstallException ex)
-        {
-            _parakeetNote = ex.Message;
-        }
-        finally
-        {
-            _download.Dispose();
-            _download = null;
-        }
-        if (!_closing.IsCancellationRequested)
-        {
-            Refresh();
-        }
-    }
-
-    private async void OnParakeetRemove(object sender, RoutedEventArgs e)
-    {
-        if (!await Dialogs.ConfirmAsync(
-                XamlRoot, "Remove Parakeet from this PC?", "It can be downloaded again (740 MB). Your dictations stay.", "Remove"))
-        {
-            return;
-        }
-        ParakeetRemoveButton.IsEnabled = false;
-        _parakeetNote = null;
-        try
-        {
-            await _services.RemoveParakeetAsync(_closing.Token);
-            ShowParakeetState();
-        }
-        catch (OperationCanceledException)
-        {
-            // The window closed while the model was being let go.
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _parakeetNote = $"The model could not be removed: {ex.Message}";
-            ShowParakeetState();
-        }
-        finally
-        {
-            ParakeetRemoveButton.IsEnabled = true;
-        }
-    }
-
     // The key
 
     private void OnKeyBoxKeyDown(object sender, KeyRoutedEventArgs e)
@@ -481,11 +398,16 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     /// </summary>
     private async void SaveKey()
     {
-        var key = KeyBox.Password.Trim();
+        var typed = KeyBox.Password;
+        var key = ApiKeyText.Clean(typed);
         var service = Service;
-        if (key.Length == 0 || service.SecretAccount() is not { } account)
+        if (service.SecretAccount() is not { } account)
         {
-            Note(service, "Paste a key first.", InfoBarSeverity.Warning);
+            return;
+        }
+        if (ApiKeyText.Problem(key) is { } unusable)
+        {
+            Note(service, unusable, InfoBarSeverity.Warning);
             return;
         }
         if (service == TranscriptionProvider.Microsoft && MicrosoftApi.ResourceNameProblem(AzureResourceBox.Text) is { } problem)
@@ -527,7 +449,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
             {
                 Note(service, "Saved and working.", InfoBarSeverity.Success);
             }
-            if (_shown == service && KeyBox.Password.Trim() == key)
+            if (_shown == service && KeyBox.Password == typed)
             {
                 KeyBox.Password = "";
             }

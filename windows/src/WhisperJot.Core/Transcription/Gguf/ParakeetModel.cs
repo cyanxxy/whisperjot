@@ -59,4 +59,35 @@ public static class ParakeetModel
         "parakeet-tdt-0.6b-v3-Q8_0.gguf", 739_508_576,
         "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
         "parakeet", Languages, "CC-BY-4.0");
+
+    /// <summary>
+    /// Moondream's post-trained Parakeet v3: the variant the macOS app offers as
+    /// Parakeet Ultra, here as the GGUF Hex pins (<c>artifacts.rs</c> at
+    /// ae1cdf7, MIT, read 2026-11-23; the Hugging Face API says CC-BY-4.0).
+    /// </summary>
+    public static GgufModel Ultra { get; } = new(
+        "parakeet-ultra", "Parakeet Ultra",
+        "25 European languages · more accurate than v3, 740 MB",
+        "handy-computer/parakeet-ultra-gguf",
+        "a1539be1b849ea7463b88343e5277b373d0c4ea9",
+        "parakeet-ultra-Q8_0.gguf", 740_363_168,
+        "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
+        "parakeet", Languages, "CC-BY-4.0");
+
+    /// <summary>
+    /// NVIDIA's English model, Hex's English default (pin as <see cref="Ultra"/>'s).
+    /// Under the NVIDIA Open Model License, whose conditions are on distributing
+    /// the model: it is fetched by the user from its publisher and never bundled.
+    /// </summary>
+    public static GgufModel UnifiedEnglish { get; } = new(
+        "parakeet-unified-en-0.6b", "Parakeet Unified English",
+        "English · the fastest here, 730 MB",
+        "handy-computer/parakeet-unified-en-0.6b-gguf",
+        "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
+        "parakeet-unified-en-0.6b-Q8_0.gguf", 731_357_568,
+        "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+        "parakeet", ["en"], "NVIDIA Open Model License");
+
+    /// <summary>Every Parakeet, the one the service starts with first.</summary>
+    public static IReadOnlyList<GgufModel> All { get; } = [V3, Ultra, UnifiedEnglish];
 }

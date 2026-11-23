@@ -34,7 +34,8 @@ run_windows() {
   # filter builds everything else.
   local solution=WhisperJot.Portable.slnf
   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) solution=WhisperJot.slnx ;; esac
-  (cd windows && "$dotnet" build "$solution" && "$dotnet" test --solution "$solution" --no-build)
+  # The suites need no on-device engine, so neither does a PC that only runs them.
+  (cd windows && "$dotnet" build "$solution" -p:AllowNoLocalEngine=true && "$dotnet" test --solution "$solution" --no-build)
 }
 
 case "${1:-all}" in

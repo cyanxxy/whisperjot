@@ -18,10 +18,10 @@ namespace WhisperJot.Core.Transcription.Gguf;
 /// <summary>Where a GGUF model is loaded.</summary>
 public enum GgufDevice
 {
-    /// <summary>Any GPU the runtime finds, else the CPU.</summary>
+    /// <summary>The best GPU that has not failed or run slower than the CPU here, else the CPU.</summary>
     Auto,
 
-    /// <summary>The GPU, and nothing else.</summary>
+    /// <summary>The GPU, whatever was remembered about it. A load that fails still falls back: slow beats losing the words.</summary>
     Gpu,
 
     /// <summary>The CPU only, so no GPU driver is loaded at all.</summary>
@@ -133,6 +133,9 @@ public sealed class GpuGuard
             this.Clear();
         }
     }
+
+    /// <summary>Forgets a crash: the user asked for the GPU again, from the next launch.</summary>
+    public void Forget() => this.Clear();
 
     /// <summary>Which device to use, given the preference and the guard.</summary>
     /// <param name="preference">What the user chose.</param>

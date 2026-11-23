@@ -26,8 +26,10 @@ the platform projects are built, and only Core is tested, on the Mac
 | Earcons, start at sign-in | Written |
 | Guided first-run setup, a signed package | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
-| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, in Transcription and the harness's `parakeet` command | Written; its Core half tested |
-| Live streaming (Gemini, Microsoft, xAI, Parakeet) | Later |
+| Models on this PC, on transcribe.cpp (Vulkan on x64, CPU on Arm64): Parakeet v3, Ultra and Unified English, Whisper, Qwen3-ASR, Cohere, SenseVoice, Granite, GigaAM, NB-Whisper, KB-Whisper, ivrit.ai, and the user's own GGUF files; recommended by language; pinned, resumable downloads | Written; its Core half tested |
+| Choosing GPU or CPU, remembering a GPU that failed or is slower than the CPU, giving the memory back when idle | Written; its Core half tested |
+| Dropping recordings with no speech (Silero VAD), for cloud and local services alike | Written; its Core half tested |
+| Live streaming (Gemini, Microsoft, xAI, local models) | Later |
 | Learning from fixes made in other apps (macOS re-reads the field; here UI Automation), a spell-checker lexicon for ordinary words | Later |
 
 ## What it runs on
@@ -116,26 +118,27 @@ dotnet test --project tests/WhisperJot.Core.Tests     # any OS
 dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterTests"
 ```
 
-On Windows, try the pipeline without any UI:
+On Windows, once per PC and then for every build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ./scripts/setup.ps1   # .NET, CMake, C++ tools, and the Vulkan SDK (x64), if missing
+./scripts/build.ps1 -Run                                       # the on-device engine if it is not built yet, then the app
+```
+
+The engine is transcribe.cpp, which publishes no Windows binaries, so
+`build.ps1` compiles it (with Vulkan on x64) and the DLLs go beside the app. The
+app project refuses to build without it, because an app that lacks it looks the
+same and quietly has no local models: `-CpuOnly` asks for an engine without
+Vulkan, and `-p:AllowNoLocalEngine=true` for an app without one.
+
+The pipeline without any UI:
 
 ```powershell
 dotnet run --project src/WhisperJot.Headless -- key gemini   # saves the key in Credential Manager
 dotnet run --project src/WhisperJot.Headless                 # hold Right Ctrl, speak, release
+dotnet run --project src/WhisperJot.Headless -- local        # the models that run on this PC
+dotnet run --project src/WhisperJot.Headless -- local whisper_large_v3_turbo   # download one, then dictate with it
 dotnet publish src/WhisperJot.Headless -r win-x64 -c Release # Native AOT
-dotnet build src/WhisperJot.App -p:Platform=x64 -p:WindowsPackageType=None   # the app, unpackaged, for debugging
-```
-
-Parakeet runs on transcribe.cpp, which is built rather than downloaded (it
-publishes no Windows binaries). Build it once per architecture, then build the
-app as usual; the DLLs are picked up from `build/transcribe/<arch>/` and copied
-beside the app. Without them everything still builds and Parakeet is simply not
-offered. It needs CMake and the Visual Studio C++ tools, plus the
-[Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows) for GPU transcription
-on x64 (Arm64 runs on the CPU).
-
-```powershell
-./scripts/build-transcribe.ps1                                 # this PC's architecture; -Arch arm64 for the other
-dotnet run --project src/WhisperJot.Headless -- parakeet       # download Parakeet once (740 MB), then dictate on this PC
 ```
 
 For Arm64, name it: `-p:Platform=ARM64` for a build, `-r win-arm64` for a
@@ -159,6 +162,16 @@ architecture.
   app you are in, so Right-Ctrl shortcuts keep working; a chord in the first
   second cancels the dictation silently, as on macOS. The Copilot key is not
   offered: Windows sends it as Win+Shift+F23, and the Win release opens Start.
+- **Cloud and local are one list of choices.** A key and a downloaded model can
+  both be there; choosing another is one click, and nothing substitutes one for
+  the other: a chosen model that is gone waits, it does not upload.
+- **Which model for which language** is
+  [Hex](https://github.com/anomalyco/hex)'s measured table (`LocalModelAdvice`,
+  MIT).
+- **Automatic means the faster one.** A discrete GPU is used before an
+  integrated one. An integrated one that takes over 300 ms on a second and a
+  half of silence is timed against the CPU once, and the winner is remembered
+  until the app updates or the user picks GPU (`GpuHealth`).
 - **Parakeet is a GGUF on transcribe.cpp, not Core ML.** FluidAudio, which the
   macOS app uses, has no Windows build. The same NVIDIA weights as GGUF run on
   the library the GGUF models already use, which is how

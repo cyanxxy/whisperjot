@@ -121,8 +121,8 @@ dotnet test --project tests/WhisperJot.Core.Tests --filter-class "*HotkeyRouterT
 On Windows, once per PC and then for every build:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ./scripts/setup.ps1   # .NET, CMake, C++ tools, and the Vulkan SDK (x64), if missing
-./scripts/build.ps1 -Run                                       # the on-device engine if it is not built yet, then the app
+powershell -ExecutionPolicy Bypass -File ./scripts/setup.ps1        # .NET, CMake, C++ tools, and the Vulkan SDK (x64), if missing
+powershell -ExecutionPolicy Bypass -File ./scripts/build.ps1 -Run   # the on-device engine if it is not built yet, then the app
 ```
 
 The engine is transcribe.cpp, which publishes no Windows binaries, so

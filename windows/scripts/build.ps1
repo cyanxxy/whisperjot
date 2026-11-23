@@ -17,7 +17,7 @@
 Builds the Windows app with everything in it: the on-device engine, then the app.
 
 .DESCRIPTION
-    ./scripts/build.ps1 [-Arch x64|arm64] [-Configuration Debug|Release] [-CpuOnly] [-Run]
+    powershell -ExecutionPolicy Bypass -File ./scripts/build.ps1 [-Arch x64|arm64] [-Configuration Debug|Release] [-CpuOnly] [-Run]
 
 The engine is built only when it is missing, pinned to another revision, or
 without the Vulkan it should have; after that this is an ordinary build.
@@ -35,6 +35,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+. (Join-Path $PSScriptRoot 'tools.ps1')
+Update-SessionPath
 
 $windows = Split-Path -Parent $PSScriptRoot
 $engine = Join-Path $windows "build/transcribe/$Arch"

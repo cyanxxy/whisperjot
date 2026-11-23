@@ -50,6 +50,15 @@ The shape, and why:
   * Every x64 CPU variant (GGML_CPU_ALL_VARIANTS): ggml picks the best one
     for the CPU it finds at run time, so one build is fast on a new CPU and
     does not crash with an illegal instruction on an old one.
+  * Visual Studio and CMake are chosen together and named to each other
+    (tools.ps1), so neither CMAKE_GENERATOR, an old cmake on PATH nor a second
+    Visual Studio decides what compiles the engine.
+  * Compiled in %LOCALAPPDATA%\wjt, not under this folder: MSBuild stops at
+    260 characters and the Vulkan shader generator is a project nested inside
+    the build. transcribe.cpp shortens its Cargo build the same way
+    (%LOCALAPPDATA%\tcs, .github/workflows/rust-ci.yml). What an earlier run
+    left there is reused only if everything it was configured with is the same:
+    CMake refuses, or worse mixes, a cache made with another generator or SDK.
   * The Visual C++ runtime is copied beside the DLLs (Microsoft's "local
     deployment"). A static runtime would give each of the five DLLs its own
     copy of the C++ heap across a C ABI that hands memory between them; the
@@ -76,7 +85,7 @@ $Repository = if ($env:TRANSCRIBE_REPO) { $env:TRANSCRIBE_REPO } else { 'https:/
 $windows = Split-Path -Parent $PSScriptRoot
 $buildRoot = Join-Path $windows 'build'
 $src = if ($Source) { $Source } else { Join-Path $buildRoot 'transcribe.cpp' }
-$obj = Join-Path $buildRoot "transcribe-obj/$Arch"
+$obj = Join-Path "$env:LOCALAPPDATA" "wjt/$Arch"
 $stage = Join-Path $buildRoot "transcribe-stage/$Arch"
 $out = Join-Path $buildRoot "transcribe/$Arch"
 
@@ -86,13 +95,28 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit $LASTEXITCODE)" }
 }
 
-if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-    throw 'cmake not found: install the "C++ CMake tools for Windows" component of Visual Studio, or CMake itself.'
+# The commit checked out in $src, or nothing. Windows PowerShell makes an error
+# of anything git writes to a redirected stderr, and a fetch that was cut short
+# leaves a repository with no commit to name.
+function Get-Revision {
+    $ErrorActionPreference = 'Continue'
+    git -C $src rev-parse -q --verify HEAD 2>$null
 }
 
-if (-not $Source -and (Test-Path $src) -and (git -C $src rev-parse HEAD 2>$null) -ne $Revision) {
-    # Left by an older pin; only a checkout made here is replaced.
-    Remove-Item -Recurse -Force $src, $obj -ErrorAction SilentlyContinue
+. (Join-Path $PSScriptRoot 'tools.ps1')
+Update-SessionPath
+
+if (-not (Test-Command git)) { throw 'git not found. Run ./scripts/setup.ps1.' }
+$vs = Find-VisualStudio $Arch
+if (-not $vs) { throw "no Visual Studio with the C++ tools for $Arch found. Run ./scripts/setup.ps1." }
+$cmake = Find-CMake $vs
+if (-not $cmake) { throw "no CMake that knows Visual Studio $($vs.Major) found. Run ./scripts/setup.ps1." }
+Write-Host "==> $($cmake.Generator) at $($vs.Path)"
+Write-Host "==> $($cmake.Path)"
+
+if (-not $Source -and (Test-Path $src) -and (Get-Revision) -ne $Revision) {
+    # An older pin, or a fetch cut short; only a checkout made here is replaced.
+    Remove-Item -Recurse -Force $src
 }
 if (-not (Test-Path $src)) {
     Write-Host "==> fetching transcribe.cpp @ $Revision"
@@ -107,7 +131,7 @@ if (-not (Test-Path $src)) {
     }
     Invoke-Checked 'git checkout' { git -C $src -c advice.detachedHead=false checkout -q --detach $Revision }
 }
-$built = (git -C $src rev-parse HEAD 2>$null)
+$built = Get-Revision
 Write-Host "==> source: $src @ $built"
 if ($built -ne $Revision) {
     # Not fatal: a working copy may be passed in deliberately. Said out loud,
@@ -117,24 +141,24 @@ if ($built -ne $Revision) {
 
 $vulkan = 'OFF'
 if ($Arch -eq 'x64') {
-    # A shell opened before the SDK was installed does not have the variable yet.
-    if (-not $env:VULKAN_SDK) { $env:VULKAN_SDK = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine') }
     if ($CpuOnly) {
         Write-Warning 'Building a CPU-only engine, as asked.'
-    } elseif ($env:VULKAN_SDK -and (Test-Path $env:VULKAN_SDK)) {
-        $vulkan = 'ON'
     } else {
-        throw 'The Vulkan SDK was not found, and models need it to run on the GPU. Run ./scripts/setup.ps1, or pass -CpuOnly.'
+        $sdk = Find-VulkanSdk
+        if (-not $sdk) {
+            throw 'No Vulkan SDK with glslc and SPIRV-Headers was found (an older SDK has no SPIRV-Headers), and models need it to run on the GPU. Run ./scripts/setup.ps1, or pass -CpuOnly.'
+        }
+        # What CMake's FindVulkan and ggml-vulkan read.
+        $env:VULKAN_SDK = $sdk
+        Write-Host "==> $sdk"
+        $vulkan = 'ON'
     }
 }
 
 if ($Arch -eq 'arm64') {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
-    if (-not $vs) { throw 'no Visual Studio with the ARM64 C++ tools found' }
     $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
     # The SDK headers and libraries for Arm64, for clang-cl to link against.
-    & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch arm64 -HostArch $hostArch -SkipAutomaticLocation | Out-Null
+    & (Join-Path $vs.Path 'Common7/Tools/Launch-VsDevShell.ps1') -Arch arm64 -HostArch $hostArch -SkipAutomaticLocation | Out-Null
     $clang = Get-Command clang-cl -ErrorAction SilentlyContinue
     if (-not $clang -and (Test-Path "$env:ProgramFiles/LLVM/bin/clang-cl.exe")) { $clang = Get-Item "$env:ProgramFiles/LLVM/bin/clang-cl.exe" }
     if (-not $clang) { throw 'clang-cl not found: install LLVM (winget install LLVM.LLVM)' }
@@ -147,7 +171,9 @@ if ($Arch -eq 'arm64') {
         "-DCMAKE_C_COMPILER=$clangPath", "-DCMAKE_CXX_COMPILER=$clangPath",
         '-DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc', '-DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc')
 } else {
-    $generator = @('-A', 'x64')
+    # The instance named too: with two of one version, which one CMake takes is
+    # undefined (CMAKE_GENERATOR_INSTANCE, read 2026-11-23).
+    $generator = @('-G', $cmake.Generator, '-A', 'x64', "-DCMAKE_GENERATOR_INSTANCE=$($vs.Path -replace '\\', '/')")
 }
 $configure = @(
     '-S', $src, '-B', $obj) + $generator + @(
@@ -168,12 +194,21 @@ if ($Arch -eq 'x64') {
     $configure += '-DGGML_CPU_ALL_VARIANTS=ON', '-DTRANSCRIBE_X86_CONSERVATIVE=ON'
 }
 
-Write-Host "==> configure ($Arch, Vulkan $vulkan)"
-Invoke-Checked 'cmake configure' { cmake @configure }
+$configured = Join-Path $obj 'configured.txt'
+$with = (@($built, $cmake.Path, (Get-Item $cmake.Path).VersionInfo.FileVersion, $env:VULKAN_SDK) + $configure) -join "`n"
+if ((Test-Path $obj) -and (-not (Test-Path $configured) -or [IO.File]::ReadAllText($configured) -ne $with)) {
+    Remove-Item -Recurse -Force $obj
+}
+New-Item -ItemType Directory -Force -Path $obj | Out-Null
+
+Write-Host "==> configure ($Arch, Vulkan $vulkan) in $obj"
+Invoke-Checked 'cmake configure' { & $cmake.Path @configure }
+# Only once it worked: what a failed configure leaves is not reused.
+[IO.File]::WriteAllText($configured, $with)
 Write-Host '==> build'
-Invoke-Checked 'cmake build' { cmake --build $obj --config Release --parallel }
+Invoke-Checked 'cmake build' { & $cmake.Path --build $obj --config Release --parallel }
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-Invoke-Checked 'cmake install' { cmake --install $obj --config Release --prefix $stage }
+Invoke-Checked 'cmake install' { & $cmake.Path --install $obj --config Release --prefix $stage }
 
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -189,18 +224,9 @@ if ($vulkan -eq 'ON' -and -not (Test-Path (Join-Path $out 'ggml-vulkan.dll'))) {
 }
 
 # The Visual C++ runtime, from the toolset that built the DLLs.
-$crt = $null
-if ($env:VCToolsRedistDir) {
-    $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir "$Arch") -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-}
-if (-not $crt) {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $vs = & $vswhere -latest -products * -property installationPath
-    $crt = Get-ChildItem (Join-Path $vs 'VC/Redist/MSVC') -Recurse -Directory -Filter 'Microsoft.VC*.CRT' |
-        Where-Object { $_.Parent.Name -eq $Arch -and $_.FullName -notmatch 'onecore|debug_nonredist' } |
-        Sort-Object FullName -Descending | Select-Object -First 1
-}
+$crt = Get-ChildItem (Join-Path $vs.Path 'VC/Redist/MSVC') -Recurse -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Parent.Name -eq $Arch -and $_.FullName -notmatch 'onecore|debug_nonredist' } |
+    Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $crt) { throw "no Visual C++ runtime found for $Arch to deploy beside transcribe.dll" }
 Copy-Item (Join-Path $crt.FullName '*.dll') $out
 

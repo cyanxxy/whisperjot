@@ -18,24 +18,17 @@ namespace WhisperJot.Core.Tests.Settings;
 
 public sealed class ApiKeyTextTests
 {
-    [Theory]
-    [InlineData("sk-or-v1-abc", "sk-or-v1-abc")]
-    [InlineData("  sk-or-v1-abc\r\n", "sk-or-v1-abc")]
-    [InlineData("sk-or-\nv1-abc", "sk-or-v1-abc")]
-    [InlineData("\"sk-or-v1-abc\"", "sk-or-v1-abc")]
-    [InlineData("Bearer sk-or-v1-abc", "sk-or-v1-abc")]
-    [InlineData("\u200Bsk-or-v1\u00A0-abc\uFEFF", "sk-or-v1-abc")]
-    public void A_key_is_freed_of_what_the_copy_brought_along(string pasted, string key)
-    {
-        Assert.Equal(key, ApiKeyText.Clean(pasted));
-        Assert.Null(ApiKeyText.Problem(key));
-    }
+    private sealed record Case(string Pasted, string Key, string? Problem);
 
-    [Theory]
-    [InlineData("   ")]
-    [InlineData("sk–or–v1")] // dashes a word processor changed
-    public void What_cannot_be_a_key_is_caught_before_it_is_sent(string pasted)
+    private sealed record Vector(IReadOnlyList<Case> Cases);
+
+    [Fact]
+    public void A_pasted_key_becomes_what_it_does_on_macOS()
     {
-        Assert.NotNull(ApiKeyText.Problem(ApiKeyText.Clean(pasted)));
+        Assert.All(SharedVectors.Load<Vector>("api-key-text.json").Cases, c =>
+        {
+            var key = ApiKeyText.Clean(c.Pasted);
+            Assert.Equal((c.Key, c.Problem), (key, ApiKeyText.Problem(key)));
+        });
     }
 }

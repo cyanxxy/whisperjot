@@ -781,7 +781,11 @@ struct GeminiKeySection: View {
                     .font(JotUI.TypeScale.code)
                 keyStatusBadge
             }
-            if keyStatus == .invalid, KeychainStore.hasAPIKey {
+            if keyStatus == .invalid, let problem = APIKeyText.problem(APIKeyText.clean(apiKey)), !apiKey.isEmpty {
+                Text(problem)
+                    .font(JotUI.TypeScale.labelSmall())
+                    .foregroundStyle(JotUI.Colors.error)
+            } else if keyStatus == .invalid, KeychainStore.hasAPIKey {
                 Text("That key didn't work — your saved key is unchanged.")
                     .font(JotUI.TypeScale.labelSmall())
                     .foregroundStyle(JotUI.Colors.error)
@@ -797,7 +801,7 @@ struct GeminiKeySection: View {
                     .foregroundStyle(JotUI.Colors.error)
             }
             if keyStatus == .savedOffline {
-                Text("You look offline — key saved; it'll be checked on your first dictation.")
+                Text("Couldn't check it just now — key saved; it'll be checked on your first dictation.")
                     .font(JotUI.TypeScale.labelSmall())
                     .foregroundStyle(.secondary)
             }
@@ -847,8 +851,11 @@ struct GeminiKeySection: View {
     }
 
     private func saveAndValidate() {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        let key = APIKeyText.clean(apiKey)
+        guard APIKeyText.problem(key) == nil else {
+            keyStatus = .invalid
+            return
+        }
         keyStatus = .validating
         Task {
             let client = GeminiClient(apiKey: { key })
@@ -1132,6 +1139,9 @@ struct TranscriptionServiceSection: View {
     @State private var provider = SettingsStore().transcriptionProvider
     @State private var key = ""
     @State private var status: KeyStatus = .missing
+    /// Keys refused or not saved while another service was in front, each told
+    /// once when its service comes back.
+    @State private var failedKeys: [Provider: KeyStatus] = [:]
     @State private var resource = SettingsStore().microsoftResource
     @State private var deployment = SettingsStore().microsoftStreamingDeployment
     @State private var downloadProgress: Double?
@@ -1405,13 +1415,14 @@ struct TranscriptionServiceSection: View {
     private func note(_ account: KeychainStore.Account) -> (text: String, isError: Bool)? {
         switch status {
         case .invalid:
+            if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
             return KeychainStore.hasKey(account)
                 ? ("That key didn't work — your saved key is unchanged.", true)
                 : ("\(provider.displayName) didn't accept that key.", true)
         case .saveFailed:
             return ("The key validated but couldn't be saved to your Keychain — try again.", true)
         case .savedOffline:
-            return ("You look offline — key saved; it'll be checked on your first dictation.", false)
+            return ("Couldn't check it just now — key saved; it'll be checked on your first dictation.", false)
         case .missing where KeychainStore.isSavedKeyUnreadable(account):
             return ("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.", false)
         default:
@@ -1437,31 +1448,42 @@ struct TranscriptionServiceSection: View {
 
     private func refreshStatus(for provider: Provider) {
         key = ""
-        status = provider.keychainAccount.map { KeychainStore.hasKey($0) } == true ? .stored : .missing
+        status = failedKeys.removeValue(forKey: provider)
+            ?? (provider.keychainAccount.map { KeychainStore.hasKey($0) } == true ? .stored : .missing)
     }
 
     /// Same rule as the Gemini key: a key the server REJECTED is never saved,
     /// but a check that could not be performed must not wall the user out.
     private func saveAndValidate(_ account: KeychainStore.Account) {
-        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty else { return }
+        let typed = key
+        let candidate = APIKeyText.clean(typed)
+        guard APIKeyText.problem(candidate) == nil else {
+            status = .invalid
+            return
+        }
         commitMicrosoft()
         let chosen = provider
         status = .validating
         Task {
-            let check = await ProviderServices.validate(chosen, key: typed, microsoftResource: resource)
-            guard chosen == provider else { return }
+            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)
+            let outcome: KeyStatus
             switch check {
             case .valid, .unreachable:
-                if KeychainStore.saveAPIKey(typed, account: account) {
-                    key = ""
-                    status = check == .valid ? .valid : .savedOffline
-                } else {
-                    status = .saveFailed
-                }
+                // Saved for the service it was typed for, even if the user has
+                // turned to another meanwhile: dropping it lost the new key
+                // without a word and kept the old one in use.
+                let saved = KeychainStore.saveAPIKey(candidate, account: account)
+                outcome = !saved ? .saveFailed : check == .valid ? .valid : .savedOffline
             case .rejected:
-                status = .invalid
+                outcome = .invalid
             }
+            let failed = outcome == .invalid || outcome == .saveFailed
+            guard chosen == provider else {
+                if failed { failedKeys[chosen] = outcome }
+                return
+            }
+            if !failed, key == typed { key = "" }
+            status = outcome
         }
     }
 

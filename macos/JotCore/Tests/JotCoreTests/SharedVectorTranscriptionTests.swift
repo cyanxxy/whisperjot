@@ -566,6 +566,25 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         try SharedVectors.check("openrouter.json", generated: vector)
     }
 
+    // MARK: - Keys
+
+    struct KeyTextVector: Codable, Equatable {
+        struct Case: Codable, Equatable { var pasted: String; var key: String; var problem: String? }
+        var cases: [Case]
+    }
+
+    func testAPIKeyTextVectorMatchesSwift() throws {
+        let vector = KeyTextVector(cases: [
+            "sk-or-v1-abc", "  sk-or-v1-abc\r\n", "sk-or-\nv1-abc", "\"sk-or-v1-abc\"", "\u{201C}sk-or-v1-abc\u{201D}",
+            "Bearer sk-or-v1-abc", "bearer  sk-or-v1-abc", "\u{200B}sk-or-v1\u{A0}-abc\u{FEFF}", "\u{200B}\"sk-or-v1-abc\"",
+            "\u{202A}Bearer sk-or-v1-abc\u{202C}", "", "   ", "sk\u{2013}or\u{2013}v1", "klé-123",
+        ].map { pasted in
+            let key = APIKeyText.clean(pasted)
+            return .init(pasted: pasted, key: key, problem: APIKeyText.problem(key))
+        })
+        try SharedVectors.check("api-key-text.json", generated: vector)
+    }
+
     // MARK: - The other engines
 
     struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }

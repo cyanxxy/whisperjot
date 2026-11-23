@@ -13,12 +13,17 @@
 // See the License for the specific language governing permissions and
 
 using System.Globalization;
+using System.Text;
 
 namespace WhisperJot.Core.Secrets;
 
 /// <summary>An API key as pasted, made into one that can be sent.</summary>
+/// <remarks>The macOS app's <c>APIKeyText</c>, pinned by shared/vectors/api-key-text.json.</remarks>
 public static class ApiKeyText
 {
+    private const string Scheme = "Bearer ";
+    private static readonly char[] Quotes = ['"', '\'', '`', '“', '”', '‘', '’'];
+
     /// <summary>
     /// The key without what a copy brings along: spaces and line breaks anywhere
     /// in it, invisible characters, quotes round it, a "Bearer " before it. None
@@ -27,14 +32,12 @@ public static class ApiKeyText
     public static string Clean(string pasted)
     {
         ArgumentNullException.ThrowIfNull(pasted);
-        var text = pasted.Trim().Trim('"', '\'', '`', '“', '”', '‘', '’').Trim();
-        const string Scheme = "Bearer ";
+        var text = Keeping(pasted, rune => Rune.IsWhiteSpace(rune) || !IsInvisible(rune)).Trim().Trim(Quotes).Trim();
         if (text.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase))
         {
             text = text[Scheme.Length..];
         }
-        return new string([.. text.Where(c => !char.IsWhiteSpace(c)
-            && char.GetUnicodeCategory(c) is not (UnicodeCategory.Format or UnicodeCategory.Control))]);
+        return Keeping(text, rune => !Rune.IsWhiteSpace(rune));
     }
 
     /// <summary>
@@ -49,4 +52,8 @@ public static class ApiKeyText
             : key.All(char.IsAscii) ? null
             : "That has characters no API key has. Copy the key again from where you made it.";
     }
+
+    private static bool IsInvisible(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.Format or UnicodeCategory.Control;
+
+    private static string Keeping(string text, Func<Rune, bool> keep) => string.Concat(text.EnumerateRunes().Where(keep));
 }

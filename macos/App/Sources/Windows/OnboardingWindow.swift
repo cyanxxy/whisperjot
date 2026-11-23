@@ -418,7 +418,7 @@ private struct ServiceSetupScreen: View {
     @State private var preparing = false
 
     private var showingField: Bool { !stored || replacing }
-    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanedKey: String { APIKeyText.clean(key) }
     private var resourceProblem: String? {
         provider == .microsoft ? Microsoft.resourceNameProblem(resource) : nil
     }
@@ -540,7 +540,10 @@ private struct ServiceSetupScreen: View {
                     .textFieldStyle(.roundedBorder)
                     .font(JotUI.TypeScale.code)
                     .onSubmit { if canSave { save() } }
-                if failed {
+                // Said about what is in the field, not by the service: it never left the Mac.
+                if failed, let problem = APIKeyText.problem(cleanedKey) {
+                    note(problem, isError: true)
+                } else if failed {
                     note(rejection.map { "That key was rejected: \($0)" } ?? "That key didn't work — check it and try again.", isError: true)
                 }
                 if saveFailed {
@@ -578,12 +581,12 @@ private struct ServiceSetupScreen: View {
         }
     }
 
-    private var canSave: Bool { !trimmedKey.isEmpty && resourceProblem == nil }
+    private var canSave: Bool { !cleanedKey.isEmpty && resourceProblem == nil }
 
     private func save() {
         // A fast double-click can land two taps before the spinner draws.
         guard !validating, let account = provider.keychainAccount else { return }
-        let candidate = trimmedKey
+        let candidate = cleanedKey
         let chosen = provider
         validating = true
         failed = false
@@ -591,6 +594,11 @@ private struct ServiceSetupScreen: View {
         rejection = nil
         unverified = false
         noModelAccess = false
+        guard APIKeyText.problem(candidate) == nil else {
+            failed = true
+            validating = false
+            return
+        }
         if chosen == .microsoft { SettingsStore().setMicrosoftResource(resource) }
         Task {
             let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)

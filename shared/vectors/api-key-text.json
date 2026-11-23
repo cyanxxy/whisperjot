@@ -1,0 +1,64 @@
+{
+  "cases" : [
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "sk-or-v1-abc"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "  sk-or-v1-abc\r\n"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "sk-or-\nv1-abc"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "\"sk-or-v1-abc\""
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "“sk-or-v1-abc”"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "Bearer sk-or-v1-abc"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "bearer  sk-or-v1-abc"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "​sk-or-v1 -abc﻿"
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "​\"sk-or-v1-abc\""
+    },
+    {
+      "key" : "sk-or-v1-abc",
+      "pasted" : "‪Bearer sk-or-v1-abc‬"
+    },
+    {
+      "key" : "",
+      "pasted" : "",
+      "problem" : "Paste a key first."
+    },
+    {
+      "key" : "",
+      "pasted" : "   ",
+      "problem" : "Paste a key first."
+    },
+    {
+      "key" : "sk–or–v1",
+      "pasted" : "sk–or–v1",
+      "problem" : "That has characters no API key has. Copy the key again from where you made it."
+    },
+    {
+      "key" : "klé-123",
+      "pasted" : "klé-123",
+      "problem" : "That has characters no API key has. Copy the key again from where you made it."
+    }
+  ]
+}

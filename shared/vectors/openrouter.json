@@ -747,11 +747,23 @@
     },
     {
       "model" : "openai/whisper-1",
+      "wav" : true
+    },
+    {
+      "model" : "meta/muse-voice-transcribe-1.0",
+      "wav" : true
+    },
+    {
+      "model" : "qwen/qwen3-asr-0.6b",
+      "wav" : true
+    },
+    {
+      "model" : "google/chirp-3",
       "wav" : false
     },
     {
-      "model" : "microsoftish/x",
-      "wav" : false
+      "model" : "googleish/x",
+      "wav" : true
     }
   ],
   "httpErrors" : [

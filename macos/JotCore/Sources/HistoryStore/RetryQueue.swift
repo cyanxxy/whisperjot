@@ -41,7 +41,7 @@ enum RetryDisposition: Equatable {
     /// is unsatisfied is offline, not a row-specific failure.
     static func classify(_ error: Error, online: Bool) -> RetryDisposition {
         guard let error = error as? TranscriptionError else {
-            if error is FLACEncoder.EncodeError {
+            if error is FLACEncoder.EncodeError || error is WAVEncoder.EncodeError {
                 // Corrupt or empty CAF (a crash at key-down): no re-send will
                 // ever read it, so the row must not sit "Waiting for network".
                 return .permanent(code: "audio_unreadable", message: String(describing: error))

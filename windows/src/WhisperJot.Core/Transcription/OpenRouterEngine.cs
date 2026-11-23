@@ -122,13 +122,17 @@ public static class OpenRouterApi
         error.Kind == TranscriptionErrorKind.Network && string.Equals(error.Detail, "http_502", StringComparison.Ordinal);
 
     /// <summary>
-    /// Microsoft's models get WAV: the one format their OpenRouter page shows
-    /// (read 2026-11-23). Every other vendor gets FLAC, half the bytes.
+    /// WAV, the one format every vendor behind the catalog takes: "Supported
+    /// audio formats vary by provider" (the speech-to-text guide), Meta documents
+    /// WAV alone, DeepInfra (which may serve Whisper, Qwen3-ASR, Nemotron and
+    /// Voxtral) only <c>mp3</c> and <c>wav</c>, and OpenRouter picks the provider
+    /// per request. Google's models keep FLAC, which Google documents and which
+    /// keeps ten minutes inside Gemini's 20 MB inline request. (All read 2026-11-23.)
     /// </summary>
     public static bool SendsWav(string model)
     {
         ArgumentNullException.ThrowIfNull(model);
-        return model.StartsWith("microsoft/", StringComparison.Ordinal);
+        return !model.StartsWith("google/", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -271,7 +275,7 @@ public static class OpenRouterApi
 /// <param name="Name">What the picker shows.</param>
 public sealed record OpenRouterModel(string Id, string Name);
 
-/// <summary>The audio for whichever model is chosen: FLAC, or WAV for the vendors that are documented with it.</summary>
+/// <summary>The audio for whichever model is chosen: WAV, or FLAC for Google's.</summary>
 /// <param name="model">The model in use, read per upload.</param>
 public sealed class OpenRouterEncoder(Func<string> model) : IAudioEncoder
 {
@@ -321,8 +325,8 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     public string ModelId => OpenRouterApi.ResolveModel(_modelOverride());
 
     /// <summary>
-    /// Sends what <see cref="OpenRouterEncoder"/> made for the model: FLAC, half
-    /// the bytes of WAV against the 25 MB multipart cap, or WAV. A model that refuses
+    /// Sends what <see cref="OpenRouterEncoder"/> made for the model; ten
+    /// minutes of WAV (19.2 MB) is inside the 25 MB multipart cap. A model that refuses
     /// keyterms is remembered and gets none from then on; the Dictionary still
     /// corrects spellings afterwards.
     /// </summary>

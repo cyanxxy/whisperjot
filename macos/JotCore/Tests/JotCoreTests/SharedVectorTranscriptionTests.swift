@@ -548,7 +548,8 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                     maySurfaceKeyterms: OpenRouter.maySurfaceKeyterms($0)
                 )
             },
-            formats: ["microsoft/mai-transcribe-2", "microsoft/mai-transcribe-1.5", model, "openai/whisper-1", "microsoftish/x"]
+            formats: ["microsoft/mai-transcribe-2", "microsoft/mai-transcribe-1.5", model, "openai/whisper-1",
+                      "meta/muse-voice-transcribe-1.0", "qwen/qwen3-asr-0.6b", "google/chirp-3", "googleish/x"]
                 .map { .init(model: $0, wav: OpenRouter.sendsWAV(model: $0)) },
             // The order is pinned too: both pickers list the same models in the same order.
             catalog: [

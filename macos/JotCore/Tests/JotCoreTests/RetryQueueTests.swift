@@ -233,11 +233,16 @@ final class RetryQueueTests: RetryFixture {
     func testCorruptAudioIsUnreadableNotWaitingForNetwork() async throws {
         let broken = try makeRow(.queuedForRetry)
         stub.answer(broken) { _ in throw FLACEncoder.EncodeError.readFailed("empty") }
+        // The services that get WAV read the same file.
+        let brokenAsWAV = try makeRow(.queuedForRetry)
+        stub.answer(brokenAsWAV) { _ in throw WAVEncoder.EncodeError.readFailed("empty") }
 
         await makeQueue().drain()
 
-        XCTAssertEqual(meta(broken).status, .failed)
-        XCTAssertEqual(meta(broken).errorCode, "audio_unreadable")
+        for row in [broken, brokenAsWAV] {
+            XCTAssertEqual(meta(row).status, .failed)
+            XCTAssertEqual(meta(row).errorCode, "audio_unreadable")
+        }
     }
 
     // MARK: Walls (bug 3, bug 5)

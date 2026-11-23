@@ -556,7 +556,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                     new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
                         loggers.CreateLogger<GrokEngine>(), _network),
                     flac),
-                // FLAC for most, half the bytes against its 25 MB cap; WAV for the models documented with it.
+                // WAV, which every vendor behind it takes; FLAC for Google's models, as OpenRouterApi.SendsWav says.
                 [TranscriptionProvider.OpenRouter] = Service(
                     new OpenRouterEngine(_http, Key(SecretAccount.OpenRouter), Pinned(TranscriptionProvider.OpenRouter), time,
                         loggers.CreateLogger<OpenRouterEngine>(), _network),

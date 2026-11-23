@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import AVFoundation
 import XCTest
 @testable import JotCore
 
@@ -265,6 +266,43 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertTrue(OpenRouter.refusesKeyterms(.badRequest("Model openai/whisper-1 cannot use keyterms")))
         XCTAssertFalse(OpenRouter.refusesKeyterms(.badRequest("Unsupported audio format")))
         XCTAssertFalse(OpenRouter.refusesKeyterms(.modelUnavailable(model: "keyterms/x", detail: nil)))
+    }
+
+    /// A 0.2 s capture, in the format the app records.
+    private func capture() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("audio.caf")
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 3_200))
+        buffer.frameLength = 3_200
+        try file.write(from: buffer)
+        return url
+    }
+
+    /// MAI-Transcribe through OpenRouter: an option Azure does not take comes
+    /// back as a 502, not a 400. The same audio goes once more without the
+    /// terms, and the model gets none from then on.
+    func testOpenRouterResendsWithoutKeytermsWhenTheVendorFails() async throws {
+        let settings = SettingsStore()
+        settings.setModelOverride("microsoft/mai-transcribe-2", for: .openRouter)
+        defer { settings.setModelOverride("", for: .openRouter) }
+        ScriptedReplies.load([
+            (502, [:], #"{"error":{"message":"Provider returned error","code":502}}"#),
+            (200, [:], #"{"text":"Heard."}"#),
+            (200, [:], #"{"text":"Again."}"#),
+        ])
+        let engine = OpenRouterEngine(apiKey: { "k" }, protocolClasses: [ScriptedReplies.self])
+        let caf = try capture()
+
+        let heard = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
+        let again = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
+
+        XCTAssertEqual([heard, again], ["Heard.", "Again."])
+        XCTAssertEqual(ScriptedReplies.bodies.map { $0.contains("keyterms[]") }, [true, false, false])
+        XCTAssertTrue(ScriptedReplies.bodies.allSatisfy { $0.contains("audio.wav") })
     }
 
     /// Only seconds are waited for: an HTTP-date or junk header must fail
@@ -535,10 +573,13 @@ final class ScriptedReplies: URLProtocol {
     typealias Reply = (status: Int, headers: [String: String], body: String)
     nonisolated(unsafe) private static var replies: [Reply] = []
     nonisolated(unsafe) private(set) static var served = 0
+    /// Each request's body, as Latin-1: multipart headers around binary audio.
+    nonisolated(unsafe) private(set) static var bodies: [String] = []
 
     static func load(_ scripted: [Reply]) {
         replies = scripted
         served = 0
+        bodies = []
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -551,6 +592,7 @@ final class ScriptedReplies: URLProtocol {
         }
         let reply = Self.replies[Self.served]
         Self.served += 1
+        Self.bodies.append(Self.body(of: request))
         let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)
         if let response { client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
         client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
@@ -558,4 +600,16 @@ final class ScriptedReplies: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    /// URLSession hands a protocol the body as a stream.
+    private static func body(of request: URLRequest) -> String {
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var chunk = [UInt8](repeating: 0, count: 4_096)
+            while case let read = stream.read(&chunk, maxLength: chunk.count), read > 0 { data.append(contentsOf: chunk[..<read]) }
+        }
+        return String(data: data, encoding: .isoLatin1) ?? ""
+    }
 }

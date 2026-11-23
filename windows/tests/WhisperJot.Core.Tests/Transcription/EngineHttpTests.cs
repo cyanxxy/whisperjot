@@ -199,7 +199,8 @@ public sealed class EngineHttpTests
 
     [Theory]
     [InlineData("microsoft/mai-transcribe-2", "audio/wav")]
-    [InlineData("openai/whisper-1", "audio/flac")]
+    [InlineData("meta/muse-voice-transcribe-1.0", "audio/wav")]
+    [InlineData("google/gemini-3.5-transcribe", "audio/flac")]
     public async Task OpenRouter_gets_the_audio_its_model_is_documented_with(string model, string type)
     {
         var path = Path.Combine(Path.GetTempPath(), $"or-{Guid.NewGuid():N}.pcm");

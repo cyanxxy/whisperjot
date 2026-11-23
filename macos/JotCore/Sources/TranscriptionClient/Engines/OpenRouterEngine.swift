@@ -96,10 +96,15 @@ public enum OpenRouter {
         return false
     }
 
-    /// Microsoft's models get WAV: the one format their OpenRouter page shows
-    /// (read 2026-11-23). Every other vendor gets FLAC, half the bytes.
+    /// WAV, the one format every vendor behind the catalog takes: "Supported
+    /// audio formats vary by provider" (the speech-to-text guide), Meta
+    /// documents WAV alone, DeepInfra — which may serve Whisper, Qwen3-ASR,
+    /// Nemotron and Voxtral — only `mp3` and `wav`, and OpenRouter picks the
+    /// provider per request. Google's models keep FLAC, which Google documents
+    /// and which keeps ten minutes inside Gemini's 20 MB inline request. (All
+    /// read 2026-11-23.)
     static func sendsWAV(model: String) -> Bool {
-        model.hasPrefix("microsoft/")
+        !model.hasPrefix("google/")
     }
 
     /// The 503 the errors page documents as "There is no available model
@@ -284,14 +289,21 @@ public struct OpenRouterEngine: TranscriptionEngine {
     private let refusals = KeytermRefusals()
 
     public init(apiKey: @escaping @Sendable () -> String?) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] })
+        self.init(apiKey: apiKey, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets a test answer the requests itself.
+    init(apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]?) {
+        self.http = EngineHTTP(
+            auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] }, protocolClasses: protocolClasses
+        )
     }
 
     public var modelID: String { OpenRouter.model }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
-        // FLAC: listed by both the guide and the reference, and half the bytes
-        // of WAV against the 25 MB multipart cap.
+        // The longest recording is 19.2 MB as WAV: inside the 25 MB multipart
+        // cap, and Prime Intellect's 23 MiB (its API reference, 2026-11-23).
         let model = modelID
         let audio = OpenRouter.sendsWAV(model: model)
             ? EncodedAudio(data: try WAVEncoder.encode(cafURL: cafURL), filename: "audio.wav", contentType: "audio/wav")

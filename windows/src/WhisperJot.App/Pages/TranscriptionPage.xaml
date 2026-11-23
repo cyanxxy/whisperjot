@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WhisperJot.App.Pages.TranscriptionPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:WhisperJot.App.Controls"
+    xmlns:pages="using:WhisperJot.App.Pages">
+  <ScrollViewer>
+    <StackPanel Style="{StaticResource JotPageStackStyle}">
+      <controls:PageHeader Glyph="&#xE9D9;" Background="{StaticResource JotTileTranscription}" Title="Transcription"
+                           Subtitle="Which service turns your voice into text, and its key." />
+
+      <InfoBar x:Name="MissingBar" Severity="Warning" IsClosable="False" IsOpen="False" />
+
+      <GridView x:Name="ServicePicker" Padding="{StaticResource JotNoPadding}" SelectionMode="Single" SelectionChanged="OnServiceChanged"
+                SizeChanged="OnServicesSizeChanged" Loaded="OnServicesLoaded" AutomationProperties.Name="Transcription service"
+                ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+        <GridView.Resources>
+          <x:Boolean x:Key="GridViewItemSelectionCheckMarkVisualEnabled">False</x:Boolean>
+        </GridView.Resources>
+        <GridView.ItemContainerStyle>
+          <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+          </Style>
+        </GridView.ItemContainerStyle>
+        <GridView.ItemTemplate>
+          <DataTemplate x:DataType="pages:ServiceRow">
+            <Border Style="{StaticResource JotCardStyle}" Padding="{StaticResource JotServiceCardPadding}"
+                    Height="{StaticResource JotServiceCardHeight}">
+              <Grid ColumnSpacing="{StaticResource JotSpacingS}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <controls:IconTile Glyph="{x:Bind Glyph}" Background="{x:Bind Tile}" Style="{StaticResource JotServiceTileStyle}" />
+                <StackPanel Grid.Column="1" Spacing="{StaticResource JotLineGap}" VerticalAlignment="Center">
+                  <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                  <TextBlock Text="{x:Bind Model, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"
+                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="{StaticResource JotSpacingXxs}" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}" HorizontalAlignment="Right">
+                    <FontIcon Glyph="&#xE73E;" FontSize="{StaticResource JotStateGlyph}" Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                              Visibility="{x:Bind ReadyVisibility, Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind State, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                  </StackPanel>
+                  <TextBlock Text="{x:Bind Place}" Style="{StaticResource CaptionTextBlockStyle}" HorizontalAlignment="Right"
+                             Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                </StackPanel>
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </GridView.ItemTemplate>
+      </GridView>
+
+      <TextBlock x:Name="SetupHeading" Style="{StaticResource JotSectionStyle}" />
+
+      <Border x:Name="AzurePanel" Style="{StaticResource JotCardStyle}" Visibility="Collapsed">
+        <StackPanel Spacing="{StaticResource JotSpacingXs}">
+          <TextBox x:Name="AzureResourceBox" Header="Azure resource" PlaceholderText="my-speech-resource"
+                   LostFocus="OnAzureResourceChanged" TextChanged="OnAzureResourceTyped" />
+          <TextBlock x:Name="AzureProblem" Style="{StaticResource JotHintStyle}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                     Visibility="Collapsed" />
+          <TextBlock Text="The resource's name, as in https://NAME.cognitiveservices.azure.com." Style="{StaticResource JotHintStyle}" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="OpenRouterPanel" Style="{StaticResource JotCardStyle}" Visibility="Collapsed">
+        <StackPanel Spacing="{StaticResource JotSpacingXs}">
+          <ComboBox x:Name="OpenRouterModelPicker" Header="Model" HorizontalAlignment="Stretch"
+                    PlaceholderText="Loading OpenRouter's models…" SelectionChanged="OnOpenRouterModelChanged" />
+          <TextBlock x:Name="OpenRouterModelNote" Style="{StaticResource JotHintStyle}" />
+          <HyperlinkButton Content="Compare models" NavigateUri="https://openrouter.ai/models?output_modalities=transcription" />
+        </StackPanel>
+      </Border>
+
+      <!-- Parakeet: no key, one download. -->
+      <Border x:Name="ParakeetPanel" Style="{StaticResource JotCardStyle}" Visibility="Collapsed">
+        <StackPanel Spacing="{StaticResource JotSpacingS}">
+          <TextBlock x:Name="ParakeetStatus" TextWrapping="Wrap" />
+          <ProgressBar x:Name="ParakeetProgress" Maximum="1" Visibility="Collapsed" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}">
+            <Button x:Name="ParakeetDownloadButton" Click="OnParakeetDownload" Style="{StaticResource AccentButtonStyle}" />
+            <Button x:Name="ParakeetRemoveButton" Content="Remove the model…" Click="OnParakeetRemove" />
+          </StackPanel>
+          <TextBlock Text="NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0), run by transcribe.cpp. Downloaded once from huggingface.co; after that it works offline, on your graphics card when it can."
+                     Style="{StaticResource JotHintStyle}" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="KeyPanel" Style="{StaticResource JotCardStyle}">
+        <StackPanel Spacing="{StaticResource JotSpacingS}">
+          <PasswordBox x:Name="KeyBox" Header="API key" KeyDown="OnKeyBoxKeyDown" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}">
+            <Button x:Name="SaveKeyButton" Content="Check and save" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
+            <Button x:Name="RemoveKeyButton" Content="Remove key…" Click="OnRemoveKey" />
+            <HyperlinkButton x:Name="KeyPageLink" Content="Get a key" />
+            <ProgressRing x:Name="KeyProgress" IsActive="False" Width="{StaticResource JotProgressRing}" Height="{StaticResource JotProgressRing}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+      <InfoBar x:Name="KeyBar" IsOpen="False" Closed="OnKeyBarClosed" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

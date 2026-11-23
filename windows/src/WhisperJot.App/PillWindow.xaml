@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The pill: a small acrylic overlay at the bottom of the screen that never takes focus. -->
+<!--
+  The pill: a small acrylic overlay at the bottom of the screen that never takes
+  focus. The window itself springs between sizes (PillWindow.Place); everything
+  in it is centred, so a window growing out of the resting bar uncovers it.
+-->
 <Window
     x:Class="WhisperJot.App.PillWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -10,24 +14,61 @@
     <local:OverlayAcrylicBackdrop />
   </Window.SystemBackdrop>
 
-  <Grid x:Name="Root" Height="{StaticResource JotPillHeight}" Padding="{StaticResource JotPillPadding}"
-        Background="Transparent" PointerEntered="OnPointerEntered" PointerExited="OnPointerExited" Tapped="OnTapped">
-    <!-- Centred, so a window a little larger than asked for still reads as one pill. -->
-    <StackPanel Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}" HorizontalAlignment="Center" VerticalAlignment="Center">
-      <Ellipse x:Name="RecordingDot"
-               Width="{StaticResource JotPillDotSize}" Height="{StaticResource JotPillDotSize}"
-               Fill="{ThemeResource JotErrorBrush}" VerticalAlignment="Center" />
-      <StackPanel x:Name="Meter" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXxs}" VerticalAlignment="Center">
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="2" RadiusY="2" Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
-      </StackPanel>
-      <FontIcon x:Name="Glyph" FontSize="{StaticResource JotPillGlyphSize}" VerticalAlignment="Center" />
-      <TextBlock x:Name="Message" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
-                 TextTrimming="CharacterEllipsis" MaxWidth="{StaticResource JotPillMaxWidth}"
-                 Foreground="{ThemeResource JotOnSurfaceBrush}" />
+  <Grid x:Name="Root" Background="Transparent" PointerEntered="OnPointerEntered" PointerExited="OnPointerExited" Tapped="OnTapped">
+    <!-- Resting: a quiet bar, and the button it grows into. -->
+    <Rectangle x:Name="IdleBar" Width="{StaticResource JotIdleBarWidth}" Height="{StaticResource JotIdleBarHeight}"
+               RadiusX="{StaticResource JotIdleBarRadius}" RadiusY="{StaticResource JotIdleBarRadius}" Fill="{ThemeResource JotIdleBarBrush}"
+               HorizontalAlignment="Center" VerticalAlignment="Center" />
+    <StackPanel x:Name="IdleButton" Height="{StaticResource JotIdleExpandedHeight}" Padding="{StaticResource JotIdlePadding}"
+                Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Visibility="Collapsed">
+      <FontIcon Glyph="&#xE720;" FontSize="{StaticResource JotIdleGlyphSize}" Foreground="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+      <TextBlock Text="Dictate" VerticalAlignment="Center" Foreground="{ThemeResource JotOnSurfaceBrush}" />
     </StackPanel>
+
+    <!-- A dictation. -->
+    <StackPanel x:Name="Body" Height="{StaticResource JotPillHeight}" Padding="{StaticResource JotPillPadding}" Orientation="Horizontal"
+                Spacing="{StaticResource JotSpacingS}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+      <Grid x:Name="RecordingDot" Width="{StaticResource JotPillDotHalo}" Height="{StaticResource JotPillDotHalo}" VerticalAlignment="Center">
+        <Ellipse x:Name="RecordingHalo" Fill="{ThemeResource JotErrorBrush}" />
+        <Ellipse Width="{StaticResource JotPillDotSize}" Height="{StaticResource JotPillDotSize}" Fill="{ThemeResource JotErrorBrush}"
+                 HorizontalAlignment="Center" VerticalAlignment="Center" />
+      </Grid>
+      <StackPanel x:Name="Meter" Height="{StaticResource JotPillMeterMaxHeight}" Orientation="Horizontal"
+                  Spacing="{StaticResource JotPillMeterGap}" VerticalAlignment="Center">
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="{StaticResource JotPillMeterBarRadius}" RadiusY="{StaticResource JotPillMeterBarRadius}"
+                   Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="{StaticResource JotPillMeterBarRadius}" RadiusY="{StaticResource JotPillMeterBarRadius}"
+                   Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="{StaticResource JotPillMeterBarRadius}" RadiusY="{StaticResource JotPillMeterBarRadius}"
+                   Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="{StaticResource JotPillMeterBarRadius}" RadiusY="{StaticResource JotPillMeterBarRadius}"
+                   Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="{StaticResource JotPillMeterBarWidth}" RadiusX="{StaticResource JotPillMeterBarRadius}" RadiusY="{StaticResource JotPillMeterBarRadius}"
+                   Fill="{StaticResource JotBrandBlueBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+      <FontIcon x:Name="SuccessIcon" Glyph="&#xE73E;" FontSize="{StaticResource JotPillCheckSize}" Foreground="{ThemeResource JotSuccessBrush}"
+                VerticalAlignment="Center" />
+      <FontIcon x:Name="NoticeIcon" Glyph="&#xE946;" FontSize="{StaticResource JotPillGlyphSize}" Foreground="{ThemeResource JotPrimaryBrush}"
+                VerticalAlignment="Center" />
+      <FontIcon x:Name="ErrorIcon" Glyph="&#xE783;" FontSize="{StaticResource JotPillGlyphSize}" Foreground="{ThemeResource JotErrorBrush}"
+                VerticalAlignment="Center" />
+      <TextBlock x:Name="Message" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                 MaxWidth="{StaticResource JotPillMessageMaxWidth}" Foreground="{ThemeResource JotOnSurfaceBrush}" />
+      <TextBlock x:Name="TimerText" MinWidth="{StaticResource JotPillTimerWidth}" VerticalAlignment="Center" HorizontalTextAlignment="Right"
+                 Style="{StaticResource CaptionTextBlockStyle}" Typography.NumeralAlignment="Tabular"
+                 Foreground="{ThemeResource JotOnSurfaceVariantBrush}" Visibility="Collapsed" />
+      <!-- Says a click stops it; the whole pill takes the click. -->
+      <Grid x:Name="StopMark" Width="{StaticResource JotPillStopButton}" Height="{StaticResource JotPillStopButton}" VerticalAlignment="Center">
+        <Ellipse Fill="{ThemeResource JotErrorContainerBrush}" />
+        <Rectangle Width="{StaticResource JotPillStopGlyph}" Height="{StaticResource JotPillStopGlyph}"
+                   RadiusX="{StaticResource JotPillStopGlyphRadius}" RadiusY="{StaticResource JotPillStopGlyphRadius}"
+                   Fill="{ThemeResource JotOnErrorContainerBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+      </Grid>
+    </StackPanel>
+
+    <!-- Crosses the pill while the words are on their way. -->
+    <Rectangle x:Name="SweepLine" Height="{StaticResource JotPillSweepHeight}" Fill="{StaticResource JotSweepBrush}"
+               VerticalAlignment="Bottom" Visibility="Collapsed" />
   </Grid>
 </Window>

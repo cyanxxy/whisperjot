@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WhisperJot.App.Pages.AboutPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- A colophon, not settings: centred, with nothing to change. -->
+  <StackPanel Style="{StaticResource JotPageStackStyle}" VerticalAlignment="Center" HorizontalAlignment="Center">
+    <Image x:Name="Logo" Source="ms-appx:///Assets/Square150x150Logo.png" Width="{StaticResource JotAboutIconSize}"
+           Height="{StaticResource JotAboutIconSize}" AutomationProperties.AccessibilityView="Raw" />
+    <TextBlock x:Name="NameText" Style="{StaticResource TitleLargeTextBlockStyle}" HorizontalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+    <TextBlock x:Name="VersionText" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsTextSelectionEnabled="True" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource JotSpacingXxs}">
+      <TextBlock Text="Created by" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+      <HyperlinkButton x:Name="CreatorLink" />
+    </StackPanel>
+    <StackPanel x:Name="BasedOnPanel" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource JotSpacingXxs}">
+      <TextBlock Text="Based on Jot by" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+      <HyperlinkButton Content="Ammaar Reshi" NavigateUri="https://x.com/ammaar" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource JotSpacingXs}">
+      <HyperlinkButton x:Name="SourceLink" Content="Source" />
+      <HyperlinkButton x:Name="PrivacyLink" Content="Privacy" />
+      <HyperlinkButton x:Name="IssuesLink" Content="Report a bug" />
+    </StackPanel>
+    <TextBlock x:Name="LicenseText" Style="{StaticResource JotHintStyle}" HorizontalAlignment="Center" HorizontalTextAlignment="Center" />
+  </StackPanel>
+</UserControl>

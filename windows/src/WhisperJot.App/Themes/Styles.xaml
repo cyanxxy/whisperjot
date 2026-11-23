@@ -1,0 +1,164 @@
+<!--
+  The app's own looks, built on Windows' theme resources: cards, tiles, page
+  headers and the few control variations the pages share.
+-->
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:WhisperJot.App.Controls">
+
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="ms-appx:///Themes/Tokens.xaml" />
+  </ResourceDictionary.MergedDictionaries>
+
+  <!-- Text -->
+  <Style x:Key="JotHintStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style x:Key="JotSectionStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+    <Setter Property="Margin" Value="{StaticResource JotSectionMargin}" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+  </Style>
+
+  <!-- A page's column: its cards rise in one after another, and slide aside when one appears or goes. -->
+  <Style x:Key="JotPageStackStyle" TargetType="StackPanel">
+    <Setter Property="Padding" Value="{StaticResource JotPagePadding}" />
+    <Setter Property="Spacing" Value="{StaticResource JotSpacingXxs}" />
+    <Setter Property="MaxWidth" Value="{StaticResource JotContentMaxWidth}" />
+    <Setter Property="ChildrenTransitions">
+      <Setter.Value>
+        <TransitionCollection>
+          <EntranceThemeTransition FromHorizontalOffset="0" FromVerticalOffset="{StaticResource JotEntranceOffset}" IsStaggeringEnabled="True" />
+          <RepositionThemeTransition IsStaggeringEnabled="False" />
+        </TransitionCollection>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Cards -->
+  <Style x:Key="JotCardStyle" TargetType="Border">
+    <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+    <Setter Property="BorderThickness" Value="{StaticResource JotCardBorder}" />
+    <!-- Windows' radius for what is in the page; the larger one is for windows and flyouts (Geometry, read 2026-11-23). -->
+    <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+    <Setter Property="Padding" Value="{StaticResource JotCardPadding}" />
+  </Style>
+  <!-- A key as it looks on the keyboard: a thicker bottom edge. -->
+  <Style x:Key="JotKeyCapStyle" TargetType="Border">
+    <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+    <Setter Property="BorderThickness" Value="{StaticResource JotKeyCapBorder}" />
+    <Setter Property="CornerRadius" Value="{StaticResource JotRadiusTile}" />
+    <Setter Property="Padding" Value="{StaticResource JotKeyCapPadding}" />
+  </Style>
+
+  <Style TargetType="controls:SettingCard">
+    <Setter Property="IsTabStop" Value="False" />
+    <Setter Property="HorizontalContentAlignment" Value="Right" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="MinHeight" Value="{StaticResource JotCardMinHeight}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="controls:SettingCard">
+          <Border Style="{StaticResource JotCardStyle}" MinHeight="{TemplateBinding MinHeight}">
+            <Grid ColumnSpacing="{StaticResource JotSpacingM}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <FontIcon Glyph="{TemplateBinding Glyph}" FontSize="{StaticResource JotCardIcon}" VerticalAlignment="Center"
+                        AutomationProperties.AccessibilityView="Raw" />
+              <StackPanel Grid.Column="1" Spacing="{StaticResource JotLineGap}" VerticalAlignment="Center">
+                <TextBlock Text="{TemplateBinding Header}" TextWrapping="Wrap" />
+                <TextBlock x:Name="DescriptionText" Text="{TemplateBinding Description}" Style="{StaticResource JotHintStyle}" />
+              </StackPanel>
+              <ContentPresenter Grid.Column="2" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Tiles -->
+  <Style x:Key="JotTileStyle" TargetType="controls:IconTile">
+    <Setter Property="IsTabStop" Value="False" />
+    <Setter Property="Width" Value="{StaticResource JotTileSize}" />
+    <Setter Property="Height" Value="{StaticResource JotTileSize}" />
+    <Setter Property="FontSize" Value="{StaticResource JotTileGlyph}" />
+    <Setter Property="CornerRadius" Value="{StaticResource JotRadiusTile}" />
+    <Setter Property="Foreground" Value="{StaticResource JotOnTileBrush}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="controls:IconTile">
+          <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+            <FontIcon Glyph="{TemplateBinding Glyph}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType="controls:IconTile" BasedOn="{StaticResource JotTileStyle}" />
+  <Style x:Key="JotHeaderTileStyle" TargetType="controls:IconTile" BasedOn="{StaticResource JotTileStyle}">
+    <Setter Property="Width" Value="{StaticResource JotHeaderTileSize}" />
+    <Setter Property="Height" Value="{StaticResource JotHeaderTileSize}" />
+    <Setter Property="FontSize" Value="{StaticResource JotHeaderTileGlyph}" />
+    <Setter Property="CornerRadius" Value="{StaticResource JotRadiusHeaderTile}" />
+  </Style>
+  <Style x:Key="JotServiceTileStyle" TargetType="controls:IconTile" BasedOn="{StaticResource JotTileStyle}">
+    <Setter Property="Width" Value="{StaticResource JotServiceTileSize}" />
+    <Setter Property="Height" Value="{StaticResource JotServiceTileSize}" />
+    <Setter Property="FontSize" Value="{StaticResource JotServiceTileGlyph}" />
+    <Setter Property="CornerRadius" Value="{StaticResource JotRadiusSmall}" />
+  </Style>
+
+  <!-- A page's header: its tile, its name, and what it is for. -->
+  <Style TargetType="controls:PageHeader">
+    <Setter Property="IsTabStop" Value="False" />
+    <Setter Property="Margin" Value="{StaticResource JotPageHeaderMargin}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="controls:PageHeader">
+          <Grid ColumnSpacing="{StaticResource JotSpacingM}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <controls:IconTile Glyph="{TemplateBinding Glyph}" Background="{TemplateBinding Background}"
+                               Style="{StaticResource JotHeaderTileStyle}" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Text="{TemplateBinding Title}" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+              <TextBlock Text="{TemplateBinding Subtitle}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Controls -->
+  <!-- In a card the header names the switch; its On and Off are Windows' own, in the user's language (Toggle switches, read 2026-11-23). -->
+  <Style x:Key="JotCardToggleStyle" TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
+    <Setter Property="MinWidth" Value="{StaticResource JotToggleWidth}" />
+  </Style>
+  <Style x:Key="JotIconButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+    <Setter Property="Width" Value="{StaticResource JotIconButtonSize}" />
+    <Setter Property="Height" Value="{StaticResource JotIconButtonSize}" />
+    <Setter Property="Padding" Value="{StaticResource JotNoPadding}" />
+  </Style>
+  <!-- A row in a list of cards: no list chrome, the card is the row. -->
+  <Style x:Key="JotCardRowStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+    <Setter Property="Padding" Value="{StaticResource JotNoPadding}" />
+    <Setter Property="Margin" Value="{StaticResource JotRowMargin}" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="IsTabStop" Value="False" />
+  </Style>
+</ResourceDictionary>

@@ -27,9 +27,9 @@ using WhisperJot.Platform.Windows;
 namespace WhisperJot.App;
 
 /// <summary>
-/// The tray app: no main window. It builds the services on the UI thread
+/// The tray app: its window is only there while open. It builds the services on the UI thread
 /// (which becomes the coordinator's owner, the counterpart of @MainActor),
-/// shows the tray icon and the pill, and opens Settings or History on demand.
+/// shows the tray icon and the pill, and opens the app window on demand.
 /// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
     Justification = "The Application lives as long as the process; Quit releases the tray icon and the log.")]
@@ -44,9 +44,7 @@ public partial class App : Application
     private WhisperJotServices? _services;
     private TrayIcon? _tray;
     private PillWindow? _pill;
-    private SettingsWindow? _settings;
-    private HistoryWindow? _history;
-    private DictionaryWindow? _dictionary;
+    private MainWindow? _main;
     private EarconPlayer? _earcons;
     private DictationState _lastState = new DictationState.Idle();
     private long _sessionStarted;
@@ -97,13 +95,13 @@ public partial class App : Application
                 identity.DisplayName,
                 new TrayMenuItem[]
                 {
-                    new("Settings…", ShowSettings),
-                    new("History…", ShowHistory),
-                    new("Dictionary…", ShowDictionary),
+                    new("History…", () => Show("history")),
+                    new("Dictionary…", () => Show("dictionary")),
+                    new("Settings…", () => Show("general")),
                     TrayMenuItem.Separator,
                     new($"Quit {identity.DisplayName}", Quit),
                 },
-                ShowSettings,
+                () => Show(page: null),
                 _loggers.CreateLogger<TrayIcon>());
             await _services.StartAsync();
             Log.Started(_log, _services.Layout.Root);
@@ -117,9 +115,9 @@ public partial class App : Application
                 // First run: nothing works without a key. Closing the window is a
                 // deliberate "I'll add it later", and it is remembered the way the
                 // macOS wizard remembers it — from then on the tray icon's tooltip
-                // carries the nudge instead of Settings reopening every launch.
-                ShowSettings();
-                if (_settings is { } firstRun)
+                // carries the nudge instead of the window reopening every launch.
+                Show("transcription");
+                if (_main is { } firstRun)
                 {
                     firstRun.Closed += (_, _) => CompleteOnboarding();
                 }
@@ -204,7 +202,7 @@ public partial class App : Application
 
     /// <summary>
     /// Remembers that setup was offered, so a user who chose to add their key
-    /// later is not sent back to Settings at every launch.
+    /// later is not sent back to it at every launch.
     /// </summary>
     private void CompleteOnboarding()
     {
@@ -215,75 +213,44 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Opens what a launch or link asked for: whisperjot://history, a Settings
-    /// section (whisperjot://settings/privacy), or Settings.
+    /// Opens what a launch or link asked for: whisperjot://history,
+    /// whisperjot://dictionary, a settings page (whisperjot://settings/privacy),
+    /// or General. A plain second launch opens the window where it was.
     /// </summary>
     private void Open(AppActivationArguments activation)
     {
         if (activation.Data is not IProtocolActivatedEventArgs { Uri: var link })
         {
-            ShowSettings();
+            Show(page: null);
             return;
         }
-        if (link.Host.Equals("history", StringComparison.OrdinalIgnoreCase))
+        if (link.Host.Equals("history", StringComparison.OrdinalIgnoreCase)
+            || link.Host.Equals("dictionary", StringComparison.OrdinalIgnoreCase))
         {
-            ShowHistory();
+            Show(link.Host);
             return;
         }
-        if (link.Host.Equals("dictionary", StringComparison.OrdinalIgnoreCase))
-        {
-            ShowDictionary();
-            return;
-        }
-        ShowSettings(link.AbsolutePath.Trim('/') is { Length: > 0 } page ? page : null);
+        Show(link.AbsolutePath.Trim('/'));
     }
 
-    private void ShowSettings() => ShowSettings(page: null);
-
-    private void ShowSettings(string? page)
+    /// <summary>Brings up the app window.</summary>
+    /// <param name="page">The page to show (an unknown one is General), or null for the one it is on: History in a new window.</param>
+    private void Show(string? page)
     {
         if (_services is null || _quitting)
         {
             return;
         }
-        if (_settings is null)
+        if (_main is null)
         {
-            _settings = new SettingsWindow(_services, _loggers!.LogFile, ShowDictionary);
-            _settings.Closed += (_, _) => _settings = null;
+            _main = new MainWindow(_services, _loggers!.LogFile);
+            _main.Closed += (_, _) => _main = null;
         }
         if (page is not null)
         {
-            _settings.ShowPage(page);
+            _main.ShowPage(page);
         }
-        _settings.Activate();
-    }
-
-    private void ShowDictionary()
-    {
-        if (_services is null || _quitting)
-        {
-            return;
-        }
-        if (_dictionary is null)
-        {
-            _dictionary = new DictionaryWindow(_services);
-            _dictionary.Closed += (_, _) => _dictionary = null;
-        }
-        _dictionary.Activate();
-    }
-
-    private void ShowHistory()
-    {
-        if (_services is null || _quitting)
-        {
-            return;
-        }
-        if (_history is null)
-        {
-            _history = new HistoryWindow(_services);
-            _history.Closed += (_, _) => _history = null;
-        }
-        _history.Activate();
+        _main.Activate();
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
@@ -297,9 +264,7 @@ public partial class App : Application
         _quitting = true;
         try
         {
-            _settings?.Close();
-            _history?.Close();
-            _dictionary?.Close();
+            _main?.Close();
             _tray?.Dispose();
             if (_services is not null)
             {

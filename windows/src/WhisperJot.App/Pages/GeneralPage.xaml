@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WhisperJot.App.Pages.GeneralPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:WhisperJot.App.Controls">
+  <ScrollViewer>
+    <StackPanel Style="{StaticResource JotPageStackStyle}">
+      <controls:PageHeader x:Name="Header" Glyph="&#xE713;" Background="{StaticResource JotTileGeneral}" Title="General" />
+
+      <!-- The key itself, large: the one thing to know about the app. -->
+      <Border Style="{StaticResource JotCardStyle}">
+        <StackPanel Spacing="{StaticResource JotSpacingS}">
+          <StackPanel x:Name="KeyCaps" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" AutomationProperties.AccessibilityView="Raw" />
+          <TextBlock x:Name="HotkeyHelp" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+      </Border>
+
+      <TextBlock Text="Dictation key" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard Glyph="&#xE765;" Header="Dictation key" Description="Hold it to talk, let go to insert.">
+        <ComboBox x:Name="HotkeyPicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnHotkeyChanged"
+                  AutomationProperties.Name="Dictation key" />
+      </controls:SettingCard>
+      <controls:SettingCard Glyph="&#xE72E;" Header="Double-tap to lock hands-free"
+                            Description="Tap the key twice to keep recording without holding it.">
+        <ToggleSwitch x:Name="DoubleTapToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnDoubleTapToggled"
+                      AutomationProperties.Name="Double-tap to lock hands-free" />
+      </controls:SettingCard>
+
+      <TextBlock Text="Startup" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard x:Name="StartupCard" Glyph="&#xE7E8;" Header="Start when you sign in to Windows">
+        <ToggleSwitch x:Name="StartupToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnStartupToggled"
+                      AutomationProperties.Name="Start when you sign in to Windows" />
+      </controls:SettingCard>
+      <InfoBar x:Name="StartupBar" Severity="Warning" IsOpen="False" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

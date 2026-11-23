@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Windows.Graphics;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -24,87 +24,45 @@ using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
 
-namespace WhisperJot.App;
-
-/// <summary>One Dictionary entry as the list shows it.</summary>
-public sealed partial class DictionaryRow
-{
-    // Segoe Fluent Icons: FavoriteStar, FavoriteStarFill.
-    private const string StarOutline = "";
-    private const string StarFilled = "";
-
-    internal DictionaryRow(DictionaryEntry entry)
-    {
-        Entry = entry;
-        Id = entry.Id.ToString();
-        Term = entry.Term;
-        StarGlyph = entry.Starred ? StarFilled : StarOutline;
-        var learned = entry.Source == DictionarySource.Auto;
-        Detail = (entry.Misspelling, learned) switch
-        {
-            ({ } heard, true) => $"Learned from your edits · heard as \"{heard}\"",
-            ({ } heard, false) => $"Heard as \"{heard}\"",
-            (null, true) => "Learned from your edits",
-            _ => "",
-        };
-        DetailVisibility = Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        RemoveHelp = learned ? "Learned from your edits; remove it to undo" : "Remove this word";
-        CasingLabel = entry.EnforcesCasing ? "Casing on" : "Casing off";
-        CasingHelp = entry.EnforcesCasing
-            ? $"Always written \"{entry.Term}\", whatever casing the model heard"
-            : $"Casing not enforced; turn on to always write \"{entry.Term}\" exactly";
-    }
-
-    internal DictionaryEntry Entry { get; }
-
-    public string Id { get; }
-
-    public string Term { get; }
-
-    public string StarGlyph { get; }
-
-    public string Detail { get; }
-
-    public Visibility DetailVisibility { get; }
-
-    public string RemoveHelp { get; }
-
-    public string CasingLabel { get; }
-
-    public string CasingHelp { get; }
-}
+namespace WhisperJot.App.Pages;
 
 /// <summary>Add, star, remove, import and export the words every dictation spells right.</summary>
-public sealed partial class DictionaryWindow : Window
+public sealed partial class DictionaryPage : UserControl, IWindowPage
 {
     private readonly DictionaryStore _dictionary;
     private readonly EditLearningCoordinator _learning;
     private readonly LearningStore _evidence;
     private readonly string _exportFileName;
-    private List<DictionaryRow> _rows = [];
+    private readonly nint _window;
+    private readonly ObservableCollection<DictionaryRow> _rows = new();
 
-    public DictionaryWindow(WhisperJotServices services)
+    /// <param name="services">The app's services.</param>
+    /// <param name="window">The window the file pickers open over.</param>
+    public DictionaryPage(WhisperJotServices services, nint window)
     {
         InitializeComponent();
+        _window = window;
         _dictionary = services.Dictionary;
         _learning = services.Learning;
         _evidence = services.LearningEvidence;
         _exportFileName = DictionaryPresenter.ExportFileName(services.Identity.StorageFolderName);
-        var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
-        AppWindow.Resize(new SizeInt32(
-            (int)((double)Application.Current.Resources["JotDictionaryWidth"] * scale),
-            (int)((double)Application.Current.Resources["JotDictionaryHeight"] * scale)));
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        Title = $"{services.Identity.DisplayName} Dictionary";
-        _dictionary.Changed += OnDictionaryChanged;
-        _evidence.Changed += OnEvidenceChanged;
-        Closed += (_, _) =>
-        {
-            _dictionary.Changed -= OnDictionaryChanged;
-            _evidence.Changed -= OnEvidenceChanged;
-        };
+        Rows.ItemsSource = _rows;
         Refresh();
         RefreshSkipped();
+        _dictionary.Changed += OnDictionaryChanged;
+        _evidence.Changed += OnEvidenceChanged;
+    }
+
+    void IWindowPage.OnShown()
+    {
+        Refresh();
+        RefreshSkipped();
+    }
+
+    void IWindowPage.OnClosed()
+    {
+        _dictionary.Changed -= OnDictionaryChanged;
+        _evidence.Changed -= OnEvidenceChanged;
     }
 
     private void OnDictionaryChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
@@ -115,8 +73,14 @@ public sealed partial class DictionaryWindow : Window
     {
         // The order requests are cut in, so the list shows which words get priority.
         var entries = _dictionary.Prioritized().ToList();
-        _rows = entries.ConvertAll(entry => new DictionaryRow(entry));
-        Rows.ItemsSource = _rows;
+        // A word added, starred or removed moves on its own, and the scroll position stays.
+        RowSync.Apply(_rows, entries.ConvertAll(entry => new DictionaryRow(entry)), row => row.Id, (shown, read) => shown.Entry == read.Entry);
+        var empty = entries.Count == 0;
+        if (empty && EmptyPanel.Visibility == Visibility.Collapsed)
+        {
+            Motion.Pop(EmptyTile);
+        }
+        EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         SummaryLine.Text = entries.Count == 0 ? "No words yet" : DictionaryPresenter.Summary(entries);
         ToolTipService.SetToolTip(SummaryLine, DictionaryPresenter.Help(entries));
     }
@@ -165,14 +129,14 @@ public sealed partial class DictionaryWindow : Window
         var heardAs = HeardAsBox.Text.Trim();
         if (term.Length == 0 || !_dictionary.Add(term, heardAs.Length > 0 ? heardAs : null))
         {
-            StatusLine.Text = DictionaryPresenter.Refused(term);
+            Say(DictionaryPresenter.Refused(term), InfoBarSeverity.Warning);
             return;
         }
         TermBox.Text = "";
         HeardAsBox.Text = "";
         if (_dictionary.Entries.FirstOrDefault(entry => entry.Term == term) is { } saved)
         {
-            StatusLine.Text = DictionaryPresenter.Stored("Added", saved, heardAs);
+            Say(DictionaryPresenter.Stored("Added", saved, heardAs), InfoBarSeverity.Success);
         }
     }
 
@@ -193,7 +157,7 @@ public sealed partial class DictionaryWindow : Window
         };
         var dialog = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot,
+            XamlRoot = XamlRoot,
             Title = "Edit this word",
             Content = new StackPanel
             {
@@ -219,7 +183,7 @@ public sealed partial class DictionaryWindow : Window
         if (await dialog.ShowAsync() == ContentDialogResult.Primary
             && _dictionary.Entries.FirstOrDefault(entry => entry.Id == row.Entry.Id) is { } saved)
         {
-            StatusLine.Text = DictionaryPresenter.Stored("Saved", saved, heardAs.Text);
+            Say(DictionaryPresenter.Stored("Saved", saved, heardAs.Text), InfoBarSeverity.Success);
         }
     }
 
@@ -253,13 +217,13 @@ public sealed partial class DictionaryWindow : Window
         {
             _dictionary.Remove(row.Entry.Id);
         }
-        StatusLine.Text = $"Removed \"{row.Term}\".";
+        Say($"Removed \"{row.Term}\".", InfoBarSeverity.Informational);
     }
 
     private async void OnImport(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker();
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _window);
         picker.FileTypeFilter.Add(".csv");
         try
         {
@@ -268,18 +232,18 @@ public sealed partial class DictionaryWindow : Window
                 return;
             }
             var imported = _dictionary.ImportCsv(await FileIO.ReadTextAsync(file));
-            StatusLine.Text = imported == 1 ? "Imported 1 word." : $"Imported {imported} words.";
+            Say(imported == 1 ? "Imported 1 word." : $"Imported {imported} words.", InfoBarSeverity.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
-            StatusLine.Text = $"That file could not be read: {ex.Message}";
+            Say($"That file could not be read: {ex.Message}", InfoBarSeverity.Error);
         }
     }
 
     private async void OnExport(object sender, RoutedEventArgs e)
     {
         var picker = new FileSavePicker { SuggestedFileName = _exportFileName };
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _window);
         picker.FileTypeChoices.Add("CSV", [".csv"]);
         try
         {
@@ -288,11 +252,18 @@ public sealed partial class DictionaryWindow : Window
                 return;
             }
             await FileIO.WriteTextAsync(file, _dictionary.ExportCsv());
-            StatusLine.Text = $"Exported to {file.Name}.";
+            Say($"Exported to {file.Name}.", InfoBarSeverity.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
-            StatusLine.Text = $"The file could not be written: {ex.Message}";
+            Say($"The file could not be written: {ex.Message}", InfoBarSeverity.Error);
         }
+    }
+
+    private void Say(string message, InfoBarSeverity severity)
+    {
+        NoteBar.Severity = severity;
+        NoteBar.Message = message;
+        NoteBar.IsOpen = true;
     }
 }

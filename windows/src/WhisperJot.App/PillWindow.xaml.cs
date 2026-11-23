@@ -21,7 +21,6 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.Graphics;
-using Windows.UI.ViewManagement;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Presentation;
@@ -37,12 +36,6 @@ namespace WhisperJot.App;
 /// </summary>
 public sealed partial class PillWindow : Window
 {
-    // Segoe Fluent Icons code points.
-    private const string CheckGlyph = "";
-    private const string InfoGlyph = "";
-    private const string ErrorGlyph = "";
-    private const string MicrophoneGlyph = "\uE720";
-
     private readonly WhisperJotServices _services;
     private readonly DictationCoordinator _coordinator;
     private readonly PillPresenter _presenter;
@@ -52,8 +45,9 @@ public sealed partial class PillWindow : Window
     private readonly MeterMotion _meterMotion = new();
     private readonly MeterBar[] _meterBars = new MeterBar[MeterMotion.BarCount];
     private readonly Brush[] _brandBrushes;
-    private readonly UISettings _uiSettings = new();
     private readonly nint _handle;
+    private readonly Size _idleDot;
+    private readonly double _bottomMargin;
     private readonly double _meterMinHeight;
     private readonly double _meterMaxHeight;
     private long _meterStarted;
@@ -64,7 +58,21 @@ public sealed partial class PillWindow : Window
     private string? _shownHint;
     private bool _visible;
     private bool _resting;
+    /// <summary>Collapsing before it hides; nothing is on it any more.</summary>
+    private bool _hiding;
+    private bool _haloing;
+    private bool _sweeping;
     private PillKind _shownKind = PillKind.Hidden;
+    /// <summary>The display the pill belongs on, and the one it was last placed on.</summary>
+    private ActiveDisplay _display;
+    private ActiveDisplay _placedOn;
+    /// <summary>The window's size now, where it is springing from, and to.</summary>
+    private Size _size;
+    private Size _from;
+    private Size _to;
+    private Spring _spring;
+    private long _moveStarted;
+    private bool _moving;
 
     public PillWindow(WhisperJotServices services)
     {
@@ -77,8 +85,10 @@ public sealed partial class PillWindow : Window
             () => HasServiceKey(services),
             () => settings.Current.HotkeyKey.DisplayName(),
             () => settings.Current.TranscriptionProvider.RunsOnThisPc());
-        _meterMinHeight = (double)Application.Current.Resources["JotPillMeterMinHeight"];
-        _meterMaxHeight = (double)Application.Current.Resources["JotPillMeterMaxHeight"];
+        _meterMinHeight = Token("JotPillMeterMinHeight");
+        _meterMaxHeight = Token("JotPillMeterMaxHeight");
+        _idleDot = new Size(Token("JotIdleDotWidth"), Token("JotIdleDotHeight"));
+        _bottomMargin = Token("JotPillBottomMargin");
         _brandBrushes = new Brush[4];
         _brandBrushes[(int)BrandColour.Blue] = (Brush)Application.Current.Resources["JotBrandBlueBrush"];
         _brandBrushes[(int)BrandColour.Red] = (Brush)Application.Current.Resources["JotBrandRedBrush"];
@@ -118,6 +128,7 @@ public sealed partial class PillWindow : Window
         Closed += (_, _) =>
         {
             _meterTimer.Stop();
+            StopMoving();
             _coordinator.Changed -= OnCoordinatorChanged;
             settings.Changed -= OnSettingsChanged;
             services.RetryQueue.Drained -= OnDrained;
@@ -125,8 +136,14 @@ public sealed partial class PillWindow : Window
             services.RetryQueue.TranscriptionSucceeded -= OnTranscriptionSucceeded;
             services.Recovery.RecoveredLastDictation -= OnRecovered;
         };
-        DispatcherQueue.TryEnqueue(Rest);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            Rest();
+            Motion.Breathe(IdleBar); // "I'm here", once
+        });
     }
+
+    private static double Token(string key) => (double)Application.Current.Resources[key];
 
     /// <summary>
     /// Asked while presenting a failure. A Credential Manager read that fails
@@ -164,7 +181,7 @@ public sealed partial class PillWindow : Window
     private void Announce(BackgroundTopic topic, PillContent notice) => DispatcherQueue.TryEnqueue(() =>
     {
         // A dictation's own result ("Copied — press Ctrl+V") keeps the pill until it is dismissed.
-        var pillIsFree = _coordinator.State.IsAtRest && (_resting || !_visible);
+        var pillIsFree = _coordinator.State.IsAtRest && (_resting || _hiding || !_visible);
         if (_notices.Offer(topic, notice, pillIsFree) is { } now)
         {
             Render(now);
@@ -173,7 +190,7 @@ public sealed partial class PillWindow : Window
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
-        if (_resting || !_visible)
+        if (_resting || _hiding || !_visible)
         {
             Rest(); // the resting indicator was just turned on or off
         }
@@ -199,24 +216,29 @@ public sealed partial class PillWindow : Window
             return;
         }
         _resting = true;
+        _display = OverlayWindow.ActiveDisplay();
         ShowResting(expanded: false);
     }
 
     private void ShowResting(bool expanded)
     {
-        var resources = Application.Current.Resources;
-        RecordingDot.Visibility = Visibility.Collapsed;
-        StopMeter();
-        Glyph.Glyph = MicrophoneGlyph;
-        Glyph.FontSize = (double)resources["JotIdleGlyphSize"];
-        Glyph.Foreground = (Brush)resources["JotBrandBlueBrush"];
-        Glyph.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        Message.Text = "Dictate";
-        Message.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        Root.Padding = expanded ? (Thickness)resources["JotPillPadding"] : default;
-        Root.Width = (double)resources[expanded ? "JotIdleExpandedWidth" : "JotIdleDotWidth"];
-        Root.Height = (double)resources[expanded ? "JotIdleExpandedHeight" : "JotIdleDotHeight"];
-        Show();
+        StopDrawing();
+        Body.Visibility = Visibility.Collapsed;
+        IdleBar.Visibility = Shown(!expanded);
+        IdleButton.Visibility = Shown(expanded);
+        if (expanded)
+        {
+            Motion.Appear(IdleButton);
+        }
+        Place(expanded ? DesiredSize(IdleButton) : _idleDot, Spring.FastSpatial);
+    }
+
+    private static Visibility Shown(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
+
+    private static Size DesiredSize(UIElement element)
+    {
+        element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return element.DesiredSize;
     }
 
     private void OnPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -274,46 +296,142 @@ public sealed partial class PillWindow : Window
             Rest();
             return;
         }
+        var before = _shownKind;
         _resting = false;
         _shownKind = content.Kind;
-        var resources = Application.Current.Resources;
-        Root.Width = double.NaN;
-        Root.Height = (double)resources["JotPillHeight"];
-        Root.Padding = (Thickness)resources["JotPillPadding"];
-        Glyph.FontSize = (double)resources["JotPillGlyphSize"];
 
-        var listening = content.Kind is PillKind.Listening or PillKind.ListeningLocked;
-        RecordingDot.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
-        if (listening || content.Kind == PillKind.Processing)
+        var listening = IsListening(content.Kind);
+        if (before == PillKind.Hidden || (listening && !IsListening(before)))
         {
-            StartMeter(transcribing: !listening);
+            // Where the dictation starts is where it stays (experience.md §1.1):
+            // a click on another screen mid-sentence must not take the pill along.
+            _display = OverlayWindow.ActiveDisplay();
+        }
+        var processing = content.Kind == PillKind.Processing;
+        var locked = content.Kind == PillKind.ListeningLocked;
+        var text = processing ? "Transcribing…" : content.Text;
+        IdleBar.Visibility = Visibility.Collapsed;
+        IdleButton.Visibility = Visibility.Collapsed;
+        Body.Visibility = Visibility.Visible;
+        Body.Padding = (Thickness)Application.Current.Resources[locked ? "JotPillLockedPadding" : "JotPillPadding"];
+        RecordingDot.Visibility = Shown(listening);
+        SuccessIcon.Visibility = Shown(content.Kind == PillKind.Success);
+        NoticeIcon.Visibility = Shown(content.Kind == PillKind.Notice);
+        ErrorIcon.Visibility = Shown(content.Kind == PillKind.Error);
+        StopMark.Visibility = Shown(locked);
+        Message.Text = text ?? "";
+        Message.Visibility = Shown(!string.IsNullOrEmpty(text));
+        if (listening || processing)
+        {
+            StartMeter(transcribing: processing);
         }
         else
         {
             StopMeter();
         }
+        DrawTimer();
+        DrawHalo(listening);
 
-        (string? glyph, string brush) = content.Kind switch
-        {
-            PillKind.Success => (CheckGlyph, "JotSuccessBrush"),
-            PillKind.Notice => (InfoGlyph, "JotPrimaryBrush"),
-            PillKind.Error => (ErrorGlyph, "JotErrorBrush"),
-            _ => ((string?)null, "JotOnSurfaceBrush"),
-        };
-        Glyph.Visibility = glyph is null ? Visibility.Collapsed : Visibility.Visible;
-        Glyph.Glyph = glyph ?? "";
-        Glyph.Foreground = (Brush)Application.Current.Resources[brush];
-
-        var text = content.Kind == PillKind.Processing ? "Transcribing…" : content.Text;
-        Message.Text = text ?? "";
-        Message.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
-
-        Show();
+        var size = DesiredSize(Body);
+        Place(size, SpringFor(content.Kind, appearing: before == PillKind.Hidden));
+        DrawSweep(processing, size.Width);
+        Arrive(before, content.Kind);
         if (content.DismissAfter is TimeSpan after)
         {
             _dismissTimer.Interval = after;
             _dismissTimer.Start();
         }
+    }
+
+    private static bool IsListening(PillKind kind) => kind is PillKind.Listening or PillKind.ListeningLocked;
+
+    /// <summary>The design contract's springs (experience.md §1.6): expressive for the moments worth noticing, ordinary for the rest.</summary>
+    private static Spring SpringFor(PillKind kind, bool appearing) => kind switch
+    {
+        PillKind.ListeningLocked or PillKind.Success => Spring.ExpressiveFastSpatial,
+        _ when appearing => Spring.ExpressiveDefaultSpatial,
+        _ => Spring.DefaultSpatial,
+    };
+
+    /// <summary>What a change of state does to the content: a landing check, a shake for an error, a settle for the rest.</summary>
+    private void Arrive(PillKind before, PillKind now)
+    {
+        if (before == now)
+        {
+            return; // new words in the same state
+        }
+        if (IsListening(before) && now == PillKind.ListeningLocked)
+        {
+            Motion.Pop(StopMark); // the same recording: only what is new moves
+            return;
+        }
+        Motion.Appear(Body);
+        if (now == PillKind.Success)
+        {
+            Motion.Pop(SuccessIcon);
+        }
+        else if (now == PillKind.Error)
+        {
+            Motion.Shake(Body);
+        }
+    }
+
+    private void DrawHalo(bool listening)
+    {
+        if (listening == _haloing)
+        {
+            return;
+        }
+        _haloing = listening;
+        if (listening)
+        {
+            Motion.Halo(RecordingHalo);
+        }
+        else
+        {
+            Motion.StopHalo(RecordingHalo);
+        }
+    }
+
+    private void DrawSweep(bool processing, double width)
+    {
+        if (processing == _sweeping)
+        {
+            return; // finalizing, transcribing and inserting are one wait, and one sweep
+        }
+        _sweeping = processing;
+        SweepLine.Visibility = Shown(processing);
+        if (processing)
+        {
+            Motion.Sweep(SweepLine, width);
+        }
+        else
+        {
+            Motion.StopSweep(SweepLine);
+        }
+    }
+
+    /// <summary>How long it has been listening: at once hands-free, after a while when held. True when it came or went.</summary>
+    private bool DrawTimer()
+    {
+        var elapsed = TimeProvider.System.GetElapsedTime(_meterStarted);
+        var shown = _shownKind == PillKind.ListeningLocked
+            || (_shownKind == PillKind.Listening && elapsed >= PillPresenter.TimerAppearsAfter);
+        if (shown)
+        {
+            TimerText.Text = PillPresenter.Timer(elapsed);
+        }
+        var changed = TimerText.Visibility != Shown(shown);
+        TimerText.Visibility = Shown(shown);
+        return changed;
+    }
+
+    /// <summary>Stops everything that draws on its own: nothing ticks between dictations.</summary>
+    private void StopDrawing()
+    {
+        StopMeter();
+        DrawHalo(listening: false);
+        DrawSweep(processing: false, width: 0);
     }
 
     /// <summary>
@@ -327,16 +445,14 @@ public sealed partial class PillWindow : Window
         {
             return; // Listening → ListeningLocked is the same recording
         }
-        if (_meterTranscribing is null)
+        if (!transcribing || _meterTranscribing is null)
         {
             _meterMotion.Reset();
             _meterStarted = TimeProvider.System.GetTimestamp();
         }
         _meterTranscribing = transcribing;
         Meter.Visibility = Visibility.Visible;
-        // The Settings › Accessibility › Animation effects switch
-        // (UISettings.AnimationsEnabled reference, checked 2026-11-16).
-        _meterAnimated = _uiSettings.AnimationsEnabled;
+        _meterAnimated = Motion.Enabled;
         _meterTimer.Stop();
         DrawMeter();
         if (_meterAnimated)
@@ -346,7 +462,7 @@ public sealed partial class PillWindow : Window
         }
     }
 
-    /// <summary>Hides the meter and stops its clock: nothing ticks between dictations.</summary>
+    /// <summary>Hides the meter and stops its clock.</summary>
     private void StopMeter()
     {
         _meterTimer.Stop();
@@ -359,6 +475,10 @@ public sealed partial class PillWindow : Window
         if (_meterTranscribing is not { } transcribing)
         {
             return;
+        }
+        if (DrawTimer())
+        {
+            Place(DesiredSize(Body), Spring.DefaultSpatial);
         }
         var level = _coordinator.MicLevel;
         var now = TimeProvider.System.GetElapsedTime(_meterStarted);
@@ -391,16 +511,95 @@ public sealed partial class PillWindow : Window
         }
     }
 
-    private void Show()
+    /// <summary>
+    /// Takes the window to <paramref name="size"/>, centred at the bottom of its
+    /// display: on a spring, growing out of the resting bar's size if it was
+    /// hidden. On another display than before, or with Windows animations off,
+    /// it is simply there.
+    /// </summary>
+    private void Place(Size size, Spring spring)
     {
-        Root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        // Sized with the target monitor's scale: the pill may still sit on another one.
-        var area = OverlayWindow.ActiveDisplay();
-        var scale = area.Scale;
-        var width = (int)Math.Ceiling(Root.DesiredSize.Width * scale);
-        var height = (int)Math.Ceiling(Root.DesiredSize.Height * scale);
-        var margin = (int)((double)Application.Current.Resources["JotPillBottomMargin"] * scale);
-        var frame = new RectInt32(area.X + ((area.Width - width) / 2), area.Y + area.Height - height - margin, width, height);
+        _hiding = false;
+        var travels = _visible && _display != _placedOn;
+        _placedOn = _display;
+        if (!_visible)
+        {
+            _size = _idleDot;
+        }
+        if (!Motion.Enabled || travels)
+        {
+            StopMoving();
+            _to = size;
+            SetFrame(size);
+        }
+        else if (!_moving && _size == size)
+        {
+            SetFrame(size); // already that size; perhaps not yet in its place
+        }
+        else if (!_moving || _to != size)
+        {
+            SetFrame(_size);
+            _from = _size;
+            _to = size;
+            _spring = spring;
+            _moveStarted = TimeProvider.System.GetTimestamp();
+            StartMoving();
+        }
+        if (!_visible)
+        {
+            OverlayWindow.ShowWithoutActivating(_handle);
+            _visible = true;
+        }
+    }
+
+    private void StartMoving()
+    {
+        if (!_moving)
+        {
+            _moving = true;
+            CompositionTarget.Rendering += OnFrame;
+        }
+    }
+
+    private void StopMoving()
+    {
+        if (_moving)
+        {
+            _moving = false;
+            CompositionTarget.Rendering -= OnFrame;
+        }
+    }
+
+    /// <summary>One step of the spring, with the screen's own refresh.</summary>
+    private void OnFrame(object? sender, object e)
+    {
+        var elapsed = TimeProvider.System.GetElapsedTime(_moveStarted);
+        if (!_spring.IsSettled(elapsed))
+        {
+            var progress = _spring.Progress(elapsed);
+            SetFrame(new Size(
+                Math.Max(1, _from.Width + ((_to.Width - _from.Width) * progress)),
+                Math.Max(1, _from.Height + ((_to.Height - _from.Height) * progress))));
+            return;
+        }
+        StopMoving();
+        SetFrame(_to);
+        if (_hiding)
+        {
+            HideNow();
+        }
+    }
+
+    private void SetFrame(Size size)
+    {
+        _size = size;
+        // The target monitor's scale: the window may still sit on another one.
+        var scale = _display.Scale;
+        var width = (int)Math.Ceiling(size.Width * scale);
+        var height = (int)Math.Ceiling(size.Height * scale);
+        var margin = (int)(_bottomMargin * scale);
+        var frame = new RectInt32(
+            _display.X + ((_display.Width - width) / 2), _display.Y + _display.Height - height - margin, width, height);
         var crossesScale = Math.Abs(OverlayWindow.ScaleFor(_handle) - scale) > 0.001;
         AppWindow.MoveAndResize(frame);
         if (crossesScale)
@@ -410,21 +609,35 @@ public sealed partial class PillWindow : Window
             // it; set the frame again now that the scales agree.
             AppWindow.MoveAndResize(frame);
         }
-        if (!_visible)
-        {
-            OverlayWindow.ShowWithoutActivating(_handle);
-            _visible = true;
-        }
     }
 
+    /// <summary>Collapses to the resting bar's size, then goes.</summary>
     private void Hide()
     {
         _dismissTimer.Stop();
-        StopMeter();
-        if (_visible)
+        StopDrawing();
+        Body.Visibility = Visibility.Collapsed;
+        IdleButton.Visibility = Visibility.Collapsed;
+        IdleBar.Visibility = Visibility.Collapsed;
+        if (!_visible)
         {
-            OverlayWindow.Hide(_handle);
-            _visible = false;
+            return;
         }
+        Place(_idleDot, Spring.FastSpatial);
+        if (_moving)
+        {
+            _hiding = true;
+        }
+        else
+        {
+            HideNow();
+        }
+    }
+
+    private void HideNow()
+    {
+        _hiding = false;
+        _visible = false;
+        OverlayWindow.Hide(_handle);
     }
 }

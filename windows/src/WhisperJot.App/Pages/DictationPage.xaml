@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WhisperJot.App.Pages.DictationPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:WhisperJot.App.Controls">
+  <ScrollViewer>
+    <StackPanel Style="{StaticResource JotPageStackStyle}">
+      <controls:PageHeader Glyph="&#xE720;" Background="{StaticResource JotTileDictation}" Title="Dictation"
+                           Subtitle="How your words are tidied up as you speak." />
+
+      <TextBlock Text="While you dictate" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard Glyph="&#xE767;" Header="Sounds" Description="A short sound when dictation starts and ends.">
+        <ToggleSwitch x:Name="SoundsToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnSoundsToggled" AutomationProperties.Name="Sounds" />
+      </controls:SettingCard>
+      <controls:SettingCard Glyph="&#xE90E;" Header="Show resting indicator"
+                            Description="A small bar at the bottom of the screen that grows into a Dictate button; click it for hands-free. Off: the pill appears only while dictating.">
+        <ToggleSwitch x:Name="RestingToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnRestingToggled"
+                      AutomationProperties.Name="Show resting indicator" />
+      </controls:SettingCard>
+
+      <TextBlock Text="Your words" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard x:Name="SmartCard" Glyph="&#xE945;" Header="Smart transcription">
+        <ToggleSwitch x:Name="SmartToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnSmartToggled"
+                      AutomationProperties.Name="Smart transcription" />
+      </controls:SettingCard>
+      <controls:SettingCard Glyph="&#xE7BE;" Header="Learn words from my fixes"
+                            Description="Names you correct in History are added to your Dictionary, on this PC only.">
+        <ToggleSwitch x:Name="LearnToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnLearnToggled"
+                      AutomationProperties.Name="Learn words from my fixes" />
+      </controls:SettingCard>
+
+      <TextBlock Text="Experimental" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard x:Name="ToneCard" Glyph="&#xE8BD;" Header="Match tone to the app you're in">
+        <ToggleSwitch x:Name="ToneToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnToneToggled"
+                      AutomationProperties.Name="Match tone to the app you're in" />
+      </controls:SettingCard>
+      <controls:SettingCard Glyph="&#xE7F6;" Header="Better hearing in loud rooms"
+                            Description="Judges your voice against the room's own noise instead of a fixed level.">
+        <ToggleSwitch x:Name="NoiseToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnNoiseToggled"
+                      AutomationProperties.Name="Better hearing in loud rooms" />
+      </controls:SettingCard>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

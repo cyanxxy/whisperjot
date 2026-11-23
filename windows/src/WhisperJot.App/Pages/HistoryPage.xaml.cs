@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Graphics;
+using WhisperJot.App.Controls;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Learning;
@@ -25,89 +28,48 @@ using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
 
-namespace WhisperJot.App;
+namespace WhisperJot.App.Pages;
 
-/// <summary>One History row as the list shows it.</summary>
-public sealed partial class HistoryRow
-{
-    /// <summary>Builds the row; reads the disk (does the audio still exist), so call it off the UI thread.</summary>
-    internal HistoryRow(DictationRecord record, DateTimeOffset now)
-    {
-        Record = record;
-        Id = record.Id;
-        Text = record.DisplayText.Length > 0 ? record.DisplayText : "(no transcript yet)";
-        HasText = record.DisplayText.Length > 0;
-        var when = record.StartedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
-        Heading = record.TargetAppName is { Length: > 0 } app ? $"{when} · {app}" : when;
-        var view = HistoryRowPresenter.For(record, File.Exists(WhisperJot.Core.Storage.FileLayout.AudioPcm(record.Folder)), now);
-        Status = view.Status;
-        StatusVisibility = Status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Detail = view.Detail;
-        DetailVisibility = Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        CanRetry = view.CanRetry;
-    }
-
-    internal DictationRecord Record { get; }
-
-    public string Id { get; }
-
-    public string Heading { get; }
-
-    public string Text { get; }
-
-    public bool HasText { get; }
-
-    public string Status { get; }
-
-    public Visibility StatusVisibility { get; }
-
-    public string Detail { get; }
-
-    public Visibility DetailVisibility { get; }
-
-    public bool CanRetry { get; }
-}
-
-/// <summary>Past dictations, searchable, with Fix, Copy, Retry and Delete.</summary>
-public sealed partial class HistoryWindow : Window
+/// <summary>Past dictations by day, searchable, with Copy, Fix, Retry and Delete.</summary>
+public sealed partial class HistoryPage : UserControl, IWindowPage
 {
     private readonly WhisperJotServices _services;
     private readonly DispatcherQueueTimer _searchDebounce;
-    private List<HistoryRow> _rows = [];
+    private ObservableCollection<HistoryRow> _rows = new();
     private int _refreshGeneration;
     /// <summary>The search the rows on screen answer.</summary>
     private string _shownQuery = "";
     /// <summary>What the open "Learned" bar would undo.</summary>
     private LearnedWords? _shownLearned;
+    private bool _closed;
 
-    public HistoryWindow(WhisperJotServices services)
+    public HistoryPage(WhisperJotServices services)
     {
         InitializeComponent();
         _services = services;
-        var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
-        AppWindow.Resize(new SizeInt32(
-            (int)((double)Application.Current.Resources["JotHistoryWidth"] * scale),
-            (int)((double)Application.Current.Resources["JotHistoryHeight"] * scale)));
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        Title = $"{services.Identity.DisplayName} History";
+        Rows.ItemsSource = _rows;
         _searchDebounce = DispatcherQueue.CreateTimer();
         _searchDebounce.Interval = TimeSpan.FromMilliseconds((double)Application.Current.Resources["JotSearchDebounceMilliseconds"]);
         _searchDebounce.IsRepeating = false;
         _searchDebounce.Tick += (_, _) => Refresh();
         _services.History.Changed += OnHistoryChanged;
         _services.Settings.Changed += OnSettingsChanged;
-        Closed += (_, _) =>
-        {
-            _searchDebounce.Stop();
-            _services.History.Changed -= OnHistoryChanged;
-            _services.Settings.Changed -= OnSettingsChanged;
-        };
-        Refresh();
+    }
+
+    /// <summary>Read again whenever it comes into view: "Today" and "Ready to paste" age while the window is away.</summary>
+    void IWindowPage.OnShown() => Refresh();
+
+    void IWindowPage.OnClosed()
+    {
+        _closed = true;
+        _searchDebounce.Stop();
+        _services.History.Changed -= OnHistoryChanged;
+        _services.Settings.Changed -= OnSettingsChanged;
     }
 
     private void OnHistoryChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
 
-    /// <summary>The empty list names the dictation key, which Settings can change while this is open.</summary>
+    /// <summary>The empty list names the dictation key, which General can change while this is open.</summary>
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
         EmptyLine.Text = EmptyText(_shownQuery);
@@ -116,38 +78,88 @@ public sealed partial class HistoryWindow : Window
     private string EmptyText(string query) =>
         HistoryRowPresenter.Empty(query, _services.Settings.Current.HotkeyKey.DisplayName());
 
-    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    private void OnFind(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        SearchBox.Focus(FocusState.Keyboard);
+        args.Handled = true;
+    }
+
+    private void OnSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         // What the last action did is no longer what the user is looking at.
-        StatusLine.Text = "";
+        Say("", InfoBarSeverity.Informational);
         _searchDebounce.Stop();
         _searchDebounce.Start();
     }
 
     /// <summary>
-    /// Queries History off the UI thread and swaps the whole list in. A newer
+    /// Queries History off the UI thread and shows what changed. A newer
     /// refresh (a keystroke, a new dictation) supersedes one still running.
     /// </summary>
     private async void Refresh()
     {
-        var generation = ++_refreshGeneration;
-        var query = SearchBox.Text.Trim();
-        var rows = await Task.Run(() =>
-        {
-            var now = DateTimeOffset.UtcNow;
-            return _services.History.Records(query.Length == 0 ? null : query).Select(record => new HistoryRow(record, now)).ToList();
-        });
-        if (generation != _refreshGeneration)
+        if (_closed)
         {
             return;
         }
-        _rows = rows;
-        _shownQuery = query;
-        Rows.ItemsSource = _rows;
+        var generation = ++_refreshGeneration;
+        var query = SearchBox.Text.Trim();
+        var (rows, stats) = await Task.Run(() => (Read(query), _services.History.Stats()));
+        if (generation != _refreshGeneration || _closed)
+        {
+            return;
+        }
+        ShowRows(rows, query);
+        ShowStats(stats);
+    }
+
+    /// <summary>The rows for a search, each first of a day carrying its day. Reads the disk.</summary>
+    private List<HistoryRow> Read(string query)
+    {
+        var now = DateTimeOffset.Now;
+        var rows = new List<HistoryRow>();
+        string? lastDay = null;
+        foreach (var record in _services.History.Records(query.Length == 0 ? null : query))
+        {
+            var day = HistoryRowPresenter.Day(record.StartedAt.ToLocalTime(), now, CultureInfo.CurrentCulture);
+            rows.Add(new HistoryRow(record, day == lastDay ? "" : day, now));
+            lastDay = day;
+        }
+        return rows;
+    }
+
+    private void ShowRows(List<HistoryRow> rows, string query)
+    {
+        if (query == _shownQuery)
+        {
+            // A dictation landing or a row deleted animates, and the scroll position stays.
+            RowSync.Apply(_rows, rows, row => row.Id, (shown, read) => shown.ReadsAs(read));
+        }
+        else
+        {
+            // A different search is a different list.
+            _rows = new ObservableCollection<HistoryRow>(rows);
+            Rows.ItemsSource = _rows;
+            _shownQuery = query;
+        }
         // Its own line: every action ends in a refresh, which must not blank
-        // what the action just said on the status line.
+        // what the action just said.
         EmptyLine.Text = EmptyText(query);
-        EmptyLine.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var empty = _rows.Count == 0;
+        if (empty && EmptyPanel.Visibility == Visibility.Collapsed)
+        {
+            Motion.Pop(EmptyBars);
+        }
+        EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        // A fresh start has nothing to count.
+        StatsRow.Visibility = empty && query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowStats(HistoryStats stats)
+    {
+        WordsStat.Text = stats.TotalWords.ToString("N0", CultureInfo.CurrentCulture);
+        DictationsStat.Text = stats.TotalDictations.ToString("N0", CultureInfo.CurrentCulture);
+        SpeedStat.Text = stats.AverageWordsPerMinute > 0 ? stats.AverageWordsPerMinute.ToString("N0", CultureInfo.CurrentCulture) : "—";
     }
 
     private HistoryRow? RowFor(object sender) =>
@@ -175,7 +187,7 @@ public sealed partial class HistoryWindow : Window
         ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
         var dialog = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot,
+            XamlRoot = XamlRoot,
             Title = "Fix this dictation",
             Content = new StackPanel
             {
@@ -215,18 +227,11 @@ public sealed partial class HistoryWindow : Window
             {
                 return;
             }
-            var confirm = new ContentDialog
+            if (!await Dialogs.ConfirmAsync(
+                    XamlRoot, "This text changed while you were editing",
+                    "A retry finished and replaced it. Save your version over the new text?", "Save mine", "Keep the new text"))
             {
-                XamlRoot = Content.XamlRoot,
-                Title = "This text changed while you were editing",
-                Content = "A retry finished and replaced it. Save your version over the new text?",
-                PrimaryButtonText = "Save mine",
-                CloseButtonText = "Keep the new text",
-                DefaultButton = ContentDialogButton.Close,
-            };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary)
-            {
-                StatusLine.Text = "Kept the new text; your edit wasn't saved.";
+                Say("Kept the new text; your edit wasn't saved.", InfoBarSeverity.Informational);
                 return;
             }
         }
@@ -240,10 +245,10 @@ public sealed partial class HistoryWindow : Window
         });
         if (!saved)
         {
-            StatusLine.Text = "Couldn't save that fix; the original text is unchanged.";
+            Say("Couldn't save that fix; the original text is unchanged.", InfoBarSeverity.Error);
             return;
         }
-        StatusLine.Text = "Saved.";
+        Say("Saved.", InfoBarSeverity.Success);
         if (learned is not null)
         {
             ShowLearned(learned);
@@ -266,7 +271,7 @@ public sealed partial class HistoryWindow : Window
         {
             _shownLearned = null;
             _services.Learning.Undo(learned);
-            StatusLine.Text = $"{LearnedNotice.Undone(learned)}; it won't be learned again.";
+            Say($"{LearnedNotice.Undone(learned)}; it won't be learned again.", InfoBarSeverity.Informational);
         }
         LearnedBar.IsOpen = false;
     }
@@ -281,8 +286,15 @@ public sealed partial class HistoryWindow : Window
         }
         var package = new DataPackage();
         package.SetText(row.Record.DisplayText);
-        Clipboard.SetContent(package);
-        StatusLine.Text = "Copied.";
+        try
+        {
+            Clipboard.SetContent(package);
+            IconFeedback.Confirm(sender);
+        }
+        catch (COMException)
+        {
+            Say("Another program is using the clipboard; try again in a moment.", InfoBarSeverity.Warning);
+        }
     }
 
     private async void OnRetry(object sender, RoutedEventArgs e)
@@ -292,7 +304,7 @@ public sealed partial class HistoryWindow : Window
             return;
         }
         button.IsEnabled = false;
-        StatusLine.Text = "Retrying…";
+        Say("Retrying…", InfoBarSeverity.Informational);
         RetryOutcome outcome;
         try
         {
@@ -304,21 +316,26 @@ public sealed partial class HistoryWindow : Window
         }
         finally
         {
-            button.IsEnabled = true;
+            // The list may have given this button to another row meanwhile.
+            button.IsEnabled = RowFor(button)?.CanRetry ?? true;
         }
-        StatusLine.Text = outcome switch
+        var (message, severity) = outcome switch
         {
-            RetryOutcome.Recovered => "Transcribed.",
-            RetryOutcome.QueuedForNetwork or RetryOutcome.Offline => "You're offline; it will retry when you're back online.",
-            RetryOutcome.Blocked => "Your service refused it; check your key in Settings.",
-            RetryOutcome.Failed or RetryOutcome.FailedKeptText => "That didn't work; the details are on the row.",
-            RetryOutcome.KeptCorrection => "Kept your fix; the retry finished after you edited it.",
-            RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText => "The recording is no longer kept, so it can't be retried.",
-            RetryOutcome.Busy or RetryOutcome.InFlight => "Busy with another retry; try again in a moment.",
-            RetryOutcome.TryAgainLater => "Another program has this dictation open; the recording is safe, try again in a moment.",
-            RetryOutcome.FromNewerVersion => "A newer version of the app saved this dictation; retry it there.",
-            _ => "",
+            RetryOutcome.Recovered => ("Transcribed.", InfoBarSeverity.Success),
+            RetryOutcome.QueuedForNetwork or RetryOutcome.Offline =>
+                ("You're offline; it will retry when you're back online.", InfoBarSeverity.Informational),
+            RetryOutcome.Blocked => ("Your service refused it; check your key in Transcription.", InfoBarSeverity.Error),
+            RetryOutcome.Failed or RetryOutcome.FailedKeptText => ("That didn't work; the details are on the row.", InfoBarSeverity.Error),
+            RetryOutcome.KeptCorrection => ("Kept your fix; the retry finished after you edited it.", InfoBarSeverity.Informational),
+            RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText =>
+                ("The recording is no longer kept, so it can't be retried.", InfoBarSeverity.Warning),
+            RetryOutcome.Busy or RetryOutcome.InFlight => ("Busy with another retry; try again in a moment.", InfoBarSeverity.Informational),
+            RetryOutcome.TryAgainLater =>
+                ("Another program has this dictation open; the recording is safe, try again in a moment.", InfoBarSeverity.Warning),
+            RetryOutcome.FromNewerVersion => ("A newer version of the app saved this dictation; retry it there.", InfoBarSeverity.Warning),
+            _ => ("", InfoBarSeverity.Informational),
         };
+        Say(message, severity);
         Refresh();
     }
 
@@ -326,13 +343,23 @@ public sealed partial class HistoryWindow : Window
     {
         if (RowFor(sender) is { } row)
         {
-            StatusLine.Text = _services.History.Delete(row.Id, removeFolder: true) switch
-            {
-                HistoryDeletion.InUse => "Another program has this recording open, so it wasn't deleted. Try again in a moment.",
-                HistoryDeletion.RowLeft => "The recording is deleted; its row goes away the next time the app starts.",
-                _ => "",
-            };
+            Say(
+                _services.History.Delete(row.Id, removeFolder: true) switch
+                {
+                    HistoryDeletion.InUse => "Another program has this recording open, so it wasn't deleted. Try again in a moment.",
+                    HistoryDeletion.RowLeft => "The recording is deleted; its row goes away the next time the app starts.",
+                    _ => "",
+                },
+                InfoBarSeverity.Warning);
             Refresh();
         }
+    }
+
+    /// <summary>What the last action did; empty clears it.</summary>
+    private void Say(string message, InfoBarSeverity severity)
+    {
+        NoteBar.Severity = severity;
+        NoteBar.Message = message;
+        NoteBar.IsOpen = message.Length > 0;
     }
 }

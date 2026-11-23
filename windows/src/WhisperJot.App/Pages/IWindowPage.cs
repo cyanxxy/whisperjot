@@ -1,0 +1,25 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+namespace WhisperJot.App.Pages;
+
+/// <summary>A page of <see cref="MainWindow"/>.</summary>
+internal interface IWindowPage
+{
+    /// <summary>The page came into view, or the window came back to the front with it in view.</summary>
+    void OnShown();
+
+    /// <summary>The window closed: let go of every event and stop what is running.</summary>
+    void OnClosed();
+}

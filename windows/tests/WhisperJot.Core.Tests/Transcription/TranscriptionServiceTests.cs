@@ -285,6 +285,19 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_tone_pass_spells_screen_terms_the_way_the_transcription_did()
+    {
+        _policy.Current = _policy.Current with { CleanupPass = true };
+        _handler
+            .Respond(HttpStatusCode.OK, Completed)
+            .Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"Cooper netties rocks."}]}}]}""");
+
+        await Transcribe(new DictationContext(ScreenTerms: ["Spanner"]));
+
+        Assert.Contains("Spanner", CleanupText(_handler.Requests[1]), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Three_gate_trips_in_a_day_turn_the_tone_pass_off()
     {
         _policy.Current = _policy.Current with { CleanupPass = true };
@@ -350,6 +363,20 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
         Assert.Equal(2, engine.KeywordsSeen.Count);
         Assert.Equal(["Kubernetes", "Spanner"], engine.KeywordsSeen[0]);
         Assert.Empty(engine.KeywordsSeen[1]);
+    }
+
+    [Fact]
+    public async Task A_recording_past_the_services_limit_is_not_sent_again_without_keywords()
+    {
+        _dictionary.Vocabulary.Add("Kubernetes");
+        var limit = Assert.Throws<TranscriptionException>(
+            () => AudioLimits.CheckDuration(TimeSpan.FromMinutes(11), TranscriptionProvider.Meta));
+        var engine = new FakeEngine().Fail(TranscriptionErrorKind.BadRequest, limit.Detail).Answer("never asked");
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Transcribe(Service(engine)));
+
+        Assert.Equal(limit.Detail, error.Detail);
+        Assert.Single(engine.KeywordsSeen);
     }
 
     [Fact]

@@ -165,7 +165,13 @@ public sealed partial class GgufDownloader
                 Log.PieceFailed(_logger, failures, Attempts, e.Message);
                 if (failures >= Attempts)
                 {
-                    throw new GgufInstallException($"Couldn't download {model.DisplayName}. {FailureAdvice}", e);
+                    // A reply that arrived wrong is said as that, not as a
+                    // connection that could not be made.
+                    throw new GgufInstallException(
+                        e is HttpRequestException { HttpRequestError: HttpRequestError.InvalidResponse }
+                            ? $"{model.DisplayName} didn't arrive intact. {FailureAdvice}"
+                            : $"Couldn't download {model.DisplayName}. {FailureAdvice}",
+                        e);
                 }
                 // A signed CDN link may have expired: ask the original again.
                 url = origin;
@@ -227,7 +233,7 @@ public sealed partial class GgufDownloader
             case HttpStatusCode.PartialContent:
                 if (response.Content.Headers.ContentRange?.From != have)
                 {
-                    throw new HttpRequestException("the server sent a different range from the one asked for");
+                    throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent a different range from the one asked for");
                 }
                 start = have;
                 break;
@@ -243,7 +249,7 @@ public sealed partial class GgufDownloader
 
         if (response.Content.Headers.ContentEncoding.Count > 0)
         {
-            throw new HttpRequestException("the server sent the model compressed, so its byte ranges cannot be trusted");
+            throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent the model compressed, so its byte ranges cannot be trusted");
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
@@ -256,7 +262,7 @@ public sealed partial class GgufDownloader
             // A piece with nothing in it leaves the file as it was, so the next
             // pass would ask for the same range forever. Counted as a failed
             // piece, the retry budget ends it.
-            throw new HttpRequestException("the server sent an empty piece");
+            throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent an empty piece");
         }
         return (start + written, landed);
     }
@@ -271,7 +277,7 @@ public sealed partial class GgufDownloader
         {
             if (written + read > limit)
             {
-                throw new HttpRequestException("the server sent more than the model's pinned size");
+                throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent more than the model's pinned size");
             }
             await to.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             written += read;

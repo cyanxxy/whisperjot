@@ -76,6 +76,24 @@ public sealed class AudioLimitsTests
     }
 
     /// <summary>
+    /// A refusal of ours is told from the service's own 400: only the latter is
+    /// worth a retry without the Dictionary.
+    /// </summary>
+    [Fact]
+    public void Every_refusal_is_recognised_as_a_limit_and_a_vendor_400_is_not()
+    {
+        var duration = Assert.Throws<TranscriptionException>(
+            () => AudioLimits.CheckDuration(TimeSpan.FromMinutes(11), TranscriptionProvider.Meta));
+        var size = Assert.Throws<TranscriptionException>(
+            () => AudioLimits.CheckInlineRequest(WorstCaseTenMinutePcm, TranscriptionProvider.Gemini));
+
+        Assert.True(AudioLimits.IsLimit(duration));
+        Assert.True(AudioLimits.IsLimit(size));
+        Assert.False(AudioLimits.IsLimit(new TranscriptionException(TranscriptionErrorKind.BadRequest, "Invalid custom_vocabulary")));
+        Assert.False(AudioLimits.IsLimit(new TranscriptionException(TranscriptionErrorKind.BadRequest)));
+    }
+
+    /// <summary>
     /// Byte count is an exact duration for this app, because every capture is
     /// 16 kHz mono Int16.
     /// </summary>

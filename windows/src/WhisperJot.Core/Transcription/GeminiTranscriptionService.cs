@@ -121,7 +121,7 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         {
             return await TransportAsync(upload, policy, vocabulary.Combined, deadline, cancellationToken).ConfigureAwait(false);
         }
-        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Combined.Count > 0)
+        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Combined.Count > 0 && !AudioLimits.IsLimit(e))
         {
             if (vocabulary.Dictionary.Count > 0
                 && !vocabulary.Combined.SequenceEqual(vocabulary.Dictionary, StringComparer.Ordinal))

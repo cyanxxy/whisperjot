@@ -168,10 +168,25 @@ public sealed class GgufDownloaderTests : IDisposable
 
         var error = await Assert.ThrowsAsync<GgufInstallException>(Install);
 
+        // Not "couldn't download": the connection worked and the bytes did not.
+        Assert.Contains("didn't arrive intact", error.Message, StringComparison.Ordinal);
         Assert.Contains("huggingface.co", error.Message, StringComparison.Ordinal);
         Assert.Equal(GgufDownloader.Attempts, _http.Requests.Count);
         Assert.False(File.Exists(_box.Installed));
         Assert.True(GgufCatalog.Size(_box.Partial) <= _box.Model.Bytes);
+    }
+
+    [Fact]
+    public async Task A_connection_that_keeps_failing_is_reported_as_one()
+    {
+        for (var i = 0; i < GgufDownloader.Attempts; i++)
+        {
+            _http.Throw(new HttpRequestException(HttpRequestError.ConnectionError, "refused"));
+        }
+
+        var error = await Assert.ThrowsAsync<GgufInstallException>(Install);
+
+        Assert.StartsWith("Couldn't download Test Model.", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

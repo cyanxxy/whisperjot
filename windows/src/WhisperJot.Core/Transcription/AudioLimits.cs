@@ -57,6 +57,9 @@ public static class AudioLimits
     /// <summary>Room for the rest of the envelope (model, config, keyterms).</summary>
     private const int EnvelopeHeadroomBytes = 64 * 1024;
 
+    /// <summary>How every refusal here ends, and what tells one from the service's own.</summary>
+    private const string LimitAdvice = "The audio is in History — switch provider in Settings to transcribe it.";
+
     private const double Pcm16BytesPerSecond = 16_000.0 * 2;
 
     /// <summary>The WAV header this app writes, which is not audio.</summary>
@@ -133,7 +136,20 @@ public static class AudioLimits
         throw new TranscriptionException(
             TranscriptionErrorKind.BadRequest,
             $"This recording is {Minutes(duration)} long and {provider.DisplayName()} accepts {Minutes(ceiling)}. "
-            + "The audio is in History — switch provider in Settings to transcribe it.");
+            + LimitAdvice);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="error"/> is one of the refusals above rather than
+    /// the service rejecting the request. Dropping the Dictionary cannot make a
+    /// recording shorter, so callers must not retry without vocabulary.
+    /// </summary>
+    public static bool IsLimit(TranscriptionException error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        return error.Kind == TranscriptionErrorKind.BadRequest
+            && error.Detail is { } detail
+            && detail.EndsWith(LimitAdvice, StringComparison.Ordinal);
     }
 
     private static TranscriptionException TooLarge(TranscriptionProvider provider, int bytes, int ceiling) =>
@@ -141,7 +157,7 @@ public static class AudioLimits
             TranscriptionErrorKind.BadRequest,
             $"This recording is too large for {provider.DisplayName()} "
             + $"({Megabytes(bytes)} of audio against a {Megabytes(ceiling)} request limit). "
-            + "The audio is in History — switch provider in Settings to transcribe it.");
+            + LimitAdvice);
 
     private static string Megabytes(int bytes) =>
         (bytes / 1_000_000.0).ToString("F0", CultureInfo.InvariantCulture) + " MB";

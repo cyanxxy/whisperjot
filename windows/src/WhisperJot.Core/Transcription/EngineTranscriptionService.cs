@@ -107,7 +107,7 @@ public sealed class EngineTranscriptionService : ITranscriptionService
         {
             return await _engine.TranscribeAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false);
         }
-        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && keywords.Count > 0)
+        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && keywords.Count > 0 && !AudioLimits.IsLimit(e))
         {
             TranscriptionLog.VocabularyRejected(_logger, _engine.ModelId);
             return await _engine.TranscribeAsync(upload, [], deadline, cancellationToken).ConfigureAwait(false);

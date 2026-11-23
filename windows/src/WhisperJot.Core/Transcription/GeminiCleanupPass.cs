@@ -62,7 +62,7 @@ public sealed class GeminiCleanupPass
         var prompt = PromptV1.CleanupPrompt(
             raw,
             PromptV1.ToneCategoryFor(context.TargetProcessName),
-            _dictionary.SanitizedVocabulary([]),
+            _dictionary.SanitizedVocabulary(context.Terms),
             _dictionary.Spellings());
         string response;
         try

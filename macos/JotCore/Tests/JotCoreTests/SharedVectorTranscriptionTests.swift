@@ -47,7 +47,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             case .emptyTranscript: kind = "emptyTranscript"
             case .safetyBlocked: kind = "safetyBlocked"
             // The speech detector's verdict, never a response's: no parser
-            // can produce it, so it appears in no vector.
+            // can produce it, so it appears in no parser's vector.
             case .noSpeech: kind = "noSpeech"
             }
         }
@@ -144,7 +144,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         .offline, .network("connection reset"), .badRequest("malformed request"), .auth,
         .modelUnavailable(model: "gemini-x", detail: "models/gemini-x is not found"),
         .modelUnavailable(model: "gemini-x", detail: nil), .rateLimitedDaily, .rateLimitedTransient,
-        .timeout, .localModel("model failed to load"), .emptyTranscript, .safetyBlocked,
+        .timeout, .localModel("model failed to load"), .emptyTranscript, .safetyBlocked, .noSpeech,
     ]
 
     /// Drives each error through `DictationCoordinator.failTranscription`, so the

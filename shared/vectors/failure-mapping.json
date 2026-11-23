@@ -93,6 +93,12 @@
       },
       "errorCode" : "safety",
       "state" : "failed:safetyBlocked"
+    },
+    {
+      "error" : {
+        "kind" : "noSpeech"
+      },
+      "state" : "done:silent"
     }
   ]
 }

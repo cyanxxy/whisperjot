@@ -59,6 +59,7 @@ final class SharedVectorHistoryTests: XCTestCase {
         (.init(kind: "localModel", detail: "model failed to load"), TranscriptionError.localModel("model failed to load")),
         (.init(kind: "emptyTranscript"), TranscriptionError.emptyTranscript),
         (.init(kind: "safetyBlocked"), TranscriptionError.safetyBlocked),
+        (.init(kind: "noSpeech"), TranscriptionError.noSpeech),
         (.init(kind: "audioUnreadable", detail: "empty"), FLACEncoder.EncodeError.readFailed("empty")),
         (.init(kind: "unexpected", detail: "boom"), NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])),
     ]

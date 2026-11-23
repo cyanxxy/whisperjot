@@ -1111,6 +1111,13 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         var kind = (error as TranscriptionException)?.Kind;
 
+        if (kind == TranscriptionErrorKind.NoSpeech)
+        {
+            // The detector is the authority on whether anyone spoke, and it only
+            // answers when it ran: the energy heuristics below are for when it did not.
+            EndSilently(session);
+            return;
+        }
         if (kind == TranscriptionErrorKind.EmptyTranscript && HandleEmptyTranscript(session))
         {
             return;

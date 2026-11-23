@@ -122,6 +122,7 @@ public static class HistoryRowPresenter
     private static string Failure(DictationRecord record) => record.ErrorCode switch
     {
         "audio_purged" => "Audio was deleted by your retention setting",
+        "no_speech" => "No speech heard",
         "tooNoisy" => "Too noisy — no speech heard",
         "bad_request" => "Couldn't process this one",
         "model" => "Model not available — see Settings",

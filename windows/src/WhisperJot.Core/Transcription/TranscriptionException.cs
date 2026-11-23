@@ -51,6 +51,8 @@ public enum TranscriptionErrorKind
     EmptyTranscript,
     /// <summary>The service refused on safety grounds.</summary>
     SafetyBlocked,
+    /// <summary>The speech detector heard nobody, so no service was asked.</summary>
+    NoSpeech,
 }
 
 /// <summary>A transcription failure the failure matrix knows how to present.</summary>
@@ -129,6 +131,7 @@ public sealed record FailureMapping(DictationFailure Failure, string ErrorCode, 
             TranscriptionErrorKind.LocalModel => new(DictationFailure.LocalModel, "local_model", e.Detail),
             TranscriptionErrorKind.EmptyTranscript => new(DictationFailure.Validation, "empty", null),
             TranscriptionErrorKind.SafetyBlocked => new(DictationFailure.SafetyBlocked, "safety", null),
+            TranscriptionErrorKind.NoSpeech => new(DictationFailure.Validation, "no_speech", null),
             _ => new(DictationFailure.Network, "unknown", null),
         },
         _ => new(DictationFailure.Network, "unknown", null),

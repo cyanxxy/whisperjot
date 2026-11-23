@@ -250,6 +250,26 @@
     },
     {
       "error" : {
+        "kind" : "noSpeech"
+      },
+      "expect" : {
+        "code" : "no_speech",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "noSpeech"
+      },
+      "expect" : {
+        "code" : "no_speech",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
         "detail" : "empty",
         "kind" : "audioUnreadable"
       },

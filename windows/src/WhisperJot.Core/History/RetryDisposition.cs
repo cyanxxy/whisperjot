@@ -76,6 +76,7 @@ public abstract record RetryDisposition
                 TranscriptionErrorKind.BadRequest => new Permanent("bad_request", e.Detail),
                 TranscriptionErrorKind.EmptyTranscript => new Permanent("empty", null),
                 TranscriptionErrorKind.SafetyBlocked => new Permanent("safety", null),
+                TranscriptionErrorKind.NoSpeech => new Permanent("no_speech", null),
                 _ => new Permanent("retry_unexpected", e.Kind.ToString()),
             },
             // A corrupt or empty recording (a crash at key-down): no re-send will

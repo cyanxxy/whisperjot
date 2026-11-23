@@ -147,6 +147,12 @@ public sealed class TranscriptionVectorTests
         {
             var error = new TranscriptionException(c.Error.ParsedKind, c.Error.Detail, c.Error.Model);
             var mapping = FailureMapping.From(error);
+            if (c.Error.ParsedKind == TranscriptionErrorKind.NoSpeech)
+            {
+                // Nobody spoke: a quiet end, and nothing written.
+                Assert.Equal("done:silent", c.State);
+                continue;
+            }
             Assert.Equal(c.ErrorCode, mapping.ErrorCode);
             Assert.Equal(c.ErrorMessage, mapping.Detail);
             if (c.Error.ParsedKind == TranscriptionErrorKind.Offline)

@@ -988,6 +988,18 @@ public sealed class DictationCoordinatorTests
         Assert.Equal(new Done(DictationOutcome.Silent), h.State);
     }
 
+    [Fact]
+    public void The_speech_detectors_no_is_believed_however_loud_the_recording()
+    {
+        using var h = new CoordinatorHarness();
+        h.Transcription.Error = new TranscriptionException(TranscriptionErrorKind.NoSpeech);
+        h.Handle(HotkeyIntent.Begin);
+        h.Capture.Result = Seconds(3, peak: 0.6f);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal(new Done(DictationOutcome.Silent), h.State);
+    }
+
     [Theory]
     [InlineData(1.0, 0.6f)] // a loud one-second "Hi!" that came back empty
     [InlineData(3.0, 0.5f)]

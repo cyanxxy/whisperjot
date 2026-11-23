@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.ComponentModel;
 using System.Net;
 using System.Reflection;
 using Microsoft.Extensions.Logging;
@@ -49,7 +50,6 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly NetworkReachability _network;
     private readonly RetentionPolicy _retention;
     private readonly TimeProvider _time;
-    private readonly LearningStore _learningEvidence;
     private readonly DataFolderLock _folderLock;
     private readonly WorkstationEvents _workstation;
     private readonly GgufRuntime _speechRuntime;
@@ -62,6 +62,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private int _latestPress;
     private ITimer? _retentionTimer;
     private int _retentionDays;
+    /// <summary>The settings as last seen, to tell which change came in.</summary>
+    private SettingsSnapshot _lastSettings;
+    private readonly ServiceSwitchDrain _switchDrain;
     private int _disposed;
     private DictationState _lastState = new DictationState.Idle();
 
@@ -76,10 +79,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Settings = new SettingsStore(Layout, time, loggers.CreateLogger<SettingsStore>());
         Dictionary = new DictionaryStore(Layout, time, loggers.CreateLogger<DictionaryStore>());
         History = new HistoryStore(Layout, loggers.CreateLogger<HistoryStore>(), time);
-        _learningEvidence = new LearningStore(Layout, time, loggers.CreateLogger<LearningStore>());
+        LearningEvidence = new LearningStore(Layout, time, loggers.CreateLogger<LearningStore>());
         // No system lexicon yet: stopwords alone decide what is ordinary.
         Learning = new EditLearningCoordinator(
-            Dictionary, _learningEvidence, () => Settings.Current.LearnFromEdits,
+            Dictionary, LearningEvidence, () => Settings.Current.LearnFromEdits,
             logger: loggers.CreateLogger<EditLearningCoordinator>(), time: time);
         Secrets = new CredentialManagerSecretStore(Identity.SecretStoreService);
         _network = new NetworkReachability();
@@ -136,6 +139,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _time = time;
         _retention = new RetentionPolicy(Layout, time, loggers.CreateLogger<RetentionPolicy>());
         var settings = Settings.Current;
+        _lastSettings = settings;
+        _switchDrain = new ServiceSwitchDrain(
+            () => Settings.Current.TranscriptionProvider, IsServiceReadyOrUnknown, RetryQueue.RequestDrain, time);
         _retentionDays = settings.AudioRetentionDays;
         Hook = new KeyboardHook(settings.HotkeyKey, OnHotkeyIntent, time, loggers.CreateLogger<KeyboardHook>());
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
@@ -164,6 +170,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     /// <summary>Dictionary words learned from the user's fixes in History, and their undo.</summary>
     public EditLearningCoordinator Learning { get; }
+
+    /// <summary>What learning has seen, and the words the user undid, which it skips.</summary>
+    public LearningStore LearningEvidence { get; }
 
     /// <summary>API keys, in Credential Manager.</summary>
     public ISecretStore Secrets { get; }
@@ -216,7 +225,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         // text of a dictation the user just asked to have removed from this PC.
         Coordinator.ClearLastResult();
         // The evidence is made of words from those dictations; the undo list goes with it, as on macOS.
-        _learningEvidence.Reset();
+        LearningEvidence.Reset();
         return stayed;
     }
 
@@ -275,6 +284,19 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         };
     }
 
+    /// <summary>An on-device model arrived or was removed. Raised on the thread pool.</summary>
+    public event EventHandler? LocalModelChanged;
+
+    /// <summary>
+    /// Whether <paramref name="provider"/> can transcribe: its key is saved, or
+    /// its model is on this PC.
+    /// </summary>
+    /// <exception cref="Win32Exception">Credential Manager could not be read.</exception>
+    public bool IsServiceReady(TranscriptionProvider provider) =>
+        provider.SecretAccount() is { } account
+            ? Secrets.Has(account)
+            : GgufRuntime.IsPresent && IsParakeetInstalled;
+
     /// <summary>Whether Parakeet's model is on this PC.</summary>
     public bool IsParakeetInstalled => GgufCatalog.IsInstalled(new FileLayoutRoot(Layout.Root), ParakeetModel.V3);
 
@@ -288,9 +310,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public async Task DownloadParakeetAsync(IProgress<double>? progress, CancellationToken cancellationToken)
     {
         await _models.InstallAsync(ParakeetModel.V3, progress, cancellationToken).ConfigureAwait(false);
-        // Dictations made before the download failed "model"; this is what they waited for.
-        RetryQueue.RequestDrain(DrainTrigger.TranscriptionConfigChanged);
+        if (Settings.Current.TranscriptionProvider == TranscriptionProvider.Parakeet)
+        {
+            // Dictations made before the download failed "model", and ones a cloud
+            // service refused may be why Parakeet was chosen: as on macOS, the
+            // model's arrival lifts what a new key would. With another service
+            // chosen there is nothing to re-send, and it would go to that service.
+            RetryQueue.RequestDrain(DrainTrigger.ApiKeyChanged);
+        }
         PrewarmIfChosen(Settings.Current);
+        LocalModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Unloads and deletes Parakeet's model.</summary>
@@ -299,6 +328,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     {
         await _speechRuntime.UnloadAsync(cancellationToken).ConfigureAwait(false);
         _models.Remove(ParakeetModel.V3);
+        LocalModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>OpenRouter's transcription catalog, for the model picker; empty when it could not be read.</summary>
@@ -313,6 +343,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             return;
         }
         Settings.Changed -= OnSettingsChanged;
+        _switchDrain.Dispose();
         _retentionTimer?.Dispose();
         _workstation.Dispose();
         Hook.Dispose();
@@ -327,7 +358,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _downloads.Dispose();
         Settings.Dispose();
         Dictionary.Dispose();
-        _learningEvidence.Dispose();
+        LearningEvidence.Dispose();
         _folderLock.Dispose();
     }
 
@@ -475,6 +506,30 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             PurgeExpiredAudio();
         }
+        var before = Interlocked.Exchange(ref _lastSettings, e.Settings);
+        if (before.TranscriptionProvider != e.Settings.TranscriptionProvider)
+        {
+            _switchDrain.ServiceChanged();
+        }
+        else if (DrainTriggerRules.ForConfigChange(before, e.Settings) is { } trigger)
+        {
+            // Rows waiting on the service's model or endpoint: this is what they waited for.
+            RetryQueue.RequestDrain(trigger);
+        }
+    }
+
+    /// <summary>A key that could not be read counts as there: a hiccup must not keep the rows waiting.</summary>
+    private bool IsServiceReadyOrUnknown(TranscriptionProvider provider)
+    {
+        try
+        {
+            return IsServiceReady(provider);
+        }
+        catch (Win32Exception e)
+        {
+            Log.KeyCheckFailed(_log, e);
+            return true;
+        }
     }
 
     /// <summary>
@@ -514,6 +569,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     {
         [LoggerMessage(Level = LogLevel.Information, Message = "Removed {Count} expired recordings")]
         public static partial void AudioPurged(ILogger logger, int count);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Reading whether a key is saved failed")]
+        public static partial void KeyCheckFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Sweeping expired recordings failed; the next sweep retries")]
         public static partial void PurgeFailed(ILogger logger, Exception exception);

@@ -13,14 +13,15 @@
 // limitations under the License.
 
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Presentation;
 
 /// <summary>
 /// The tray icon's hover text. Windows has no menu bar title to read, so the
 /// icon is the whole of the app's resting presence: it says what the session is
-/// doing, and when no key is saved it carries the nudge that nothing can work
-/// without one.
+/// doing, and when the chosen service has no key, or no model on this PC, it
+/// carries the nudge that nothing can work without one.
 /// </summary>
 /// <remarks>
 /// Terminal states are left to the pill, which already shows them with their own
@@ -32,8 +33,9 @@ public static class TrayStatus
     /// <summary>The hover text for <paramref name="state"/>.</summary>
     /// <param name="appName">The app's display name, from its identity.</param>
     /// <param name="state">The coordinator's state.</param>
-    /// <param name="hasServiceKey">Whether the chosen service has a key saved.</param>
-    public static string For(string appName, DictationState state, bool hasServiceKey)
+    /// <param name="service">The chosen service.</param>
+    /// <param name="serviceReady">Whether it has its key, or its model on this PC.</param>
+    public static string For(string appName, DictationState state, TranscriptionProvider service, bool serviceReady)
     {
         var detail = state switch
         {
@@ -41,7 +43,8 @@ public static class TrayStatus
             DictationState.Recording { Locked: true } => "Recording hands-free",
             DictationState.Finalizing or DictationState.Transcribing => "Transcribing…",
             DictationState.Inserting => "Inserting…",
-            _ => hasServiceKey ? null : "Add your API key in Settings",
+            _ when serviceReady => null,
+            _ => service.RunsOnThisPc() ? $"Download {service.DisplayName()} in Settings" : "Add your API key in Settings",
         };
         return detail is null ? appName : $"{appName} — {detail}";
     }

@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Network;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Transcription;
 
@@ -31,7 +32,7 @@ public enum DrainTrigger
     NetworkRestored,
     /// <summary>A key was saved: "auth" walls may have lifted, and a new key has its own quota and model access.</summary>
     ApiKeyChanged,
-    /// <summary>Model, endpoint or transport changed in Settings → Advanced.</summary>
+    /// <summary>Model, endpoint or transport changed in Settings, or an on-device model arrived.</summary>
     TranscriptionConfigChanged,
 }
 
@@ -88,6 +89,35 @@ public static class DrainTriggerRules
                 break;
         }
         return codes;
+    }
+
+    /// <summary>
+    /// The drain a change to the chosen service's own settings asks for, or null.
+    /// A model or endpoint change is the one fix for rows that failed "model",
+    /// so only the fields that service reads count. Choosing another service is
+    /// <see cref="ServiceSwitchDrain"/>'s to decide.
+    /// </summary>
+    /// <param name="before">The settings before the change.</param>
+    /// <param name="after">The settings after it.</param>
+    public static DrainTrigger? ForConfigChange(SettingsSnapshot before, SettingsSnapshot after)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        var provider = after.TranscriptionProvider;
+        if (before.TranscriptionProvider != provider)
+        {
+            return null;
+        }
+        var changed = !string.Equals(before.ModelOverride(provider), after.ModelOverride(provider), StringComparison.Ordinal)
+            || provider switch
+            {
+                TranscriptionProvider.Gemini => before.UsableEndpoint != after.UsableEndpoint
+                    || before.UseLegacyTranscribeEndpoint != after.UseLegacyTranscribeEndpoint,
+                TranscriptionProvider.Microsoft =>
+                    !string.Equals(before.MicrosoftResource, after.MicrosoftResource, StringComparison.Ordinal),
+                _ => false,
+            };
+        return changed ? DrainTrigger.TranscriptionConfigChanged : null;
     }
 
     /// <summary>Whether a "quota" row may be re-sent even on the same quota day.</summary>

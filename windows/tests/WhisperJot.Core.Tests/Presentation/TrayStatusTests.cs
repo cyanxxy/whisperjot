@@ -14,6 +14,7 @@
 
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 using static WhisperJot.Core.Session.DictationState;
 
 namespace WhisperJot.Core.Tests.Presentation;
@@ -21,7 +22,7 @@ namespace WhisperJot.Core.Tests.Presentation;
 public sealed class TrayStatusTests
 {
     private static string Tip(DictationState state, bool hasKey = true) =>
-        TrayStatus.For("WhisperJot", state, hasKey);
+        TrayStatus.For("WhisperJot", state, TranscriptionProvider.Gemini, hasKey);
 
     [Fact]
     public void An_idle_app_with_a_key_is_just_its_name()
@@ -33,6 +34,15 @@ public sealed class TrayStatusTests
     public void A_missing_key_is_said_where_the_user_can_still_see_it()
     {
         Assert.Equal("WhisperJot — Add your API key in Settings", Tip(new Idle(), hasKey: false));
+    }
+
+    [Fact]
+    public void An_on_device_service_asks_for_its_download_never_for_a_key()
+    {
+        Assert.Equal("WhisperJot — Download Parakeet in Settings",
+            TrayStatus.For("WhisperJot", new Idle(), TranscriptionProvider.Parakeet, serviceReady: false));
+        Assert.Equal("WhisperJot",
+            TrayStatus.For("WhisperJot", new Idle(), TranscriptionProvider.Parakeet, serviceReady: true));
     }
 
     [Fact]

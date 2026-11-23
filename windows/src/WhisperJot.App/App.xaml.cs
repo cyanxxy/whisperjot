@@ -52,7 +52,10 @@ public partial class App : Application
     private long _sessionStarted;
     private bool _quitting;
 
-    /// <summary>Whether the chosen service has a key; null until read, and again after a key or the service changes.</summary>
+    /// <summary>
+    /// Whether the chosen service has its key, or its model on this PC; null
+    /// until read, and again after a key, a model or the service changes.
+    /// </summary>
     private bool? _hasKey;
 
     /// <param name="instance">This process's registration as the single instance.</param>
@@ -107,6 +110,7 @@ public partial class App : Application
             // Switching service changes which key the tooltip's nudge is about.
             _services.Settings.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             _services.Secrets.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
+            _services.LocalModelChanged += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             RefreshTrayTooltip();
             if (!_services.Settings.Current.HasCompletedOnboarding && !HasKey(_services))
             {
@@ -162,7 +166,8 @@ public partial class App : Application
     {
         if (_services is { } services && _tray is { } tray)
         {
-            tray.SetTooltip(TrayStatus.For(services.Identity.DisplayName, _lastState, HasKey(services)));
+            tray.SetTooltip(TrayStatus.For(
+                services.Identity.DisplayName, _lastState, services.Settings.Current.TranscriptionProvider, HasKey(services)));
         }
     }
 
@@ -187,7 +192,7 @@ public partial class App : Application
         }
         try
         {
-            _hasKey = HasTranscriptionKey(services);
+            _hasKey = services.IsServiceReady(services.Settings.Current.TranscriptionProvider);
             return _hasKey.Value;
         }
         catch (Win32Exception e)
@@ -208,9 +213,6 @@ public partial class App : Application
             _services?.Settings.Update(settings => settings with { HasCompletedOnboarding = true });
         }
     }
-
-    private static bool HasTranscriptionKey(WhisperJotServices services) =>
-        services.Settings.Current.TranscriptionProvider.SecretAccount() is { } account && services.Secrets.Has(account);
 
     /// <summary>
     /// Opens what a launch or link asked for: whisperjot://history, a Settings

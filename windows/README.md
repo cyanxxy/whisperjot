@@ -5,28 +5,28 @@ clean text lands at the cursor. It is a port of the macOS app, not a rewrite:
 the same session rules, hotkey grammar, failure handling and prompts, checked
 against the macOS implementation by shared test vectors.
 
-**Status: in development.** The logic, the Windows platform layer, a headless
-harness and the WinUI app (tray icon, pill, Settings, History, sounds, start at
-sign-in) exist. Until 2026-11-20 CI built them, AOT-published the harness and
-packaged an unsigned MSIX on Windows; that workflow was removed to save cost
-(`git show 4669978:.github/workflows/windows.yml`), so now only Core is built
-and tested, on the Mac. Nothing has been tried by hand on a Windows PC yet.
+**Status: in development.** "Done" below means written
+and tested; "written" means only that. Only Core and
+the platform projects are built, and only Core is tested, on the Mac
+(`./scripts/test.sh windows`). The WinUI app was last built on Windows on
+2026-11-20, before the one-window redesign and the move to Windows App SDK
+2.7.0; the CI workflow that did it was removed to save cost
+(`git show 4669978:.github/workflows/windows.yml`).
 
 | Piece | State |
 |---|---|
-| Core: session state machine, coordinator, hotkey grammar and router | Done, tested, vector-checked against macOS |
-| Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, tested, vector-checked |
-| Core: History index, retry queue (re-sends when the service, its model or its endpoint changes), crash recovery, retention, settings | Done, tested, vector-checked |
-| Core: insertion ladder and clipboard restore | Done, tested |
-| Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, tested, vector-checked |
-| Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles; needs a Windows machine to run |
-| Headless harness (`whisperjot-headless`) | Written; the first thing to run on Windows |
-| WinUI 3 app: tray icon, pill, Settings (service, key, dictation key, retention), History (fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary editor (edit in place, the words auto-learn skips) | Written; last built by CI on Windows on 2026-11-20, so the changes since are unbuilt there |
-| MSIX packaging | Unsigned 7.6 MB package (plus the shared Windows App Runtime) last built by CI for x64 and Arm64 on 2026-11-20; signing next |
-| Earcons, start at sign-in | Done |
-| Guided first-run setup | Next |
+| Core: session state machine, coordinator, hotkey grammar and router | Done, vector-checked against macOS |
+| Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, vector-checked |
+| Core: History index, retry queue (re-sends when the service, its model or its endpoint changes), crash recovery, retention, settings | Done, vector-checked |
+| Core: insertion ladder and clipboard restore | Done |
+| Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, vector-checked |
+| Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles |
+| Headless harness (`whisperjot-headless`) | Written, compiles |
+| WinUI 3 app: tray icon, pill, and one window with the macOS app's sections: History (by day, with totals; fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary, General, Dictation, Transcription (a card per service), Privacy & storage, Advanced, About | Written; not built since the redesign |
+| Earcons, start at sign-in | Written |
+| Guided first-run setup, a signed package | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |
-| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, Settings and the harness's `parakeet` command | Written, tested in Core; the runtime was last built by CI on 2026-11-20 and needs a Windows PC to run |
+| Parakeet on this PC: NVIDIA Parakeet TDT 0.6B v3 as GGUF on transcribe.cpp (Vulkan on x64, CPU on Arm64), resumable pinned download, in Transcription and the harness's `parakeet` command | Written; its Core half tested |
 | Live streaming (Gemini, Microsoft, xAI, Parakeet) | Later |
 | Learning from fixes made in other apps (macOS re-reads the field; here UI Automation), a spell-checker lexicon for ordinary words | Later |
 
@@ -46,15 +46,13 @@ layout for CsWin32 to get right, not because .NET dropped it.
 
 Arm64 is compiled for Arm. Windows on Arm would run the x64 build under
 emulation, but an app that holds a low-level keyboard hook, encodes audio and
-will decode speech on-device should not pay for translation to do it. CI
-built, tested, AOT-published and packaged both architectures, each on its own
-runner, until that workflow was removed.
+decodes speech on-device should not pay for translation to do it.
 
 ## Stack
 
 - **C# 14 on .NET 10 (LTS)**, published with **Native AOT**: fast start, no
   runtime to install.
-- **WinUI 3** from the Windows App SDK 2.x for the UI, referencing only the
+- **WinUI 3** from the Windows App SDK 2.7 for the UI, referencing only the
   components the app uses (WinUI, Foundation, InteractiveExperiences), framework-dependent.
 - **CsWin32** for Win32 and COM interop (`LibraryImport`, `GeneratedComInterface`):
   the AOT-safe way; nothing uses `[ComImport]`.
@@ -194,10 +192,17 @@ architecture.
   it; nothing locks.
 - **One instance.** A second launch (the Start menu, a `whisperjot://` link) is
   handed to the running app before any XAML starts, so it never installs a
-  second keyboard hook. `whisperjot://history` opens History; anything else
-  opens Settings.
-- **The pill** appears on the monitor of the window you are typing in, sized
-  for that monitor's DPI.
+  second keyboard hook. `whisperjot://history` and `whisperjot://dictionary`
+  open those pages, `whisperjot://settings/NAME` a settings page, and a plain
+  launch the window where it was.
+- **The pill** appears on the monitor of the window you are typing in when the
+  dictation starts, sized for that monitor's DPI, and stays there. The window
+  itself springs between sizes (`Spring` in Core, the macOS app's own tokens),
+  bottom-centred, so it grows out of the resting bar; what is inside animates
+  on the compositor (`Motion.cs`). With Windows animations off, nothing moves.
+- **The UI is Windows' own**: theme resources for surfaces, text and corner
+  radii, and the built-in transitions. `Themes/Tokens.xaml` holds only what is
+  the app's, and lists update row by row (`RowSync`) so they can animate.
 - **The keyboard hook** runs on its own message-loop thread and answers in
   microseconds. Windows removes a hook that answers too slowly, without telling
   anyone, so it is also reinstalled every 30 seconds and resynced with the key's

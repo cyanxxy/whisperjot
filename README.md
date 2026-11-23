@@ -167,55 +167,9 @@ The full list of network hosts is in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## 🚀 Install
 
-You need **macOS 26+** on an **Apple silicon Mac** — any M-series — and
-**Xcode 27+**.
-
-Apple silicon only, not a universal build, and that is a real restriction
-rather than a tautology: Apple's own compatibility list for macOS 26 still
-includes four Intel Macs (the 2019 16-inch MacBook Pro, the 2020 four-port
-13-inch MacBook Pro, the 2020 iMac and the 2019 Mac Pro). None of them has a
-Neural Engine for Core ML to use, and the on-device models are the point of
-this app: Parakeet and Apple's own transcriber run on the Neural Engine, and
-the GGUF runtime is Metal. An Intel slice could only ever be a CPU-only
-shadow of the app — and once that runtime is built it does not link for
-x86_64 at all.
-
-### Let your coding agent do it
-
-Paste this into Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI, or
-whatever terminal agent you already have:
-
-```text
-Install WhisperJot on my Mac from source: https://github.com/cyanxxy/whisperjot
-
-1. Check I'm on macOS 26+ with Xcode 27+ (`sw_vers`, `xcodebuild -version`).
-   Stop and tell me if I'm not, and don't try to work around it.
-2. `brew install xcodegen` if it isn't already there.
-3. Clone it somewhere sensible, or `git pull` if I already have it. The repo
-   is private, so use `gh repo clone cyanxxy/whisperjot` or SSH.
-4. Run `./macos/scripts/install.sh` from the clone. It builds a Release copy,
-   quits any running WhisperJot, installs it to /Applications and opens it.
-   The build takes a few minutes; don't interrupt it.
-5. If it says no Apple Development certificate was found, tell me: I should
-   sign in with any Apple ID in Xcode → Settings → Accounts and run it again,
-   or macOS will forget the typing permission on every single update.
-6. Don't edit any files in the repo, and don't commit or push anything.
-
-Then tell me, in your own words, what setup is about to ask for: a
-transcription service and its API key (or Parakeet, which needs no key),
-the microphone, and permission to type at my cursor. For that last one, on
-macOS 27 the list is System Settings → Privacy & Security → "Device Control
-and Data Access", and macOS raises no dialog of its own any more, so I may
-have to add WhisperJot with the + button. On macOS 26 it's called
-"Accessibility" and the usual prompt still appears. Check which I'm on and
-tell me only the one that applies.
-```
-
-> [!TIP]
-> If the agent has no GitHub access, do step 3 yourself and let it take over
-> from step 4. Nothing after the clone needs network beyond the build.
-
-### Or do it yourself
+You need **macOS 26+** on an **Apple silicon Mac** and **Xcode 27+**. There is
+no Intel build: the on-device models are built around the Neural Engine, which
+no Intel Mac has.
 
 ```bash
 brew install xcodegen
@@ -228,24 +182,14 @@ cd whisperjot
 (saving a dictation in progress), installs it in `/Applications` and opens it.
 Run it again any time to update.
 
-<details>
-<summary><b>About signing, and why it matters for the typing permission</b></summary>
+It signs with the Apple Development certificate in your keychain, so macOS
+remembers WhisperJot's permission to type across updates. Any Apple ID gives
+you one: sign in once in **Xcode → Settings → Accounts**, and choose **Always
+Allow** when the first signing asks for your login password. With no
+certificate it still installs, but macOS asks for the permission again after
+every install.
 
-<br>
-
-The script signs with the Apple Development certificate in your keychain and
-finds your team on its own, so macOS remembers WhisperJot's permission to type
-across updates. Any Apple ID works: sign in once in **Xcode → Settings →
-Accounts**. The first signing asks for your login password; choose
-**Always Allow**.
-
-No certificate? It still installs, signed ad hoc, but then you'll grant the
-permission again after every install, because each rebuild looks like a
-different app to macOS.
-
-</details>
-
-A short setup walks you through picking a service, the microphone, and
+A short setup then walks you through picking a service, the microphone, and
 permission to type at your cursor: the list called **Device Control and Data
 Access** in System Settings on macOS 27, and **Accessibility** on macOS 26.
 It ends with a place to try it.
@@ -253,6 +197,33 @@ It ends with a place to try it.
 <div align="center">
 <img src="docs/images/try-it.png" width="520" alt="Setup's Try it screen">
 </div>
+
+<details>
+<summary><b>Let your coding agent do it</b></summary>
+
+<br>
+
+Paste this into Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI, or
+whatever terminal agent you already have:
+
+```text
+Install WhisperJot on my Mac from source, following the Install section of
+https://github.com/cyanxxy/whisperjot (private: use `gh repo clone` or SSH).
+
+- Check I'm on macOS 26+ with Xcode 27+ first. Stop and tell me if I'm not,
+  and don't try to work around it.
+- The build takes a few minutes; don't interrupt it.
+- If install.sh finds no Apple Development certificate, stop and ask me to
+  sign in to Xcode, then run it again.
+- Don't edit any files in the repo, and don't commit or push anything.
+
+Then tell me what setup is about to ask for. On macOS 27 the typing permission
+raises no dialog, so I may have to add WhisperJot to the list with the +
+button; on macOS 26 the usual prompt appears. Check which I'm on and tell me
+only the one that applies.
+```
+
+</details>
 
 <a id="how-it-works"></a>
 
@@ -281,20 +252,17 @@ arrives twice.
 ## 🪟 Windows
 
 A Windows version is being built in [`windows/`](windows/README.md): the same
-app, ported rather than rewritten, in C# on .NET 10 with a WinUI 3 interface.
-Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
+app, ported rather than rewritten, in C# on .NET 10 with a native Windows 11
+look. Hold **Right Ctrl** (Windows has no `fn` key), speak, let go.
 
-**Every Windows it can run on, on both architectures**, unlike the Mac side:
-**Windows 10 version 1809 (build 17763) or newer, including Windows 11**, on
-**x64 and Arm64**. 1809 is the oldest client the Windows App SDK supports, so
-it is the floor here too, and the Arm build is compiled for Arm rather than
-left to x64 emulation. There's no 32-bit x86 build.
+- **One window** for History, the Dictionary and Settings, laid out as on the
+  Mac, with a card for each transcription service showing what it still needs.
+- **The pill** grows out of a small resting bar, follows your voice, and
+  settles back; it holds still when Windows animations are off.
+- **Windows 10 1809 or newer**, including Windows 11, on **x64 and Arm64**.
 
-**Not ready to install yet.** The logic, the Windows layer and the tray app all
-exist and the logic is tested, but the app is not being built at the moment
-(its CI is switched off to save cost), none of it has been tried by hand on a
-real PC, and there's no signed installer. Developers can follow along in
-[windows/README.md](windows/README.md).
+It isn't ready to install. [windows/README.md](windows/README.md) has its
+status and how to build it.
 
 <a id="troubleshooting"></a>
 
@@ -305,13 +273,10 @@ real PC, and there's no signed installer. Developers can follow along in
 
 <br>
 
-WhisperJot has lost its permission to type: **System Settings → Privacy &
-Security → Device Control and Data Access** on macOS 27, or **Accessibility**
-on macOS 26. Ad-hoc builds (no certificate, or `./macos/scripts/build.sh` on
-its own) look like a new app to macOS after every rebuild, even though the
-switch in that list still looks on. Install with `./macos/scripts/install.sh`
-and a signing certificate so the permission survives updates, keep a single
-copy of the app, then reset and grant it again:
+WhisperJot has lost its permission to type, usually because it was rebuilt
+without a signing certificate (see [Install](#install)): macOS takes each such
+build for a new app, even though the switch in its list still looks on. Keep a
+single copy of the app, then reset the permission and grant it again:
 
 ```bash
 tccutil reset Accessibility io.github.cyanxxy.whisperjot

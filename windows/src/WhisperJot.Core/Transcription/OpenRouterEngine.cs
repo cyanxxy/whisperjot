@@ -112,6 +112,26 @@ public static class OpenRouterApi
         && error.Detail?.Contains("keyterm", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
+    /// A vendor may answer an option it does not take with an error of its own,
+    /// which OpenRouter passes on as a 502 rather than a 400 (the speech-to-text
+    /// guide: such vendors "forward most fields as-is, so an invalid option
+    /// usually surfaces as a provider error", read 2026-11-23). It says nothing
+    /// about the cause, so the same audio is sent once more without the terms.
+    /// </summary>
+    public static bool MaySurfaceKeyterms(TranscriptionException error) =>
+        error.Kind == TranscriptionErrorKind.Network && string.Equals(error.Detail, "http_502", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Microsoft's models get WAV: the one format their OpenRouter page shows
+    /// (read 2026-11-23). Every other vendor gets FLAC, half the bytes.
+    /// </summary>
+    public static bool SendsWav(string model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return model.StartsWith("microsoft/", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The 503 the errors page documents as "There is no available model
     /// provider that meets your routing requirements": the account's privacy
     /// settings exclude every provider of the model, which waiting cannot fix.
@@ -251,6 +271,20 @@ public static class OpenRouterApi
 /// <param name="Name">What the picker shows.</param>
 public sealed record OpenRouterModel(string Id, string Name);
 
+/// <summary>The audio for whichever model is chosen: FLAC, or WAV for the vendors that are documented with it.</summary>
+/// <param name="model">The model in use, read per upload.</param>
+public sealed class OpenRouterEncoder(Func<string> model) : IAudioEncoder
+{
+    private readonly FlacEncoder _flac = new();
+    private readonly WavEncoder _wav = new();
+
+    /// <inheritdoc />
+    public Task<AudioUpload> EncodeAsync(string pcmPath, CancellationToken cancellationToken) =>
+        OpenRouterApi.SendsWav(model())
+            ? _wav.EncodeAsync(pcmPath, cancellationToken)
+            : _flac.EncodeAsync(pcmPath, cancellationToken);
+}
+
 /// <summary>OpenRouter's transcription models over <c>POST /api/v1/audio/transcriptions</c>.</summary>
 public sealed class OpenRouterEngine : ITranscriptionEngine
 {
@@ -287,8 +321,8 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     public string ModelId => OpenRouterApi.ResolveModel(_modelOverride());
 
     /// <summary>
-    /// Sends FLAC: listed by both the guide and the reference, and half the
-    /// bytes of WAV against the 25 MB multipart cap. A model that refuses
+    /// Sends what <see cref="OpenRouterEncoder"/> made for the model: FLAC, half
+    /// the bytes of WAV against the 25 MB multipart cap, or WAV. A model that refuses
     /// keyterms is remembered and gets none from then on; the Dictionary still
     /// corrects spellings afterwards.
     /// </summary>
@@ -306,6 +340,13 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
             _refusedKeyterms[model] = true;
             throw;
         }
+        catch (TranscriptionException e) when (terms.Count > 0 && OpenRouterApi.MaySurfaceKeyterms(e))
+        {
+            var text = await SendAsync(upload, model, [], deadline, cancellationToken).ConfigureAwait(false);
+            // It took the audio and not the terms: that was the trouble.
+            _refusedKeyterms[model] = true;
+            return text;
+        }
     }
 
     /// <summary>
@@ -321,7 +362,7 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
         {
             null => new KeyCheck.Unreachable(),
             { Status: 200 } => new KeyCheck.Valid(),
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             var (body, _) => new KeyCheck.Rejected(Multipart.ErrorMessage(body)),
         };
     }

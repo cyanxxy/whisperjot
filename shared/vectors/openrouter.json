@@ -732,6 +732,28 @@
       ]
     }
   ],
+  "formats" : [
+    {
+      "model" : "microsoft/mai-transcribe-2",
+      "wav" : true
+    },
+    {
+      "model" : "microsoft/mai-transcribe-1.5",
+      "wav" : true
+    },
+    {
+      "model" : "google/gemini-3.5-transcribe",
+      "wav" : false
+    },
+    {
+      "model" : "openai/whisper-1",
+      "wav" : false
+    },
+    {
+      "model" : "microsoftish/x",
+      "wav" : false
+    }
+  ],
   "httpErrors" : [
     {
       "body" : "{\"error\":{\"message\":\"User not found.\",\"code\":401}}",
@@ -962,6 +984,7 @@
         "detail" : "Model cannot use Keyterms",
         "kind" : "badRequest"
       },
+      "maySurfaceKeyterms" : false,
       "refusesKeyterms" : true
     },
     {
@@ -969,6 +992,7 @@
         "detail" : "unsupported format",
         "kind" : "badRequest"
       },
+      "maySurfaceKeyterms" : false,
       "refusesKeyterms" : false
     },
     {
@@ -977,6 +1001,7 @@
         "kind" : "modelUnavailable",
         "model" : "keyterms/x"
       },
+      "maySurfaceKeyterms" : false,
       "refusesKeyterms" : false
     },
     {
@@ -984,6 +1009,31 @@
         "detail" : "keyterms",
         "kind" : "network"
       },
+      "maySurfaceKeyterms" : false,
+      "refusesKeyterms" : false
+    },
+    {
+      "error" : {
+        "detail" : "http_502",
+        "kind" : "network"
+      },
+      "maySurfaceKeyterms" : true,
+      "refusesKeyterms" : false
+    },
+    {
+      "error" : {
+        "detail" : "http_503",
+        "kind" : "network"
+      },
+      "maySurfaceKeyterms" : false,
+      "refusesKeyterms" : false
+    },
+    {
+      "error" : {
+        "detail" : "http_502",
+        "kind" : "badRequest"
+      },
+      "maySurfaceKeyterms" : false,
       "refusesKeyterms" : false
     }
   ],

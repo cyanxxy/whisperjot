@@ -177,7 +177,7 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
         {
             null => new KeyCheck.Unreachable(),
             { Status: 200 or 403 } => new KeyCheck.Valid(),
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             var (body, _) => new KeyCheck.Rejected(Multipart.ErrorMessage(body)),
         };
     }

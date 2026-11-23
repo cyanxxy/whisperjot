@@ -124,7 +124,7 @@ public struct ElevenLabsEngine: TranscriptionEngine {
         }
         switch status {
         case 200, 403: return .valid
-        case 500...599: return .unreachable
+        case 408, 429, 500...599: return .unreachable
         default: return .rejected(Multipart.errorMessage(from: data))
         }
     }

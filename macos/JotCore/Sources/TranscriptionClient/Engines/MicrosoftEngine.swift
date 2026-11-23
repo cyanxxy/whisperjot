@@ -159,7 +159,7 @@ public struct MicrosoftEngine: TranscriptionEngine {
         }
         switch status {
         case 200: return .valid
-        case 500...599: return .unreachable
+        case 408, 429, 500...599: return .unreachable
         default: return .rejected(Microsoft.errorInfo(from: data).message)
         }
     }

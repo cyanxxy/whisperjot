@@ -75,7 +75,7 @@ public sealed class TranscriptionVectorTests
 
     private sealed record OpenRouterVector(
         string DefaultModel, int MaxKeyterms, IReadOnlyList<FieldsCase> FormFields, IReadOnlyList<ModelNameCase> ModelNames,
-        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<WaitCase> RetryAfterWaits, IReadOnlyList<RefusalCase> KeytermRefusals,
+        IReadOnlyList<EngineHttpCase> HttpErrors, IReadOnlyList<WaitCase> RetryAfterWaits, IReadOnlyList<RefusalCase> KeytermRefusals, IReadOnlyList<FormatCase> Formats,
         IReadOnlyList<CatalogCase> Catalog, IReadOnlyList<ParseVector> ExtractText);
 
     private sealed record WaitCase(int Status, string Body, bool Waits);
@@ -84,7 +84,9 @@ public sealed class TranscriptionVectorTests
 
     private sealed record ModelNameCase(string Name, string? Problem);
 
-    private sealed record RefusalCase(ErrorVector Error, bool RefusesKeyterms);
+    private sealed record RefusalCase(ErrorVector Error, bool RefusesKeyterms, bool MaySurfaceKeyterms);
+
+    private sealed record FormatCase(string Model, bool Wav);
 
     private sealed record FormField(string Name, string Value);
 
@@ -283,7 +285,13 @@ public sealed class TranscriptionVectorTests
         Assert.All(v.HttpErrors, c => c.Error.AssertMatches(
             OpenRouterApi.HttpError(c.Status, Utf8(c.Body), OpenRouterApi.DefaultModel), $"{c.Status} {c.Body}"));
         Assert.All(v.RetryAfterWaits, c => Assert.Equal(c.Waits, OpenRouterApi.WaitsForRetryAfter(c.Status, Utf8(c.Body))));
-        Assert.All(v.KeytermRefusals, c => Assert.Equal(c.RefusesKeyterms, OpenRouterApi.RefusesKeyterms(new TranscriptionException(c.Error.ParsedKind, c.Error.Detail, c.Error.Model))));
+        Assert.All(v.KeytermRefusals, c =>
+        {
+            var error = new TranscriptionException(c.Error.ParsedKind, c.Error.Detail, c.Error.Model);
+            Assert.Equal(c.RefusesKeyterms, OpenRouterApi.RefusesKeyterms(error));
+            Assert.Equal(c.MaySurfaceKeyterms, OpenRouterApi.MaySurfaceKeyterms(error));
+        });
+        Assert.All(v.Formats, c => Assert.Equal(c.Wav, OpenRouterApi.SendsWav(c.Model)));
         Assert.All(v.Catalog, c => Assert.Equal(c.Models, OpenRouterApi.Catalog(Utf8(c.Body))));
         Assert.All(v.ExtractText, c => c.AssertParses(body => OpenRouterApi.ExtractText(body)));
     }

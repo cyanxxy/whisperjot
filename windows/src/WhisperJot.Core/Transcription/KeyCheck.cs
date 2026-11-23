@@ -29,6 +29,13 @@ public abstract record KeyCheck
     {
     }
 
+    /// <summary>
+    /// Whether a status says nothing about the key: the service is down, slow, or
+    /// was asked too often. A 429 read as a refusal told people that checked a
+    /// key twice that their good key was bad, and left the old one in place.
+    /// </summary>
+    internal static bool SaysNothing(int status) => status is 408 or 429 or (>= 500 and <= 599);
+
     /// <summary>The key works.</summary>
     public sealed record Valid : KeyCheck;
 

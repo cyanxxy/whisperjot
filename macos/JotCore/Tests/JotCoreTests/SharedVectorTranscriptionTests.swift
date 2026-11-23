@@ -471,7 +471,8 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         struct FieldsCase: Codable, Equatable { var keywords: [String]; var fields: [Field] }
         struct ModelCase: Codable, Equatable { var name: String; var problem: String? }
         struct HTTPCase: Codable, Equatable { var status: Int; var body: String; var error: ErrorVector }
-        struct RefusalCase: Codable, Equatable { var error: ErrorVector; var refusesKeyterms: Bool }
+        struct RefusalCase: Codable, Equatable { var error: ErrorVector; var refusesKeyterms: Bool; var maySurfaceKeyterms: Bool }
+        struct FormatCase: Codable, Equatable { var model: String; var wav: Bool }
         struct CatalogEntry: Codable, Equatable { var id: String; var name: String }
         struct CatalogCase: Codable, Equatable { var body: String; var models: [CatalogEntry] }
         struct WaitCase: Codable, Equatable { var status: Int; var body: String; var waits: Bool }
@@ -482,6 +483,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         var httpErrors: [HTTPCase]
         var retryAfterWaits: [WaitCase]
         var keytermRefusals: [RefusalCase]
+        var formats: [FormatCase]
         var catalog: [CatalogCase]
         var extractText: [ParseVector]
     }
@@ -539,7 +541,15 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             keytermRefusals: [
                 TranscriptionError.badRequest("Model cannot use Keyterms"), .badRequest("unsupported format"),
                 .modelUnavailable(model: "keyterms/x", detail: "keyterms"), .network("keyterms"),
-            ].map { .init(error: ErrorVector($0), refusesKeyterms: OpenRouter.refusesKeyterms($0)) },
+                .network("http_502"), .network("http_503"), .badRequest("http_502"),
+            ].map {
+                .init(
+                    error: ErrorVector($0), refusesKeyterms: OpenRouter.refusesKeyterms($0),
+                    maySurfaceKeyterms: OpenRouter.maySurfaceKeyterms($0)
+                )
+            },
+            formats: ["microsoft/mai-transcribe-2", "microsoft/mai-transcribe-1.5", model, "openai/whisper-1", "microsoftish/x"]
+                .map { .init(model: $0, wav: OpenRouter.sendsWAV(model: $0)) },
             // The order is pinned too: both pickers list the same models in the same order.
             catalog: [
                 #"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"},"#

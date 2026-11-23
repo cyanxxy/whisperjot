@@ -162,7 +162,7 @@ public sealed class GrokEngine : ITranscriptionEngine
         {
             null => new KeyCheck.Unreachable(),
             ({ } body, 200) => GrokApi.KeyInfoCheck(body),
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             var (body, _) => new KeyCheck.Rejected(Multipart.ErrorMessage(body)),
         };
     }

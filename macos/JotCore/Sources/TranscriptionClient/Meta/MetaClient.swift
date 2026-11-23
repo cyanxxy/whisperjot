@@ -126,7 +126,7 @@ public actor MetaClient {
         switch http.statusCode {
         case 200:
             return .valid
-        case 500...599:
+        case 408, 429, 500...599:
             return .unreachable
         case 404:
             return .rejected("This key can't use \(config.transcribeModel)" + (Self.errorMessage(from: data).map { " — \($0)" } ?? ""))

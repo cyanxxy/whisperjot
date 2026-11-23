@@ -185,7 +185,7 @@ public sealed class GeminiClient
             { Status: 200 } => new KeyCheck.Valid(),
             // A bad key is 400 API_KEY_INVALID on this API, not 401 (measured).
             // Treating only 401 as a rejection would call it unreachable.
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             _ => new KeyCheck.Rejected(GeminiResponses.ErrorMessage(reply.Body)),
         };
     }

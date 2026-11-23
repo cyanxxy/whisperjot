@@ -114,7 +114,7 @@ public struct GrokEngine: TranscriptionEngine {
                 return .rejected("This key is \(flag.replacingOccurrences(of: "_", with: " "))")
             }
             return .valid
-        case 500...599:
+        case 408, 429, 500...599:
             return .unreachable
         default:
             return .rejected(Multipart.errorMessage(from: data))

@@ -125,7 +125,7 @@ public struct OpenAIEngine: TranscriptionEngine {
         }
         switch status {
         case 200: return .valid
-        case 500...599: return .unreachable
+        case 408, 429, 500...599: return .unreachable
         case 404: return .rejected("This key can't use \(OpenAI.model)")
         default: return .rejected(OpenAI.errorInfo(from: data).message)
         }

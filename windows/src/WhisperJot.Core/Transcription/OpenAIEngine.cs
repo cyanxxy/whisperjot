@@ -165,7 +165,7 @@ public sealed class OpenAIEngine : ITranscriptionEngine
         {
             null => new KeyCheck.Unreachable(),
             { Status: 200 } => new KeyCheck.Valid(),
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             { Status: 404 } => new KeyCheck.Rejected($"This key can't use {model}"),
             var (body, _) => new KeyCheck.Rejected(OpenAIApi.ErrorInfo(body).Message),
         };

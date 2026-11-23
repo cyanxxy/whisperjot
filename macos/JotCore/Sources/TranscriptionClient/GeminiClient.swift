@@ -230,7 +230,8 @@ public actor GeminiClient {
             // A bad key returns 400 with API_KEY_INVALID on this API, not 401 —
             // measured. Treating only 401 as rejection would call it unreachable.
             return .rejected(Self.errorMessage(from: data))
-        case 500...599:
+        case 408, 429, 500...599:
+            // "Too many requests" is not an answer about the key.
             return .unreachable
         default:
             return .rejected(Self.errorMessage(from: data))

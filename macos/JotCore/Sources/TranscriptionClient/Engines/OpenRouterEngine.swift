@@ -85,6 +85,23 @@ public enum OpenRouter {
         return message.localizedCaseInsensitiveContains("keyterm")
     }
 
+    /// A vendor may answer an option it does not take with an error of its
+    /// own, which OpenRouter passes on as a 502 "Provider returned error"
+    /// rather than a 400 (the speech-to-text guide: such vendors "forward most
+    /// fields as-is, so an invalid option usually surfaces as a provider
+    /// error", read 2026-11-23). It says nothing about the cause, so the same
+    /// audio is sent once more without the terms.
+    static func maySurfaceKeyterms(_ error: TranscriptionError) -> Bool {
+        if case .network("http_502") = error { return true }
+        return false
+    }
+
+    /// Microsoft's models get WAV: the one format their OpenRouter page shows
+    /// (read 2026-11-23). Every other vendor gets FLAC, half the bytes.
+    static func sendsWAV(model: String) -> Bool {
+        model.hasPrefix("microsoft/")
+    }
+
     /// The 503 the errors page documents as "There is no available model
     /// provider that meets your routing requirements": the account's privacy
     /// settings exclude every provider of the model, which waiting cannot fix.
@@ -275,25 +292,37 @@ public struct OpenRouterEngine: TranscriptionEngine {
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         // FLAC: listed by both the guide and the reference, and half the bytes
         // of WAV against the 25 MB multipart cap.
-        let flac = try AudioUpload.flac(from: cafURL)
-        try AudioLimits.checkUpload(audioBytes: flac.count, provider: .openRouter)
         let model = modelID
+        let audio = OpenRouter.sendsWAV(model: model)
+            ? EncodedAudio(data: try WAVEncoder.encode(cafURL: cafURL), filename: "audio.wav", contentType: "audio/wav")
+            : EncodedAudio(data: try AudioUpload.flac(from: cafURL), filename: "audio.flac", contentType: "audio/flac")
+        try AudioLimits.checkUpload(audioBytes: audio.data.count, provider: .openRouter)
         let terms = await refusals.contains(model) ? [] : OpenRouter.keyterms(keywords)
         do {
-            return try await send(flac, model: model, keywords: terms, deadline: deadline)
+            return try await send(audio, model: model, keywords: terms, deadline: deadline)
         } catch let error as TranscriptionError where !terms.isEmpty && OpenRouter.refusesKeyterms(error) {
-            // The Dictionary still corrects spellings afterwards, so the
-            // words are not lost — only the hint to the model is.
             Log.transcription.info("\(model, privacy: .public) refuses keyterms; leaving them off from now on")
             await refusals.insert(model)
             throw error
+        } catch let error as TranscriptionError where !terms.isEmpty && OpenRouter.maySurfaceKeyterms(error) {
+            let text = try await send(audio, model: model, keywords: [], deadline: deadline)
+            // It took the audio and not the terms: that was the trouble.
+            Log.transcription.info("\(model, privacy: .public) fails with keyterms; leaving them off from now on")
+            await refusals.insert(model)
+            return text
         }
     }
 
-    private func send(_ flac: Data, model: String, keywords: [String], deadline: TimeInterval) async throws -> String {
+    private struct EncodedAudio {
+        var data: Data
+        var filename: String
+        var contentType: String
+    }
+
+    private func send(_ audio: EncodedAudio, model: String, keywords: [String], deadline: TimeInterval) async throws -> String {
         var form = Multipart()
         for field in OpenRouter.formFields(model: model, keywords: keywords) { form.field(field.name, field.value) }
-        form.file("file", filename: "audio.flac", contentType: "audio/flac", data: flac)
+        form.file("file", filename: audio.filename, contentType: audio.contentType, data: audio.data)
         let data = try await http.post(
             OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
             label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
@@ -312,7 +341,7 @@ public struct OpenRouterEngine: TranscriptionEngine {
         }
         switch status {
         case 200: return .valid
-        case 500...599: return .unreachable
+        case 408, 429, 500...599: return .unreachable
         default: return .rejected(Multipart.errorMessage(from: data))
         }
     }

@@ -168,7 +168,7 @@ public sealed class MetaEngine : ITranscriptionEngine
         {
             null => new KeyCheck.Unreachable(),
             { Status: 200 } => new KeyCheck.Valid(),
-            { Status: >= 500 and <= 599 } => new KeyCheck.Unreachable(),
+            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             ({ } body, 404) => new KeyCheck.Rejected(
                 $"This key can't use {model}" + (MetaApi.ErrorMessage(body) is { } message ? $" — {message}" : string.Empty)),
             var (body, _) => new KeyCheck.Rejected(MetaApi.ErrorMessage(body)),

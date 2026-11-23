@@ -161,6 +161,60 @@ public sealed class EngineHttpTests
         Assert.Contains("\r\n\r\nopenai/whisper-1\r\n", requests[1].BodyText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_model_whose_vendor_fails_on_keyterms_gets_the_same_audio_without_them()
+    {
+        // MAI-Transcribe through OpenRouter: an option Azure does not take comes back as a 502, not a 400.
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadGateway, """{"error":{"message":"Provider returned error","code":502}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Heard."}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2", new FakeTimeProvider());
+        var token = TestContext.Current.CancellationToken;
+
+        Assert.Equal("Heard.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        Assert.Equal("Again.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Contains("keyterms[]", handler.Requests[0].BodyText, StringComparison.Ordinal);
+        Assert.All(handler.Requests.Skip(1), r => Assert.DoesNotContain("keyterms[]", r.BodyText, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_real_outage_does_not_make_a_model_lose_its_keyterms()
+    {
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadGateway, "")
+            .Respond(HttpStatusCode.BadGateway, "")
+            .Respond(HttpStatusCode.OK, """{"text":"Back."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2", new FakeTimeProvider());
+        var token = TestContext.Current.CancellationToken;
+
+        await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+
+        Assert.Contains("keyterms[]", handler.Requests[2].BodyText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("microsoft/mai-transcribe-2", "audio/wav")]
+    [InlineData("openai/whisper-1", "audio/flac")]
+    public async Task OpenRouter_gets_the_audio_its_model_is_documented_with(string model, string type)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"or-{Guid.NewGuid():N}.pcm");
+        await File.WriteAllBytesAsync(path, new byte[3200], TestContext.Current.CancellationToken);
+        try
+        {
+            var upload = await new OpenRouterEncoder(() => model).EncodeAsync(path, TestContext.Current.CancellationToken);
+            Assert.Equal(type, upload.MimeType);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private const string InFlightHold =
         """{"error":{"code":402,"message":"This request would exceed your available credits given your current in-flight requests.","metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}""";
 
@@ -220,6 +274,8 @@ public sealed class EngineHttpTests
     [InlineData(HttpStatusCode.OK, "valid")]
     [InlineData(HttpStatusCode.Unauthorized, "User not found.")]
     [InlineData(HttpStatusCode.BadGateway, "unreachable")]
+    // Asked too often says nothing about the key: refused, the old one stayed in place.
+    [InlineData(HttpStatusCode.TooManyRequests, "unreachable")]
     public async Task OpenRouter_key_check_reads_the_key_alone(HttpStatusCode status, string expected)
     {
         var handler = new RecordingHandler().Respond(status, """{"error":{"message":"User not found.","code":401}}""");

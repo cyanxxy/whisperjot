@@ -44,6 +44,24 @@ public sealed class ForegroundWindow : IForegroundWindow
     public bool AcceptsSyntheticInput =>
         s_selfElevated || ForegroundProcessId() is not int pid || IsElevated(pid) == false;
 
+    /// <inheritdoc/>
+    public unsafe bool IsShellSurface
+    {
+        get
+        {
+            var foreground = PInvoke.GetForegroundWindow();
+            uint pid;
+            var thread = foreground.IsNull ? 0 : PInvoke.GetWindowThreadProcessId(foreground, &pid);
+            if (thread == 0)
+            {
+                return false; // no window at all is the caller's own case
+            }
+            var info = new GUITHREADINFO { cbSize = (uint)sizeof(GUITHREADINFO) };
+            var focus = PInvoke.GetGUIThreadInfo(thread, ref info) && !info.hwndFocus.IsNull ? ClassName(info.hwndFocus) : null;
+            return ShellSurface.TakesNoText(Current.TargetProcessName, ClassName(foreground), focus);
+        }
+    }
+
     /// <summary>The app the user is dictating into, captured at key-down.</summary>
     public static DictationContext CaptureContext()
     {
@@ -142,14 +160,16 @@ public sealed class ForegroundWindow : IForegroundWindow
     /// its window class: no process is opened, which matters because this runs
     /// on every foreground check, menu-wait polls included.
     /// </summary>
-    private static unsafe bool IsStoreAppFrame(HWND window)
+    private static bool IsStoreAppFrame(HWND window) => ClassName(window) == "ApplicationFrameWindow";
+
+    /// <summary>The window's class, or empty when it has gone. 256 is the longest a class name can be (WNDCLASSEX).</summary>
+    private static unsafe string ClassName(HWND window)
     {
-        const string FrameClass = "ApplicationFrameWindow";
-        Span<char> buffer = stackalloc char[FrameClass.Length + 2];
+        Span<char> buffer = stackalloc char[257];
         fixed (char* pointer = buffer)
         {
             var length = PInvoke.GetClassName(window, pointer, buffer.Length);
-            return buffer[..Math.Max(length, 0)].SequenceEqual(FrameClass);
+            return new string(buffer[..Math.Max(length, 0)]);
         }
     }
 

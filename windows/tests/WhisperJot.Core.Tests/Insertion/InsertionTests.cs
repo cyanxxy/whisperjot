@@ -169,6 +169,8 @@ internal sealed class FakeForeground : IForegroundWindow
         ProcessId is int pid ? new DictationContext(ProcessName, ProcessName, pid) : DictationContext.Empty;
 
     public bool AcceptsSyntheticInput { get; set; } = true;
+
+    public bool IsShellSurface { get; set; }
 }
 
 public sealed class InsertionCoordinatorTests : IDisposable
@@ -361,6 +363,15 @@ public sealed class InsertionCoordinatorTests : IDisposable
     public async Task An_elevated_window_gets_the_clipboard_because_it_would_drop_our_input()
     {
         _foreground.AcceptsSyntheticInput = false;
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("hello"));
+        Assert.Equal("hello", _clipboard.CurrentText);
+        Assert.Null(_keyboard.Typed);
+    }
+
+    [Fact]
+    public async Task The_desktop_gets_the_clipboard_because_it_would_swallow_the_words()
+    {
+        _foreground.IsShellSurface = true;
         Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("hello"));
         Assert.Equal("hello", _clipboard.CurrentText);
         Assert.Null(_keyboard.Typed);

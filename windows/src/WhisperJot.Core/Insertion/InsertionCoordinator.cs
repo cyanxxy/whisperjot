@@ -158,6 +158,12 @@ public sealed partial class InsertionCoordinator : ITextInserter
             Log.InputBlocked(_log);
             return await CopyAsync(text);
         }
+        if (_foreground.IsShellSurface)
+        {
+            // The desktop or a taskbar: it would swallow the words and look inserted.
+            Log.ShellSurface(_log);
+            return await CopyAsync(text);
+        }
         if (ShouldType(text, target))
         {
             var typed = await _keyboard.TypeTextAsync(text, cancellationToken);
@@ -254,6 +260,9 @@ public sealed partial class InsertionCoordinator : ITextInserter
     {
         [LoggerMessage(Level = LogLevel.Information, Message = "The app in front changed since the dictation began: inserting into the one in front now")]
         public static partial void InsertingIntoAppInFront(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "The desktop or a taskbar is in front, which takes no text: clipboard")]
+        public static partial void ShellSurface(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "No window can take keys (the lock screen or a secure desktop): clipboard")]
         public static partial void NoWindow(ILogger logger);

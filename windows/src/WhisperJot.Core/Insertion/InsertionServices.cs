@@ -65,6 +65,12 @@ public interface IForegroundWindow
     /// without an error, so a "successful" paste would be a silent loss.
     /// </summary>
     bool AcceptsSyntheticInput { get; }
+
+    /// <summary>
+    /// Whether the window in front is part of the Windows shell that takes no
+    /// text (<see cref="ShellSurface"/>). Keys sent there are lost without an error.
+    /// </summary>
+    bool IsShellSurface { get; }
 }
 
 /// <summary>Synthesized keystrokes, tagged so the app's own keyboard hook ignores them.</summary>

@@ -23,8 +23,8 @@ namespace WhisperJot.Platform.Windows;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Declared against <c>include/transcribe.h</c> (transcribe.cpp 0.4.1, MIT),
-/// read 2026-11-08 — the same library the macOS app uses through its Swift
+/// Declared against <c>include/transcribe.h</c> (transcribe.cpp 0.4.2, MIT),
+/// read 2026-11-25 — the same library the macOS app uses through its Swift
 /// bindings, here with Vulkan instead of Metal.
 /// </para>
 /// <para>
@@ -114,6 +114,7 @@ internal static partial class GgufTranscribeNative
     internal enum AbiStruct
     {
         ModelLoadParams = 0,
+        SessionParams = 1,
         RunParams = 2,
         DeviceInfo = 13,
         BackendInitParams = 15,
@@ -131,6 +132,17 @@ internal static partial class GgufTranscribeNative
         // ignores it. A `bool` field is then one byte, which is what C's
         // `bool` is — and `AbiMismatch` checks that the whole struct lines up.
         internal bool NoMmap;
+    }
+
+    /// <summary><c>transcribe_session_params</c>.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SessionParams
+    {
+        internal ulong StructSize;
+        /// <summary>CPU threads for the ops that run there; 0 lets the library pick.</summary>
+        internal int Threads;
+        internal int KvType;
+        internal int ContextTokens;
     }
 
     /// <summary>Which backends may register, and where their modules are.</summary>
@@ -323,11 +335,15 @@ internal static partial class GgufTranscribeNative
     [LibraryImport(Library, EntryPoint = "transcribe_vad_get_result")]
     internal static partial int VadGetResult(IntPtr session, ref VadResult result);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [LibraryImport(Library, EntryPoint = "transcribe_session_params_init")]
+    internal static partial void SessionParamsInit(ref SessionParams parameters);
+
     /// <summary>Loads a model and opens a session against it in one call.</summary>
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [LibraryImport(Library, EntryPoint = "transcribe_open", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int Open(
-        string path, ref ModelLoadParams loadParams, IntPtr sessionParams, out IntPtr session);
+        string path, ref ModelLoadParams loadParams, ref SessionParams sessionParams, out IntPtr session);
 
     /// <summary>Frees the session, and the model it owns when opened this way.</summary>
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
@@ -380,6 +396,7 @@ internal static partial class GgufTranscribeNative
         foreach (var (which, declared, name) in new[]
         {
             ((int)AbiStruct.ModelLoadParams, sizeof(ModelLoadParams), nameof(ModelLoadParams)),
+            ((int)AbiStruct.SessionParams, sizeof(SessionParams), nameof(SessionParams)),
             ((int)AbiStruct.RunParams, sizeof(RunParams), nameof(RunParams)),
             ((int)AbiStruct.DeviceInfo, sizeof(DeviceInfo), nameof(DeviceInfo)),
             ((int)AbiStruct.BackendInitParams, sizeof(BackendInitParams), nameof(BackendInitParams)),

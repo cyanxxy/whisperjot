@@ -629,10 +629,16 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, ISpeechDetector, 
         // CPU would only show up as a slow dictation.
         load.Backend = (int)(gpu != IntPtr.Zero ? GgufTranscribeNative.Backend.Vulkan : GgufTranscribeNative.Backend.Cpu);
         load.Device = gpu;
+        var sessionParams = default(GgufTranscribeNative.SessionParams);
+        GgufTranscribeNative.SessionParamsInit(ref sessionParams);
+        // On a GPU only a per-token decoder runs on the CPU, and the library's
+        // default of up to eight spinning workers stalls it on a busy PC. Hex's
+        // choice and measurement, as on the Mac (GGUFEngine.swift).
+        sessionParams.Threads = gpu != IntPtr.Zero ? 1 : 0;
         var opened = IntPtr.Zero;
         var status = gpu != IntPtr.Zero
-            ? GuardedAlways(() => GgufTranscribeNative.Open(path, ref load, IntPtr.Zero, out opened))
-            : GgufTranscribeNative.Open(path, ref load, IntPtr.Zero, out opened);
+            ? GuardedAlways(() => GgufTranscribeNative.Open(path, ref load, ref sessionParams, out opened))
+            : GgufTranscribeNative.Open(path, ref load, ref sessionParams, out opened);
         session = status == GgufTranscribeNative.Ok ? opened : IntPtr.Zero;
         return status;
     }

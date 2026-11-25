@@ -57,7 +57,7 @@ Native, shipped beside the Windows app when built with
 
 | Component | License |
 |---|---|
-| [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), including its vendored [ggml](https://github.com/ggml-org/ggml) | MIT |
+| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), including its vendored [ggml](https://github.com/ggml-org/ggml) | MIT |
 | Microsoft Visual C++ runtime (`msvcp140.dll`, `vcruntime140.dll` and siblings), deployed app-locally | Microsoft Visual Studio redistributable terms |
 
 Build and test only, not shipped:

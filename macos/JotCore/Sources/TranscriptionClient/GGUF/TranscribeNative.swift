@@ -73,6 +73,13 @@ public enum TranscribeNative {
 
     #if JOT_GGUF
     private static let startOnce: [Device] = {
+        // ggml switches its Metal tensor kernels on by itself for GPUs named
+        // M5, M6, A19 or A20 (`ggml-metal-device.m`, at the pinned revision and
+        // on `main`, read 2026-11-25), and Hex has a report of every GGUF
+        // model coming back empty or garbled there until this was set
+        // (anomalyco/hex#1965). Older Macs never take that path, so it changes
+        // nothing for them. Read once, when the Metal device comes up below.
+        setenv("GGML_METAL_TENSOR_DISABLE", "1", 1)
         let status = transcribe_init_backends_default()
         guard status == TRANSCRIBE_OK else {
             Log.transcription.error(

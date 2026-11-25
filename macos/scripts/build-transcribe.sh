@@ -25,10 +25,11 @@
 # present (see JotCore's Package.swift), so a clean clone still builds and
 # tests without running this.
 #
-# Why we build it rather than download it: transcribe.cpp publishes no release
-# asset for Apple platforms yet, and its Swift binding is documented to take
-# either a local xcframework path (what this produces) or a remote
-# binaryTarget with a checksum (what we would prefer once one exists).
+# Why we build it rather than download it: transcribe.cpp published no release
+# asset for Apple platforms when this was written. 0.4.2 attaches a
+# TranscribeCpp.xcframework.zip (releases page, read 2026-11-25), which a
+# remote binaryTarget with a checksum could replace this with once it has been
+# checked against what the app links.
 #
 # arm64 only, deliberately. The GGUF path exists for Metal inference; an
 # x86_64 slice would be a CPU-only fallback for hardware the app already does
@@ -36,14 +37,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The exact revision this was built and tested against: transcribe.cpp 0.4.1,
+# The pinned revision: transcribe.cpp 0.4.2 (upstream, 2026-11-11; before it,
+# Parakeet could answer some clip lengths empty or cut short, #252),
 # whose header the Swift and C# bindings are declared from. A commit, not
-# `main` — the repository publishes no tags, and a moving reference would mean
+# `main` — a tag or branch can move, and a moving reference would mean
 # a different library from the one the catalog's pins, the engine's status
 # handling and the probes were verified against. Moving it is a deliberate
 # change: regenerate the framework and re-run the GGUF probes.
-TRANSCRIBE_REVISION="${TRANSCRIBE_REVISION:-5700f127e38dd53c4735ea23ef743b4b538eacd4}"
-TRANSCRIBE_REPO="${TRANSCRIBE_REPO:-https://github.com/anomalyco/transcribe.cpp}"
+TRANSCRIBE_REVISION="${TRANSCRIBE_REVISION:-275cd50d2c4104c204009a197ac091b9687668e5}"
+TRANSCRIBE_REPO="${TRANSCRIBE_REPO:-https://github.com/handy-computer/transcribe.cpp}"
 
 BUILD_ROOT="$PWD/build"
 SRC="${1:-$BUILD_ROOT/transcribe.cpp}"

@@ -76,11 +76,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 # The revision the C# binding (GgufTranscribeNative.cs) is declared against:
-# transcribe.cpp 0.4.1, the same commit the macOS build pins. Moving it is
+# transcribe.cpp 0.4.2, the same commit the macOS build pins. Moving it is
 # deliberate: re-read include/transcribe.h and the binding's AbiMismatch
 # check reports any struct that no longer lines up.
-$Revision = if ($env:TRANSCRIBE_REVISION) { $env:TRANSCRIBE_REVISION } else { '5700f127e38dd53c4735ea23ef743b4b538eacd4' }
-$Repository = if ($env:TRANSCRIBE_REPO) { $env:TRANSCRIBE_REPO } else { 'https://github.com/anomalyco/transcribe.cpp' }
+$Revision = if ($env:TRANSCRIBE_REVISION) { $env:TRANSCRIBE_REVISION } else { '275cd50d2c4104c204009a197ac091b9687668e5' }
+$Repository = if ($env:TRANSCRIBE_REPO) { $env:TRANSCRIBE_REPO } else { 'https://github.com/handy-computer/transcribe.cpp' }
 
 $windows = Split-Path -Parent $PSScriptRoot
 $buildRoot = Join-Path $windows 'build'

@@ -289,6 +289,11 @@ actor GGUFRuntime {
 
         var sessionParams = transcribe_session_params()
         transcribe_session_params_init(&sessionParams)
+        // On the GPU only a per-token decoder runs on the CPU, and the
+        // library's default of up to eight spinning workers stalls it on a
+        // busy Mac: Hex measured 13.5 s against 1.8 s for 90 s of audio under
+        // load (Parakeet; `session_options`, MIT, read 2026-11-25).
+        sessionParams.n_threads = onCPU ? 0 : 1
 
         let started = ContinuousClock.now
         var created: OpaquePointer?

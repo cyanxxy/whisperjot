@@ -62,7 +62,7 @@ public sealed class RecoveryScanner
     }
 
     /// <summary>The most recent interrupted dictation's words are back in History (the UI says so).</summary>
-    public event EventHandler? RecoveredLastDictation;
+    public event EventHandler<RecoveredDictationEventArgs>? RecoveredLastDictation;
 
     /// <summary>
     /// Reindexes from disk, then settles every interrupted session: words that
@@ -117,7 +117,7 @@ public sealed class RecoveryScanner
                     RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
                     if (index == 0)
                     {
-                        RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
+                        RecoveredLastDictation?.Invoke(this, new RecoveredDictationEventArgs(recovered.IsPartial));
                     }
                     continue;
                 }
@@ -164,6 +164,7 @@ public sealed class RecoveryScanner
                 CleanedTranscript = result.CleanedTranscript,
                 ModelId = result.ModelId,
                 Status = SessionStatus.Recovered,
+                ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : meta.ErrorCode,
             };
             // Deleted while the upload ran (Delete All at launch): stay deleted.
             if (!_store.Persist(recovered, folder))
@@ -171,7 +172,7 @@ public sealed class RecoveryScanner
                 return;
             }
             RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
-            RecoveredLastDictation?.Invoke(this, EventArgs.Empty);
+            RecoveredLastDictation?.Invoke(this, new RecoveredDictationEventArgs(recovered.IsPartial));
             _logger.Recovered(record.Id);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
@@ -207,4 +208,12 @@ public sealed class RecoveryScanner
         _store.Persist(settled, folder);
         _logger.RecoveryFailed(settled.Status, settled.ErrorCode, error);
     }
+}
+
+/// <summary>The dictation a crash interrupted came back.</summary>
+/// <param name="isPartial">The model stopped before the end of the audio, so words may be missing.</param>
+public sealed class RecoveredDictationEventArgs(bool isPartial) : EventArgs
+{
+    /// <summary>Whether words may be missing.</summary>
+    public bool IsPartial { get; } = isPartial;
 }

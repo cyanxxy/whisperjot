@@ -44,6 +44,12 @@ public struct GGUFEngine: TranscriptionEngine {
     public var answersTheSameTwice: Bool { true }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        try await transcript(cafURL: cafURL, keywords: keywords, deadline: deadline).text
+    }
+
+    public func transcript(
+        cafURL: URL, keywords: [String], deadline: TimeInterval
+    ) async throws -> EngineTranscript {
         guard TranscribeNative.isAvailable else {
             throw TranscriptionError.modelUnavailable(
                 model: modelID, detail: "This build has no GGUF runtime"
@@ -64,19 +70,20 @@ public struct GGUFEngine: TranscriptionEngine {
         }
         let samples = try Self.samples(of: cafURL)
         guard !samples.isEmpty else { throw TranscriptionError.emptyTranscript }
+        let until = ContinuousClock.now + .seconds(deadline)
         do {
             let raw = try await GeminiClient.withDeadline(seconds: deadline) {
                 try await GGUFRuntime.shared.transcribe(
-                    samples: samples, artifact: artifact, vocabulary: keywords
+                    samples: samples, artifact: artifact, vocabulary: keywords, until: until
                 )
             }
-            let text = LocalTranscriptHygiene.strip(raw)
-            if text.isEmpty, !raw.isEmpty {
+            let text = LocalTranscriptHygiene.strip(raw.text)
+            if text.isEmpty, !raw.text.isEmpty {
                 Log.transcription.info("\(artifact.id, privacy: .public) produced only a model artifact — reading it as silence")
                 throw TranscriptionError.emptyTranscript
             }
             guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
-            return text
+            return EngineTranscript(text: text, isPartial: raw.stoppedEarly)
         } catch let error as TranscriptionError {
             throw error
         } catch is GeminiClient.DeadlineExceeded {
@@ -125,9 +132,9 @@ actor GGUFRuntime {
     #if JOT_GGUF
     private var session: OpaquePointer?
     private var loadedID: String?
-    /// The longest clip this model takes in one run, in samples, when it has a
-    /// ceiling at all. Read from the model's own capabilities at load.
-    private var maxSamplesPerRun: Int?
+    /// The longest clip this model is given in one run, in samples, when there
+    /// is a limit at all (`LongClip.windowSamples`).
+    private var window: Int?
     /// Whether the load fell back to the CPU, so a reload does not try the GPU
     /// again for this model in this process.
     private var onCPU = false
@@ -142,8 +149,8 @@ actor GGUFRuntime {
     // release, called when the model changes.
 
     func transcribe(
-        samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String]
-    ) async throws -> String {
+        samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String], until deadline: ContinuousClock.Instant
+    ) async throws -> LongClip.Run {
         _ = try loaded(artifact)
         // Stamped on the way out as well as in: a long clip must not look
         // idle the moment it finishes.
@@ -155,44 +162,29 @@ actor GGUFRuntime {
         // call covers Whisper, Qwen3-ASR, Parakeet and the rest.
         let terms = ParakeetVocabulary.usableTerms(from: vocabulary)
 
-        // Whisper chunks long audio inside the library and reports no ceiling.
-        // The families that do report one (`max_audio_ms > 0`) either enforce
-        // it — a longer clip is refused outright with INPUT_TOO_LONG, which
-        // would cost the user a long dictation entirely — or were trained on
-        // that window and get less accurate past it. Either way the clip is
-        // split here, as Hex does (`transcribe_chunked`,
-        // `max_audio_chunk_samples`), rather than handed over whole.
-        guard let limit = maxSamplesPerRun, samples.count > limit else {
-            return try run(samples, terms: terms, artifact: artifact)
-        }
-        Log.transcription.info(
-            "\(artifact.id, privacy: .public): \(samples.count / 16, privacy: .public) ms of audio over a \(limit / 16, privacy: .public) ms window — running it in pieces"
-        )
-        var pieces: [String] = []
-        var start = 0
-        while start < samples.count {
+        // Whisper, Parakeet and GigaAM take any length; the families that do
+        // not are handed pieces, and a piece whose decode stopped before its
+        // audio did is split and run again (`LongClip`).
+        var spent = Duration.zero
+        var decoded = 0
+        return try LongClip.transcribe(samples, window: window, canAfford: { remaining in
+            // At this clip's own pace so far, with half as much again to spare.
+            decoded > 0 && ContinuousClock.now + spent * (1.5 * Double(remaining) / Double(decoded)) < deadline
+        }, run: { piece in
             try Task.checkCancellation()
-            let end = min(start + limit, samples.count)
-            let chunk = Array(samples[start..<end])
-            start = end
-            // A chunk of a long clip can be nothing at all — a locked
-            // dictation left open before the words — and a model handed
-            // silence invents text for it. Only true silence is skipped, far
-            // below any room: a quiet voice must still reach the model.
-            guard Self.holdsSignal(chunk) else {
-                Log.transcription.info("skipped a silent piece of a long clip")
-                continue
+            let started = ContinuousClock.now
+            defer {
+                spent += ContinuousClock.now - started
+                decoded += piece.count
             }
-            let text = try run(chunk, terms: terms, artifact: artifact)
-            if !text.isEmpty { pieces.append(text) }
-        }
-        return pieces.joined(separator: " ")
+            return try run(piece, terms: terms, artifact: artifact)
+        })
     }
 
     /// One `transcribe_run`, retried on the CPU if the device failed.
     private func run(
         _ samples: [Float], terms: [String], artifact: GGUFCatalog.Artifact
-    ) throws -> String {
+    ) throws -> LongClip.Run {
         do {
             return try runOnce(samples, terms: terms)
         } catch Failure.backend(let why) {
@@ -209,9 +201,9 @@ actor GGUFRuntime {
         }
     }
 
-    private func runOnce(_ samples: [Float], terms: [String]) throws -> String {
+    private func runOnce(_ samples: [Float], terms: [String]) throws -> LongClip.Run {
         guard let session else { throw Failure.unavailable }
-        guard !samples.isEmpty else { return "" }
+        guard !samples.isEmpty else { return LongClip.Run(text: "", stoppedEarly: false) }
         var params = transcribe_run_params()
         transcribe_run_params_init(&params)
         let status = terms.withCStrings { pointers in
@@ -225,23 +217,24 @@ actor GGUFRuntime {
         }
         switch status {
         case TRANSCRIBE_OK:
-            return Self.text(of: session)
+            return LongClip.Run(text: Self.text(of: session), stoppedEarly: false)
         case TRANSCRIBE_ERR_OUTPUT_TRUNCATED, TRANSCRIBE_ERR_OUTPUT_REPETITION,
              TRANSCRIBE_ERR_ABORTED:
             // Result-bearing failures: the decode stopped early — the budget
             // ran out, the output started looping — but what it did hear is
             // readable through the accessors. Throwing here would discard
-            // words the model transcribed.
+            // words the model transcribed; returning it as complete would
+            // lose the ones it did not reach.
             let text = Self.text(of: session)
             guard !text.isEmpty else { throw Failure.run(TranscribeNative.statusText(status)) }
             Log.transcription.error(
-                "\(TranscribeNative.statusText(status), privacy: .public) — keeping the partial transcript"
+                "\(TranscribeNative.statusText(status), privacy: .public) after \(samples.count / 16, privacy: .public) ms of audio"
             )
-            return text
+            return LongClip.Run(text: text, stoppedEarly: true)
         case TRANSCRIBE_ERR_INPUT_TOO_SHORT:
             // Nothing was computed and nothing was said: too little audio to
             // decode reads as silence, not as a failure to report.
-            return ""
+            return LongClip.Run(text: "", stoppedEarly: false)
         case TRANSCRIBE_ERR_BACKEND:
             throw Failure.backend(TranscribeNative.statusText(status))
         default:
@@ -265,12 +258,6 @@ actor GGUFRuntime {
         // Stamped, so a model that was loaded and then never used is still
         // given back by the idle sweeper.
         lastRunAt = ContinuousClock.now
-    }
-
-    /// Whether a chunk holds anything at all. Digital silence only: a room's
-    /// own floor sits far above this, so no voice is ever skipped by it.
-    static func holdsSignal(_ samples: [Float]) -> Bool {
-        samples.contains { abs($0) > 1e-4 }
     }
 
     private func loaded(_ artifact: GGUFCatalog.Artifact) throws -> OpaquePointer {
@@ -304,31 +291,29 @@ actor GGUFRuntime {
         }
         session = created
         loadedID = artifact.id
-        maxSamplesPerRun = Self.audioCeiling(of: created)
+        window = LongClip.windowSamples(
+            architecture: artifact.architecture, reportedMilliseconds: Self.reportedCeiling(of: created)
+        )
         Log.transcription.info(
-            "loaded \(artifact.id, privacy: .public) on \(self.onCPU ? "the CPU" : "Metal", privacy: .public) in \(Self.milliseconds(since: started), privacy: .public) ms, window \(self.maxSamplesPerRun.map { "\($0 / 16) ms" } ?? "unbounded", privacy: .public)"
+            "loaded \(artifact.id, privacy: .public) on \(self.onCPU ? "the CPU" : "Metal", privacy: .public) in \(Self.milliseconds(since: started), privacy: .public) ms, window \(self.window.map { "\($0 / 16) ms" } ?? "unbounded", privacy: .public)"
         )
         return created
     }
 
-    /// The model's own ceiling on one run, in samples at 16 kHz. nil when it
-    /// reports none — Whisper chunks internally and says so this way.
-    private static func audioCeiling(of session: OpaquePointer) -> Int? {
-        guard let model = transcribe_get_model(session) else { return nil }
+    /// The model's own ceiling on one run, in milliseconds; 0 when it has none.
+    private static func reportedCeiling(of session: OpaquePointer) -> Int {
+        guard let model = transcribe_get_model(session) else { return 0 }
         var capabilities = transcribe_capabilities()
         transcribe_capabilities_init(&capabilities)
-        guard transcribe_model_get_capabilities(model, &capabilities) == TRANSCRIBE_OK,
-              capabilities.max_audio_ms > 0
-        else { return nil }
-        // 16 samples per millisecond: the library takes 16 kHz mono only.
-        return Int(capabilities.max_audio_ms) * 16
+        guard transcribe_model_get_capabilities(model, &capabilities) == TRANSCRIBE_OK else { return 0 }
+        return Int(capabilities.max_audio_ms)
     }
 
     func unload() {
         if let session { transcribe_session_free(session) }
         session = nil
         loadedID = nil
-        maxSamplesPerRun = nil
+        window = nil
         lastRunAt = nil
     }
 
@@ -348,8 +333,8 @@ actor GGUFRuntime {
     }
     #else
     func transcribe(
-        samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String]
-    ) async throws -> String {
+        samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String], until deadline: ContinuousClock.Instant
+    ) async throws -> LongClip.Run {
         throw Failure.unavailable
     }
 

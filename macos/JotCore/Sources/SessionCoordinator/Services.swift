@@ -24,11 +24,15 @@ public struct TranscriptionResult: Equatable, Sendable {
     public var rawTranscript: String
     public var cleanedTranscript: String
     public var modelID: String
+    /// The model stopped before the end of the audio, so words may be missing.
+    /// The text is still worth having; the recording must be kept with it.
+    public var isPartial: Bool
 
-    public init(rawTranscript: String, cleanedTranscript: String, modelID: String) {
+    public init(rawTranscript: String, cleanedTranscript: String, modelID: String, isPartial: Bool = false) {
         self.rawTranscript = rawTranscript
         self.cleanedTranscript = cleanedTranscript
         self.modelID = modelID
+        self.isPartial = isPartial
     }
 }
 

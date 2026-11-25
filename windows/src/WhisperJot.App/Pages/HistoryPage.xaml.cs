@@ -322,6 +322,7 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         var (message, severity) = outcome switch
         {
             RetryOutcome.Recovered => ("Transcribed.", InfoBarSeverity.Success),
+            RetryOutcome.RecoveredPartly => ("Transcribed, but some words may still be missing.", InfoBarSeverity.Warning),
             RetryOutcome.QueuedForNetwork or RetryOutcome.Offline =>
                 ("You're offline; it will retry when you're back online.", InfoBarSeverity.Informational),
             RetryOutcome.Blocked => ("Your service refused it; check your key in Transcription.", InfoBarSeverity.Error),

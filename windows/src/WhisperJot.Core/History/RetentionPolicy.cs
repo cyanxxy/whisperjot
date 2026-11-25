@@ -60,8 +60,8 @@ public sealed class RetentionPolicy
         // The meta on disk must hold the words too, not only the one in memory:
         // if its final write was refused, the index has the only copy of the
         // transcript, and a later Retry needs the audio to make one again.
-        if (audioRetentionDays < 0 && IsPurgeEligible(meta)
-            && SessionMetaFile.TryRead(folder) is { } onDisk && IsPurgeEligible(onDisk))
+        if (audioRetentionDays < 0 && IsPurgeEligible(meta, audioRetentionDays)
+            && SessionMetaFile.TryRead(folder) is { } onDisk && IsPurgeEligible(onDisk, audioRetentionDays))
         {
             DeleteAudio(folder, logger);
         }
@@ -88,7 +88,7 @@ public sealed class RetentionPolicy
             // Transcript-less cancelled rows are retention-immune: their audio is
             // the only artifact (the ≥10 s keep rule preserved it precisely so
             // Retry works), and History advertises "audio kept".
-            if (SessionMetaFile.TryRead(folder) is { } meta && meta.StartedAt < cutoff && IsPurgeEligible(meta))
+            if (SessionMetaFile.TryRead(folder) is { } meta && meta.StartedAt < cutoff && IsPurgeEligible(meta, audioRetentionDays))
             {
                 purged += DeleteAudio(folder, _logger);
             }
@@ -100,8 +100,15 @@ public sealed class RetentionPolicy
         return purged;
     }
 
-    private static bool IsPurgeEligible(SessionMeta meta) =>
-        meta.RawTranscript is not null || meta.Status == SessionStatus.Silent;
+    /// <summary>
+    /// A partial transcript is not yet the transcript "never keep" waits for:
+    /// the recording holds the only copy of the words it is missing, so it stays
+    /// until a Retry hears the rest or the user deletes the row. A setting in
+    /// days already gives the user that long, and expires it.
+    /// </summary>
+    private static bool IsPurgeEligible(SessionMeta meta, int audioRetentionDays) =>
+        !(audioRetentionDays < 0 && meta.IsPartial)
+        && (meta.RawTranscript is not null || meta.Status == SessionStatus.Silent);
 
     /// <summary>The master and any derived upload copy (audio.wav, audio.flac).</summary>
     private static int DeleteAudio(string folder, ILogger logger)

@@ -51,7 +51,11 @@ final class OnDeviceToneTests: XCTestCase {
     private struct FixedEngine: TranscriptionEngine {
         let modelID = "fixed"
         let text: String
+        var isPartial = false
         func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String { text }
+        func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
+            EngineTranscript(text: text, isPartial: isPartial)
+        }
     }
 
     private static let raw = "so um let's meet at three on thursday"
@@ -78,6 +82,22 @@ final class OnDeviceToneTests: XCTestCase {
             audioURL: URL(fileURLWithPath: "/dev/null"), durationSeconds: 3,
             context: DictationContext(targetAppBundleID: "com.apple.mail")
         )
+    }
+
+    /// The tone pass rewrites what was heard; it cannot put back what was not.
+    func testATranscriptTheModelDidNotFinishStaysMarkedThroughTheTonePass() async throws {
+        for passOn in [true, false] {
+            settings.setSmartCleanupPass(passOn)
+            let service = EngineTranscriptionService(
+                engine: FixedEngine(text: Self.raw, isPartial: true),
+                gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil })),
+                onDevice: FakeRewriter(answer: .success("Let's meet at 3 on Thursday."))
+            )
+            let result = try await service.transcribe(
+                audioURL: URL(fileURLWithPath: "/dev/null"), durationSeconds: 3, context: DictationContext()
+            )
+            XCTAssertTrue(result.isPartial, "pass on: \(passOn)")
+        }
     }
 
     // MARK: Which model

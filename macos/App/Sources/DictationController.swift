@@ -687,6 +687,12 @@ final class DictationController {
             // Same helper the retry drain and crash recovery use.
             RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder)
         }
+        coordinator.onPartialTranscript = { [weak self] in
+            // Queued, never shown now: the state is already terminal but the
+            // pill has yet to hear of it, and its result would paint over this.
+            // That same transition flushes the queue, after the result's moment.
+            self?.pendingNotice = ("Some words may be missing — the recording is in History", 5.0, nil)
+        }
 
         let scanner = RecoveryScanner(store: historyStore, transcription: transcriptionService)
         scanner.onRecovered = { [weak self] message in
@@ -764,6 +770,8 @@ final class DictationController {
                         switch await queue.retrySingle(record) {
                         case .recovered:
                             self.showNotice("Transcribed again — the new text is in History", for: 3.0, sound: .success)
+                        case .recoveredPartly:
+                            self.showNotice("Transcribed again — some words may still be missing", for: 4.0, sound: nil)
                         case .queuedForNetwork:
                             self.showNotice("Still offline — will retry automatically when you're back", for: 4.0, sound: nil)
                         case .offline:

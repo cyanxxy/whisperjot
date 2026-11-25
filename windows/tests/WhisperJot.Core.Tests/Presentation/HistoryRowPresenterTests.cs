@@ -51,6 +51,15 @@ public sealed class HistoryRowPresenterTests
     }
 
     [Theory]
+    [InlineData(SessionStatus.Inserted, "Some words may be missing")]
+    [InlineData(SessionStatus.CopiedToClipboard, "Copied to the clipboard — some words may be missing")]
+    public void A_transcript_the_model_did_not_finish_says_so(SessionStatus status, string line)
+    {
+        var row = Row(status, "words", SessionMeta.PartialTranscriptCode);
+        Assert.Equal(line, HistoryRowPresenter.For(row, audioExists: true, Now).Status);
+    }
+
+    [Theory]
     [InlineData(SessionStatus.Failed, true)]
     [InlineData(SessionStatus.CopiedToClipboard, false)]
     [InlineData(SessionStatus.Recovered, false)]

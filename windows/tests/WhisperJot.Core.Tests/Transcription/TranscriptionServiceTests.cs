@@ -403,6 +403,16 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
         Assert.Single(onDevice.KeywordsSeen);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_transcript_the_model_did_not_finish_stays_marked(bool stopsEarly)
+    {
+        var engine = new FakeEngine { StopsEarly = stopsEarly }.Answer("hello");
+
+        Assert.Equal(stopsEarly, (await Transcribe(Service(engine))).IsPartial);
+    }
+
     [Fact]
     public async Task A_network_blip_is_retried_silently_once()
     {

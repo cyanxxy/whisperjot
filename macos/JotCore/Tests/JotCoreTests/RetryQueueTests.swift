@@ -389,6 +389,27 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertEqual(meta(row).rawTranscript, "only text")
     }
 
+    /// A second opinion that stopped early replaces only a transcript that had
+    /// as well, and heard less.
+    func testAPartialRetryNeverReplacesAFullerTranscript() async throws {
+        for (stored, code, expected) in [
+            ("a complete transcript", nil, RetryQueue.RetryOutcome.failedKeptText),
+            ("a longer partial one", SessionMeta.partialTranscriptCode, .failedKeptText),
+            ("one", SessionMeta.partialTranscriptCode, .recoveredPartly),
+        ] as [(String, String?, RetryQueue.RetryOutcome)] {
+            let row = try makeRow(.inserted, code: code, transcript: stored)
+            stub.answer(row) { _ in
+                TranscriptionResult(rawTranscript: "two words", cleanedTranscript: "Two words.", modelID: "stub", isPartial: true)
+            }
+
+            let outcome = await makeQueue().retrySingle(record(row))
+
+            XCTAssertEqual(outcome, expected, stored)
+            XCTAssertEqual(meta(row).rawTranscript, expected == .failedKeptText ? stored : "two words")
+            XCTAssertEqual(meta(row).errorCode, code)
+        }
+    }
+
     func testFailedManualRetryNeverCostsTheOriginalText() async throws {
         let row = try makeRow(.inserted, transcript: "keep me")
         stub.answer(row) { _ in throw TranscriptionError.badRequest("nope") }

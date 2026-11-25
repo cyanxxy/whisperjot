@@ -193,6 +193,9 @@ public final class DictationCoordinator: ObservableObject {
 
     /// Fired after every meta.json write — the app mirrors sessions into HistoryStore.
     public var onSessionUpdate: ((SessionMeta, URL) -> Void)?
+    /// Fired once a dictation's text is delivered but may be missing words: the
+    /// model stopped before the end of the audio, which the text cannot show.
+    public var onPartialTranscript: (() -> Void)?
     /// Fired when a session's artifacts were discarded entirely (blips, no-speech,
     /// short cancels) — the app removes its History row. Disk mirrors the UI:
     /// what History doesn't show, we don't store.
@@ -937,6 +940,7 @@ public final class DictationCoordinator: ObservableObject {
             $0.rawTranscript = outcome.rawTranscript
             $0.cleanedTranscript = outcome.cleanedTranscript
             $0.modelID = outcome.modelID
+            if outcome.isPartial { $0.errorCode = SessionMeta.partialTranscriptCode }
             $0.status = .transcribing
         }
         apply(.transcriptReady)
@@ -959,6 +963,7 @@ public final class DictationCoordinator: ObservableObject {
         }
         lastResult = outcome.cleanedTranscript
         session = nil
+        if outcome.isPartial { onPartialTranscript?() }
     }
 
     private func failTranscription(sessionID: UUID, error: Error) async {

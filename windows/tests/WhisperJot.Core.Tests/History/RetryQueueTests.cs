@@ -365,6 +365,21 @@ public sealed class RetryQueueTests : RetryFixture
         Assert.Equal(newer, await File.ReadAllTextAsync(metaPath, TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData("a complete transcript", null, RetryOutcome.FailedKeptText)]
+    [InlineData("a longer partial one", SessionMeta.PartialTranscriptCode, RetryOutcome.FailedKeptText)]
+    [InlineData("one", SessionMeta.PartialTranscriptCode, RetryOutcome.RecoveredPartly)]
+    public async Task A_partial_retry_never_replaces_a_fuller_transcript(string stored, string? code, RetryOutcome expected)
+    {
+        var row = MakeRow(SessionStatus.Inserted, transcript: stored, code: code);
+        Stub.Answer(row, () => new TranscriptionResult("two words", "Two words.", "stub", IsPartial: true));
+        using var queue = MakeQueue();
+
+        Assert.Equal(expected, await queue.RetrySingleAsync(Record(row), TestContext.Current.CancellationToken));
+        Assert.Equal(expected == RetryOutcome.FailedKeptText ? stored : "two words", Meta(row).RawTranscript);
+        Assert.Equal(code, Meta(row).ErrorCode);
+    }
+
     [Fact]
     public async Task A_failed_manual_retry_never_costs_the_original_text()
     {

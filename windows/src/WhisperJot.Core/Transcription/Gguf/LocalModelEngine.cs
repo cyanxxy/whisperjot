@@ -31,11 +31,13 @@ public interface ILocalSpeechRuntime
     /// <param name="samples">16 kHz mono, in [-1, 1].</param>
     /// <param name="vocabulary">Dictionary terms, in priority order; a model that cannot use them ignores them.</param>
     /// <param name="language">The language to tell the model, or null to let it hear for itself.</param>
-    /// <param name="cancellationToken">Cancels the wait for the runtime, not a run already started.</param>
-    /// <returns>The transcript, possibly empty.</returns>
+    /// <param name="budget">How long the caller will wait: a recovery that would outlast it is not started.</param>
+    /// <param name="cancellationToken">Cancels the wait for the runtime and the pieces not yet run, not a run already started.</param>
+    /// <returns>The transcript, possibly empty, and whether the model reached the end of the audio.</returns>
     /// <exception cref="TranscriptionException">With <see cref="TranscriptionErrorKind.LocalModel"/>: the load or the run failed.</exception>
-    Task<string> TranscribeAsync(
-        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, CancellationToken cancellationToken);
+    Task<ClipRun> TranscribeAsync(
+        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, TimeSpan budget,
+        CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -88,6 +90,11 @@ public sealed class LocalModelEngine : ITranscriptionEngine
 
     /// <inheritdoc />
     public async Task<string> TranscribeAsync(
+        AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken) =>
+        (await TranscriptAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false)).Text;
+
+    /// <inheritdoc />
+    public async Task<EngineTranscript> TranscriptAsync(
         AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(upload);
@@ -122,12 +129,15 @@ public sealed class LocalModelEngine : ITranscriptionEngine
         // no use anyway, so the budget is real time plus the load.
         var duration = TimeSpan.FromSeconds((double)samples.Length / FileLayout.SampleRate);
         var budget = TimeSpan.FromTicks(Math.Max(deadline.Ticks, (duration + LoadAllowance).Ticks));
+        // Cancelled however this ends: once nobody waits, the pieces not yet run
+        // would only hold up the next dictation.
+        using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            var text = await _runtime.TranscribeAsync(model, samples, keywords, _language(model), cancellationToken)
+            var heard = await _runtime.TranscribeAsync(model, samples, keywords, _language(model), budget, abandoned.Token)
                 .WaitAsync(budget, _time, cancellationToken)
                 .ConfigureAwait(false);
-            return text.Trim();
+            return new EngineTranscript(heard.Text.Trim(), heard.StoppedEarly);
         }
         catch (TimeoutException e)
         {
@@ -135,6 +145,10 @@ public sealed class LocalModelEngine : ITranscriptionEngine
             // and the next dictation waits its turn. LocalModel rather than
             // Timeout, which would park the recording to wait for a network.
             throw new TranscriptionException(TranscriptionErrorKind.LocalModel, "no answer within the deadline", innerException: e);
+        }
+        finally
+        {
+            await abandoned.CancelAsync().ConfigureAwait(false);
         }
     }
 

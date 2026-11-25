@@ -49,7 +49,7 @@ public sealed class HistoryVectorTests
     private sealed record RetentionVector(IReadOnlyList<RetentionCase> Cases);
 
     public sealed record RetentionCase(
-        string Name, int AudioRetentionDays, double AgeSeconds, string Status, bool HasTranscript, bool SweepPurges, bool FinishPurges)
+        string Name, int AudioRetentionDays, double AgeSeconds, string Status, bool HasTranscript, bool IsPartial, bool SweepPurges, bool FinishPurges)
     {
         public override string ToString() => Name;
     }
@@ -164,6 +164,7 @@ public sealed class HistoryVectorTests
             StartedAt = now.AddSeconds(-vector.AgeSeconds),
             Status = status,
             RawTranscript = vector.HasTranscript ? "words" : null,
+            ErrorCode = vector.IsPartial ? SessionMeta.PartialTranscriptCode : null,
         };
         var folder = Path.Combine(temp.Layout.RecordingsRoot, "session");
         Directory.CreateDirectory(folder);

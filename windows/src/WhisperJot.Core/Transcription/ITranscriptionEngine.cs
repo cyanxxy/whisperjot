@@ -38,4 +38,22 @@ public interface ITranscriptionEngine
     /// <param name="deadline">The overall budget.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
     Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The same, saying whether the model reached the end of the audio. The
+    /// service asks this one; an engine whose API always answers for the whole
+    /// recording only writes <see cref="TranscribeAsync"/>.
+    /// </summary>
+    /// <param name="upload">The encoded audio.</param>
+    /// <param name="keywords">Vocabulary hints; the engine drops any its API would reject.</param>
+    /// <param name="deadline">The overall budget.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    async Task<EngineTranscript> TranscriptAsync(
+        AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken) =>
+        new(await TranscribeAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false));
 }
+
+/// <summary>What an engine heard.</summary>
+/// <param name="Text">The words.</param>
+/// <param name="IsPartial">Some of the audio was never decoded, so words may be missing.</param>
+public sealed record EngineTranscript(string Text, bool IsPartial = false);

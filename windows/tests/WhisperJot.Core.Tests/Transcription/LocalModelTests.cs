@@ -232,19 +232,25 @@ public sealed class LocalModelEngineTests : IDisposable
     {
         public Func<Task<string>> Answer { get; set; } = () => Task.FromResult(" hello world ");
 
+        public bool StopsEarly { get; set; }
+
+        public CancellationToken Token { get; private set; }
+
         public float[]? Samples { get; private set; }
 
         public IReadOnlyList<string>? Vocabulary { get; private set; }
 
         public string? Language { get; private set; }
 
-        public Task<string> TranscribeAsync(
-            GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, CancellationToken cancellationToken)
+        public async Task<ClipRun> TranscribeAsync(
+            GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, TimeSpan budget,
+            CancellationToken cancellationToken)
         {
+            Token = cancellationToken;
             Samples = samples;
             Language = language;
             Vocabulary = vocabulary;
-            return Answer();
+            return new ClipRun(await Answer(), StopsEarly);
         }
     }
 
@@ -304,6 +310,19 @@ public sealed class LocalModelEngineTests : IDisposable
         Assert.Equal("nl", _runtime.Language);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_model_that_stopped_early_says_so(bool stopsEarly)
+    {
+        InstallModel();
+        _runtime.StopsEarly = stopsEarly;
+
+        var heard = await Engine().TranscriptAsync(Pcm(1), [], TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new EngineTranscript("hello world", stopsEarly), heard);
+    }
+
     [Fact]
     public void A_long_recording_is_not_padded_and_a_torn_last_sample_is_dropped()
     {
@@ -352,5 +371,6 @@ public sealed class LocalModelEngineTests : IDisposable
             Engine().TranscribeAsync(Pcm(1), [], TimeSpan.FromSeconds(30), CancellationToken.None), _time, TimeSpan.FromSeconds(1)));
 
         Assert.Equal(TranscriptionErrorKind.LocalModel, error.Kind);
+        Assert.True(_runtime.Token.IsCancellationRequested); // the pieces not yet run must not hold up the next dictation
     }
 }

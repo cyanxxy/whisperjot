@@ -315,6 +315,9 @@ struct HistoryPane: View {
                             Text(String(format: "%.0fs", duration))
                         }
                         Text(record.startedAt.formatted(date: .omitted, time: .shortened))
+                        if record.isPartial {
+                            Text("Some words may be missing")
+                        }
                     }
                     .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
@@ -364,6 +367,11 @@ struct HistoryPane: View {
 
     /// Human words, never raw enum values, in the detail sheet.
     static func statusDisplayName(_ record: DictationRecord) -> String {
+        let name = plainStatusName(record)
+        return record.isPartial ? "\(name) — some words may be missing" : name
+    }
+
+    private static func plainStatusName(_ record: DictationRecord) -> String {
         switch SessionMeta.Status(rawValue: record.status) {
         case .inserted: return "Inserted at the cursor"
         case .copiedToClipboard: return "Copied to the clipboard"

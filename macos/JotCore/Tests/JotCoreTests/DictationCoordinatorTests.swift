@@ -300,6 +300,31 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertEqual(c.lastResult, "clean")
     }
 
+    /// A model that stopped before the end of the audio still delivers what it
+    /// heard, but the row and the user are told, and the recording outlives
+    /// "never keep audio": it holds the only copy of the missing words.
+    func testAPartialTranscriptIsDeliveredAndMarked() async throws {
+        var transcription = FakeTranscription()
+        transcription.result = .success(
+            TranscriptionResult(rawTranscript: "raw", cleanedTranscript: "clean", modelID: "test", isPartial: true)
+        )
+        let c = makeCoordinator(transcription: transcription)
+        var last: SessionMeta?
+        c.onSessionUpdate = { meta, _ in last = meta }
+        var told = 0
+        c.onPartialTranscript = { told += 1 }
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(inserter.insertedText, "clean")
+        let meta = try XCTUnwrap(last)
+        XCTAssertEqual(meta.status, .inserted)
+        XCTAssertTrue(meta.isPartial)
+        XCTAssertEqual(told, 1)
+    }
+
     /// Words on screen gathered while the user speaks ride with the request.
     func testScreenTermsRideWithTheTranscription() async {
         let seen = ContextBox()

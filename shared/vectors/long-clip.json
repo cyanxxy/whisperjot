@@ -1,0 +1,297 @@
+{
+  "cuts" : [
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 160000
+        }
+      ],
+      "name" : "fits one window",
+      "pieces" : [
+        160000
+      ],
+      "window" : 160000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 432000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 320000
+        }
+      ],
+      "name" : "a pause near the window's end",
+      "pieces" : [
+        439200,
+        320800
+      ],
+      "window" : 480000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 80000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 640000
+        }
+      ],
+      "name" : "a pause too early to be searched",
+      "pieces" : [
+        479200,
+        248800
+      ],
+      "window" : 480000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 1120000
+        }
+      ],
+      "name" : "no quieter spot at all",
+      "pieces" : [
+        479200,
+        479200,
+        161600
+      ],
+      "window" : 480000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 448000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 32000
+        }
+      ],
+      "name" : "a fragment left over",
+      "pieces" : [
+        455200,
+        32800
+      ],
+      "window" : 480000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 48000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 48000
+        }
+      ],
+      "name" : "a window shorter than the search",
+      "pieces" : [
+        31200,
+        24000,
+        31200,
+        17600
+      ],
+      "window" : 32000
+    }
+  ],
+  "recoveries" : [
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 192000
+        }
+      ],
+      "name" : "nothing stops early",
+      "partial" : "cut",
+      "stoppedEarly" : false,
+      "stopsAbove" : 960000,
+      "text" : "192000"
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 224000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 240000
+        }
+      ],
+      "name" : "split at the pause in the middle",
+      "partial" : "cut",
+      "stoppedEarly" : false,
+      "stopsAbove" : 320000,
+      "text" : "231200 240800"
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 928000
+        }
+      ],
+      "name" : "split twice",
+      "partial" : "cut",
+      "stoppedEarly" : false,
+      "stopsAbove" : 320000,
+      "text" : "290800 212400 251600 173200"
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 240000
+        }
+      ],
+      "name" : "too short to split",
+      "partial" : "cut short",
+      "stoppedEarly" : true,
+      "stopsAbove" : 16000,
+      "text" : "cut short"
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 928000
+        }
+      ],
+      "name" : "still stopping after every split",
+      "partial" : "a few words",
+      "stoppedEarly" : true,
+      "stopsAbove" : 16000,
+      "text" : "a few words a few words a few words a few words"
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 304000
+        },
+        {
+          "level" : 0,
+          "samples" : 160000
+        },
+        {
+          "level" : 0,
+          "samples" : 160000
+        },
+        {
+          "level" : 0,
+          "samples" : 160000
+        },
+        {
+          "level" : 0,
+          "samples" : 160000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 288000
+        }
+      ],
+      "name" : "silent pieces are not run",
+      "partial" : "cut",
+      "stoppedEarly" : false,
+      "stopsAbove" : 960000,
+      "text" : "319200 288800",
+      "window" : 320000
+    },
+    {
+      "clip" : [
+        {
+          "level" : 0.25,
+          "samples" : 304000
+        },
+        {
+          "level" : 0.001,
+          "samples" : 8000
+        },
+        {
+          "level" : 0.25,
+          "samples" : 16000
+        }
+      ],
+      "name" : "a fragment is padded",
+      "partial" : "cut",
+      "stoppedEarly" : false,
+      "stopsAbove" : 960000,
+      "text" : "311200 24000",
+      "window" : 320000
+    }
+  ],
+  "windows" : [
+    {
+      "architecture" : "cohere_asr",
+      "reportedMilliseconds" : 400000,
+      "samples" : 560000
+    },
+    {
+      "architecture" : "cohere_asr",
+      "reportedMilliseconds" : 0,
+      "samples" : 560000
+    },
+    {
+      "architecture" : "cohere_asr",
+      "reportedMilliseconds" : 20000,
+      "samples" : 320000
+    },
+    {
+      "architecture" : "sensevoice",
+      "reportedMilliseconds" : 30000,
+      "samples" : 480000
+    },
+    {
+      "architecture" : "sensevoice",
+      "reportedMilliseconds" : 0,
+      "samples" : 480000
+    },
+    {
+      "architecture" : "qwen3_asr",
+      "reportedMilliseconds" : 5000000,
+      "samples" : 80000000
+    },
+    {
+      "architecture" : "whisper",
+      "reportedMilliseconds" : 0
+    },
+    {
+      "architecture" : "parakeet",
+      "reportedMilliseconds" : 0
+    },
+    {
+      "architecture" : "gigaam",
+      "reportedMilliseconds" : 0
+    }
+  ]
+}

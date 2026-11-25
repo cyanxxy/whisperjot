@@ -91,7 +91,9 @@ The app does not check for updates unless you turn that on. See
 - One folder per dictation (`~/Library/Application Support/WhisperJot/recordings/`):
   crash-safe audio, transcript, metadata — this is what makes Retry and recovery work.
 - Settings → Privacy & Storage: audio retention (24h / 7d / 30d / forever / never —
-  "never" disables Retry), plus one-click **Delete all history** (which also
+  "never" disables Retry, except that a recording the model could not finish is
+  kept until you retry or delete it, because it holds the only copy of the words
+  it is missing), plus one-click **Delete all history** (which also
   clears auto-learn memory).
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).

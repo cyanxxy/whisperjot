@@ -140,6 +140,12 @@ internal sealed class FakeEngine : ITranscriptionEngine
 
     public bool AnswersTheSameTwice { get; init; }
 
+    public bool StopsEarly { get; init; }
+
+    public async Task<EngineTranscript> TranscriptAsync(
+        AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken) =>
+        new(await TranscribeAsync(upload, keywords, deadline, cancellationToken), StopsEarly);
+
     public List<IReadOnlyList<string>> KeywordsSeen { get; } = [];
 
     public FakeEngine Answer(string text)

@@ -154,15 +154,20 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, ISpeechDetector, 
     public static bool IsPresent => File.Exists(Path.Combine(AppContext.BaseDirectory, "transcribe.dll"));
 
     /// <inheritdoc />
-    public async Task<string> TranscribeAsync(
-        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, CancellationToken cancellationToken)
+    public async Task<ClipRun> TranscribeAsync(
+        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, TimeSpan budget,
+        CancellationToken cancellationToken)
     {
+        var asked = Stopwatch.GetTimestamp();
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // Not cancellable once started: a native run cannot be interrupted
-            // halfway, and the gate must stay held until it returns.
-            return await Task.Run(() => Native(() => Transcribe(model, samples, vocabulary, language)), CancellationToken.None)
+            // A native run cannot be interrupted halfway, and the gate must stay
+            // held until it returns; the token stops the pieces after it.
+            return await Task.Run(
+                () => Native(() => TranscribeClip(
+                    model, samples, vocabulary, language, () => budget - Stopwatch.GetElapsedTime(asked), cancellationToken)),
+                CancellationToken.None)
                 .ConfigureAwait(false);
         }
         finally
@@ -326,7 +331,44 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, ISpeechDetector, 
         }
     }
 
-    private string Transcribe(GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language)
+    /// <summary>
+    /// The families that take any length get the clip whole; the others get
+    /// pieces (<see cref="LongClip"/>). The model's own ceiling is not asked:
+    /// of the families offered, the ones that enforce one take over an hour,
+    /// or have a shorter window here already.
+    /// </summary>
+    private ClipRun TranscribeClip(
+        GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language, Func<TimeSpan> timeLeft,
+        CancellationToken cancellationToken)
+    {
+        var spent = TimeSpan.Zero;
+        long decoded = 0;
+        return LongClip.Transcribe(
+            samples,
+            LongClip.WindowSamples(model.Architecture, reportedMilliseconds: 0),
+            run: piece =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    throw new OperationCanceledException("The app is closing.");
+                }
+                var started = Stopwatch.GetTimestamp();
+                try
+                {
+                    return Transcribe(model, piece, vocabulary, language);
+                }
+                finally
+                {
+                    spent += Stopwatch.GetElapsedTime(started);
+                    decoded += piece.Length;
+                }
+            },
+            // At this clip's own pace so far, with half as much again to spare.
+            canAfford: remaining => decoded > 0 && spent * (1.5 * remaining / decoded) < timeLeft());
+    }
+
+    private ClipRun Transcribe(GgufModel model, float[] samples, IReadOnlyList<string> vocabulary, string? language)
     {
         var session = Loaded(model);
         var status = Run(session, samples, vocabulary, language, out var text);
@@ -366,16 +408,17 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, ISpeechDetector, 
         switch (status)
         {
             case GgufTranscribeNative.Ok:
-                return text;
+                return new ClipRun(text, StoppedEarly: false);
             case GgufTranscribeNative.ErrOutputTruncated or GgufTranscribeNative.ErrOutputRepetition
                 or GgufTranscribeNative.ErrAborted when text.Length > 0:
                 // The decode stopped early, but what it heard is readable;
-                // throwing would discard words the model transcribed.
+                // throwing would discard words the model transcribed, and calling
+                // it complete would lose the ones it did not reach.
                 Log.PartialTranscript(_log, model.Id, GgufTranscribeNative.Describe(status));
-                return text;
+                return new ClipRun(text, StoppedEarly: true);
             case GgufTranscribeNative.ErrInputTooShort:
                 // Nothing was computed and nothing was said.
-                return "";
+                return new ClipRun("", StoppedEarly: false);
             default:
                 throw Failure(GgufTranscribeNative.Describe(status));
         }

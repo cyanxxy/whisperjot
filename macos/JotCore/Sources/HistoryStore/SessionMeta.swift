@@ -38,6 +38,14 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         case failed
     }
 
+    /// The `errorCode` of a row that has its words, but perhaps not all of
+    /// them: the model stopped before the end of the audio. The status still
+    /// says where the text went.
+    public static let partialTranscriptCode = "partial"
+
+    /// Whether words may be missing from the transcript.
+    public var isPartial: Bool { rawTranscript != nil && errorCode == Self.partialTranscriptCode }
+
     /// What the shape of this file is. Optional (like every field added after
     /// v1) so meta.json written by older builds still decodes, and read back
     /// as `1` when absent.

@@ -25,6 +25,8 @@ public enum BackgroundTopic
     Blocked,
     /// <summary>The dictation a crash interrupted was transcribed at launch.</summary>
     Recovered,
+    /// <summary>The dictation just delivered may be missing words.</summary>
+    Partial,
 }
 
 /// <summary>
@@ -56,7 +58,14 @@ public static class BackgroundNotices
         LongNotice);
 
     /// <summary>Crash recovery transcribed the last dictation.</summary>
-    public static PillContent Recovered { get; } = new(PillKind.Success, "Recovered your last dictation — it's in History", Notice);
+    /// <param name="isPartial">The model stopped before the end of the audio.</param>
+    public static PillContent Recovered(bool isPartial) => isPartial
+        ? new(PillKind.Notice, "Recovered your last dictation, but some words may be missing — it's in History", LongNotice)
+        : new(PillKind.Success, "Recovered your last dictation — it's in History", Notice);
+
+    /// <summary>The model stopped before the end of the last dictation's audio.</summary>
+    public static PillContent Partial { get; } = new(
+        PillKind.Notice, "Some words may be missing — the recording is in History", LongNotice);
 }
 
 /// <summary>

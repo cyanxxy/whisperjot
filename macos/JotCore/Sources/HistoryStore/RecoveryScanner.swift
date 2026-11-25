@@ -30,6 +30,12 @@ public final class RecoveryScanner {
 
     public var onRecovered: ((String) -> Void)?
 
+    private static func recoveredMessage(for meta: SessionMeta) -> String {
+        meta.isPartial
+            ? "Recovered your last dictation, but some words may be missing — it's in History"
+            : "Recovered your last dictation — it's in History"
+    }
+
     public init(
         store: HistoryStore,
         transcription: TranscriptionServicing,
@@ -79,7 +85,7 @@ public final class RecoveryScanner {
                 guard store.persist(meta: meta, folder: folder) else { continue }
                 RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
                 if index == 0 {
-                    onRecovered?("Recovered your last dictation — it's in History")
+                    onRecovered?(Self.recoveredMessage(for: meta))
                 }
 
             case .failNoAudio:
@@ -104,11 +110,12 @@ public final class RecoveryScanner {
                     meta.rawTranscript = result.rawTranscript
                     meta.cleanedTranscript = result.cleanedTranscript
                     meta.modelID = result.modelID
+                    if result.isPartial { meta.errorCode = SessionMeta.partialTranscriptCode }
                     meta.status = .recovered // text ready, user decides in History — never on the clipboard
                     // Deleted while the upload ran (Delete All at launch): stay deleted.
                     guard store.persist(meta: meta, folder: folder) else { continue }
                     RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
-                    onRecovered?("Recovered your last dictation — it's in History")
+                    onRecovered?(Self.recoveredMessage(for: meta))
                     Log.history.info("RecoveryScanner: recovered \(record.id, privacy: .public)")
                 } catch {
                     classifyFailure(error, meta: meta, folder: folder)

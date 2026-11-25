@@ -41,6 +41,9 @@ public struct DictationRecord: Codable, Equatable, Identifiable, FetchableRecord
         URL(fileURLWithPath: folder, isDirectory: true)
     }
 
+    /// Whether words may be missing from the transcript (`SessionMeta.isPartial`).
+    public var isPartial: Bool { rawTranscript != nil && errorCode == SessionMeta.partialTranscriptCode }
+
     public init(meta: SessionMeta, folder: URL) {
         self.id = meta.id.uuidString
         self.folder = folder.path

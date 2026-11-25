@@ -222,6 +222,12 @@ public sealed partial class DictationCoordinator : IDisposable
     public event EventHandler<SessionUpdatedEventArgs>? SessionUpdated;
 
     /// <summary>
+    /// Raised once a dictation's text is delivered but may be missing words: the
+    /// model stopped before the end of the audio, which the text cannot show.
+    /// </summary>
+    public event EventHandler? PartialTranscript;
+
+    /// <summary>
     /// Raised when a session's files were deleted entirely (blips, no speech,
     /// short cancels): what History doesn't show, we don't store.
     /// </summary>
@@ -1061,6 +1067,7 @@ public sealed partial class DictationCoordinator : IDisposable
             RawTranscript = result.RawTranscript,
             CleanedTranscript = result.CleanedTranscript,
             ModelId = result.ModelId,
+            ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : meta.ErrorCode,
             Status = SessionStatus.Transcribing,
         });
         Apply(new TranscriptReady());
@@ -1101,6 +1108,10 @@ public sealed partial class DictationCoordinator : IDisposable
         _lastResult = result.CleanedTranscript;
         _session = null;
         RaiseChanged();
+        if (result.IsPartial)
+        {
+            Raise(PartialTranscript);
+        }
     }
 
     private void FailTranscription(Guid sessionId, Exception error)
@@ -1374,9 +1385,11 @@ public sealed partial class DictationCoordinator : IDisposable
         RaiseChanged();
     }
 
-    private void RaiseChanged()
+    private void RaiseChanged() => Raise(Changed);
+
+    private void Raise(EventHandler? handlers)
     {
-        if (Changed is not { } handlers)
+        if (handlers is null)
         {
             return;
         }

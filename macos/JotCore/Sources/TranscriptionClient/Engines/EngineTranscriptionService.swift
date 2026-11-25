@@ -28,6 +28,11 @@ public protocol TranscriptionEngine: Sendable {
     /// retry re-encodes from the CAF, which costs milliseconds.
     func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String
 
+    /// The same, saying whether the model reached the end of the audio. The
+    /// service asks this one; an engine whose API always answers for the whole
+    /// recording only writes `transcribe`.
+    func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript
+
     /// Whether the same audio always comes back as the same text: true for a
     /// model run on this Mac. Asking such a model again about an empty answer
     /// is a second full inference to hear the same nothing.
@@ -36,6 +41,22 @@ public protocol TranscriptionEngine: Sendable {
 
 public extension TranscriptionEngine {
     var answersTheSameTwice: Bool { false }
+
+    func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
+        EngineTranscript(text: try await transcribe(cafURL: cafURL, keywords: keywords, deadline: deadline))
+    }
+}
+
+/// What an engine heard.
+public struct EngineTranscript: Equatable, Sendable {
+    public var text: String
+    /// Some of the audio was never decoded, so words may be missing.
+    public var isPartial: Bool
+
+    public init(text: String, isPartial: Bool = false) {
+        self.text = text
+        self.isPartial = isPartial
+    }
 }
 
 /// The pipeline for every service that is not Gemini.
@@ -105,14 +126,23 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             onDevice.prepare()
         }
 
+        var isPartial = false
         let raw = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
-            primary: { try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline) },
+            primary: {
+                let heard = try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline)
+                isPartial = heard.isPartial
+                return heard.text
+            },
             // The re-send exists for a cloud model's nondeterminism. A local
             // one would only make the user wait twice for "no speech".
             resend: engine.answersTheSameTwice
                 ? nil
-                : { try await send(audioURL, keywords: keywords, deadline: deadline) }
+                : {
+                    let heard = try await send(audioURL, keywords: keywords, deadline: deadline)
+                    isPartial = heard.isPartial
+                    return heard.text
+                }
         )
 
         let route = Self.toneRoute(
@@ -123,13 +153,14 @@ public struct EngineTranscriptionService: TranscriptionServicing {
         case .none:
             // The Dictionary's hard guarantee holds on every path (audit L9).
             let text = ReplacementEngine.apply(DictionaryStore().replacementRules(), to: raw)
-            return TranscriptionResult(rawTranscript: raw, cleanedTranscript: text, modelID: engine.modelID)
+            return TranscriptionResult(rawTranscript: raw, cleanedTranscript: text, modelID: engine.modelID, isPartial: isPartial)
         case .gemini:
             let geminiConfig = settings.geminiConfig
             let cleaned = await gemini.cleanupOrFallback(raw: raw, context: context, config: geminiConfig)
             return TranscriptionResult(
                 rawTranscript: raw, cleanedTranscript: cleaned,
-                modelID: "\(engine.modelID)+\(geminiConfig.cleanupModel)"
+                modelID: "\(engine.modelID)+\(geminiConfig.cleanupModel)",
+                isPartial: isPartial
             )
         case .onDevice:
             let cleaned = await TonePass(settings: settings).run(raw: raw, context: context) { instructions, request in
@@ -137,7 +168,8 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             }
             return TranscriptionResult(
                 rawTranscript: raw, cleanedTranscript: cleaned,
-                modelID: "\(engine.modelID)+\(onDevice.modelID)"
+                modelID: "\(engine.modelID)+\(onDevice.modelID)",
+                isPartial: isPartial
             )
         }
     }
@@ -146,16 +178,16 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     /// is retried once without them: one odd Dictionary entry must never break
     /// a dictation. (Every engine maps a bad key to `.auth`, so this cannot
     /// mask one.)
-    private func send(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+    private func send(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
         do {
-            return try await engine.transcribe(cafURL: audioURL, keywords: keywords, deadline: deadline)
+            return try await engine.transcript(cafURL: audioURL, keywords: keywords, deadline: deadline)
         } catch TranscriptionError.badRequest(let message) where !keywords.isEmpty && !AudioLimits.isLimitMessage(message) {
             Log.transcription.error("\(engine.modelID, privacy: .public) rejected the request with keywords (\(message, privacy: .private)) — retrying without them")
-            return try await engine.transcribe(cafURL: audioURL, keywords: [], deadline: deadline)
+            return try await engine.transcript(cafURL: audioURL, keywords: [], deadline: deadline)
         }
     }
 
-    private func sendWithRetry(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+    private func sendWithRetry(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
         do {
             return try await send(audioURL, keywords: keywords, deadline: deadline)
         } catch let error as TranscriptionError {

@@ -30,6 +30,25 @@ public sealed class DictationCoordinatorTests
     // Happy paths
 
     [Fact]
+    public void A_partial_transcript_is_delivered_and_marked()
+    {
+        using var h = new CoordinatorHarness();
+        h.Transcription.Result = new TranscriptionResult("raw", "clean", "test", IsPartial: true);
+        var told = 0;
+        h.Coordinator.PartialTranscript += (_, _) => told++;
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+        Assert.Equal("clean", h.Inserter.InsertedText);
+        Assert.Equal(SessionStatus.Inserted, h.Updates[^1].Status);
+        Assert.True(h.Updates[^1].IsPartial);
+        Assert.Equal(1, told);
+    }
+
+    [Fact]
     public void Hold_and_release_inserts_the_cleaned_text()
     {
         using var h = new CoordinatorHarness();

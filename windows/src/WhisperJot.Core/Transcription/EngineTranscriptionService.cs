@@ -72,16 +72,23 @@ public sealed class EngineTranscriptionService : ITranscriptionService
         var deadline = TimeoutPolicy.OverallDeadline(duration);
         var upload = await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
 
+        var isPartial = false;
+        async Task<string> Send(CancellationToken ct)
+        {
+            var heard = await SendAsync(upload, keywords, deadline, ct).ConfigureAwait(false);
+            isPartial = heard.IsPartial;
+            return heard.Text;
+        }
+
         var raw = await TranscriptionRetry.WithSecondChanceAsync(
                 duration,
                 // An engine that answers the same twice is not retried: a run
                 // that timed out would only queue the retry behind itself, and
                 // the on-device runtime already reruns on the CPU after a GPU fault.
                 primary: ct => _engine.AnswersTheSameTwice
-                    ? SendAsync(upload, keywords, deadline, ct)
-                    : TranscriptionRetry.WithSilentRetryAsync(
-                        c => SendAsync(upload, keywords, deadline, c), _engine.ModelId, _time, _logger, ct),
-                resend: ct => _engine.AnswersTheSameTwice ? Task.FromResult("") : SendAsync(upload, keywords, deadline, ct),
+                    ? Send(ct)
+                    : TranscriptionRetry.WithSilentRetryAsync(Send, _engine.ModelId, _time, _logger, ct),
+                resend: ct => _engine.AnswersTheSameTwice ? Task.FromResult("") : Send(ct),
                 _logger,
                 cancellationToken)
             .ConfigureAwait(false);
@@ -90,10 +97,10 @@ public sealed class EngineTranscriptionService : ITranscriptionService
         if (!policy.CleanupPass || !_hasGeminiKey())
         {
             // The Dictionary's hard guarantee holds on every path.
-            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), _engine.ModelId);
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), _engine.ModelId, isPartial);
         }
         var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, policy.Gemini, cancellationToken).ConfigureAwait(false);
-        return new TranscriptionResult(raw, cleaned, $"{_engine.ModelId}+{policy.Gemini.CleanupModel}");
+        return new TranscriptionResult(raw, cleaned, $"{_engine.ModelId}+{policy.Gemini.CleanupModel}", isPartial);
     }
 
     /// <summary>
@@ -101,16 +108,16 @@ public sealed class EngineTranscriptionService : ITranscriptionService
     /// retried once without them: one odd Dictionary entry must never break a
     /// dictation. (Every engine maps a bad key to auth, so this cannot mask one.)
     /// </summary>
-    private async Task<string> SendAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    private async Task<EngineTranscript> SendAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         try
         {
-            return await _engine.TranscribeAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false);
+            return await _engine.TranscriptAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false);
         }
         catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && keywords.Count > 0 && !AudioLimits.IsLimit(e))
         {
             TranscriptionLog.VocabularyRejected(_logger, _engine.ModelId);
-            return await _engine.TranscribeAsync(upload, [], deadline, cancellationToken).ConfigureAwait(false);
+            return await _engine.TranscriptAsync(upload, [], deadline, cancellationToken).ConfigureAwait(false);
         }
     }
 }

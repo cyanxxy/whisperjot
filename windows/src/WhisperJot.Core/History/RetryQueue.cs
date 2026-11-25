@@ -41,6 +41,8 @@ public enum RetryOutcome
 {
     /// <summary>Re-transcribed; the new text is in History.</summary>
     Recovered,
+    /// <summary>Re-transcribed, but the model stopped before the end of the audio.</summary>
+    RecoveredPartly,
     /// <summary>Offline: the row now waits for the network and drains automatically.</summary>
     QueuedForNetwork,
     /// <summary>Offline, and the row already has its words; nothing changed.</summary>
@@ -459,7 +461,7 @@ public sealed class RetryQueue : IDisposable
         // purged): recover the words instead of dead-ending on missing audio.
         if (meta.RawTranscript is not null)
         {
-            var recovered = meta with { Status = SessionStatus.Recovered, ErrorCode = null };
+            var recovered = meta with { Status = SessionStatus.Recovered, ErrorCode = meta.IsPartial ? meta.ErrorCode : null };
             if (!_store.Persist(recovered, folder))
             {
                 return QueuedResult.Skipped;
@@ -567,6 +569,14 @@ public sealed class RetryQueue : IDisposable
         try
         {
             var transcribed = await TranscribeAsync(meta, folder, cancellationToken).ConfigureAwait(false);
+            // A second opinion that stopped early replaces only a transcript
+            // that had as well, and heard less.
+            if (transcribed.IsPartial && meta.RawTranscript is { } had
+                && !(meta.IsPartial && transcribed.RawTranscript!.Length > had.Length))
+            {
+                _logger.ManualRetryKeptText(nameof(SessionMeta.IsPartial));
+                return RetryOutcome.FailedKeptText;
+            }
             // `transcribed` is built from meta read before the upload. Written
             // blindly, it would put back the text the user corrected meanwhile,
             // and nothing would say so.
@@ -579,7 +589,7 @@ public sealed class RetryQueue : IDisposable
                     return RetryOutcome.Deleted;
                 default:
                     RetentionPolicy.PurgeAudioIfNeverKeep(transcribed, folder, _audioRetentionDays(), _logger);
-                    return RetryOutcome.Recovered;
+                    return transcribed.IsPartial ? RetryOutcome.RecoveredPartly : RetryOutcome.Recovered;
             }
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
@@ -673,7 +683,7 @@ public sealed class RetryQueue : IDisposable
             CleanedTranscript = result.CleanedTranscript,
             ModelId = result.ModelId,
             Status = SessionStatus.Recovered,
-            ErrorCode = null,
+            ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : null,
             ErrorMessage = null,
         };
     }

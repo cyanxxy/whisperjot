@@ -46,7 +46,7 @@ public static class HistoryRowPresenter
         // a transcript to clean up again. Neither is a dead-end button.
         var canRetry = audioExists || record.RawTranscript is not null;
         return new HistoryRowView(
-            Status(record, audioExists, now), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
+            StatusLine(record, audioExists, now), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
     }
 
     /// <summary>The day a row is listed under.</summary>
@@ -99,6 +99,17 @@ public static class HistoryRowPresenter
     /// </summary>
     private static string Detail(DictationRecord record) =>
         record.Status == SessionStatus.Failed ? record.ErrorMessage ?? "" : "";
+
+    private static string StatusLine(DictationRecord record, bool audioExists, DateTimeOffset now)
+    {
+        var status = Status(record, audioExists, now);
+        return (record.IsPartial, status.Length) switch
+        {
+            (false, _) => status,
+            (true, 0) => "Some words may be missing",
+            _ => $"{status} — some words may be missing",
+        };
+    }
 
     private static string Status(DictationRecord record, bool audioExists, DateTimeOffset now) => record.Status switch
     {

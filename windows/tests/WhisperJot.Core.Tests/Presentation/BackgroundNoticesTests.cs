@@ -41,7 +41,7 @@ public sealed class BackgroundNoticesTests
     public void A_free_pill_shows_the_notice_at_once()
     {
         var queue = new HeldBackgroundNotice();
-        Assert.Equal(BackgroundNotices.Recovered, queue.Offer(BackgroundTopic.Recovered, BackgroundNotices.Recovered, pillIsFree: true));
+        Assert.Equal(BackgroundNotices.Recovered(isPartial: false), queue.Offer(BackgroundTopic.Recovered, BackgroundNotices.Recovered(isPartial: false), pillIsFree: true));
     }
 
     [Fact]

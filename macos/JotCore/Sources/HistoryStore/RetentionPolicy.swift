@@ -33,10 +33,19 @@ public struct RetentionPolicy: Sendable {
         meta: SessionMeta, folder: URL,
         audioRetentionDays: Int = SettingsStore().audioRetentionDays
     ) {
-        guard audioRetentionDays < 0, meta.rawTranscript != nil || meta.status == .silent else { return }
+        guard audioRetentionDays < 0, isPurgeEligible(meta, audioRetentionDays: audioRetentionDays) else { return }
         for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
             try? FileManager.default.removeItem(at: audio)
         }
+    }
+
+    /// A partial transcript is not yet the transcript "never keep" waits for:
+    /// the recording holds the only copy of the words it is missing, so it
+    /// stays until a Retry hears the rest or the user deletes the row. A
+    /// setting in days already gives the user that long, and expires it.
+    private static func isPurgeEligible(_ meta: SessionMeta, audioRetentionDays: Int) -> Bool {
+        if audioRetentionDays < 0, meta.isPartial { return false }
+        return meta.rawTranscript != nil || meta.status == .silent
     }
 
     public func purgeExpiredAudio(recordingsRoot: URL = FileLayout.recordingsRoot, now: Date = Date()) {
@@ -57,7 +66,7 @@ public struct RetentionPolicy: Sendable {
             // that row a lie with a dead-end Retry (production pass 2).
             guard let meta = SessionMeta.read(from: folder),
                   meta.startedAt < cutoff,
-                  meta.rawTranscript != nil || meta.status == .silent
+                  Self.isPurgeEligible(meta, audioRetentionDays: audioRetentionDays)
             else { continue }
             for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
                 if FileManager.default.fileExists(atPath: audio.path) {

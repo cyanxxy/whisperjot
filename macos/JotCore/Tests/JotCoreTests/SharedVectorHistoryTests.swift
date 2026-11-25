@@ -154,6 +154,8 @@ final class SharedVectorHistoryTests: XCTestCase {
             var ageSeconds: Double
             var status: String
             var hasTranscript: Bool
+            /// The model stopped before the end of the audio.
+            var isPartial: Bool
             /// `purgeExpiredAudio` removed the audio.
             var sweepPurges: Bool
             /// `purgeAudioIfNeverKeep` (a session just finished) removed it.
@@ -163,21 +165,22 @@ final class SharedVectorHistoryTests: XCTestCase {
     }
 
     func testRetentionVectorMatchesSwift() throws {
-        let rows: [(SessionMeta.Status, Bool)] = [
-            (.inserted, true), (.recovered, true), (.silent, false), (.cancelled, false), (.failed, false),
+        let rows: [(status: SessionMeta.Status, transcript: Bool, partial: Bool)] = [
+            (.inserted, true, false), (.inserted, true, true), (.recovered, true, false), (.recovered, true, true),
+            (.silent, false, false), (.cancelled, false, false), (.failed, false, false),
         ]
         let ages: [(String, Double)] = [("just now", 10), ("a day old", 86_400 + 60), ("eight days old", 8 * 86_400)]
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         var cases: [RetentionVector.Case] = []
         for days in [0, 7, -1] {
             for (ageName, age) in ages {
-                for (status, hasTranscript) in rows {
-                    let sweep = try Self.purges(days: days, age: age, status: status, transcript: hasTranscript, now: now, sweep: true)
-                    let finish = try Self.purges(days: days, age: age, status: status, transcript: hasTranscript, now: now, sweep: false)
+                for (status, hasTranscript, partial) in rows {
+                    let sweep = try Self.purges(days: days, age: age, status: status, transcript: hasTranscript, partial: partial, now: now, sweep: true)
+                    let finish = try Self.purges(days: days, age: age, status: status, transcript: hasTranscript, partial: partial, now: now, sweep: false)
                     cases.append(.init(
-                        name: "\(days) days, \(ageName), \(status.rawValue)\(hasTranscript ? " with text" : "")",
+                        name: "\(days) days, \(ageName), \(status.rawValue)\(hasTranscript ? " with \(partial ? "partial " : "")text" : "")",
                         audioRetentionDays: days, ageSeconds: age, status: status.rawValue,
-                        hasTranscript: hasTranscript, sweepPurges: sweep, finishPurges: finish
+                        hasTranscript: hasTranscript, isPartial: partial, sweepPurges: sweep, finishPurges: finish
                     ))
                 }
             }
@@ -186,7 +189,7 @@ final class SharedVectorHistoryTests: XCTestCase {
     }
 
     private static func purges(
-        days: Int, age: Double, status: SessionMeta.Status, transcript: Bool, now: Date, sweep: Bool
+        days: Int, age: Double, status: SessionMeta.Status, transcript: Bool, partial: Bool, now: Date, sweep: Bool
     ) throws -> Bool {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("SharedVectorRetention-\(UUID().uuidString)", isDirectory: true)
@@ -195,6 +198,7 @@ final class SharedVectorHistoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var meta = SessionMeta(id: UUID(), startedAt: now.addingTimeInterval(-age), status: status)
         meta.rawTranscript = transcript ? "words" : nil
+        meta.errorCode = partial ? SessionMeta.partialTranscriptCode : nil
         meta.write(to: folder)
         let audio = FileLayout.audioCAF(in: folder)
         try Data(repeating: 1, count: 8192).write(to: audio)

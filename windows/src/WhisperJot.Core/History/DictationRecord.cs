@@ -47,6 +47,9 @@ public sealed record DictationRecord(
     /// <summary>The text History shows: the cleaned transcript, else the raw one.</summary>
     public string DisplayText => CleanedTranscript ?? RawTranscript ?? "";
 
+    /// <summary>Whether words may be missing from the transcript (<see cref="SessionMeta.IsPartial"/>).</summary>
+    public bool IsPartial => RawTranscript is not null && ErrorCode == SessionMeta.PartialTranscriptCode;
+
     /// <summary>The index row for <paramref name="meta"/> stored in <paramref name="folder"/>.</summary>
     public static DictationRecord From(SessionMeta meta, string folder) => new(
         Id: RecordId(meta.Id),

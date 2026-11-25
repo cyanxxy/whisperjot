@@ -51,7 +51,11 @@ public sealed record DictationContext(
 /// <param name="RawTranscript">What the service heard, word for word.</param>
 /// <param name="CleanedTranscript">What gets inserted, after the tone pass and the Dictionary.</param>
 /// <param name="ModelId">Recorded in History as the model that produced the text.</param>
-public sealed record TranscriptionResult(string RawTranscript, string CleanedTranscript, string ModelId);
+/// <param name="IsPartial">
+/// The model stopped before the end of the audio, so words may be missing. The
+/// text is still worth having; the recording must be kept with it.
+/// </param>
+public sealed record TranscriptionResult(string RawTranscript, string CleanedTranscript, string ModelId, bool IsPartial = false);
 
 /// <summary>Turns a recording on disk into text.</summary>
 public interface ITranscriptionService

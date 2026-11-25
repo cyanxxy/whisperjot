@@ -294,6 +294,8 @@ public final class RetryQueue {
     public enum RetryOutcome: Equatable, Sendable {
         /// Re-transcribed; the new text is in History.
         case recovered
+        /// Re-transcribed, but the model stopped before the end of the audio.
+        case recoveredPartly
         /// Offline: the row now waits for the network and drains automatically.
         case queuedForNetwork
         /// Offline, and the row already has its words — nothing changed.
@@ -359,7 +361,7 @@ public final class RetryQueue {
         // purged): recover the WORDS instead of dead-ending on missing audio.
         if meta.rawTranscript != nil {
             meta.status = .recovered
-            meta.errorCode = nil
+            if !meta.isPartial { meta.errorCode = nil }
             guard store.persist(meta: meta, folder: folder) else { return .skipped }
             RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
             return .recovered
@@ -443,7 +445,15 @@ public final class RetryQueue {
                 Log.history.info("RetryQueue: \(meta.id, privacy: .public) was corrected during its retry — keeping the correction")
                 return .keptCorrection
             }
-            return finish(attempt, folder: folder) ? .recovered : .deleted
+            // A second opinion that stopped early replaces only a transcript
+            // that had as well, and heard less.
+            if attempt.isPartial, let had = meta.rawTranscript,
+               !(meta.isPartial && (attempt.rawTranscript ?? "").utf16.count > had.utf16.count) {
+                Log.history.info("RetryQueue: the retry of \(meta.id, privacy: .public) stopped early — original text kept")
+                return .failedKeptText
+            }
+            guard finish(attempt, folder: folder) else { return .deleted }
+            return attempt.isPartial ? .recoveredPartly : .recovered
         } catch {
             let disposition = RetryDisposition.classify(error, online: isOnline)
             if hadText {
@@ -524,7 +534,7 @@ public final class RetryQueue {
         // .recovered, NOT .awaitingChip: the text was never put on the
         // clipboard, so no chip may promise "Ready to paste".
         meta.status = .recovered
-        meta.errorCode = nil
+        meta.errorCode = result.isPartial ? SessionMeta.partialTranscriptCode : nil
         meta.errorMessage = nil
     }
 

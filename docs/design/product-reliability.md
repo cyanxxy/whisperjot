@@ -92,6 +92,7 @@ Legend: **Detect** = how the client knows; **Behavior** = immediate UX; **Recove
 | F22 | Disk full / write error | AVAudioFile write throws | Keep last N seconds in RAM ring buffer as best-effort; stop gracefully; alert | Free space; recording features degrade loudly, never silently | Notification: "Your disk is full — dictation can't be saved safely" |
 | F23 | Permissions revoked later (mic / Accessibility) | AVCaptureDevice auth status / AXIsProcessTrusted on activation | Menu-bar error dot; HUD explains which permission; deep-link to System Settings pane | Re-grant; app resumes | "Microphone access is off. Open System Settings → Privacy → Microphone." (same pattern for Accessibility) |
 | F24 | Clipboard race on restore | `changeCount` moved during our 3 s restore window | Skip restore (user's new copy wins) | None needed | Silent |
+| F25 | On-device model stops before the end of the audio | The engine reports a truncated or looping decode | Split that stretch at a quiet point and run both halves; insert what was heard. If any of it still stops early, mark the row partial and keep the audio even under "never keep" | Retry from History, with another model if this one keeps stopping | HUD: "Some words may be missing — the recording is in History" |
 
 **Timeout policy (single source of truth):** connect 5 s; time-to-first-SSE-chunk 10 s (slow-state UI at 3 s); inter-chunk stall 10 s; overall deadline max(30 s, 2× audio duration); retry backoff 0.5 s → 30 s → 2 m → 10 m jittered; retries stop after 24 h (item stays manually retryable).
 

@@ -345,7 +345,8 @@ was shaped by studying [**Hex**](https://github.com/kitlangton/Hex) by
 [Kit Langton](https://github.com/kitlangton) (MIT, now at
 [anomalyco/hex](https://github.com/anomalyco/hex)) — the 0.3-second line between a
 tap and a hold is its idea, learned from how it behaves rather than from its
-code. Checking that a paste was taken, pressing Return after it and keeping
+code. Where a long clip is cut for an on-device model, and which parts of the
+Windows shell take no text, follow it too, reimplemented here. Checking that a paste was taken, pressing Return after it and keeping
 other programs' Vulkan layers out of the Windows app follow
 [**Handy**](https://github.com/cjpais/Handy) by CJ Pais (MIT): its ideas and
 two of its timings, none of its code. On-device transcription uses

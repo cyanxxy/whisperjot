@@ -66,6 +66,17 @@ public sealed record SessionMeta
     public const int CurrentSchemaVersion = 1;
 
     /// <summary>
+    /// The <see cref="ErrorCode"/> of a row that has its words, but perhaps not
+    /// all of them: the model stopped before the end of the audio. The status
+    /// still says where the text went.
+    /// </summary>
+    public const string PartialTranscriptCode = "partial";
+
+    /// <summary>Whether words may be missing from the transcript.</summary>
+    [JsonIgnore]
+    public bool IsPartial => RawTranscript is not null && ErrorCode == PartialTranscriptCode;
+
+    /// <summary>
     /// What the shape of this file is. Optional (like every field added after
     /// v1) so meta.json written by older builds still decodes, and read as
     /// <see cref="CurrentSchemaVersion"/> when absent.

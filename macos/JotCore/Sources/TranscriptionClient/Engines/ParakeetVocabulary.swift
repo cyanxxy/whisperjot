@@ -118,11 +118,13 @@ public actor ParakeetVocabulary {
     // MARK: - Installing
 
     public static func download(progress: @escaping @Sendable (Double) -> Void) async throws {
-        // FluidAudio's CTC download reports no progress, so this moves to a
-        // determinate-looking midpoint and then completes. Better than a bar
-        // that never moves; honest, because it is not a measurement.
-        progress(0.1)
-        _ = try await CtcModels.download(variant: variant)
+        // FluidAudio 0.18.5 reports download and compile progress from 0 to 1
+        // (and skips the callback if the files are already on disk, so finish
+        // at 1.0 either way).
+        _ = try await CtcModels.download(
+            variant: variant,
+            progressHandler: { progress($0.fractionCompleted) }
+        )
         progress(1.0)
         Log.transcription.info("Parakeet CTC model downloaded for vocabulary boosting")
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")

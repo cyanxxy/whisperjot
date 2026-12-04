@@ -124,7 +124,8 @@ don't have yet. The **GGUF models** cover languages and trade-offs Parakeet
 doesn't, each a single pinned file checked against the publisher's SHA-256 as it
 downloads; they need the transcribe.cpp runtime, which is an optional local
 build (`macos/scripts/build-transcribe.sh`), and the service is hidden entirely
-in a build without it.
+in a build without it. Once built, `macos/scripts/install.sh` keeps it at the
+pinned revision.
 
 <a id="history"></a>
 

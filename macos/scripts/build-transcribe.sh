@@ -17,8 +17,12 @@
 # transcription models (Whisper, Qwen3-ASR, SenseVoice, GigaAM, …).
 #
 #   ./macos/scripts/build-transcribe.sh [<path-to-transcribe.cpp>]
+#   ./macos/scripts/build-transcribe.sh --check
 #
 # With no argument it clones the pinned revision into build/transcribe.cpp.
+# --check builds nothing: it fails, saying why, when a framework is there but
+# was not built from the pinned revision. No framework at all passes, because
+# the engine is optional.
 # The output is build/TranscribeCpp.xcframework, which is gitignored: the
 # framework is ~9 MB of machine code and belongs in nobody's git history.
 # Nothing in the app requires it — the GGUF engine is only offered when it is
@@ -48,16 +52,46 @@ TRANSCRIBE_REVISION="${TRANSCRIBE_REVISION:-275cd50d2c4104c204009a197ac091b96876
 TRANSCRIBE_REPO="${TRANSCRIBE_REPO:-https://github.com/handy-computer/transcribe.cpp}"
 
 BUILD_ROOT="$PWD/build"
-SRC="${1:-$BUILD_ROOT/transcribe.cpp}"
+OWN_SRC="$BUILD_ROOT/transcribe.cpp"
 OBJ="$BUILD_ROOT/transcribe-obj"
 STAGE="$BUILD_ROOT/transcribe-stage"
 FRAMEWORK_NAME="CTranscribe"
 OUT="$BUILD_ROOT/TranscribeCpp.xcframework"
+# What $OUT was built from. Beside the framework rather than in it, where Xcode
+# would have to sign it.
+STAMP="$BUILD_ROOT/TranscribeCpp.revision"
 MIN_OS="13.0"
+
+if [ "${1:-}" = "--check" ]; then
+  [ -d "$OUT" ] || exit 0
+  built="$(cat "$STAMP" 2>/dev/null || echo unknown)"
+  [ "$built" = "$TRANSCRIBE_REVISION" ] && exit 0
+  case "$built" in
+    unknown) from="an unrecorded revision" ;;
+    *+changes) from="a changed copy of ${built:0:12}" ;;
+    *) from="${built:0:12}" ;;
+  esac
+  echo "! The GGUF engine was built from $from, not the pinned ${TRANSCRIBE_REVISION:0:12}." >&2
+  echo "  Rebuild it: ./macos/scripts/build-transcribe.sh" >&2
+  exit 1
+fi
+SRC="${1:-$OWN_SRC}"
 
 command -v cmake >/dev/null || { echo "cmake not found: brew install cmake" >&2; exit 1; }
 
+# The commit checked out in $SRC, or nothing: a fetch cut short leaves a
+# repository with no commit to name. Asked of $SRC alone, because git would
+# otherwise answer for the repository this script is in.
+source_revision() {
+  [ -e "$SRC/.git" ] && git -C "$SRC" rev-parse -q --verify HEAD 2>/dev/null || true
+}
+
+if [ "$SRC" = "$OWN_SRC" ] && [ -d "$SRC" ] && [ "$(source_revision)" != "$TRANSCRIBE_REVISION" ]; then
+  # An older pin, or a fetch cut short; only a checkout made here is replaced.
+  rm -rf "$SRC"
+fi
 if [ ! -d "$SRC" ]; then
+  [ "$SRC" = "$OWN_SRC" ] || { echo "no transcribe.cpp at $SRC" >&2; exit 1; }
   echo "==> fetching transcribe.cpp @ $TRANSCRIBE_REVISION"
   mkdir -p "$SRC"
   # Fetched by revision rather than cloned by branch, so a commit works and
@@ -69,11 +103,14 @@ if [ ! -d "$SRC" ]; then
     echo "==> server would not serve that revision directly; fetching the branch"
     git -C "$SRC" fetch -q origin
   fi
-  git -C "$SRC" checkout -q --detach "$TRANSCRIBE_REVISION" 2>/dev/null \
-    || git -C "$SRC" checkout -q --detach FETCH_HEAD
+  git -C "$SRC" -c advice.detachedHead=false checkout -q --detach "$TRANSCRIBE_REVISION"
 fi
 echo "==> source: $SRC"
-BUILT_REVISION="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
+BUILT_REVISION="$(source_revision)"
+BUILT_REVISION="${BUILT_REVISION:-unknown}"
+if [ -e "$SRC/.git" ] && [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]; then
+  BUILT_REVISION="$BUILT_REVISION+changes"
+fi
 echo "==> revision: $BUILT_REVISION"
 if [ "$BUILT_REVISION" != "$TRANSCRIBE_REVISION" ]; then
   # Not fatal: the path may be a working copy passed in deliberately. Said out
@@ -83,23 +120,36 @@ fi
 
 # 1. Static libtranscribe + ggml, Metal on, with the shader library embedded
 #    so no .metallib has to ship beside the binary.
-echo "==> configure"
-cmake -B "$OBJ" -S "$SRC" -G "Unix Makefiles" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_OSX_SYSROOT=macosx \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_OS" \
-  -DTRANSCRIBE_BUILD_SHARED=OFF \
-  -DTRANSCRIBE_BUILD_TESTS=OFF \
-  -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
-  -DTRANSCRIBE_BUILD_TOOLS=OFF \
-  -DTRANSCRIBE_INSTALL=OFF \
-  -DTRANSCRIBE_USE_OPENMP=OFF \
-  -DGGML_OPENMP=OFF \
-  -DGGML_NATIVE=OFF \
-  -DTRANSCRIBE_METAL=ON \
-  -DGGML_METAL=ON \
+configure=(
+  -B "$OBJ" -S "$SRC" -G "Unix Makefiles"
+  -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_OSX_SYSROOT=macosx
+  -DCMAKE_OSX_ARCHITECTURES=arm64
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_OS"
+  -DTRANSCRIBE_BUILD_SHARED=OFF
+  -DTRANSCRIBE_BUILD_TESTS=OFF
+  -DTRANSCRIBE_BUILD_EXAMPLES=OFF
+  -DTRANSCRIBE_BUILD_TOOLS=OFF
+  -DTRANSCRIBE_INSTALL=OFF
+  -DTRANSCRIBE_USE_OPENMP=OFF
+  -DGGML_OPENMP=OFF
+  -DGGML_NATIVE=OFF
+  -DTRANSCRIBE_METAL=ON
+  -DGGML_METAL=ON
   -DGGML_METAL_EMBED_LIBRARY=ON
+)
+# Objects are reused only for the same source, flags and tools: every archive
+# found in $OBJ is linked below, and one left by another revision with a
+# different set of files would be linked too.
+configured="$OBJ/configured.txt"
+with="$(printf '%s\n' "$BUILT_REVISION" "$(cmake --version | head -1)" "$(xcodebuild -version)" "${configure[@]}")"
+if [ -d "$OBJ" ] && [ "$(cat "$configured" 2>/dev/null)" != "$with" ]; then
+  rm -rf "$OBJ"
+fi
+echo "==> configure"
+cmake "${configure[@]}"
+# Only once it worked: what a failed configure leaves is not reused.
+printf '%s\n' "$with" > "$configured"
 
 echo "==> build"
 cmake --build "$OBJ" --target transcribe --config Release --parallel
@@ -192,8 +242,9 @@ PLIST
 
 # 4. Wrap it, because the Swift binding's binaryTarget takes an xcframework.
 echo "==> create xcframework"
-rm -rf "$OUT"
+rm -rf "$OUT" "$STAMP"
 xcrun xcodebuild -create-xcframework -framework "$FRAMEWORK" -output "$OUT" >/dev/null
+printf '%s\n' "$BUILT_REVISION" > "$STAMP"
 
 echo "==> built $OUT"
 du -sh "$OUT"

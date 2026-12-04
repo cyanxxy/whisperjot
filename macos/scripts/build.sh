@@ -40,6 +40,8 @@ for arg in "$@"; do
   fi
 done
 
+# Said, not fatal: a Debug build checks the code, and any engine will do for it.
+./scripts/build-transcribe.sh --check || true
 xcodegen generate
 # Some corporate-managed git configs set safe.bareRepository=explicit, which
 # breaks SPM's bare clone cache.

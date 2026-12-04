@@ -26,8 +26,10 @@ the headless harness. The app project refuses to build without them
 (-p:AllowNoLocalEngine=true skips that), because an app without them looks the
 same and quietly has no on-device models. ./scripts/build.ps1 runs this first.
 
-Why it is built here: transcribe.cpp publishes no Windows release asset, the
-same reason macos/scripts/build-transcribe.sh exists.
+Why it is built here: transcribe.cpp published no Windows release asset when
+this was written. 0.4.2 attaches one for x64 with Vulkan and none for Arm64
+(releases page, read 2026-11-25), and nobody has checked that it has the shape
+below.
 
 The shape, and why:
 

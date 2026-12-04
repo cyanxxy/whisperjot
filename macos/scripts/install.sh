@@ -62,6 +62,12 @@ else
   signing=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGNING_REQUIRED=NO)
 fi
 
+# An engine someone chose to build follows the pin; one nobody built stays out.
+if ! ./scripts/build-transcribe.sh --check; then
+  echo "▸ Rebuilding the GGUF engine"
+  ./scripts/build-transcribe.sh
+fi
+
 echo "▸ Building (Release)"
 xcodegen generate --quiet
 # Some corporate-managed git configs set safe.bareRepository=explicit, which

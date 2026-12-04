@@ -48,7 +48,7 @@ final class LiveInteractionsProbeTests: XCTestCase {
         let text = try await client.transcribeInteraction(
             audio: audio, model: config.transcribeModel, endpoint: config.endpoint,
             mode: .smart, customVocabulary: [], deadline: 60
-        )
+        ).text
         XCTAssertFalse(text.isEmpty, "smart mode returned nothing — the classic silent failure")
         XCTAssertFalse(text.lowercased().contains("umm"), "fillers should be gone: \(text)")
         XCTAssertFalse(text.lowercased().contains("actually, no"), "self-correction should collapse: \(text)")
@@ -62,7 +62,7 @@ final class LiveInteractionsProbeTests: XCTestCase {
         let text = try await client.transcribeInteraction(
             audio: audio, model: config.transcribeModel, endpoint: config.endpoint,
             mode: .verbatim, customVocabulary: [], deadline: 60
-        )
+        ).text
         XCTAssertFalse(text.isEmpty)
         print("VERBATIM → \(text)")
     }
@@ -75,7 +75,7 @@ final class LiveInteractionsProbeTests: XCTestCase {
         let smart = try await client.transcribeInteraction(
             audio: audio, model: config.transcribeModel, endpoint: config.endpoint,
             mode: .smart, customVocabulary: [], deadline: 60
-        )
+        ).text
         // Reproduce the broken request by hand — the shipping chokepoint refuses
         // to build it, which is the whole point.
         let broken = try await Self.rawInteraction(

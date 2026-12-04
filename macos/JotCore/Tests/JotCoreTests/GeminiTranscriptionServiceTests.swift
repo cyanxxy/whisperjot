@@ -30,12 +30,12 @@ final class EmptyTranscriptSecondChanceTests: XCTestCase {
     ) async throws -> String {
         try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: duration,
-            primary: { primary },
+            primary: { EngineTranscript(text: primary) },
             resend: {
                 resendCalls?.value += 1
-                return try resend.get()
+                return EngineTranscript(text: try resend.get())
             }
-        )
+        ).text
     }
 
     private func assertThrows(_ expected: TranscriptionError, resend: TranscriptionError,

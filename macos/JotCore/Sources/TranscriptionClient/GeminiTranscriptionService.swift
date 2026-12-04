@@ -55,7 +55,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         // the rules this transcript is being produced under.
         let vocabulary = Self.vocabularyPlan(screenTerms: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
-        let trimmedRaw = try await Self.transcriptWithSecondChance(
+        let heard = try await Self.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
             primary: {
                 try await transcribeWithRetry(
@@ -73,6 +73,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 )
             }
         )
+        let trimmedRaw = heard.text
 
         guard policy.cleanupPass else {
             // Dictionary rules are a HARD guarantee — they apply on every path
@@ -84,7 +85,8 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
             return TranscriptionResult(
                 rawTranscript: trimmedRaw,
                 cleanedTranscript: text,
-                modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)"
+                modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)",
+                isPartial: heard.isPartial
             )
         }
 
@@ -92,7 +94,8 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         return TranscriptionResult(
             rawTranscript: trimmedRaw,
             cleanedTranscript: cleaned,
-            modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)+\(config.cleanupModel)"
+            modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)+\(config.cleanupModel)",
+            isPartial: heard.isPartial
         )
     }
 
@@ -109,21 +112,23 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// `resend` is nil for a model that would only repeat itself.
     static func transcriptWithSecondChance(
         durationSeconds: Double,
-        primary: () async throws -> String,
-        resend: (() async throws -> String)?
-    ) async throws -> String {
-        var trimmed = try await primary().trimmingCharacters(in: .whitespacesAndNewlines)
+        primary: () async throws -> EngineTranscript,
+        resend: (() async throws -> EngineTranscript)?
+    ) async throws -> EngineTranscript {
+        var heard = try await primary()
+        var trimmed = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty, durationSeconds >= 0.6, let resend {
             // An empty result on real audio is sometimes model nondeterminism —
             // one re-send before surfacing anything (audit L25).
             Log.transcription.info("empty transcript on \(String(format: "%.1f", durationSeconds))s audio — one re-send")
-            trimmed = try await resend().trimmingCharacters(in: .whitespacesAndNewlines)
+            heard = try await resend()
+            trimmed = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !trimmed.isEmpty else {
             // The coordinator classifies silence vs dropped-transcript by energy.
             throw TranscriptionError.emptyTranscript
         }
-        return trimmed
+        return EngineTranscript(text: trimmed, isPartial: heard.isPartial)
     }
 
     /// Vocabulary is suppressed once it has PROVABLY broken a request.
@@ -186,11 +191,11 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// 3. Suppress the Dictionary snapshot ONLY when it was in the failing
     ///    request AND the vocabulary-free retry succeeded (so a bad API key's
     ///    400, or a bad screen hint with an empty Dictionary, never latches).
-    static func sendWithVocabularyFallback(
+    static func sendWithVocabularyFallback<Heard>(
         plan: VocabularyPlan,
         suppression: Suppression = vocabularySuppressed,
-        send: ([String]) async throws -> String
-    ) async throws -> String {
+        send: ([String]) async throws -> Heard
+    ) async throws -> Heard {
         do {
             return try await send(plan.combined)
         } catch TranscriptionError.badRequest(let message) where !plan.combined.isEmpty && !AudioLimits.isLimitMessage(message) {
@@ -217,17 +222,17 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     private func sendTranscribe(
         flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
         vocabulary: VocabularyPlan, deadline: TimeInterval
-    ) async throws -> String {
+    ) async throws -> EngineTranscript {
         // The transport decision lives in ONE place so the fail-open retry below
         // cannot silently switch endpoints half way through a recovery.
         try await Self.sendWithVocabularyFallback(plan: vocabulary) { terms in
             if settings.usesLegacyTranscribeEndpoint {
                 // Verbatim only — `mode` returns an empty transcript on this
                 // endpoint. The tone pass, if enabled, still runs on top.
-                return try await client.transcribe(
+                return EngineTranscript(text: try await client.transcribe(
                     flacData: flacData, model: config.transcribeModel,
                     endpoint: config.endpoint, deadline: deadline, customVocabulary: terms
-                )
+                ))
             }
             return try await client.transcribeInteraction(
                 audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
@@ -239,7 +244,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     private func transcribeWithRetry(
         flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
         vocabulary: VocabularyPlan, deadline: TimeInterval
-    ) async throws -> String {
+    ) async throws -> EngineTranscript {
         do {
             return try await sendTranscribe(
                 flacData: flacData, config: config, policy: policy,

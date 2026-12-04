@@ -126,24 +126,17 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             onDevice.prepare()
         }
 
-        var isPartial = false
-        let raw = try await GeminiTranscriptionService.transcriptWithSecondChance(
+        let heard = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
-            primary: {
-                let heard = try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline)
-                isPartial = heard.isPartial
-                return heard.text
-            },
+            primary: { try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline) },
             // The re-send exists for a cloud model's nondeterminism. A local
             // one would only make the user wait twice for "no speech".
             resend: engine.answersTheSameTwice
                 ? nil
-                : {
-                    let heard = try await send(audioURL, keywords: keywords, deadline: deadline)
-                    isPartial = heard.isPartial
-                    return heard.text
-                }
+                : { try await send(audioURL, keywords: keywords, deadline: deadline) }
         )
+        let raw = heard.text
+        let isPartial = heard.isPartial
 
         let route = Self.toneRoute(
             passOn: tonePassOn, choice: toneModel, hasGeminiKey: KeychainStore.hasAPIKey,

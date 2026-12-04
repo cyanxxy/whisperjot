@@ -604,7 +604,7 @@ public actor GeminiClient {
         mode: TranscriptionMode,
         customVocabulary: [String],
         deadline: TimeInterval
-    ) async throws -> String {
+    ) async throws -> EngineTranscript {
         // Refuse before the upload rather than after it: the audio is inlined
         // base64 in the request body, and the server's rejection costs the user
         // a full upload of a recording it was never going to accept.
@@ -628,39 +628,71 @@ public actor GeminiClient {
         // again with it, since the token resumes a decode OF that audio; this
         // is the one part of the shape that docs do not state outright and it
         // has not been probed live.
-        let started = Date()
-        var transcript = ""
-        for round in 0...Self.maxContinuations {
-            let remaining = deadline - Date().timeIntervalSince(started)
-            guard remaining > 2 else {
-                // Out of time with words in hand: they are the answer. Throwing
-                // here would discard a transcript we already hold.
-                Log.transcription.info("interactions continuation ran out of deadline after \(round) round(s)")
-                break
-            }
+        return try await Self.continuedInteraction(deadline: deadline) { token, remaining in
+            if let token { body["continuation_token"] = token }
             let data = try await post(
                 path: "v1beta/interactions",
                 body: try JSONSerialization.data(withJSONObject: body),
                 endpoint: endpoint, deadline: remaining, modelLabel: model, modelIsInPath: false
             )
+            return try Self.parseInteraction(from: data, modelLabel: model)
+        }
+    }
+
+    /// Runs an interaction and its continuation rounds, apart from the
+    /// transport so the never-discard rules are testable.
+    ///
+    /// Once any words have arrived, nothing after them can cost the user
+    /// those words: a failed round (HTTP, timeout, or parse), a deadline that
+    /// runs out, or a server still asking to continue after the last round all
+    /// return what is in hand, marked partial so History says words may be
+    /// missing. With nothing in hand, the error is thrown as usual.
+    static func continuedInteraction(
+        isolation: isolated (any Actor)? = #isolation,
+        deadline: TimeInterval,
+        maxRounds: Int = maxContinuations,
+        clock: () -> Date = Date.init,
+        send: (_ continuationToken: String?, _ remaining: TimeInterval) async throws -> InteractionResponse
+    ) async throws -> EngineTranscript {
+        let started = clock()
+        var transcript = ""
+        var token: String?
+        func hasWords() -> Bool {
+            !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        for round in 0...maxRounds {
+            let remaining = deadline - clock().timeIntervalSince(started)
+            guard remaining > 2 else {
+                // Out of time with words in hand: they are the answer. Throwing
+                // here would discard a transcript we already hold.
+                Log.transcription.info("interactions continuation ran out of deadline after \(round) round(s)")
+                guard hasWords() else { throw TranscriptionError.timeout }
+                return EngineTranscript(text: transcript, isPartial: true)
+            }
             let response: InteractionResponse
             do {
-                response = try Self.parseInteraction(from: data, modelLabel: model)
+                response = try await send(token, remaining)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 // A failure on a CONTINUATION must not cost the user the part
                 // that already arrived.
-                if !transcript.isEmpty {
+                if hasWords() {
                     Log.transcription.error("interactions continuation failed — keeping \(transcript.count) chars")
-                    break
+                    return EngineTranscript(text: transcript, isPartial: true)
                 }
                 throw error
             }
             transcript += response.text
-            guard let token = response.continuationToken else { return transcript }
-            body["continuation_token"] = token
+            guard let next = response.continuationToken else {
+                return EngineTranscript(text: transcript, isPartial: response.cutShort)
+            }
+            token = next
             Log.transcription.info("interactions continuing (round \(round + 1))")
         }
-        return transcript
+        // Still asked to continue after the last round: the tail is missing.
+        guard hasWords() else { throw TranscriptionError.network("interaction_continuation_exhausted") }
+        return EngineTranscript(text: transcript, isPartial: true)
     }
 
     /// How many times a single dictation may be continued. A dictation is
@@ -720,6 +752,9 @@ public actor GeminiClient {
         var text: String
         /// Non-nil when another request should be sent with this token.
         var continuationToken: String?
+        /// The server stopped before the end of the audio and offered no way
+        /// to resume, so words may be missing.
+        var cutShort = false
     }
 
     /// Text-only entry point, kept for the callers and vectors that only ever
@@ -758,7 +793,7 @@ public actor GeminiClient {
             // beats a re-send into the same ceiling.
             if !text.isEmpty || token != nil {
                 Log.transcription.info("interactions incomplete — keeping \(text.count) chars, continuation \(token != nil, privacy: .public)")
-                return InteractionResponse(text: text, continuationToken: token)
+                return InteractionResponse(text: text, continuationToken: token, cutShort: token == nil)
             }
             throw TranscriptionError.network("interaction_incomplete_empty")
 
@@ -766,7 +801,7 @@ public actor GeminiClient {
             guard let token else {
                 // Resumable with nothing to resume from: salvage what came
                 // back, and keep the row retryable only if nothing did.
-                if !text.isEmpty { return InteractionResponse(text: text, continuationToken: nil) }
+                if !text.isEmpty { return InteractionResponse(text: text, continuationToken: nil, cutShort: true) }
                 throw TranscriptionError.network("interaction_continuation_missing_token")
             }
             return InteractionResponse(text: text, continuationToken: token)

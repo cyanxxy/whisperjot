@@ -392,3 +392,131 @@ final class GeminiOverrideValidationTests: XCTestCase {
         XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini?x=1"))
     }
 }
+
+/// The continuation rounds of one interaction. Words that arrived are never
+/// lost to anything that happens after them, and words that may be missing
+/// are reported as partial.
+final class InteractionContinuationTests: XCTestCase {
+    typealias Response = GeminiClient.InteractionResponse
+
+    final class Script: @unchecked Sendable {
+        var steps: [Result<Response, TranscriptionError>]
+        var tokensSeen: [String?] = []
+        init(_ steps: [Result<Response, TranscriptionError>]) { self.steps = steps }
+        func next(_ token: String?) throws -> Response {
+            tokensSeen.append(token)
+            return try steps.removeFirst().get()
+        }
+    }
+
+    private func run(_ script: Script, maxRounds: Int = 4) async throws -> EngineTranscript {
+        try await GeminiClient.continuedInteraction(deadline: 60, maxRounds: maxRounds) { token, _ in
+            try script.next(token)
+        }
+    }
+
+    func testFollowsTokensAndJoinsTheRounds() async throws {
+        let script = Script([
+            .success(Response(text: "one ", continuationToken: "t1")),
+            .success(Response(text: "two", continuationToken: nil)),
+        ])
+        let heard = try await run(script)
+        XCTAssertEqual(heard, EngineTranscript(text: "one two", isPartial: false))
+        XCTAssertEqual(script.tokensSeen, [nil, "t1"])
+    }
+
+    /// The bug: a timeout, offline or 5xx on round two threw away round one.
+    func testAFailedContinuationKeepsTheWordsAsPartial() async throws {
+        for failure in [TranscriptionError.timeout, .offline, .network("http_503"), .rateLimitedTransient] {
+            let script = Script([
+                .success(Response(text: "first half", continuationToken: "t1")),
+                .failure(failure),
+            ])
+            let heard = try await run(script)
+            XCTAssertEqual(heard, EngineTranscript(text: "first half", isPartial: true), "\(failure)")
+        }
+    }
+
+    func testAFailedFirstRoundStillThrows() async {
+        do {
+            _ = try await run(Script([.failure(.offline)]))
+            XCTFail("expected .offline")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .offline)
+        }
+    }
+
+    func testStillContinuingAfterTheLastRoundIsPartial() async throws {
+        let script = Script([
+            .success(Response(text: "a ", continuationToken: "t1")),
+            .success(Response(text: "b", continuationToken: "t2")),
+        ])
+        let heard = try await run(script, maxRounds: 1)
+        XCTAssertEqual(heard, EngineTranscript(text: "a b", isPartial: true))
+    }
+
+    func testCutShortWithNoTokenIsPartial() async throws {
+        let heard = try await run(Script([.success(Response(text: "the first half", continuationToken: nil, cutShort: true))]))
+        XCTAssertEqual(heard, EngineTranscript(text: "the first half", isPartial: true))
+    }
+
+    func testIncompleteWithoutATokenParsesAsCutShort() throws {
+        let body = #"{"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"text","text":"half"}]}]}"#
+        XCTAssertTrue(try GeminiClient.parseInteraction(from: Data(body.utf8)).cutShort)
+        let resumable = #"{"status":"incomplete","continuation_token":"t","steps":[{"type":"model_output","content":[{"type":"text","text":"half"}]}]}"#
+        XCTAssertFalse(try GeminiClient.parseInteraction(from: Data(resumable.utf8)).cutShort)
+    }
+
+    func testOutOfTimeWithWordsInHandIsPartial() async throws {
+        let start = Date()
+        final class Clock: @unchecked Sendable { var now: Date; init(_ d: Date) { now = d } }
+        let clock = Clock(start)
+        let heard = try await GeminiClient.continuedInteraction(deadline: 30, clock: { clock.now }) { _, _ in
+            clock.now = start.addingTimeInterval(29)
+            return Response(text: "said so far", continuationToken: "t1")
+        }
+        XCTAssertEqual(heard, EngineTranscript(text: "said so far", isPartial: true))
+    }
+
+    func testCancellationOnContinuationRethrowsRatherThanReturningPartial() async {
+        var round = 0
+        do {
+            _ = try await GeminiClient.continuedInteraction(deadline: 60) { _, _ in
+                round += 1
+                if round == 1 { return Response(text: "first half", continuationToken: "t1") }
+                throw CancellationError()
+            }
+            XCTFail("expected CancellationError")
+        } catch is CancellationError {
+            // Expected: user cancellation must not run downstream cleanup on partial words.
+        } catch {
+            XCTFail("expected CancellationError, got \(error)")
+        }
+    }
+
+    func testWhitespaceOnlyFirstRoundDoesNotMaskContinuationFailure() async {
+        let script = Script([
+            .success(Response(text: "   \n", continuationToken: "t1")),
+            .failure(.offline),
+        ])
+        do {
+            _ = try await run(script)
+            XCTFail("expected .offline")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .offline)
+        }
+    }
+
+    func testExhaustedContinuationsWithNoWordsThrows() async {
+        let script = Script([
+            .success(Response(text: "", continuationToken: "t1")),
+            .success(Response(text: "  ", continuationToken: "t2")),
+        ])
+        do {
+            _ = try await run(script, maxRounds: 1)
+            XCTFail("expected exhausted error")
+        } catch {
+            XCTAssertEqual(error as? TranscriptionError, .network("interaction_continuation_exhausted"))
+        }
+    }
+}

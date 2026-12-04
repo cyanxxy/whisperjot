@@ -35,7 +35,7 @@ public static class LocalModels
     /// </summary>
     public static GgufModel CohereTranscribe { get; } = new(
         "cohere_transcribe", "Cohere Transcribe",
-        "14 languages · the most accurate here, 2.4 GB",
+        "14 languages · the most accurate here",
         "handy-computer/cohere-transcribe-03-2026-gguf",
         "dfa4adebb64f3076b7b6b90b721275cc069cb421",
         "cohere-transcribe-03-2026-Q8_0.gguf", 2_410_655_232,

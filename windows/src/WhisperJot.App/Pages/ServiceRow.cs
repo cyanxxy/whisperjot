@@ -65,7 +65,7 @@ public sealed partial class ServiceRow : INotifyPropertyChanged
     public Visibility ReadyVisibility => _ready ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>What a screen reader calls the card.</summary>
-    public override string ToString() => $"{Name}, {Model}, {State}";
+    public override string ToString() => $"{Name}, {Model}, {Place}, {State}";
 
     internal void Show(string model, string? waitingFor)
     {

@@ -14,6 +14,7 @@
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using WhisperJot.App.Controls;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Settings;
 using WhisperJot.Platform.Windows;
@@ -167,11 +168,7 @@ public sealed partial class GeneralPage : UserControl, IWindowPage
         }
     }
 
-    private void Warn(string message)
-    {
-        StartupBar.Message = message;
-        StartupBar.IsOpen = true;
-    }
+    private void Warn(string message) => Dialogs.Say(StartupBar, message, InfoBarSeverity.Warning);
 
     /// <summary>What StartupTask (packaged) or the Run key (unpackaged) can throw.</summary>
     private static bool IsStartupFailure(Exception e) =>

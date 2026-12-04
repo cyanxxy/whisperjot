@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace WhisperJot.App.Controls;
@@ -66,6 +67,23 @@ public sealed partial class SettingCard : ContentControl
         if (_description is { } description)
         {
             description.Visibility = string.IsNullOrEmpty(Description) ? Visibility.Collapsed : Visibility.Visible;
+        }
+        // The control carries only the header as its name, so a screen reader
+        // said "Sounds, toggle switch, off" and never what the switch does. Help
+        // text is where that goes (Expose basic accessibility information, read 2026-12-04).
+        switch (Content)
+        {
+            case Panel panel:
+                foreach (var child in panel.Children)
+                {
+                    AutomationProperties.SetHelpText(child, Description);
+                }
+                break;
+            case DependencyObject control:
+                AutomationProperties.SetHelpText(control, Description);
+                break;
+            default:
+                break;
         }
     }
 }

@@ -28,6 +28,7 @@ public sealed partial class LocalModelRow : INotifyPropertyChanged
         Name = model.DisplayName;
         Summary = model.Summary;
         RemoveName = $"Remove {model.DisplayName} from this PC";
+        DownloadingName = $"Downloading {model.DisplayName}";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -41,6 +42,9 @@ public sealed partial class LocalModelRow : INotifyPropertyChanged
     public string Summary { get; }
 
     public string RemoveName { get; }
+
+    /// <summary>What a screen reader calls the progress bar.</summary>
+    public string DownloadingName { get; }
 
     public string Badge { get; private set; } = "";
 

@@ -31,7 +31,7 @@ public static class DictionaryPresenter
         }
         if (Learned(entries) is var learned && learned >= DictionaryStore.MaxLearnedEntries)
         {
-            parts.Add($"auto-learn full ({learned}/{DictionaryStore.MaxLearnedEntries})");
+            parts.Add($"learned words full ({learned}/{DictionaryStore.MaxLearnedEntries})");
         }
         return string.Join(" · ", parts);
     }
@@ -42,11 +42,11 @@ public static class DictionaryPresenter
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count > DictionaryStore.MaxVocabularyTerms)
         {
-            return $"Starred and manual words come first in the {DictionaryStore.MaxVocabularyTerms}-word recognition bias; "
-                + $"all {entries.Count} words still apply after transcription.";
+            return $"Only the first {DictionaryStore.MaxVocabularyTerms} words (starred, then added by you, then learned) are sent to guide recognition. "
+                + "\"Heard as\" spellings and enforced casing apply to every dictation.";
         }
         return Learned(entries) >= DictionaryStore.MaxLearnedEntries
-            ? $"Auto-learn stops at {DictionaryStore.MaxLearnedEntries} learned words. Remove or edit learned entries to free room."
+            ? $"Learning from your fixes stops at {DictionaryStore.MaxLearnedEntries} learned words. Remove or edit learned entries to free room."
             : null;
     }
 
@@ -57,8 +57,8 @@ public static class DictionaryPresenter
         return TextElements.Length(term.Trim()) switch
         {
             0 => "Type a word or phrase first",
-            > DictionaryStore.MaxTermLength => $"Keep terms under {DictionaryStore.MaxTermLength} characters",
-            _ => "Already in your dictionary",
+            > DictionaryStore.MaxTermLength => $"Terms can be at most {DictionaryStore.MaxTermLength} characters",
+            _ => "Already in your Dictionary",
         };
     }
 

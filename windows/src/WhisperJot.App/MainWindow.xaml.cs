@@ -31,13 +31,17 @@ public sealed partial class MainWindow : Window
 {
     private const string HistoryTag = "history";
     private const string GeneralTag = "general";
+    private static readonly string[] SettingsTags = [GeneralTag, "dictation", "transcription", "privacy", "advanced"];
 
     private readonly Dictionary<string, Func<UserControl>> _factories;
     private readonly Dictionary<string, UserControl> _pages = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The page in view, if it wants to hear about it.</summary>
     private IWindowPage? _current;
 
-    public MainWindow(WhisperJotServices services, string logFile)
+    /// <param name="services">The app's services.</param>
+    /// <param name="logFile">The log the Advanced page opens.</param>
+    /// <param name="bounds">Where the window sat when it was last closed, in screen pixels; null for the default size.</param>
+    public MainWindow(WhisperJotServices services, string logFile, RectInt32? bounds = null)
     {
         InitializeComponent();
         _factories = new Dictionary<string, Func<UserControl>>(StringComparer.OrdinalIgnoreCase)
@@ -53,11 +57,20 @@ public sealed partial class MainWindow : Window
         };
         Title = services.Identity.DisplayName;
         TitleText.Text = services.Identity.DisplayName;
-        SetUpFrame();
+        SetUpFrame(bounds);
         Activated += OnActivated;
         Closed += OnClosed;
         ShowPage(HistoryTag);
     }
+
+    /// <summary>
+    /// Where the window sat while it was neither maximized nor minimized, in
+    /// screen pixels; null until it is moved or resized.
+    /// </summary>
+    public RectInt32? RestoredBounds { get; private set; }
+
+    /// <summary>The settings page last looked at in this window; General until one is.</summary>
+    public string LastSettingsPage { get; private set; } = GeneralTag;
 
     /// <summary>Shows a page by its tag, as whisperjot://settings/NAME names it; an unknown one is General.</summary>
     public void ShowPage(string tag)
@@ -69,13 +82,30 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>The window's size, icon and title bar: content runs up under the caption buttons, as in Windows' own apps.</summary>
-    private void SetUpFrame()
+    private void SetUpFrame(RectInt32? bounds)
     {
         var resources = Application.Current.Resources;
         var scale = OverlayWindow.ScaleFor(WinRT.Interop.WindowNative.GetWindowHandle(this));
         int Pixels(string token) => (int)((double)resources[token] * scale);
 
-        AppWindow.Resize(new SizeInt32(Pixels("JotWindowWidth"), Pixels("JotWindowHeight")));
+        if (bounds is { } last)
+        {
+            // Back where it was, kept inside a screen that is still there. These are
+            // physical pixels, as AppWindow reports them, so nothing is scaled.
+            var area = DisplayArea.GetFromRect(last, DisplayAreaFallback.Nearest).WorkArea;
+            var width = Math.Min(last.Width, area.Width);
+            var height = Math.Min(last.Height, area.Height);
+            AppWindow.MoveAndResize(new RectInt32(
+                Math.Clamp(last.X, area.X, area.X + area.Width - width),
+                Math.Clamp(last.Y, area.Y, area.Y + area.Height - height),
+                width,
+                height));
+        }
+        else
+        {
+            AppWindow.Resize(new SizeInt32(Pixels("JotWindowWidth"), Pixels("JotWindowHeight")));
+        }
+        AppWindow.Changed += OnAppWindowChanged;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = Pixels("JotWindowMinWidth");
@@ -88,6 +118,21 @@ public sealed partial class MainWindow : Window
         {
             // Throws unless the content already extends into the title bar (Title bar customization, read 2026-11-23).
             AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        }
+    }
+
+    /// <summary>
+    /// Remembers where the window sits. Windows App SDK 2.7 has no stable way to
+    /// persist a placement (AppWindow.PersistedStateId is experimental, read
+    /// 2026-12-04), and a maximized window's own bounds are the screen's, so
+    /// only the restored ones are kept.
+    /// </summary>
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if ((args.DidPositionChange || args.DidSizeChange)
+            && sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+        {
+            RestoredBounds = new RectInt32(sender.Position.X, sender.Position.Y, sender.Size.Width, sender.Size.Height);
         }
     }
 
@@ -109,6 +154,10 @@ public sealed partial class MainWindow : Window
         {
             page = create();
             _pages[tag] = page;
+        }
+        if (Array.IndexOf(SettingsTags, tag) >= 0)
+        {
+            LastSettingsPage = tag;
         }
         PageHost.Child = page;
         _current = page as IWindowPage;

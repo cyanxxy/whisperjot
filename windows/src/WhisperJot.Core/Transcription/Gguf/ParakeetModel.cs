@@ -53,7 +53,7 @@ public static class ParakeetModel
     /// </summary>
     public static GgufModel V3 { get; } = new(
         "parakeet-tdt-0.6b-v3", "NVIDIA Parakeet TDT 0.6B v3",
-        "25 European languages · runs on this PC, 740 MB",
+        "25 European languages · runs on this PC",
         "handy-computer/parakeet-tdt-0.6b-v3-gguf",
         "85ac09ea12fc4b1112fa76810059364bc6adc9de",
         "parakeet-tdt-0.6b-v3-Q8_0.gguf", 739_508_576,
@@ -67,7 +67,7 @@ public static class ParakeetModel
     /// </summary>
     public static GgufModel Ultra { get; } = new(
         "parakeet-ultra", "Parakeet Ultra",
-        "25 European languages · more accurate than v3, 740 MB",
+        "25 European languages · more accurate than v3",
         "handy-computer/parakeet-ultra-gguf",
         "a1539be1b849ea7463b88343e5277b373d0c4ea9",
         "parakeet-ultra-Q8_0.gguf", 740_363_168,
@@ -81,7 +81,7 @@ public static class ParakeetModel
     /// </summary>
     public static GgufModel UnifiedEnglish { get; } = new(
         "parakeet-unified-en-0.6b", "Parakeet Unified English",
-        "English · the fastest here, 730 MB",
+        "English · the fastest here",
         "handy-computer/parakeet-unified-en-0.6b-gguf",
         "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
         "parakeet-unified-en-0.6b-Q8_0.gguf", 731_357_568,

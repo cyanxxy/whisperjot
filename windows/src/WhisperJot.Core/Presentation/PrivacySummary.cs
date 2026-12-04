@@ -51,8 +51,8 @@ public sealed record PrivacySummary(string Audio, string Transcript, string Dict
         {
             (true, true) => "Sent to Google (Gemini) for tone matching; applied on this PC otherwise.",
             (true, false) => $"Never leave this PC. {name} takes no hints, so your Dictionary's replacements correct names after it transcribes.",
-            (false, true) => "Sent with the audio, so names are spelled right as you speak, and to Google (Gemini) for tone matching.",
-            (false, false) => "Sent with the audio, so names are spelled right as you speak.",
+            (false, true) => $"Sent with the audio to {name}, so names are spelled right as you speak, and to Google (Gemini) for tone matching.",
+            (false, false) => $"Sent with the audio to {name}, so names are spelled right as you speak.",
         };
         var talksTo = (onThisPc, alsoGoogle) switch
         {

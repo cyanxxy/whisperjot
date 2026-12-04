@@ -33,6 +33,7 @@ public sealed partial class DictionaryRow
         StarGlyph = entry.Starred ? StarFilled : StarOutline;
         StarOpacity = entry.Starred ? 1 : inactive;
         StarHelp = entry.Starred ? $"Unstar {entry.Term}" : $"Star {entry.Term}";
+        EditHelp = $"Edit {entry.Term}";
         var learned = entry.Source == DictionarySource.Auto;
         Detail = (entry.Misspelling, learned) switch
         {
@@ -60,6 +61,9 @@ public sealed partial class DictionaryRow
     public double StarOpacity { get; }
 
     public string StarHelp { get; }
+
+    /// <summary>What a screen reader calls the edit button: "Edit" alone names no word.</summary>
+    public string EditHelp { get; }
 
     public string Detail { get; }
 

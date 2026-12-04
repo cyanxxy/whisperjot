@@ -88,14 +88,14 @@ public sealed partial class DictationPage : UserControl, IWindowPage
         GateCard.Description = (WhisperJotServices.HasLocalEngine, _services.HasSpeechDetector) switch
         {
             (false, _) => "Not in this build: it needs the on-device engine.",
-            (_, false) => "Listens on this PC for whether anyone spoke, so no service invents words for silence. Needs a small download from huggingface.co, once.",
+            (_, false) => "Listens on this PC for whether anyone spoke, so no service invents words for silence. Needs a small download from huggingface.co, once. When it is here the switch is on, and you can turn it off.",
             _ => "Listens on this PC, and drops a recording with nobody in it: every model invents words for silence. Turn it off if a dictation of yours is ever dropped.",
         };
         SmartCard.Description = (smartAvailable, legacy) switch
         {
-            (true, _) => "Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off: word for word.",
+            (true, _) => "Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken.",
             (_, true) => "Off while the previous transcription endpoint is on in Advanced: it transcribes word for word.",
-            _ => $"{service.DisplayName()} transcribes word for word — it has no smart mode.",
+            _ => $"{service.DisplayName()} transcribes word for word: it has no Smart transcription.",
         };
         ToneCard.Description = toneAvailable
             ? "A second pass with Gemini, so email reads like email and chat like chat. Adds about half a second and sends the transcript text once more."

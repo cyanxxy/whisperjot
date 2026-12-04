@@ -19,6 +19,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using Windows.ApplicationModel.Activation;
+using Windows.Graphics;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
@@ -45,6 +46,10 @@ public partial class App : Application
     private TrayIcon? _tray;
     private PillWindow? _pill;
     private MainWindow? _main;
+    /// <summary>The settings page last looked at, which is where Settings… opens (macOS reopens its last pane too).</summary>
+    private string _lastSettingsPage = "general";
+    /// <summary>Where the window sat when it was last closed, so it comes back there; forgotten when the app quits.</summary>
+    private RectInt32? _lastWindowBounds;
     private EarconPlayer? _earcons;
     private DictationState _lastState = new DictationState.Idle();
     private long _sessionStarted;
@@ -105,7 +110,7 @@ public partial class App : Application
                 {
                     new("History…", () => Show("history")),
                     new("Dictionary…", () => Show("dictionary")),
-                    new("Settings…", () => Show("general")),
+                    new("Settings…", () => Show(_main?.LastSettingsPage ?? _lastSettingsPage)),
                     TrayMenuItem.Separator,
                     new($"Quit {identity.DisplayName}", Quit),
                 },
@@ -251,8 +256,14 @@ public partial class App : Application
         }
         if (_main is null)
         {
-            _main = new MainWindow(_services, _loggers!.LogFile);
-            _main.Closed += (_, _) => _main = null;
+            var window = new MainWindow(_services, _loggers!.LogFile, _lastWindowBounds);
+            window.Closed += (_, _) =>
+            {
+                _lastSettingsPage = window.LastSettingsPage;
+                _lastWindowBounds = window.RestoredBounds ?? _lastWindowBounds;
+                _main = null;
+            };
+            _main = window;
         }
         if (page is not null)
         {

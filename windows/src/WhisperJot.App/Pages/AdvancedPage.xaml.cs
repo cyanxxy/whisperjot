@@ -130,10 +130,5 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
         }
     }
 
-    private void Say(string message, InfoBarSeverity severity)
-    {
-        ResultBar.Severity = severity;
-        ResultBar.Message = message;
-        ResultBar.IsOpen = true;
-    }
+    private void Say(string message, InfoBarSeverity severity) => Dialogs.Say(ResultBar, message, severity);
 }

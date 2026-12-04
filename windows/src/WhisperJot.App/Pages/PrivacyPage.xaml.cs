@@ -140,8 +140,8 @@ public sealed partial class PrivacyPage : UserControl, IWindowPage
         if (!await Dialogs.ConfirmAsync(
                 XamlRoot,
                 "Delete all dictation history?",
-                "Audio, transcripts and what auto-learn remembers (including words you undid) are removed from this PC. Your Dictionary stays. This can't be undone.",
-                "Delete everything"))
+                "Audio, transcripts and what was learned from your fixes, including the words you told it not to learn, are removed from this PC. Your Dictionary stays. This can't be undone.",
+                "Delete History"))
         {
             return;
         }
@@ -156,10 +156,5 @@ public sealed partial class PrivacyPage : UserControl, IWindowPage
         }
     }
 
-    private void Say(string message, InfoBarSeverity severity)
-    {
-        ResultBar.Severity = severity;
-        ResultBar.Message = message;
-        ResultBar.IsOpen = true;
-    }
+    private void Say(string message, InfoBarSeverity severity) => Dialogs.Say(ResultBar, message, severity);
 }

@@ -357,10 +357,5 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
     }
 
     /// <summary>What the last action did; empty clears it.</summary>
-    private void Say(string message, InfoBarSeverity severity)
-    {
-        NoteBar.Severity = severity;
-        NoteBar.Message = message;
-        NoteBar.IsOpen = message.Length > 0;
-    }
+    private void Say(string message, InfoBarSeverity severity) => Dialogs.Say(NoteBar, message, severity);
 }

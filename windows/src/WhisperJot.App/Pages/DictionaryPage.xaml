@@ -72,7 +72,7 @@
                   <FontIcon Glyph="&#xE8E9;" FontSize="{StaticResource JotIconButtonGlyph}" Opacity="{x:Bind CasingOpacity}" />
                 </Button>
                 <Button Tag="{x:Bind Id}" Click="OnEdit" Style="{StaticResource JotIconButtonStyle}"
-                        ToolTipService.ToolTip="Edit the word or its &quot;heard as&quot; spelling" AutomationProperties.Name="Edit">
+                        ToolTipService.ToolTip="Edit the word or its &quot;heard as&quot; spelling" AutomationProperties.Name="{x:Bind EditHelp}">
                   <FontIcon Glyph="&#xE70F;" FontSize="{StaticResource JotIconButtonGlyph}" />
                 </Button>
                 <Button Tag="{x:Bind Id}" Click="OnRemove" Style="{StaticResource JotIconButtonStyle}"
@@ -99,9 +99,9 @@
 
     <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="{StaticResource JotSpacingS}">
       <TextBlock x:Name="SummaryLine" VerticalAlignment="Center" Style="{StaticResource JotHintStyle}" />
-      <!-- The words the user undid: auto-learn leaves them alone until they are allowed again. -->
+      <!-- The words the user undid: learning leaves them alone until they are allowed again. -->
       <Button x:Name="SkippedButton" Visibility="Collapsed" Style="{StaticResource SubtleButtonStyle}"
-              ToolTipService.ToolTip="Words you undid: auto-learn won't add them again unless you allow them">
+              ToolTipService.ToolTip="Words you undid: they won't be learned again unless you allow them">
         <Button.Flyout>
           <Flyout x:Name="SkippedFlyout" Placement="Top">
             <StackPanel Width="{StaticResource JotSkippedFlyoutWidth}" Spacing="{StaticResource JotSpacingXs}">

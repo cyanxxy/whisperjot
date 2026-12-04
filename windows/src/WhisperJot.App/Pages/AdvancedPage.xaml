@@ -11,7 +11,7 @@
 
       <TextBlock Text="Gemini" Style="{StaticResource JotSectionStyle}" />
       <controls:SettingCard Glyph="&#xE777;" Header="Use the previous transcription endpoint"
-                            Description="Gemini's older transcribe endpoint, if the current one misbehaves. Word for word: it has no smart mode.">
+                            Description="Gemini's previous connection, for when dictation starts failing. It still transcribes, but word for word, without Smart transcription.">
         <ToggleSwitch x:Name="LegacyToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnLegacyToggled"
                       AutomationProperties.Name="Use the previous transcription endpoint" />
       </controls:SettingCard>
@@ -22,7 +22,7 @@
           <TextBox x:Name="EndpointBox" Header="Gemini endpoint" PlaceholderText="https://generativelanguage.googleapis.com (default)"
                    IsSpellCheckEnabled="False" />
           <TextBox x:Name="TranscribeModelBox" Header="Gemini transcription model" IsSpellCheckEnabled="False" />
-          <TextBox x:Name="CleanupModelBox" Header="Gemini formatting model" IsSpellCheckEnabled="False" />
+          <TextBox x:Name="CleanupModelBox" Header="Gemini tone matching model" IsSpellCheckEnabled="False" />
           <TextBox x:Name="ServiceModelBox" IsSpellCheckEnabled="False" />
           <TextBlock Text="Leave a field empty to use the default. Nothing changes until you apply." Style="{StaticResource JotHintStyle}" />
           <Button Content="Apply" Click="OnApply" Style="{StaticResource AccentButtonStyle}" />

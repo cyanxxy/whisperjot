@@ -29,7 +29,7 @@ public sealed class DictionaryPresenterTests
         Assert.Equal("100 words", DictionaryPresenter.Summary(Entries(100)));
         Assert.Null(DictionaryPresenter.Help(Entries(100)));
         Assert.Equal("101 words · top 100 bias recognition", DictionaryPresenter.Summary(Entries(101)));
-        Assert.Equal("200 words · top 100 bias recognition · auto-learn full (200/200)",
+        Assert.Equal("200 words · top 100 bias recognition · learned words full (200/200)",
             DictionaryPresenter.Summary(Entries(200, DictionarySource.Auto)));
     }
 
@@ -46,8 +46,8 @@ public sealed class DictionaryPresenterTests
     [Fact]
     public void A_refusal_gives_the_stores_own_reason()
     {
-        Assert.Equal("Already in your dictionary", DictionaryPresenter.Refused(string.Concat(Enumerable.Repeat("👩‍💻", 60))));
-        Assert.StartsWith("Keep terms under", DictionaryPresenter.Refused(new string('a', 61)), StringComparison.Ordinal);
+        Assert.Equal("Already in your Dictionary", DictionaryPresenter.Refused(string.Concat(Enumerable.Repeat("👩‍💻", 60))));
+        Assert.StartsWith("Terms can be at most", DictionaryPresenter.Refused(new string('a', 61)), StringComparison.Ordinal);
         Assert.StartsWith("Type a word", DictionaryPresenter.Refused("  "), StringComparison.Ordinal);
     }
 }

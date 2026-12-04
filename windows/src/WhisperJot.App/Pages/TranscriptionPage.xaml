@@ -8,7 +8,7 @@
   <ScrollViewer>
     <StackPanel Style="{StaticResource JotPageStackStyle}">
       <controls:PageHeader Glyph="&#xE9D9;" Background="{StaticResource JotTileTranscription}" Title="Transcription"
-                           Subtitle="Which service turns your voice into text, and its key." />
+                           Subtitle="Which service turns your voice into text, and what it needs." />
 
       <InfoBar x:Name="StartBar" Severity="Informational" IsOpen="False" Title="Pick how you transcribe"
                Message="Add your key for a cloud service, or download a model that runs on this PC. You can have both, and switch any time." />
@@ -30,7 +30,7 @@
         <GridView.ItemTemplate>
           <DataTemplate x:DataType="pages:ServiceRow">
             <Border Style="{StaticResource JotCardStyle}" Padding="{StaticResource JotServiceCardPadding}"
-                    Height="{StaticResource JotServiceCardHeight}">
+                    MinHeight="{StaticResource JotServiceCardHeight}">
               <Grid ColumnSpacing="{StaticResource JotSpacingS}">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto" />
@@ -87,7 +87,8 @@
             <Button x:Name="SaveKeyButton" Content="Check and save" Click="OnSaveKey" Style="{StaticResource AccentButtonStyle}" />
             <Button x:Name="RemoveKeyButton" Content="Remove key…" Click="OnRemoveKey" />
             <HyperlinkButton x:Name="KeyPageLink" Content="Get a key" />
-            <ProgressRing x:Name="KeyProgress" IsActive="False" Width="{StaticResource JotProgressRing}" Height="{StaticResource JotProgressRing}" />
+            <ProgressRing x:Name="KeyProgress" IsActive="False" Width="{StaticResource JotProgressRing}" Height="{StaticResource JotProgressRing}"
+                          AutomationProperties.Name="Checking the key" />
           </StackPanel>
         </StackPanel>
       </Border>
@@ -131,7 +132,8 @@
                   </StackPanel>
                   <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource JotSpacingXs}" VerticalAlignment="Center">
                     <ProgressBar Width="{StaticResource JotModelProgressWidth}" Maximum="1" Value="{x:Bind Progress, Mode=OneWay}"
-                                 Visibility="{x:Bind BusyVisibility, Mode=OneWay}" VerticalAlignment="Center" />
+                                 Visibility="{x:Bind BusyVisibility, Mode=OneWay}" VerticalAlignment="Center"
+                                 AutomationProperties.Name="{x:Bind DownloadingName}" />
                     <FontIcon Glyph="&#xE73E;" FontSize="{StaticResource JotStateGlyph}" Foreground="{ThemeResource SystemFillColorSuccessBrush}"
                               Visibility="{x:Bind ReadyVisibility, Mode=OneWay}" />
                     <TextBlock Text="{x:Bind State, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
@@ -159,7 +161,7 @@
                     AutomationProperties.Name="Run models on" />
         </controls:SettingCard>
         <controls:SettingCard Glyph="&#xE945;" Header="Keep the model loaded"
-                              Description="Loaded, it answers at once. Given back, its memory is free for other apps and the next dictation waits for it to load.">
+                              Description="Loaded, it answers at once. Unloaded, its memory is free for other apps and the next dictation waits for it to load.">
           <ComboBox x:Name="IdlePicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnIdleChanged"
                     AutomationProperties.Name="Keep the model loaded" />
         </controls:SettingCard>

@@ -106,6 +106,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         var models = new FileLayoutRoot(Layout.Root);
         Imports = new ImportedModels(models);
+        ModelDownloads = new ModelDownloads(owner);
         _speechRuntime = new GgufRuntime(
             models, BuildVersion(), () => Settings.Current.LocalDevice,
             () => TimeSpan.FromMinutes(Settings.Current.LocalModelIdleMinutes),
@@ -331,6 +332,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <summary>The files the user imported.</summary>
     public ImportedModels Imports { get; }
 
+    /// <summary>The model downloads the user started. They outlive the window that started them; quitting stops them. Used on the owner's thread.</summary>
+    public ModelDownloads ModelDownloads { get; }
+
     /// <summary>Whether this build can run models on this PC at all.</summary>
     public static bool HasLocalEngine => GgufRuntime.IsPresent;
 
@@ -491,6 +495,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             return;
         }
         Settings.Changed -= OnSettingsChanged;
+        ModelDownloads.CancelAll();
         await _lifetime.CancelAsync();
         _switchDrain.Dispose();
         _retentionTimer?.Dispose();

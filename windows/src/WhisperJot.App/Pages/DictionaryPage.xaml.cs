@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Input;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
+using WhisperJot.App.Controls;
 using WhisperJot.Core.Learning;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Settings;
@@ -85,7 +86,7 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         ToolTipService.SetToolTip(SummaryLine, DictionaryPresenter.Help(entries));
     }
 
-    /// <summary>The words auto-learn skips, newest first.</summary>
+    /// <summary>The words learning skips, newest first.</summary>
     private void RefreshSkipped()
     {
         var skipped = _evidence.Load().Declined.Reverse().ToList();
@@ -176,7 +177,7 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
                 args.Cancel = true;
                 problem.Text = _dictionary.Entries.Any(entry => entry.Id == row.Entry.Id)
                     ? DictionaryPresenter.Refused(term.Text)
-                    : "This word is no longer in your dictionary";
+                    : "This word is no longer in your Dictionary";
                 problem.Visibility = Visibility.Visible;
             }
         };
@@ -260,10 +261,5 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         }
     }
 
-    private void Say(string message, InfoBarSeverity severity)
-    {
-        NoteBar.Severity = severity;
-        NoteBar.Message = message;
-        NoteBar.IsOpen = true;
-    }
+    private void Say(string message, InfoBarSeverity severity) => Dialogs.Say(NoteBar, message, severity);
 }

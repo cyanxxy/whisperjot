@@ -35,7 +35,6 @@ public sealed partial class TranscriptionPage
 
     private readonly ObservableCollection<LocalModelRow> _models = new();
     private readonly Dictionary<string, LocalModelRow> _modelRows = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CancellationTokenSource> _downloads = new(StringComparer.Ordinal);
     private readonly List<int> _idleMinutes = IdleChoices.Select(choice => choice.Minutes).ToList();
 
     private void FillLocalPickers()
@@ -72,7 +71,7 @@ public sealed partial class TranscriptionPage
         foreach (var (model, badge) in LocalModelAdvice.Picker(_services.DictationLanguage, _services.Imported))
         {
             var row = RowOf(model);
-            row.Show(badge, _services.IsInstalled(model), _downloads.ContainsKey(model.Id), model.Id == chosen?.Id);
+            row.Show(badge, _services.IsInstalled(model), _services.ModelDownloads.IsRunning(model.Id), model.Id == chosen?.Id);
             rows.Add(row);
         }
         _loading = true;
@@ -127,8 +126,40 @@ public sealed partial class TranscriptionPage
         {
             row = new LocalModelRow(model);
             _modelRows[model.Id] = row;
+            // The window may open over a download already running, or one that ended while it was closed.
+            var downloads = _services.ModelDownloads;
+            if (downloads.IsRunning(model.Id))
+            {
+                row.ShowProgress(downloads.Progress(model.Id));
+            }
+            row.Say(DownloadNote(downloads.Failure(model.Id)));
         }
         return row;
+    }
+
+    /// <summary>How a download ended, when that needs saying.</summary>
+    private static string DownloadNote(Exception? failure) => failure switch
+    {
+        null => "",
+        OperationCanceledException => "Download paused. What arrived is kept; download again to carry on.",
+        _ => failure.Message,
+    };
+
+    /// <summary>A download started, moved on or ended. The tracker raises this on the UI thread.</summary>
+    private void OnDownloadChanged(object? sender, ModelDownloadChangedEventArgs e)
+    {
+        if (_closing.IsCancellationRequested || !_modelRows.TryGetValue(e.Id, out var row))
+        {
+            return;
+        }
+        var downloads = _services.ModelDownloads;
+        if (downloads.IsRunning(e.Id))
+        {
+            row.ShowProgress(downloads.Progress(e.Id));
+            return;
+        }
+        row.Say(DownloadNote(downloads.Failure(e.Id)));
+        Refresh();
     }
 
     private LocalModelRow? ModelFor(object sender) =>
@@ -185,15 +216,21 @@ public sealed partial class TranscriptionPage
         }
     }
 
-    private async void OnDownload(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Starts a model's download, or stops the one running. The download belongs
+    /// to the app, not to this window: closing the window used to stop it without
+    /// a word, and the window came back offering to start it again.
+    /// </summary>
+    private void OnDownload(object sender, RoutedEventArgs e)
     {
         if (ModelFor(sender) is not { } row)
         {
             return;
         }
-        if (_downloads.TryGetValue(row.Id, out var running))
+        var downloads = _services.ModelDownloads;
+        if (downloads.IsRunning(row.Id))
         {
-            running.Cancel();
+            downloads.Cancel(row.Id);
             return;
         }
         if (!IsReady())
@@ -201,36 +238,11 @@ public sealed partial class TranscriptionPage
             // Nothing else can transcribe yet, so this download is the choice.
             _services.Settings.Update(s => LocalModels.Choose(s, row.Model));
         }
-        using var download = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
-        _downloads[row.Id] = download;
+        var services = _services;
+        var model = row.Model;
         row.Say("");
-        row.ShowProgress(0);
+        downloads.Start(row.Id, (progress, stop) => services.DownloadAsync(model, progress, stop));
         Refresh();
-        // Created here, on the UI thread, so each report lands back on it.
-        var progress = new Progress<double>(fraction =>
-        {
-            if (_downloads.ContainsKey(row.Id))
-            {
-                row.ShowProgress(fraction); // not a late report over the finished state
-            }
-        });
-        try
-        {
-            await _services.DownloadAsync(row.Model, progress, download.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            row.Say("Download paused. What arrived is kept; download again to carry on.");
-        }
-        catch (GgufInstallException ex)
-        {
-            row.Say(ex.Message);
-        }
-        finally
-        {
-            _downloads.Remove(row.Id);
-            RefreshIfOpen();
-        }
     }
 
     private async void OnRemoveModel(object sender, RoutedEventArgs e)

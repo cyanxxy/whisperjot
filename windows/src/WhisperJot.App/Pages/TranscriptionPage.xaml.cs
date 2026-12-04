@@ -68,6 +68,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _services.Secrets.Changed += OnSecretsChanged;
         _services.LocalModelChanged += OnLocalModelChanged;
         _services.LocalEngineChanged += OnLocalEngineChanged;
+        _services.ModelDownloads.Changed += OnDownloadChanged;
     }
 
     void IWindowPage.OnShown() => Refresh();
@@ -78,9 +79,11 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _services.Secrets.Changed -= OnSecretsChanged;
         _services.LocalModelChanged -= OnLocalModelChanged;
         _services.LocalEngineChanged -= OnLocalEngineChanged;
+        _services.ModelDownloads.Changed -= OnDownloadChanged;
         // A name typed and not left is still what the user typed.
         SaveAzureResource();
-        // Closing the window stops downloads; the bytes so far are kept for the next try.
+        // Model downloads go on without the window. What stops here is what
+        // only the window was waiting for: a key check, a file being copied in.
         _closing.Cancel();
         _closing.Dispose();
     }
@@ -200,6 +203,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         AzurePanel.Visibility = Shown(offered && service == TranscriptionProvider.Microsoft);
         OpenRouterPanel.Visibility = Shown(offered && service == TranscriptionProvider.OpenRouter);
         KeyPanel.Visibility = Shown(offered && account is not null);
+        KeyBox.Header = $"{name} API key";
         KeyBox.PlaceholderText = hasKey ? "A key is saved; paste a new one to replace it" : $"Paste your {name} API key";
         RemoveKeyButton.IsEnabled = hasKey;
         var checking = _keyChecks.ContainsKey(service);
@@ -242,14 +246,13 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     {
         if (_keyNotes.TryGetValue(service, out var note))
         {
-            KeyBar.Severity = note.Severity;
-            KeyBar.Message = note.Message;
-            KeyBar.IsOpen = true;
+            Dialogs.Say(KeyBar, note.Message, note.Severity);
             return;
         }
-        KeyBar.Severity = InfoBarSeverity.Informational;
-        KeyBar.Message = hasKey ? $"Your {service.DisplayName()} key is saved in Windows Credential Manager." : "";
-        KeyBar.IsOpen = hasKey;
+        Dialogs.Say(
+            KeyBar,
+            hasKey ? $"Your {service.DisplayName()} key is saved in Windows Credential Manager." : "",
+            InfoBarSeverity.Informational);
     }
 
     private void OnKeyBarClosed(InfoBar sender, InfoBarClosedEventArgs args)

@@ -106,7 +106,7 @@ public static class GgufCatalog
             "Apache-2.0"),
         new GgufModel(
             "sensevoice_small", "SenseVoice Small",
-            "250 MB · the lightest model here",
+            "Chinese, Cantonese, English, Japanese, Korean · the lightest model here",
             "handy-computer/SenseVoiceSmall-gguf",
             "4a08b8e900b38a977e32eb08d5d0697d6e72ba04",
             "SenseVoiceSmall-Q8_0.gguf", 252_684_608,
@@ -114,7 +114,7 @@ public static class GgufCatalog
             "sensevoice", ["zh", "yue", "en", "ja", "ko"], "MIT"),
         new GgufModel(
             "granite_speech_5", "Granite Speech 5.0",
-            "7 languages · cased and punctuated, 500 MB",
+            "7 languages · cased and punctuated",
             "17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF",
             "62f64d9d5ad35989b06caf199cafe7155944a22b",
             "granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf", 505_663_136,
@@ -122,7 +122,7 @@ public static class GgufCatalog
             "granite_speech5_ctc", ["en", "fr", "de", "es", "pt", "it", "ja"], "Apache-2.0"),
         new GgufModel(
             "gigaam_v3", "GigaAM v3",
-            "Russian only · cased and punctuated, 270 MB",
+            "Russian only · cased and punctuated",
             "handy-computer/gigaam-v3-e2e-rnnt-gguf",
             "3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d",
             "gigaam-v3-e2e-rnnt-Q8_0.gguf", 273_724_832,

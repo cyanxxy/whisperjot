@@ -35,8 +35,8 @@
           <TextBlock x:Name="LeavesTerms" Grid.Row="2" Grid.Column="2" TextWrapping="Wrap"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
           <FontIcon Grid.Row="3" Glyph="&#xE72E;" FontSize="{StaticResource JotPillGlyphSize}" VerticalAlignment="Top" />
-          <TextBlock Grid.Row="3" Grid.Column="1" Text="Everything else" />
-          <TextBlock Grid.Row="3" Grid.Column="2" Text="Never leaves this PC." TextWrapping="Wrap"
+          <TextBlock Grid.Row="3" Grid.Column="1" Text="History and settings" />
+          <TextBlock Grid.Row="3" Grid.Column="2" Text="Stay on this PC." TextWrapping="Wrap"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </Grid>
       </Border>
@@ -56,7 +56,7 @@
       <controls:SettingCard Glyph="&#xE8D7;" Header="Remove all API keys" Description="From Windows Credential Manager.">
         <Button Content="Remove…" Click="OnRemoveAllKeys" AutomationProperties.Name="Remove all API keys" />
       </controls:SettingCard>
-      <controls:SettingCard Glyph="&#xE74D;" Header="Delete all History" Description="Audio, transcripts and what auto-learn remembers. Your Dictionary stays.">
+      <controls:SettingCard Glyph="&#xE74D;" Header="Delete all History" Description="Audio, transcripts and what was learned from your fixes. Your Dictionary stays.">
         <Button Content="Delete…" Click="OnDeleteAllHistory" AutomationProperties.Name="Delete all History" />
       </controls:SettingCard>
       <InfoBar x:Name="ResultBar" IsOpen="False" />

@@ -3,10 +3,10 @@
 Current posture: **private, at [cyanxxy/whisperjot](https://github.com/cyanxxy/whisperjot).**
 Nothing has shipped to anyone else yet. Releases are cut by hand
 from a local machine —
-`macos/scripts/release.sh` is the only path a release has ever gone through and the
-only one known to work. `.github/workflows/release.yml` is
-manual-dispatch only and has never produced a release — see "CI releases" below
-before trusting it.
+`macos/scripts/release.sh` is the only path a macOS release has gone through so
+far. `.github/workflows/release.yml` runs on `v*` tags (and `workflow_dispatch`)
+to build macOS `.dmg` and Windows x64/Arm64 `.exe` installers — see "CI releases"
+below for the required GitHub secrets.
 
 ## Gates before anyone else gets a build
 
@@ -102,34 +102,38 @@ shippable artifact.
 
 ## CI releases (GitHub)
 
-**This has never worked, and it is disabled on purpose** — the workflow is
-`workflow_dispatch` only, so tagging no longer fires a job that is guaranteed to
-fail. Two things block it:
+`.github/workflows/release.yml` runs automatically on every version tag push
+(`git tag v0.4.0 && git push origin v0.4.0`), and can also be started by hand
+(`gh workflow run Release`) to build one platform or architecture without tagging.
 
-1. **The signing certificate cannot be exported.** The Developer ID in use is
-   cloud-managed: the private key lives with Apple, not in the login keychain,
-   so there is no `.p12` to base64 into `SIGNING_CERT_P12`. Making CI viable
-   means first creating a *second* Developer ID certificate from a local CSR
-   (step 1 above) — which is needed to sign the DMG container anyway.
-2. **Without a certificate the job dies at archive**, not at signing:
-   `xcodebuild archive` needs an Apple account on the runner and fails with
-   `No Accounts: Add a new account in Accounts settings.`
+On a `v*` tag it runs in parallel:
 
-Once a local-CSR certificate exists, add these secrets and run the workflow
-manually:
+- **macOS (`macos-latest`)**: builds/caches `TranscribeCpp.xcframework`, runs
+  `macos/scripts/release.sh` using manual Developer ID signing from
+  `SIGNING_CERT_P12`, notarizes and staples the `.app` and `.dmg`.
+- **Windows (`windows-latest` x64 + `windows-11-arm` Arm64)**: builds/caches
+  `transcribe.cpp`, publishes `WhisperJot.App` as unpackaged Native AOT with
+  `WindowsAppSDKSelfContained=true`, and packages `WhisperJot-<version>-<arch>-setup.exe`
+  with Inno Setup 6.
+- **Publish (`ubuntu-latest`)**: downloads all built installers, writes
+  `SHA256SUMS.txt`, and attaches everything to the GitHub Release.
 
-| Secret | Contents |
-|---|---|
-| `SIGNING_CERT_P12` | base64 of the Developer ID .p12 (`base64 -i cert.p12`) |
-| `SIGNING_CERT_PASSWORD` | its password |
-| `NOTARY_API_KEY` | contents of the .p8 |
-| `NOTARY_API_KEY_ID` | key ID |
-| `NOTARY_API_ISSUER` | issuer UUID |
+Add these repository secrets for CI signing:
 
-Missing secrets do **not** degrade gracefully. The import steps skip cleanly,
-but `release.sh` then refuses to emit an unsigned or unnotarized artifact — by
-design, since a DMG that looks shippable and hits a Gatekeeper wall is worse than
-no DMG. Expect a hard failure, not a fork build.
+| Secret | Platform | Contents |
+|---|---|---|
+| `SIGNING_CERT_P12` | macOS (required) | base64 of a local-CSR Developer ID `.p12` (`base64 -i cert.p12`) |
+| `SIGNING_CERT_PASSWORD` | macOS (required) | password for the `.p12` |
+| `NOTARY_API_KEY` | macOS (required) | contents of the App Store Connect `.p8` |
+| `NOTARY_API_KEY_ID` | macOS (required) | key ID |
+| `NOTARY_API_ISSUER` | macOS (required) | issuer UUID |
+| `WIN_SIGNING_CERT_PFX` | Windows (optional) | base64 of an Authenticode `.pfx` |
+| `WIN_SIGNING_CERT_PASSWORD` | Windows (optional) | password for the `.pfx` |
+
+Missing macOS secrets do **not** degrade gracefully: the macOS job fails loudly
+rather than emitting an unsigned/unnotarized DMG that hits a Gatekeeper wall.
+The Windows job still finishes and publishes its `.exe` installers (unsigned,
+with a SmartScreen warning, when `WIN_SIGNING_CERT_PFX` is absent).
 
 ## At public launch (not before)
 
@@ -201,7 +205,54 @@ with the DMG and the feed. Upload both.
 
 ## Every release
 
-1. `./macos/scripts/test.sh` green; magic checklist pass (docs/design/product-reliability.md §8).
-2. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in macos/project.yml.
-3. Tag + push, or run `macos/scripts/release.sh` locally.
+1. `./scripts/test.sh` green; magic checklist pass (docs/design/product-reliability.md §8).
+2. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in `macos/project.yml`, `<Version>` in `windows/Directory.Build.props`, `Identity/@Version` in `windows/src/WhisperJot.App/Package.appxmanifest`, and `AppVersion` in `windows/installer/WhisperJot.iss` (`AppIdentityTests` checks they match).
+3. Tag + push, or run `macos/scripts/release.sh` locally for the macOS DMG.
 4. Smoke the DMG on a clean account: onboarding → key → permissions → first dictation.
+
+## Windows installer (`.exe` and `.msix`)
+
+The WinUI 3 app compiles only on Windows (x64 or Arm64). `windows/scripts/release.ps1`
+builds the pinned `transcribe.cpp` engine if needed, publishes `WhisperJot.App`
+unpackaged as Native AOT with `WindowsAppSDKSelfContained=true` (so users need
+no separate .NET or Windows App Runtime download), and wraps it into a per-user
+Inno Setup 6 installer (`WhisperJot-<version>-<arch>-setup.exe`, no UAC prompt,
+registers and cleans up `whisperjot://`).
+
+### Local build on Windows
+
+Install Inno Setup 6 once (`winget install --id JRSoftware.InnoSetup --exact`),
+then from `windows/`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ./scripts/release.ps1                # x64 .exe (or arm64 on Arm PCs)
+powershell -ExecutionPolicy Bypass -File ./scripts/release.ps1 -Format All    # both .exe and .msix
+```
+
+Output lands in `windows/artifacts/release/WhisperJot-<version>-<arch>-setup.exe`.
+
+### Code signing (Windows SmartScreen)
+
+An unsigned `.exe` still installs and runs, but triggers Windows SmartScreen.
+Pass either a `.pfx` certificate or a thumbprint from the local certificate store
+to sign `WhisperJot.exe`, the uninstaller, and the setup `.exe`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ./scripts/release.ps1 `
+  -CertPath path\to\cert.pfx -CertPassword "..."
+```
+
+### Cloud build via GitHub Actions (from macOS)
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml` automatically and
+attaches both `x64` and `arm64` `.exe` installers (plus the macOS `.dmg` when
+Apple CI secrets are configured) to the GitHub Release. To build Windows alone
+without tagging:
+
+```bash
+gh workflow run Release -f platforms=windows -f windows_arch=x64 -f windows_format=Exe
+```
+
+Optional repository secrets for signed Windows cloud builds:
+`WIN_SIGNING_CERT_PFX` (base64-encoded `.pfx`) and `WIN_SIGNING_CERT_PASSWORD`.
+Without them, the workflow still produces unsigned `.exe` installers.

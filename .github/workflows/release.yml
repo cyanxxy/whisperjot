@@ -14,47 +14,110 @@
 
 name: Release
 
-# UNPROVEN — this workflow has never produced a release, and it is
-# workflow_dispatch only so that tagging does not fire a job that is guaranteed
-# to fail (a permanently red workflow reads as an unmaintained project).
+# Runs automatically on every version tag (`git tag v0.4.0 && git push origin v0.4.0`)
+# and builds installable packages for both platforms:
+#   - macOS:   WhisperJot-<version>.dmg (arm64, Developer ID signed + notarized)
+#   - Windows: WhisperJot-<version>-x64-setup.exe and -arm64-setup.exe (Inno Setup 6)
+# Both fan into the single `publish` job, which writes SHA256SUMS.txt and attaches
+# every built installer to the GitHub Release (avoiding parallel release-create races).
 #
-# It cannot run until a Developer ID certificate exists with a LOCAL private key.
-# The one in use is cloud-managed — the key lives with Apple — so there is no
-# .p12 to put in SIGNING_CERT_P12, and without a certificate the job dies at
-# `xcodebuild archive` with "No Accounts", well before signing.
-#
-# Until then, releases are cut by hand: ./macos/scripts/release.sh (see docs/RELEASING.md).
-# Re-enable the tag trigger only after this has produced a real release once.
+# Can also be triggered by hand from the Actions tab or `gh workflow run Release`
+# to build one platform/arch without pushing a tag.
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build
+        type: choice
+        default: both
+        options:
+          - both
+          - macos
+          - windows
+      windows_arch:
+        description: Windows architecture(s)
+        type: choice
+        default: both
+        options:
+          - both
+          - x64
+          - arm64
+      windows_format:
+        description: Windows package format
+        type: choice
+        default: Exe
+        options:
+          - Exe
+          - Msix
+          - All
+      tag_name:
+        description: Optional release tag (e.g. v0.4.0) to attach assets to; leave blank for artifacts only
+        type: string
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build, notarize, publish DMG
+  macos:
+    name: macOS · Release DMG (arm64)
+    if: github.event_name == 'push' || inputs.platforms != 'windows'
+    timeout-minutes: 30
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install xcodegen
-        run: brew install xcodegen
+      - name: Install build tools
+        run: |
+          brew install xcodegen
+          command -v cmake >/dev/null || brew install cmake
 
-      - name: Import signing certificate
+      - name: Restore transcribe.cpp
+        id: transcribe-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            macos/build/TranscribeCpp.xcframework
+            macos/build/TranscribeCpp.revision
+          key: macos-transcribe-${{ hashFiles('macos/scripts/build-transcribe.sh') }}
+
+      - name: Build transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        run: ./macos/scripts/build-transcribe.sh
+
+      - name: Save transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            macos/build/TranscribeCpp.xcframework
+            macos/build/TranscribeCpp.revision
+          key: ${{ steps.transcribe-cache.outputs.cache-primary-key }}
+
+      - name: Import Developer ID certificate
         env:
-          # Developer ID Application cert, base64-encoded .p12 + its password.
+          # Local-CSR Developer ID Application cert, base64-encoded .p12 + its password.
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
         run: |
           if [ -z "$SIGNING_CERT_P12" ]; then
-            echo "No signing cert secret. NOTE: release.sh refuses to emit an"
-            echo "unsigned artifact, so the build will fail at the archive step."
-            exit 0
+            echo "::error::SIGNING_CERT_P12 secret is not set — refusing to emit an unsigned DMG. See docs/RELEASING.md."
+            exit 1
           fi
-          KEYCHAIN=build.keychain
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           security create-keychain -p ci "$KEYCHAIN"
-          security default-keychain -s "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p ci "$KEYCHAIN"
-          echo "$SIGNING_CERT_P12" | base64 --decode > cert.p12
-          security import cert.p12 -k "$KEYCHAIN" -P "$SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security default-keychain -s "$KEYCHAIN"
+          echo "$SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$SIGNING_CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KEYCHAIN"
 
       - name: Store notarization credentials
@@ -63,19 +126,163 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
         run: |
-          if [ -z "$NOTARY_KEY" ]; then
-            echo "No notarization secrets — DMG will be unnotarized."
-            exit 0
+          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
+            echo "::error::NOTARY_API_KEY / NOTARY_API_KEY_ID / NOTARY_API_ISSUER secrets must all be set. See docs/RELEASING.md."
+            exit 1
           fi
-          echo "$NOTARY_KEY" > notary.p8
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
           xcrun notarytool store-credentials jot-notary \
-            --key notary.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+            --key "$RUNNER_TEMP/notary.p8" \
+            --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER"
+          rm -f "$RUNNER_TEMP/notary.p8"
 
-      - name: Build release DMG
+      - name: Build, sign, and notarize DMG
         run: ./macos/scripts/release.sh
 
-      - name: Upload to GitHub Release
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisperjot-macos-arm64
+          path: macos/build/release/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows · Release (${{ matrix.arch }})
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    if: >-
+      (github.event_name == 'push' || inputs.platforms != 'macos') &&
+      (github.event_name == 'push' || inputs.windows_arch == 'both' || inputs.windows_arch == matrix.arch)
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+
+      - name: Restore transcribe.cpp
+        id: transcribe-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: windows/build/transcribe/${{ matrix.arch }}
+          key: windows-transcribe-${{ matrix.arch }}-${{ hashFiles('windows/scripts/build-transcribe.ps1') }}
+
+      - name: Install Vulkan SDK (x64)
+        if: matrix.arch == 'x64' && steps.transcribe-cache.outputs.cache-hit != 'true'
+        env:
+          VULKAN_VERSION: "1.4.350.0"
+        run: |
+          curl.exe -fL --retry 5 --retry-all-errors --retry-delay 10 -o "$env:RUNNER_TEMP\vulkan_sdk.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkan_sdk.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          & "$env:RUNNER_TEMP\vulkan_sdk.exe" --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK install failed" }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+
+      - name: Build transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-transcribe.ps1 -Arch ${{ matrix.arch }}
+
+      - name: Save transcribe.cpp
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: windows/build/transcribe/${{ matrix.arch }}
+          key: ${{ steps.transcribe-cache.outputs.cache-primary-key }}
+
+      - name: Ensure Inno Setup 6
+        if: github.event_name == 'push' || inputs.windows_format != 'Msix'
+        run: |
+          . ./scripts/tools.ps1
+          if (Find-InnoSetup) {
+            Write-Host "Inno Setup already installed: $(Find-InnoSetup)"
+            exit 0
+          }
+          if (Get-Command choco -ErrorAction SilentlyContinue) {
+            choco install innosetup -y --no-progress
+          } else {
+            winget install --id JRSoftware.InnoSetup --exact --source winget --accept-source-agreements --accept-package-agreements
+          }
+          Update-SessionPath
+          if (-not (Find-InnoSetup)) { throw "Inno Setup 6 (ISCC.exe) could not be installed." }
+
+      - name: Build Windows installer
+        env:
+          WIN_SIGNING_CERT_PFX: ${{ secrets.WIN_SIGNING_CERT_PFX }}
+          WIN_SIGNING_CERT_PASSWORD: ${{ secrets.WIN_SIGNING_CERT_PASSWORD }}
+          RELEASE_FORMAT: ${{ github.event_name == 'push' && 'Exe' || inputs.windows_format }}
+        run: |
+          $params = @{
+            Arch   = '${{ matrix.arch }}'
+            Format = $env:RELEASE_FORMAT
+          }
+          $certFile = $null
+          try {
+            if ($env:WIN_SIGNING_CERT_PFX) {
+              $certFile = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+              [IO.File]::WriteAllBytes($certFile, [Convert]::FromBase64String($env:WIN_SIGNING_CERT_PFX))
+              $params['CertPath'] = $certFile
+              if ($env:WIN_SIGNING_CERT_PASSWORD) {
+                $params['CertPassword'] = $env:WIN_SIGNING_CERT_PASSWORD
+              }
+            } else {
+              Write-Warning 'WIN_SIGNING_CERT_PFX secret is not set; building an unsigned installer (SmartScreen will warn).'
+            }
+            ./scripts/release.ps1 @params
+          } finally {
+            if ($certFile -and (Test-Path $certFile)) { Remove-Item -Force $certFile }
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisperjot-windows-${{ matrix.arch }}
+          path: windows/artifacts/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [macos, windows]
+    if: >-
+      always() &&
+      (needs.macos.result == 'success' || needs.windows.result == 'success') &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != ''))
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach installers to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: macos/build/release/*.dmg
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          files: dist/*
           generate_release_notes: true

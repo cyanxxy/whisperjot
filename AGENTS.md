@@ -54,6 +54,10 @@ generated from `macos/project.yml`; never edit or commit it. Tests are XCTest
 in `macos/JotCore/Tests/JotCoreTests`
 (`swift test --package-path macos/JotCore --filter TranscriptionEngineTests`).
 `./macos/scripts/install.sh` installs a Release build.
+The GGUF engine (`macos/scripts/build-transcribe.sh`) is optional and pinned to
+one transcribe.cpp commit, the same on both platforms
+(`windows/scripts/build-transcribe.ps1`). Moving the pin means rebuilding it:
+`install.sh` does, `release.sh` refuses a stale one, the others only say so.
 
 **Windows** needs the .NET 10 SDK. It ships for Windows 10 1809 (build 17763)
 and newer on both x64 and Arm64, so a change must neither raise that floor nor
@@ -76,11 +80,13 @@ job-minute), and a push that ran everything cost about $0.50.
   clean runner when started by hand (`gh workflow run macOS`, about $0.25).
   The runner's Xcode can be older than yours: code that compiles here can
   fail there.
-- The Windows workflow was removed on 2026-11-20 because the budget could
-  not carry it. Nothing builds the WinUI app, publishes Native AOT or
-  packages the MSIX now, so a change under `windows/` outside Core is
-  unverified until it is brought back
-  (`git show 4669978:.github/workflows/windows.yml`).
+- `.github/workflows/release.yml` runs automatically on `v*` tags (and by hand
+  via `gh workflow run Release`) to build the macOS `.dmg` and Windows x64/Arm64
+  `.exe` installers and attach them to the GitHub Release (see `docs/RELEASING.md`).
+- The per-push Windows CI workflow was removed on 2026-11-20 because the budget
+  could not carry it (`git show 4669978:.github/workflows/windows.yml`), so
+  changes under `windows/` outside Core are only compiled on Windows locally or
+  when `release.yml` runs.
 
 Do not add a trigger, a job or a matrix leg without the owner's say-so.
 

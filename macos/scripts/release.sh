@@ -50,50 +50,97 @@ if { [ -n "$FEED_URL" ] && [ -z "$UPDATE_KEY" ]; } || { [ -z "$FEED_URL" ] && [ 
   exit 1
 fi
 
+# Whatever framework is in build/ goes into the app, so a stale one would ship.
+./scripts/build-transcribe.sh --check || { echo "error: not releasing with that engine." >&2; exit 1; }
+
 echo "▸ Generating project"
 xcodegen generate
 
-echo "▸ Archiving Release"
-# Developer ID signing here is CLOUD MANAGED: the private key lives with Apple,
-# not in the login keychain, so `codesign` with a local identity cannot work on
-# this machine. Archive + exportArchive is the path that does — Xcode signs
-# through the account. -allowProvisioningUpdates lets it mint what it needs.
+TEAM_ID="${JOT_TEAM_ID:-WB8643V34A}"
+# Prefer a local Developer ID identity (with its private key in the keychain,
+# as in CI after importing a .p12 or on a Mac with a local-CSR cert): manual
+# signing needs no Apple ID logged into Xcode and also signs the DMG container.
+# Without one, fall back to Xcode's cloud-managed automatic signing.
+DEVID=$(security find-identity -v -p codesigning 2>/dev/null \
+        | grep "Developer ID Application" | head -1 \
+        | sed -E 's/.*"(.*)"/\1/' || true)
+
 rm -rf "$BUILD_DIR"
 # ARCHS on the command line, not only in project.yml: a setting there applies
 # to Jot.xcodeproj, while JotCore builds as its own project in the graph and
 # would still compile an x86_64 slice that nothing links.
-env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
-  xcodebuild archive \
-    -project Jot.xcodeproj \
-    -scheme Jot \
-    -configuration Release \
-    -archivePath "$BUILD_DIR/Jot.xcarchive" \
-    -destination 'platform=macOS' \
-    ENABLE_HARDENED_RUNTIME=YES \
-    ARCHS=arm64 \
-    JOT_UPDATE_FEED_URL="$FEED_URL" \
-    JOT_UPDATE_PUBLIC_KEY="$UPDATE_KEY" \
-    -allowProvisioningUpdates \
-    -quiet
+if [ -n "$DEVID" ]; then
+  echo "▸ Archiving Release (manual signing: $DEVID)"
+  env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
+    xcodebuild archive \
+      -project Jot.xcodeproj \
+      -scheme Jot \
+      -configuration Release \
+      -archivePath "$BUILD_DIR/Jot.xcarchive" \
+      -destination 'platform=macOS' \
+      CODE_SIGN_STYLE=Manual \
+      CODE_SIGN_IDENTITY="$DEVID" \
+      DEVELOPMENT_TEAM="$TEAM_ID" \
+      ENABLE_HARDENED_RUNTIME=YES \
+      ARCHS=arm64 \
+      JOT_UPDATE_FEED_URL="$FEED_URL" \
+      JOT_UPDATE_PUBLIC_KEY="$UPDATE_KEY" \
+      -quiet
 
-echo "▸ Exporting with Developer ID"
-cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
+  echo "▸ Exporting with Developer ID (manual)"
+  cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>method</key><string>developer-id</string>
-  <key>teamID</key><string>${JOT_TEAM_ID:-WB8643V34A}</string>
+  <key>teamID</key><string>${TEAM_ID}</string>
+  <key>signingStyle</key><string>manual</string>
+  <key>signingCertificate</key><string>${DEVID}</string>
+  <key>manageAppVersionAndBuildNumber</key><false/>
+</dict>
+</plist>
+PLIST
+  env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
+    xcodebuild -exportArchive \
+      -archivePath "$BUILD_DIR/Jot.xcarchive" \
+      -exportPath "$BUILD_DIR/export" \
+      -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist"
+else
+  echo "▸ Archiving Release (cloud-managed Developer ID)"
+  env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
+    xcodebuild archive \
+      -project Jot.xcodeproj \
+      -scheme Jot \
+      -configuration Release \
+      -archivePath "$BUILD_DIR/Jot.xcarchive" \
+      -destination 'platform=macOS' \
+      ENABLE_HARDENED_RUNTIME=YES \
+      ARCHS=arm64 \
+      JOT_UPDATE_FEED_URL="$FEED_URL" \
+      JOT_UPDATE_PUBLIC_KEY="$UPDATE_KEY" \
+      -allowProvisioningUpdates \
+      -quiet
+
+  echo "▸ Exporting with Developer ID (cloud-managed)"
+  cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key><string>developer-id</string>
+  <key>teamID</key><string>${TEAM_ID}</string>
   <key>signingStyle</key><string>automatic</string>
 </dict>
 </plist>
 PLIST
-env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
-  xcodebuild -exportArchive \
-    -archivePath "$BUILD_DIR/Jot.xcarchive" \
-    -exportPath "$BUILD_DIR/export" \
-    -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" \
-    -allowProvisioningUpdates
+  env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
+    xcodebuild -exportArchive \
+      -archivePath "$BUILD_DIR/Jot.xcarchive" \
+      -exportPath "$BUILD_DIR/export" \
+      -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" \
+      -allowProvisioningUpdates
+fi
 
 APP_PATH="$BUILD_DIR/export/$APP_NAME.app"
 [ -d "$APP_PATH" ] || { echo "export produced no app"; exit 1; }
@@ -141,12 +188,6 @@ if [ -z "$SUFFIX" ]; then
   # to spare people. Xcode's cloud-managed Developer ID key cannot sign here
   # (codesign has no local private key), so this needs a Developer ID
   # certificate created from a local CSR — see docs/RELEASING.md.
-  # `|| true`: with `set -e`, a command substitution whose pipeline fails (no
-  # matching identity) aborts the whole script — it silently skipped DMG
-  # notarization once.
-  DEVID=$(security find-identity -v -p codesigning 2>/dev/null \
-          | grep "Developer ID Application" | head -1 \
-          | sed -E 's/.*"(.*)"/\1/' || true)
   if [ -n "$DEVID" ]; then
     echo "▸ Signing the disk image as: $DEVID"
     codesign --force --timestamp --sign "$DEVID" "$DMG"

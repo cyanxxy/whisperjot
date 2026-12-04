@@ -24,7 +24,7 @@ public enum TranscriptionProvider
     Gemini,
     /// <summary>Meta's Muse Voice Transcribe on the Meta Model API.</summary>
     Meta,
-    /// <summary>Microsoft MAI-Transcribe-2 on an Azure Speech resource; live is MAI-Transcribe-2-Streaming.</summary>
+    /// <summary>Microsoft MAI-Transcribe-2.5 on an Azure Speech resource; live is MAI-Transcribe-2-Streaming.</summary>
     Microsoft,
     /// <summary>ElevenLabs Scribe.</summary>
     ElevenLabs,
@@ -118,7 +118,7 @@ public static class TranscriptionProviderInfo
     {
         TranscriptionProvider.Gemini => "Gemini 3.5 Transcribe",
         TranscriptionProvider.Meta => "Meta Muse Voice Transcribe",
-        TranscriptionProvider.Microsoft => "Microsoft MAI-Transcribe-2",
+        TranscriptionProvider.Microsoft => "Microsoft MAI-Transcribe-2.5",
         TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v3",
         TranscriptionProvider.OpenAI => "OpenAI GPT-Transcribe",
         TranscriptionProvider.Xai => "xAI Grok Voice Transcribe 2.0",

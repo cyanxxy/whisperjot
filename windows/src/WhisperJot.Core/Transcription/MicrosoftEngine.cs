@@ -20,7 +20,7 @@ using WhisperJot.Core.Network;
 namespace WhisperJot.Core.Transcription;
 
 /// <summary>
-/// Microsoft's MAI-Transcribe-2 on an Azure "Microsoft Foundry resource for
+/// Microsoft's MAI-Transcribe-2.5 on an Azure "Microsoft Foundry resource for
 /// Speech": request definition, error mapping and response parsing, as pure
 /// functions. From Learn as of 2026-10-21: "MAI-Transcribe in Azure Speech"
 /// (enhancedMode, transcribeStyle, phraseList, locales; WAV, MP3 or FLAC),
@@ -28,11 +28,17 @@ namespace WhisperJot.Core.Transcription;
 /// 2025-10-15 (Ocp-Apim-Subscription-Key, TranscribeResult, Error), the fast
 /// transcription guide (profanityFilterMode defaults to Masked) and the LLM
 /// speech regions table. Pinned by shared/vectors/microsoft.json.
+/// <para>
+/// 2.5 takes the request 2 did ("MAI-Transcribe in Azure Speech", read
+/// 2026-12-04): <c>enhancedMode.model</c> is "MAI-Transcribe-2" or
+/// "MAI-Transcribe-2.5", and both take the same parameters in the same
+/// regions. It is a public preview (Microsoft's announcement of 2026-12-03).
+/// </para>
 /// </summary>
 public static class MicrosoftApi
 {
     /// <summary>The model used unless one is pinned in Settings → Advanced.</summary>
-    public const string DefaultModel = "MAI-Transcribe-2";
+    public const string DefaultModel = "MAI-Transcribe-2.5";
 
     /// <summary>The REST API version both calls use.</summary>
     public const string ApiVersion = "2025-10-15";
@@ -94,7 +100,7 @@ public static class MicrosoftApi
             // The resource exists but does not serve this: usually a region without MAI-Transcribe.
             404 => new TranscriptionException(
                 TranscriptionErrorKind.ModelUnavailable,
-                (message is null ? string.Empty : message + " ") + $"(MAI-Transcribe-2 runs in {string.Join(", ", BatchRegions)})",
+                (message is null ? string.Empty : message + " ") + $"(MAI-Transcribe runs in {string.Join(", ", BatchRegions)})",
                 model),
             429 => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
             >= 500 and <= 599 => new TranscriptionException(TranscriptionErrorKind.Network, $"http_{status}"),
@@ -154,7 +160,7 @@ public static class MicrosoftApi
 }
 
 /// <summary>
-/// MAI-Transcribe-2 for a recording, through the synchronous transcription
+/// MAI-Transcribe-2.5 for a recording, through the synchronous transcription
 /// endpoint: <c>definition</c> (JSON) and <c>audio</c> as multipart.
 /// </summary>
 public sealed class MicrosoftEngine : ITranscriptionEngine

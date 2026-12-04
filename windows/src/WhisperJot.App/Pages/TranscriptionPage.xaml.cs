@@ -363,8 +363,8 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         OpenRouterModelPicker.IsEnabled = entries.Count > 0;
         OpenRouterModelPicker.PlaceholderText = entries.Count > 0 ? "Choose a model" : "Model list unavailable";
         OpenRouterModelNote.Text = entries.Count > 0
-            ? $"{catalog.Count} speech-to-text models. Dictionary terms are left off for a model that can't take them."
-            : "Couldn't load OpenRouter's model list — you can type a model in Advanced.";
+            ? $"{catalog.Count} models. Any other OpenRouter model can be typed in Advanced."
+            : "No OpenRouter models to offer right now — you can type one in Advanced.";
     }
 
     private void OnOpenRouterModelChanged(object sender, SelectionChangedEventArgs e)

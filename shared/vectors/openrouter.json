@@ -1,35 +1,36 @@
 {
   "catalog" : [
     {
-      "body" : "{\"data\":[{\"id\":\"openai/whisper-1\",\"name\":\"OpenAI: Whisper\"},{\"id\":\"google/chirp-3\"},{\"id\":\"bare\"},{\"name\":\"no id\"},{\"id\":\"x/b\",\"name\":\"Whisper 10\"},{\"id\":\"x/a\",\"name\":\"Whisper 9\"},{\"id\":\"x/c\",\"name\":\"whisper\"},{\"id\":\"x/d\",\"name\":\"Ünicode\"},{\"id\":\"x/e\",\"name\":\"Zed\"}]}",
+      "body" : "{\"data\":[{\"id\":\"openai/whisper-1\",\"name\":\"OpenAI: Whisper\"},{\"id\":\"google/gemini-3.5-transcribe\"},{\"id\":\"bare\"},{\"name\":\"no id\"},{\"id\":\"openai/gpt-transcribe\",\"name\":\"Whisper 10\"},{\"id\":\"meta/muse-voice-transcribe-1.0\",\"name\":\"Whisper 9\"},{\"id\":\"x-ai/grok-stt-2.0\",\"name\":\"whisper\"},{\"id\":\"microsoft/mai-transcribe-2.5\",\"name\":\"Ünicode\"}]}",
       "models" : [
         {
-          "id" : "google/chirp-3",
-          "name" : "google/chirp-3"
+          "id" : "google/gemini-3.5-transcribe",
+          "name" : "google/gemini-3.5-transcribe"
         },
         {
-          "id" : "openai/whisper-1",
-          "name" : "OpenAI: Whisper"
-        },
-        {
-          "id" : "x/c",
+          "id" : "x-ai/grok-stt-2.0",
           "name" : "whisper"
         },
         {
-          "id" : "x/b",
+          "id" : "openai/gpt-transcribe",
           "name" : "Whisper 10"
         },
         {
-          "id" : "x/a",
+          "id" : "meta/muse-voice-transcribe-1.0",
           "name" : "Whisper 9"
         },
         {
-          "id" : "x/e",
-          "name" : "Zed"
-        },
-        {
-          "id" : "x/d",
+          "id" : "microsoft/mai-transcribe-2.5",
           "name" : "Ünicode"
+        }
+      ]
+    },
+    {
+      "body" : "{\"data\":[{\"id\":\"microsoft/mai-transcribe-2\",\"name\":\"Microsoft AI: MAI-Transcribe 2\"},{\"id\":\"microsoft/mai-transcribe-2.5\",\"name\":\"Microsoft AI: MAI-Transcribe 2.5\"},{\"id\":\"microsoft/mai-transcribe-1.5\",\"name\":\"Microsoft AI: MAI-Transcribe 1.5\"},{\"id\":\"microsoft/azure-llm-speech\",\"name\":\"Microsoft: Azure LLM Speech\"}]}",
+      "models" : [
+        {
+          "id" : "microsoft/mai-transcribe-2.5",
+          "name" : "Microsoft AI: MAI-Transcribe 2.5"
         }
       ]
     },
@@ -734,11 +735,11 @@
   ],
   "formats" : [
     {
-      "model" : "microsoft/mai-transcribe-2",
+      "model" : "microsoft/mai-transcribe-2.5",
       "wav" : true
     },
     {
-      "model" : "microsoft/mai-transcribe-1.5",
+      "model" : "microsoft/mai-transcribe-2",
       "wav" : true
     },
     {
@@ -893,6 +894,31 @@
       "status" : 422
     },
     {
+      "body" : "{\"error\":{\"message\":\"The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.\",\"code\":400},\"user_id\":\"user_x\"}",
+      "error" : {
+        "detail" : "The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Model google/gemini-3.5-transcribe does not exist\",\"code\":400}}",
+      "error" : {
+        "detail" : "Model google/gemini-3.5-transcribe does not exist",
+        "kind" : "modelUnavailable",
+        "model" : "google/gemini-3.5-transcribe"
+      },
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"message\":\"Model nobody/nothing does not exist\",\"code\":400}}",
+      "error" : {
+        "detail" : "Model nobody/nothing does not exist",
+        "kind" : "badRequest"
+      },
+      "status" : 400
+    },
+    {
       "body" : "{\"error\":{\"message\":\"Not Found\",\"code\":404}}",
       "error" : {
         "detail" : "Not Found",
@@ -1002,6 +1028,22 @@
     {
       "error" : {
         "detail" : "unsupported format",
+        "kind" : "badRequest"
+      },
+      "maySurfaceKeyterms" : false,
+      "refusesKeyterms" : false
+    },
+    {
+      "error" : {
+        "detail" : "The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.",
+        "kind" : "badRequest"
+      },
+      "maySurfaceKeyterms" : false,
+      "refusesKeyterms" : true
+    },
+    {
+      "error" : {
+        "detail" : "HTTP 400: Invalid request.",
         "kind" : "badRequest"
       },
       "maySurfaceKeyterms" : false,

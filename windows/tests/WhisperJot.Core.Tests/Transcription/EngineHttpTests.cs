@@ -138,10 +138,11 @@ public sealed class EngineHttpTests
     [Fact]
     public async Task OpenRouter_remembers_a_model_that_refuses_keyterms()
     {
+        // OpenRouter's own refusal, as the live API words it (2026-12-04).
         var handler = new RecordingHandler()
-            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Model openai/whisper-1 cannot use keyterms","code":400}}""")
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.","code":400}}""")
             .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "sk-or-test", () => "openai/whisper-1", new FakeTimeProvider());
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "sk-or-test", () => "openai/whisper-large-v3", new FakeTimeProvider());
         var token = TestContext.Current.CancellationToken;
 
         // The refusal goes up: the resend without keywords is the shared service's, as for every engine.
@@ -158,26 +159,45 @@ public sealed class EngineHttpTests
         Assert.Contains("name=\"keyterms[]\"", requests[0].BodyText, StringComparison.Ordinal);
         // The next dictation does not pay a rejected upload first.
         Assert.DoesNotContain("keyterms[]", requests[1].BodyText, StringComparison.Ordinal);
-        Assert.Contains("\r\n\r\nopenai/whisper-1\r\n", requests[1].BodyText, StringComparison.Ordinal);
+        Assert.Contains("\r\n\r\nopenai/whisper-large-v3\r\n", requests[1].BodyText, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task A_model_whose_vendor_fails_on_keyterms_gets_the_same_audio_without_them()
+    public async Task OpenRouter_other_bad_requests_keep_the_keyterms()
     {
-        // MAI-Transcribe through OpenRouter: an option Azure does not take comes back as a 502, not a 400.
+        // A vendor's own 400 may be about one term: remembered, it would switch the Dictionary off until relaunch.
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"HTTP 400: Invalid request.","code":400}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Hi."}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "openai/whisper-1", new FakeTimeProvider());
+        var token = TestContext.Current.CancellationToken;
+
+        await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Contains("keyterms[]", handler.Requests[1].BodyText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_vendor_failure_gets_the_same_audio_without_keyterms_and_the_next_dictation_keeps_them()
+    {
+        // A 502 says the vendor failed, not why: one bad moment upstream must not switch the Dictionary off.
         var handler = new RecordingHandler()
             .Respond(HttpStatusCode.BadGateway, """{"error":{"message":"Provider returned error","code":502}}""")
             .Respond(HttpStatusCode.OK, """{"text":"Heard."}""")
             .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2", new FakeTimeProvider());
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", new FakeTimeProvider());
         var token = TestContext.Current.CancellationToken;
 
         Assert.Equal("Heard.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
         Assert.Equal("Again.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
 
         Assert.Equal(3, handler.Requests.Count);
-        Assert.Contains("keyterms[]", handler.Requests[0].BodyText, StringComparison.Ordinal);
-        Assert.All(handler.Requests.Skip(1), r => Assert.DoesNotContain("keyterms[]", r.BodyText, StringComparison.Ordinal));
+        Assert.Equal(
+            [true, false, true],
+            handler.Requests.Select(r => r.BodyText.Contains("keyterms[]", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -187,7 +207,7 @@ public sealed class EngineHttpTests
             .Respond(HttpStatusCode.BadGateway, "")
             .Respond(HttpStatusCode.BadGateway, "")
             .Respond(HttpStatusCode.OK, """{"text":"Back."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2", new FakeTimeProvider());
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", new FakeTimeProvider());
         var token = TestContext.Current.CancellationToken;
 
         await Assert.ThrowsAsync<TranscriptionException>(() =>
@@ -197,8 +217,24 @@ public sealed class EngineHttpTests
         Assert.Contains("keyterms[]", handler.Requests[2].BodyText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_model_OpenRouter_does_not_have_is_unavailable_not_a_bad_request()
+    {
+        // The live API answers 400, which as a bad request was uploaded again without the Dictionary and then failed for good.
+        var handler = new RecordingHandler()
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Model microsoft/mai-transcribe-9 does not exist","code":400}}""");
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-9", new FakeTimeProvider());
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() =>
+            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
+        Assert.Equal("microsoft/mai-transcribe-9", error.Model);
+        Assert.Single(handler.Requests);
+    }
+
     [Theory]
-    [InlineData("microsoft/mai-transcribe-2", "audio/wav")]
+    [InlineData("microsoft/mai-transcribe-2.5", "audio/wav")]
     [InlineData("meta/muse-voice-transcribe-1.0", "audio/wav")]
     [InlineData("google/gemini-3.5-transcribe", "audio/flac")]
     public async Task OpenRouter_gets_the_audio_its_model_is_documented_with(string model, string type)
@@ -255,22 +291,6 @@ public sealed class EngineHttpTests
         Assert.Single(handler.Requests);
     }
 
-    [Fact]
-    public async Task OpenRouter_other_bad_requests_keep_the_keyterms()
-    {
-        var handler = new RecordingHandler()
-            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Unsupported audio","code":400}}""")
-            .Respond(HttpStatusCode.OK, """{"text":"Hi."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", time: new FakeTimeProvider());
-        var token = TestContext.Current.CancellationToken;
-
-        await Assert.ThrowsAsync<TranscriptionException>(() =>
-            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
-        await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
-
-        Assert.Contains("keyterms[]", handler.Requests[1].BodyText, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(HttpStatusCode.OK, "valid")]
     [InlineData(HttpStatusCode.Unauthorized, "User not found.")]
@@ -308,13 +328,19 @@ public sealed class EngineHttpTests
     public async Task OpenRouter_catalog_offers_only_models_that_can_be_pinned()
     {
         var handler = new RecordingHandler().Respond(HttpStatusCode.OK,
-            """{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"}]}""");
+            """{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/gemini-3.5-transcribe"},{"id":"microsoft/mai-transcribe-2.5","name":"Microsoft AI: MAI-Transcribe 2.5"},{"id":"bare"},{"name":"no id"}]}""");
 
         using var http = new HttpClient(handler);
 
         var models = await OpenRouterApi.TranscriptionModelsAsync(http, TestContext.Current.CancellationToken);
 
-        Assert.Equal([new OpenRouterModel("google/chirp-3", "google/chirp-3"), new OpenRouterModel("openai/whisper-1", "OpenAI: Whisper")], models);
+        // Only the supported models are offered, not everything OpenRouter lists.
+        Assert.Equal(
+            [
+                new OpenRouterModel("google/gemini-3.5-transcribe", "google/gemini-3.5-transcribe"),
+                new OpenRouterModel("microsoft/mai-transcribe-2.5", "Microsoft AI: MAI-Transcribe 2.5"),
+            ],
+            models);
         Assert.Equal(new Uri("https://openrouter.ai/api/v1/models?output_modalities=transcription"), handler.Requests[0].Uri);
         Assert.False(handler.Requests[0].Headers.ContainsKey("Authorization"));
         Assert.Empty(OpenRouterApi.Catalog("garbage"u8));

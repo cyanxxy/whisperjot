@@ -1177,7 +1177,7 @@ private struct ServiceModelSection: View {
             text += " Live uses the streaming deployment set in Transcription."
         }
         if provider == .openRouter {
-            text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Type any OpenRouter model as vendor/model — for one the picker in Transcription doesn't list yet."
+            text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Type any other OpenRouter model as vendor/model — the picker in Transcription offers only the supported ones."
         }
         return text
     }
@@ -2054,10 +2054,10 @@ extension SettingsStore.TranscriptionProvider {
     }
 }
 
-/// OpenRouter's model, chosen from its live speech-to-text catalog. The list
-/// changes as vendors join, so it is read when the row appears rather than
-/// baked into the app; a model pinned in Advanced that the catalog does not
-/// list stays shown as the selection.
+/// OpenRouter's model, chosen from the supported ones its live catalog
+/// lists. The catalog is read when the row appears, so a model OpenRouter
+/// has dropped is not offered; a model pinned in Advanced that is not among
+/// them stays shown as the selection.
 private struct OpenRouterModelPicker: View {
     private let settings = SettingsStore()
     @State private var catalog: [OpenRouter.CatalogModel] = []
@@ -2095,8 +2095,8 @@ private struct OpenRouterModelPicker: View {
 
     private var caption: String {
         if loading { return "Loading OpenRouter's speech-to-text models…" }
-        if catalog.isEmpty { return "Couldn't load OpenRouter's model list — you can type a model in Advanced." }
-        return "\(catalog.count) models. Dictionary terms are left off for a model that can't take them."
+        if catalog.isEmpty { return "No OpenRouter models to offer right now — you can type one in Advanced." }
+        return "\(catalog.count) models. Any other OpenRouter model can be typed in Advanced."
     }
 }
 

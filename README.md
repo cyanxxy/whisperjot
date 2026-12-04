@@ -101,12 +101,12 @@ word.
 | Service | Smart cleanup | Live streaming | Runs |
 |---|:---:|:---:|---|
 | **Google Gemini 3.5 Transcribe** *(default)* | ✓ | ✓ | Cloud, your key |
-| **Microsoft MAI-Transcribe-2** | ✓ | ✓ | Cloud, your key |
+| **Microsoft MAI-Transcribe-2.5** | ✓ | ✓ | Cloud, your key |
 | **xAI Grok Voice Transcribe 2.0** | ✓ | ✓ | Cloud, your key |
 | **ElevenLabs Scribe v3** | ✓ | ✗ | Cloud, your key |
 | **OpenAI GPT-Transcribe** | ✗ | ✗ | Cloud, your key |
 | **Meta Muse Voice Transcribe** | ✗ | ✗ | Cloud, your key |
-| **OpenRouter** (any model in its speech-to-text catalog: Whisper, Deepgram, AssemblyAI, Voxtral, Qwen3-ASR…) | ✗ | ✗ | Cloud, your OpenRouter key |
+| **OpenRouter** (Gemini 3.5 Transcribe, MAI-Transcribe-2.5, GPT-Transcribe, Muse Voice Transcribe or Grok STT 2.0, on one key) | ✗ | ✗ | Cloud, your OpenRouter key |
 | **NVIDIA Parakeet** (v3 · Ultra) | ✗ | ✓ | 🖥️ **On your Mac** |
 | **Apple Speech** | ✗ | ✗ | 🖥️ **On your Mac** |
 | **Local GGUF models** (Whisper · Qwen3-ASR · SenseVoice · GigaAM) | ✗ | ✗ | 🖥️ **On your Mac** |

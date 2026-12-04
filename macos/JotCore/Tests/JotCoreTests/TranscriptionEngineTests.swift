@@ -119,7 +119,7 @@ final class TranscriptionEngineTests: XCTestCase {
         let definition = Microsoft.definition(keywords: ["Jot"], clean: true)
         let enhanced = definition["enhancedMode"] as? [String: Any]
         XCTAssertEqual(enhanced?["enabled"] as? Bool, true)
-        XCTAssertEqual(enhanced?["model"] as? String, "MAI-Transcribe-2")
+        XCTAssertEqual(enhanced?["model"] as? String, "MAI-Transcribe-2.5")
         XCTAssertEqual((enhanced?["modelOptions"] as? [String: Any])?["transcribeStyle"] as? String, "clean")
         XCTAssertEqual(definition["profanityFilterMode"] as? String, "None", "the service masks by default")
         XCTAssertEqual((definition["phraseList"] as? [String: Any])?["phrases"] as? [String], ["Jot"])
@@ -141,7 +141,7 @@ final class TranscriptionEngineTests: XCTestCase {
         guard case .modelUnavailable(let model, let detail) = Microsoft.httpError(status: 404, data: Data()) else {
             return XCTFail("404 names the model")
         }
-        XCTAssertEqual(model, "MAI-Transcribe-2")
+        XCTAssertEqual(model, "MAI-Transcribe-2.5")
         XCTAssertTrue(detail?.contains("westus2") == true, "says which regions serve it")
     }
 
@@ -293,12 +293,38 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertNotNil(SettingsStore.modelOverrideProblem("openai/gpt-transcribe", for: .openAI))
     }
 
-    /// Only a 400 that names keyterms is retried without them: any other bad
-    /// request would fail the same way twice, at the price of two uploads.
-    func testOpenRouterRetriesOnlyAKeytermRefusal() {
-        XCTAssertTrue(OpenRouter.refusesKeyterms(.badRequest("Model openai/whisper-1 cannot use keyterms")))
-        XCTAssertFalse(OpenRouter.refusesKeyterms(.badRequest("Unsupported audio format")))
-        XCTAssertFalse(OpenRouter.refusesKeyterms(.modelUnavailable(model: "keyterms/x", detail: nil)))
+    /// OpenRouter's own refusal names keyterms, and the model gets none from
+    /// then on. Any other 400 is passed up after the one upload and says
+    /// nothing about the model: one term a vendor dislikes must not switch
+    /// the Dictionary off until relaunch.
+    func testOpenRouterRemembersOnlyARefusalThatNamesKeyterms() async throws {
+        let settings = SettingsStore()
+        defer { settings.setModelOverride("", for: .openRouter) }
+        let caf = try capture()
+        func keytermsSent(after refusal: String, model: String) async throws -> [Bool] {
+            settings.setModelOverride(model, for: .openRouter)
+            ScriptedReplies.load([
+                (400, [:], #"{"error":{"message":"\#(refusal)","code":400}}"#), (200, [:], #"{"text":"Again."}"#),
+            ])
+            let engine = OpenRouterEngine(apiKey: { "k" }, protocolClasses: [ScriptedReplies.self])
+            do {
+                _ = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
+                XCTFail("the refusal goes up: the resend is the shared service's")
+            } catch let error as TranscriptionError {
+                XCTAssertEqual(error, .badRequest(refusal))
+            }
+            _ = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
+            return ScriptedReplies.bodies.map { $0.contains("keyterms[]") }
+        }
+
+        let named = try await keytermsSent(
+            after: "The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.",
+            model: "openai/whisper-large-v3"
+        )
+        let unnamed = try await keytermsSent(after: "HTTP 400: Invalid request.", model: "openai/whisper-1")
+
+        XCTAssertEqual(named, [true, false])
+        XCTAssertEqual(unnamed, [true, true])
     }
 
     /// A 0.2 s capture, in the format the app records.
@@ -315,12 +341,12 @@ final class TranscriptionEngineTests: XCTestCase {
         return url
     }
 
-    /// MAI-Transcribe through OpenRouter: an option Azure does not take comes
-    /// back as a 502, not a 400. The same audio goes once more without the
-    /// terms, and the model gets none from then on.
+    /// A 502 says the vendor failed, not why. The same audio goes once more
+    /// without the terms, and the next dictation sends them again: one bad
+    /// moment upstream must not switch the Dictionary off until relaunch.
     func testOpenRouterResendsWithoutKeytermsWhenTheVendorFails() async throws {
         let settings = SettingsStore()
-        settings.setModelOverride("microsoft/mai-transcribe-2", for: .openRouter)
+        settings.setModelOverride("microsoft/mai-transcribe-2.5", for: .openRouter)
         defer { settings.setModelOverride("", for: .openRouter) }
         ScriptedReplies.load([
             (502, [:], #"{"error":{"message":"Provider returned error","code":502}}"#),
@@ -334,8 +360,33 @@ final class TranscriptionEngineTests: XCTestCase {
         let again = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
 
         XCTAssertEqual([heard, again], ["Heard.", "Again."])
-        XCTAssertEqual(ScriptedReplies.bodies.map { $0.contains("keyterms[]") }, [true, false, false])
+        XCTAssertEqual(ScriptedReplies.bodies.map { $0.contains("keyterms[]") }, [true, false, true])
         XCTAssertTrue(ScriptedReplies.bodies.allSatisfy { $0.contains("audio.wav") })
+    }
+
+    /// OpenRouter answers a model it does not have with a 400. Read as a bad
+    /// request, the recording was uploaded again without the Dictionary and
+    /// then failed for good; it waits for Settings instead.
+    func testOpenRouterTreatsAMissingModelAsUnavailableNotAsABadRequest() async throws {
+        let settings = SettingsStore()
+        settings.setModelOverride("microsoft/mai-transcribe-9", for: .openRouter)
+        defer { settings.setModelOverride("", for: .openRouter) }
+        ScriptedReplies.load([(400, [:], #"{"error":{"message":"Model microsoft/mai-transcribe-9 does not exist","code":400}}"#)])
+        XCTAssertEqual(
+            OpenRouter.httpError(status: 400, data: json(#"{"error":{"message":"Language xx does not exist"}}"#), model: "m"),
+            .badRequest("Language xx does not exist"), "only the model's own slug makes it a missing model"
+        )
+        let engine = OpenRouterEngine(apiKey: { "k" }, protocolClasses: [ScriptedReplies.self])
+
+        do {
+            _ = try await engine.transcribe(cafURL: try capture(), keywords: ["Kubernetes"], deadline: 30)
+            XCTFail("a missing model cannot transcribe")
+        } catch let error as TranscriptionError {
+            XCTAssertEqual(error, .modelUnavailable(
+                model: "microsoft/mai-transcribe-9", detail: "Model microsoft/mai-transcribe-9 does not exist"
+            ))
+        }
+        XCTAssertEqual(ScriptedReplies.bodies.count, 1)
     }
 
     /// Only seconds are waited for: an HTTP-date or junk header must fail
@@ -415,14 +466,16 @@ final class TranscriptionEngineTests: XCTestCase {
                        .modelUnavailable(model: "m", detail: "Key limit exceeded"))
     }
 
-    /// The catalog feeds the model picker, so an entry that could not be
-    /// pinned is never offered.
-    func testOpenRouterCatalogOffersOnlyPinnableModels() {
-        let body = json(#"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"}]}"#)
+    /// The catalog feeds the model picker, which offers the supported models
+    /// and not everything OpenRouter lists.
+    func testOpenRouterCatalogOffersOnlyTheSupportedModels() {
+        let body = json(#"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/gemini-3.5-transcribe"},"#
+            + #"{"id":"microsoft/mai-transcribe-2.5","name":"Microsoft AI: MAI-Transcribe 2.5"},{"id":"bare"},{"name":"no id"}]}"#)
         XCTAssertEqual(OpenRouter.catalog(from: body), [
-            .init(id: "google/chirp-3", name: "google/chirp-3"),
-            .init(id: "openai/whisper-1", name: "OpenAI: Whisper"),
+            .init(id: "google/gemini-3.5-transcribe", name: "google/gemini-3.5-transcribe"),
+            .init(id: "microsoft/mai-transcribe-2.5", name: "Microsoft AI: MAI-Transcribe 2.5"),
         ])
+        XCTAssertTrue(OpenRouter.offeredModels.contains(OpenRouter.defaultModel), "the default is always in the picker")
         XCTAssertEqual(OpenRouter.catalog(from: json("garbage")), [])
     }
 

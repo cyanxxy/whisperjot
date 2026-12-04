@@ -24,7 +24,7 @@ public enum SecretAccount
     Gemini,
     /// <summary>Meta Model API.</summary>
     Meta,
-    /// <summary>Azure Speech (Microsoft MAI-Transcribe-2).</summary>
+    /// <summary>Azure Speech (Microsoft MAI-Transcribe-2.5).</summary>
     Microsoft,
     /// <summary>ElevenLabs.</summary>
     ElevenLabs,

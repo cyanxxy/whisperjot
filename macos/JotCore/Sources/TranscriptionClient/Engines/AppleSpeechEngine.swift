@@ -17,26 +17,50 @@ import Foundation
 import Speech
 
 /// Apple's on-device speech recognition, through `SpeechAnalyzer` and
-/// `SpeechTranscriber` (the Speech framework's macOS 26 API, read from the
-/// MacOSX27.2 SDK's `Speech.swiftinterface` on 2026-11-08; the shipped
+/// `DictationTranscriber` (the Speech framework's macOS 26 API, read from the
+/// MacOSX27.2 SDK's `Speech.swiftinterface` on 2026-12-04; the shipped
 /// surface is what these calls are pinned to, not the WWDC talk).
+///
+/// Why `DictationTranscriber` rather than `SpeechTranscriber`: Apple documents
+/// `AnalysisContext.contextualStrings` for `DictationTranscriber` (up to ~100
+/// short phrases), so using `DictationTranscriber` with `.longDictation`
+/// actually biases the decoder towards the user's Dictionary while supporting
+/// hold-to-dictate recordings with punctuation.
 ///
 /// Why it is worth a second local model beside Parakeet: the assets belong to
 /// the OS, so there is nothing for us to download, verify or keep up to date;
-/// it covers locales Parakeet does not; and it is the only engine here that
-/// takes the user's Dictionary as a *bias on the decoder*
-/// (`AnalysisContext.contextualStrings`) instead of a string replacement
-/// afterwards.
-///
-/// What it is not: a streaming path. `SpeechTranscriber.Preset.transcription`
-/// is the batch, final-results-only preset, which is what a hold-to-dictate
-/// capture wants.
+/// it covers locales Parakeet does not; and it takes the user's Dictionary as
+/// a *bias on the decoder* (`AnalysisContext.contextualStrings`) instead of a
+/// string replacement afterwards.
 public enum AppleSpeech {
     public static let modelID = "apple-speech"
 
-    /// Whether this Mac has the framework's transcriber at all. False on
-    /// hardware or an install where Apple ships no assets.
+    /// Apple documents a cap of about 100 contextual phrases across tags for
+    /// `AnalysisContext.contextualStrings` (read 2026-12-04). Dictionary order
+    /// is preserved so starred/earlier terms survive the cap.
+    public static let maxContextualStrings = 100
+
+    /// Whether this Mac has the framework's on-device transcriber at all.
+    /// `DictationTranscriber` has no synchronous `isAvailable` property;
+    /// `SpeechTranscriber.isAvailable` reports the same hardware/OS support.
     public static var isAvailable: Bool { SpeechTranscriber.isAvailable }
+
+    /// Normalizes and caps Dictionary keywords for `AnalysisContext.contextualStrings`:
+    /// trimmed, non-empty, case-insensitively deduplicated in priority order,
+    /// capped at `maxContextualStrings`.
+    public static func contextualPhrases(from keywords: [String]) -> [String] {
+        var seen = Set<String>()
+        var phrases: [String] = []
+        phrases.reserveCapacity(min(keywords.count, maxContextualStrings))
+        for keyword in keywords {
+            let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard seen.insert(trimmed.lowercased()).inserted else { continue }
+            phrases.append(trimmed)
+            if phrases.count == maxContextualStrings { break }
+        }
+        return phrases
+    }
 
     /// The locale the framework will actually use for `requested`, through
     /// Apple's own equivalence (so `en_NL` resolves to `en-US`). nil when the
@@ -48,27 +72,27 @@ public enum AppleSpeech {
     /// the cursor. Nothing is worse than wrong words, so this refuses and
     /// Settings asks the user to pick a language it does have.
     public static func resolvedLocale(for requested: Locale = .current) async -> Locale? {
-        await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+        await DictationTranscriber.supportedLocale(equivalentTo: requested)
     }
 
     public static func supportedLocales() async -> [Locale] {
-        await SpeechTranscriber.supportedLocales
+        await DictationTranscriber.supportedLocales
     }
 
     public static func installedLocales() async -> [Locale] {
-        await SpeechTranscriber.installedLocales
+        await DictationTranscriber.installedLocales
     }
 
     /// Whether this locale's assets are on the Mac already.
     ///
     /// `installedLocales` is the authority, not `AssetInventory.status`:
     /// measured on macOS 27.2, a Mac with en-US listed in `installedLocales`
-    /// (and transcribing with it) still reports `.supported` for the
-    /// `.transcription` preset's modules. Reading status as "installed" here
-    /// would refuse every dictation on a Mac that is ready to go.
+    /// (and transcribing with it) can still report `.supported` for a preset's
+    /// modules. Reading status as "installed" here would refuse every dictation
+    /// on a Mac that is ready to go.
     public static func isInstalled(_ locale: Locale) async -> Bool {
         let wanted = locale.identifier(.bcp47)
-        return await SpeechTranscriber.installedLocales
+        return await DictationTranscriber.installedLocales
             .contains { $0.identifier(.bcp47) == wanted }
     }
 
@@ -106,8 +130,8 @@ public enum AppleSpeech {
         await Reservations.shared.release(locale)
     }
 
-    static func transcriber(_ locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, preset: .transcription)
+    static func transcriber(_ locale: Locale) -> DictationTranscriber {
+        DictationTranscriber(locale: locale, preset: .longDictation)
     }
 
     /// `AssetInventory` keeps a small, fixed number of locales reserved
@@ -201,11 +225,12 @@ public struct AppleSpeechEngine: TranscriptionEngine {
         let transcriber = AppleSpeech.transcriber(locale)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
 
-        if !keywords.isEmpty {
-            // Real decoder-side biasing, which is why the Dictionary is worth
-            // passing here at all.
+        let phrases = AppleSpeech.contextualPhrases(from: keywords)
+        if !phrases.isEmpty {
+            // Real decoder-side biasing on DictationTranscriber, capped to
+            // Apple's documented ~100-phrase budget.
             let context = AnalysisContext()
-            context.contextualStrings = [.general: keywords]
+            context.contextualStrings = [.general: phrases]
             try await analyzer.setContext(context)
         }
 
@@ -233,7 +258,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
     /// Volatile (in-progress) results are skipped: this path pastes once, at
     /// the end, so a partial would only risk duplicating a phrase.
     private static func collect(
-        _ results: some AsyncSequence<SpeechTranscriber.Result, any Error> & Sendable
+        _ results: some AsyncSequence<DictationTranscriber.Result, any Error> & Sendable
     ) async throws -> String {
         var pieces: [String] = []
         for try await result in results where result.isFinal {

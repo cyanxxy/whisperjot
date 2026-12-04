@@ -108,6 +108,17 @@ final class AppleSpeechTests: XCTestCase {
         }
     }
 
+    func testContextualPhrasesTrimDeduplicateAndCapAt100() {
+        let raw = ["  ", "Kubernetes", "kubernetes", "  WhisperJot  ", ""] + (1...120).map { "Term\($0)" }
+        let phrases = AppleSpeech.contextualPhrases(from: raw)
+        XCTAssertEqual(phrases.count, AppleSpeech.maxContextualStrings)
+        XCTAssertEqual(phrases.count, 100)
+        XCTAssertEqual(phrases.first, "Kubernetes")
+        XCTAssertEqual(phrases[1], "WhisperJot")
+        XCTAssertEqual(phrases[2], "Term1")
+        XCTAssertEqual(phrases.last, "Term98")
+    }
+
     // MARK: - Helpers
 
     /// One second of 16 kHz mono silence, in the capture format. Shared with

@@ -14,12 +14,13 @@
 
 import Foundation
 
-/// ElevenLabs Scribe v2: `POST https://api.elevenlabs.io/v1/speech-to-text`,
-/// from the API reference and OpenAPI document as of 2026-10-18 (the 401
-/// body was confirmed against the live API with a fake key).
+/// ElevenLabs Scribe v3: `POST https://api.elevenlabs.io/v1/speech-to-text`,
+/// from the API reference as of 2026-12-04 (`scribe_v3` superseded `scribe_v2`
+/// on 2026-11-10 with the same request fields; the 401 body was confirmed
+/// against the live API with a fake key).
 public enum ElevenLabs {
     public static let host = URL(string: "https://api.elevenlabs.io")!
-    public static let defaultModel = "scribe_v2"
+    public static let defaultModel = "scribe_v3"
     /// The default, or the model pinned in Settings → Advanced; read per request.
     public static var model: String { SettingsStore().modelOverride(for: .elevenLabs) ?? defaultModel }
     /// Past 100 keyterms a request bills at least 20 seconds, which for a

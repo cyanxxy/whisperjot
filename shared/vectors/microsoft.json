@@ -2,9 +2,12 @@
   "apiVersion" : "2025-10-15",
   "batchRegions" : [
     "centralindia",
+    "centralus",
     "eastus",
     "northeurope",
     "southeastasia",
+    "swedencentral",
+    "westeurope",
     "westus",
     "westus2"
   ],
@@ -177,7 +180,7 @@
     {
       "body" : "",
       "error" : {
-        "detail" : "(MAI-Transcribe-2 runs in centralindia, eastus, northeurope, southeastasia, westus, westus2)",
+        "detail" : "(MAI-Transcribe-2 runs in centralindia, centralus, eastus, northeurope, southeastasia, swedencentral, westeurope, westus, westus2)",
         "kind" : "modelUnavailable",
         "model" : "MAI-Transcribe-2"
       },
@@ -186,7 +189,7 @@
     {
       "body" : "{\"error\":{\"code\":\"NotFound\",\"message\":\"Resource not found\"}}",
       "error" : {
-        "detail" : "Resource not found (MAI-Transcribe-2 runs in centralindia, eastus, northeurope, southeastasia, westus, westus2)",
+        "detail" : "Resource not found (MAI-Transcribe-2 runs in centralindia, centralus, eastus, northeurope, southeastasia, swedencentral, westeurope, westus, westus2)",
         "kind" : "modelUnavailable",
         "model" : "MAI-Transcribe-2"
       },

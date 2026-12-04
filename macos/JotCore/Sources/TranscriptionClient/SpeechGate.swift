@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -27,8 +28,8 @@ public protocol SpeechDetecting: Sendable {
 }
 
 /// Silero VAD, as FluidAudio ships it for Core ML
-/// (`silero-vad-unified-256ms-v6.2.1`, checked against FluidAudio 0.17.7's
-/// `VadManager` on 2026-11-08).
+/// (`silero-vad-unified-256ms-v6.2.1`, checked against FluidAudio 0.18.5's
+/// `VadManager` and `ModelNames.VAD` on 2026-12-04).
 ///
 /// Why a model rather than the level gate alone: every transcription model
 /// invents text for audio without speech — a credit, a "Thank you.", a
@@ -37,10 +38,13 @@ public protocol SpeechDetecting: Sendable {
 /// catches a muted microphone without loading anything); this decides the
 /// cases it cannot.
 ///
-/// The model is loaded lazily and never on the dictation path: the first
-/// capture that wants it starts the load in the background and is gated by
-/// nothing, exactly as if the detector did not exist. From the load on, every
-/// capture is gated.
+/// Never downloads from the dictation path: `AGENTS.md` and `docs/PRIVACY.md`
+/// forbid unsolicited contact with `huggingface.co`. When the model is not yet
+/// on disk, `containsSpeech` returns `nil` immediately; only the user-started
+/// `download(progress:)` in Settings fetches it. Once on disk, `ready()`
+/// loads the compiled Core ML bundle straight from the filesystem and passes
+/// it to `VadManager(config:vadModel:)`, so the dictation path can never touch
+/// the network.
 public actor SileroSpeechDetector: SpeechDetecting {
     /// Probability at or above which a 256 ms chunk counts as speech.
     ///
@@ -61,11 +65,85 @@ public actor SileroSpeechDetector: SpeechDetecting {
     /// chunks would only make this stricter than the model's own resolution.
     public static let speechChunks = 1
 
+    /// FluidAudio's default cache root for models
+    /// (`~/Library/Application Support/FluidAudio/Models`).
+    public static var modelsRoot: URL {
+        let appSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first!
+        return appSupport
+            .appendingPathComponent("FluidAudio", isDirectory: true)
+            .appendingPathComponent("Models", isDirectory: true)
+    }
+
+    /// Directory holding the cached Silero VAD repository.
+    public static var directory: URL {
+        modelsRoot.appendingPathComponent(Repo.vad.folderName, isDirectory: true)
+    }
+
+    /// Path to the compiled Core ML bundle inside `directory`.
+    public static var modelURL: URL {
+        directory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
+    }
+
+    /// Whether the Silero VAD bundle is completely present on disk.
+    public static var isInstalled: Bool {
+        isInstalled(at: directory)
+    }
+
+    /// Load-ready check matching FluidAudio's `ModelCache.isCacheComplete`:
+    /// requires the compiled bundle's `coremldata.bin` and rejects a folder
+    /// with leftover `*.partial` files from an interrupted download.
+    static func isInstalled(at directory: URL) -> Bool {
+        let fm = FileManager.default
+        let bundle = directory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
+        guard fm.fileExists(atPath: bundle.appendingPathComponent("coremldata.bin").path) else {
+            return false
+        }
+        if let enumerator = fm.enumerator(at: bundle, includingPropertiesForKeys: nil) {
+            for case let file as URL in enumerator where file.pathExtension == "partial" {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// User-started download from Settings → Dictation. Fetches Silero VAD
+    /// (~1.2 MB) from Hugging Face into FluidAudio's cache and notifies UI.
+    public static func download(progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        try FileManager.default.createDirectory(at: modelsRoot, withIntermediateDirectories: true)
+        let handler: ProgressHandler?
+        if let progress {
+            handler = { update in progress(update.fractionCompleted) }
+        } else {
+            handler = nil
+        }
+        try await ModelHub.download(.vad, to: modelsRoot, progressHandler: handler)
+        progress?(1.0)
+        Log.transcription.info("Silero VAD speech detector downloaded")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "speechGateModel")
+    }
+
+    /// Removes the cached Silero VAD model from disk.
+    public static func remove() {
+        try? FileManager.default.removeItem(at: directory)
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "speechGateModel")
+    }
+
+    private let modelDirectory: URL
     private var manager: VadManager?
     private var loading: Task<VadManager, Error>?
     private var unavailable = false
 
-    public init() {}
+    public init() {
+        self.modelDirectory = Self.directory
+    }
+
+    /// Test seam: point at a temporary directory so tests can verify offline
+    /// behaviour without touching `~/Library/Application Support`.
+    init(modelDirectory: URL) {
+        self.modelDirectory = modelDirectory
+    }
 
     public func containsSpeech(cafURL: URL) async -> Bool? {
         guard let manager = ready() else { return nil }
@@ -88,14 +166,19 @@ public actor SileroSpeechDetector: SpeechDetecting {
         }
     }
 
-    /// The loaded model, or nil while it is not here yet — starting the load
-    /// without waiting for it.
+    /// The loaded model, or nil while it is not here yet — starting the local
+    /// disk load without waiting for it, and never initiating a download.
     private func ready() -> VadManager? {
         if let manager { return manager }
+        guard Self.isInstalled(at: modelDirectory) else { return nil }
         guard !unavailable, loading == nil else { return nil }
+        let bundleURL = modelDirectory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
         loading = Task { [config = Self.config] in
             let started = ContinuousClock.now
-            let manager = try await VadManager(config: config)
+            let mlConfig = MLModelConfiguration()
+            mlConfig.computeUnits = config.computeUnits
+            let model = try await MLModel.load(contentsOf: bundleURL, configuration: mlConfig)
+            let manager = VadManager(config: config, vadModel: model)
             Log.transcription.info("speech detector loaded in \(Self.milliseconds(since: started), privacy: .public) ms")
             return manager
         }
@@ -108,9 +191,8 @@ public actor SileroSpeechDetector: SpeechDetecting {
         do {
             manager = try await loading.value
         } catch {
-            // Includes the first-run download. One failure is not permanent —
-            // but retrying it on every dictation is not free either, so the
-            // detector stands down for this process and the level gate decides.
+            // A corrupt bundle on disk must not retry on every dictation;
+            // stand down for this process and let the level gate decide.
             unavailable = true
             Log.transcription.error(
                 "speech detector unavailable — level gate only: \(error.localizedDescription, privacy: .public)"

@@ -22,12 +22,12 @@ using WhisperJot.Core.Network;
 namespace WhisperJot.Core.Transcription;
 
 /// <summary>
-/// ElevenLabs Scribe v2, <c>POST https://api.elevenlabs.io/v1/speech-to-text</c>:
+/// ElevenLabs Scribe v3, <c>POST https://api.elevenlabs.io/v1/speech-to-text</c>:
 /// form fields, error mapping and response parsing, as pure functions. From the
-/// "Create transcript" reference, the OpenAPI document and the errors guide as
-/// of 2026-10-21 (xi-api-key; tag_audio_events defaults to true and
-/// timestamps_granularity to word; keyterm caps; 402 insufficient_credits).
-/// Pinned by shared/vectors/elevenlabs.json.
+/// "Create transcript" reference and errors guide as of 2026-12-04 (`scribe_v3`
+/// superseded `scribe_v2` on 2026-11-10; xi-api-key; tag_audio_events defaults
+/// to true and timestamps_granularity to word; keyterm caps; 402
+/// insufficient_credits). Pinned by shared/vectors/elevenlabs.json.
 /// </summary>
 public static class ElevenLabsApi
 {
@@ -35,7 +35,7 @@ public static class ElevenLabsApi
     public static readonly Uri Host = new("https://api.elevenlabs.io");
 
     /// <summary>The model used unless one is pinned in Settings → Advanced.</summary>
-    public const string DefaultModel = "scribe_v2";
+    public const string DefaultModel = "scribe_v3";
 
     /// <summary>
     /// Past 100 keyterms a request bills at least 20 seconds, which for a

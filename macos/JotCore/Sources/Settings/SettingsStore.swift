@@ -472,7 +472,7 @@ public struct SettingsStore: Sendable {
             case .gemini: return "Gemini 3.5 Transcribe"
             case .meta: return "Meta Muse Voice Transcribe"
             case .microsoft: return "Microsoft MAI-Transcribe-2"
-            case .elevenLabs: return "ElevenLabs Scribe v2"
+            case .elevenLabs: return "ElevenLabs Scribe v3"
             case .openAI: return "OpenAI GPT-Transcribe"
             case .xai: return "xAI Grok Voice Transcribe 2.0"
             // The slug is the only name every model in the catalog has.

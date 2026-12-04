@@ -166,13 +166,46 @@ final class TranscriptionEngineTests: XCTestCase {
 
     func testMicrosoftLiveFinalIsTheCompletedTranscriptOnly() {
         let dialect = MicrosoftLiveDialect(deployment: "dep")
-        XCTAssertEqual(dialect.decode(json(#"{"type":"conversation.item.input_audio_transcription.delta","delta":"Ship"}"#)), [.partial("Ship")])
-        XCTAssertEqual(dialect.decode(json(#"{"type":"conversation.item.input_audio_transcription.intermediate","intermediate":"Ship it"}"#)), [.partial("Ship it")])
+        XCTAssertEqual(dialect.decode(json(#"{"type":"conversation.item.input_audio_transcription.delta","delta":"Ship"}"#)), [.partialDelta("Ship")])
+        XCTAssertEqual(dialect.decode(json(#"{"type":"conversation.item.input_audio_transcription.intermediate","intermediate":" it"}"#)), [.partial(" it")])
         XCTAssertEqual(dialect.decode(json(#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"Ship it."}"#)),
                        [.final("Ship it."), .turnComplete])
         XCTAssertEqual(dialect.decode(json(#"{"type":"error","error":{"message":"nope"}}"#)), [.failed("nope")])
         XCTAssertEqual(dialect.turnEndFrames(), [.text(#"{"type":"input_audio_buffer.commit"}"#)])
         XCTAssertEqual(dialect.audioFrame(Data([0, 1])), .text(#"{"audio":"AAE=","type":"input_audio_buffer.append"}"#))
+    }
+
+    func testMicrosoftLivePartialsAppendDeltasAndIntermediateTail() async throws {
+        let transport = ScriptedTransport(
+            script: [json(#"{"type":"session.created"}"#)],
+            replies: [
+                "session.update": [json(#"{"type":"session.updated"}"#)],
+                "input_audio_buffer.append": [
+                    json(#"{"type":"conversation.item.input_audio_transcription.delta","delta":"Ship"}"#),
+                    json(#"{"type":"conversation.item.input_audio_transcription.intermediate","intermediate":" i"}"#),
+                    json(#"{"type":"conversation.item.input_audio_transcription.delta","delta":" it"}"#),
+                    json(#"{"type":"conversation.item.input_audio_transcription.intermediate","intermediate":" now"}"#),
+                ],
+                "input_audio_buffer.commit": [
+                    json(#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"Ship it now."}"#),
+                ],
+            ]
+        )
+        let session = LiveTranscriptionSession(transport: transport, dialect: MicrosoftLiveDialect(deployment: "dep"))
+        let partials = await session.partials
+        let seen = Task { () -> [String] in
+            var previews: [String] = []
+            for await text in partials { previews.append(text) }
+            return previews
+        }
+        try await session.start(setupTimeout: 2)
+        session.enqueue(Data(repeating: 0, count: 640))
+        // Let the scripted replies reach the receive loop before commit ends the stream.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let outcome = await session.finish(deadline: 2)
+        let previews = await seen.value
+        XCTAssertEqual(outcome, .completed("Ship it now."))
+        XCTAssertEqual(previews.last, "Ship it now", "HUD preview must retain accumulated deltas plus intermediate tail")
     }
 
     /// A whole session through the real session actor: handshake reply,
@@ -202,7 +235,7 @@ final class TranscriptionEngineTests: XCTestCase {
 
     func testElevenLabsFieldsAndKeytermRules() {
         let fields = ElevenLabs.formFields(keywords: ["Jot", "a b c d e f", "x<y>", "Kubernetes"], clean: true)
-        XCTAssertEqual(fields.first?.value, "scribe_v2")
+        XCTAssertEqual(fields.first?.value, "scribe_v3")
         XCTAssertEqual(fields.first { $0.name == "tag_audio_events" }?.value, "false")
         XCTAssertEqual(fields.first { $0.name == "no_verbatim" }?.value, "true")
         XCTAssertEqual(fields.filter { $0.name == "keyterms" }.map(\.value), ["Jot", "Kubernetes"],

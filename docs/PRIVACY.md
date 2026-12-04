@@ -15,15 +15,16 @@ The app does not check for updates unless you turn that on. See
 
 1. **The audio of each dictation** (FLAC-compressed), sent to
    `generativelanguage.googleapis.com` — the only network host this app talks to
-   by default. If you switch the transcription service in Settings →
-   Transcription, the audio goes instead to that one service, and Google
-   receives no audio:
+   by default (unless you switch services, click Download for an on-device
+   model, or turn on update checks). If you switch the transcription service in
+   Settings → Transcription, the audio goes instead to that one service, and
+   Google receives no audio:
 
    | Service | Host |
    |---|---|
    | Meta Muse Voice Transcribe | `api.meta.ai` |
    | Microsoft MAI-Transcribe-2 (and -Streaming for Live) | your own Azure resource: `<name>.cognitiveservices.azure.com`, `<name>.services.ai.azure.com` |
-   | ElevenLabs Scribe v2 | `api.elevenlabs.io` |
+   | ElevenLabs Scribe v3 | `api.elevenlabs.io` |
    | OpenAI GPT-Transcribe | `api.openai.com` |
    | xAI Grok Voice Transcribe 2.0 | `api.x.ai` |
    | OpenRouter (any model in its speech-to-text catalog) | `openrouter.ai`, which forwards the audio to the company serving the model you pick (Google, OpenAI, ElevenLabs, Deepgram, AssemblyAI, Mistral and others). Your OpenRouter account's privacy settings — training, retention, zero data retention — decide which of them may receive it; WhisperJot sends no routing preferences of its own. Settings → Advanced also reads OpenRouter's public model list from `openrouter.ai`, without your key, to fill its model picker. |
@@ -35,11 +36,13 @@ The app does not check for updates unless you turn that on. See
    (Gemini, Microsoft or xAI) and is off for the others. Parakeet streams too,
    but entirely on this Mac — nothing leaves it either way.
 
-   The speech check that decides whether a recording holds any speech at all
-   runs on this Mac, on a model that ships inside the app. For uploads, a
-   recording it judges silent reaches no service at all; for live streaming, it
-   runs when you finish speaking so background noise isn't typed as a
-   hallucination.
+   The optional speech check that decides whether a recording holds any speech
+   at all runs on this Mac on Silero VAD (~1.2 MB), downloaded once from
+   `huggingface.co` only when you click Download in Settings → Dictation. Until
+   downloaded, nothing is fetched and no recording is dropped by it. Once
+   installed, for uploads a recording it judges silent reaches no service at
+   all; for live streaming, it runs when you finish speaking so background noise
+   isn't typed as a hallucination.
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct
@@ -106,16 +109,20 @@ it on in Settings → General → **Check for updates automatically**, or check
 once with **Check for Updates…** in the menu. A copy you built from source
 has no updater and neither control.
 
-- A check is one request for a small file, the update feed, from the address
-  shown under that switch. On, it happens about once a day.
+- A check is one request for a small file, the update feed, from the host
+  shown under that switch (for project releases on GitHub, `github.com`). On,
+  it happens about once a day.
 - The request carries what any web request does (your IP address) and a
   user-agent naming the app and its version, for example
   `WhisperJot/0.4.0 Sparkle/2.10.1`. Nothing about you, your Mac, your
   settings or your dictations: Sparkle's optional system profile is not
   enabled in this app.
 - If there is a newer version you are shown it and asked. Nothing is
-  downloaded or installed before you agree, and an update is installed only
-  if it carries the project's signature.
+  downloaded or installed before you agree; when you accept an update, Sparkle
+  downloads the signed disk image from the release download host listed in the
+  feed (for GitHub Releases, `github.com` and GitHub's release asset CDN,
+  `release-assets.githubusercontent.com` / `objects.githubusercontent.com`) and
+  installs it only if it carries the project's EdDSA signature.
 
 ## Learning from your edits
 

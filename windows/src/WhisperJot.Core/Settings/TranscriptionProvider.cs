@@ -119,7 +119,7 @@ public static class TranscriptionProviderInfo
         TranscriptionProvider.Gemini => "Gemini 3.5 Transcribe",
         TranscriptionProvider.Meta => "Meta Muse Voice Transcribe",
         TranscriptionProvider.Microsoft => "Microsoft MAI-Transcribe-2",
-        TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v2",
+        TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v3",
         TranscriptionProvider.OpenAI => "OpenAI GPT-Transcribe",
         TranscriptionProvider.Xai => "xAI Grok Voice Transcribe 2.0",
         // The slug is the only name every model in its catalog has.

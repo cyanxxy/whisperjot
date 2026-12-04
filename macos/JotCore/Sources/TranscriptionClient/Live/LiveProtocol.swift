@@ -22,8 +22,13 @@ public enum LiveEvent: Equatable, Sendable {
     /// before this arrives is buffered, not lost.
     case setupComplete
     /// A speculative hypothesis, replaced by later ones. **Display only.**
-    /// This must never reach the cursor, History, or `rawTranscript`.
+    /// Shown after any accumulated `.partialDelta` prefix. This must never
+    /// reach the cursor, History, or `rawTranscript`.
     case partial(String)
+    /// An incremental display fragment appended to the live preview (for
+    /// dialects like Azure Realtime that stream deltas piece by piece).
+    /// Replaces any prior speculative `.partial` tail. **Display only.**
+    case partialDelta(String)
     /// Authoritative text: in VERBATIM mode one finished segment, in SMART mode
     /// the whole cleaned transcript so far (each replaces the last, which the
     /// dialect's `joinFinals` owns). A turn may carry several of these, so one

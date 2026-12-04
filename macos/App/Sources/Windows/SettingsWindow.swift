@@ -413,6 +413,10 @@ struct DictationPane: View {
     @State private var checksPastes = SettingsStore().pasteWaitsForRead
     @State private var submits = SettingsStore().submitsAfterInsert
     @State private var speechGate = SettingsStore().speechGate
+    @State private var speechGateInstalled = SileroSpeechDetector.isInstalled
+    @State private var speechGateDownloading = false
+    @State private var speechGateDownloadProgress: Double = 0
+    @State private var speechGateError: String?
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var useScreenContext = SettingsStore().useScreenContext
@@ -448,12 +452,40 @@ struct DictationPane: View {
             // The one switch that can decide a recording holds nothing worth
             // sending, so it is a plain switch in plain sight rather than an
             // Advanced one: if it ever drops something you said, this is the
-            // control you need to find in a hurry.
+            // control you need to find in a hurry. Never auto-downloaded: the
+            // model is only fetched from huggingface.co when the user asks.
             Section {
-                Toggle("Skip recordings with no speech", isOn: $speechGate)
-                    .onChange(of: speechGate) { _, enabled in settings.setSpeechGate(enabled) }
+                Toggle(
+                    "Skip recordings with no speech",
+                    isOn: speechGateInstalled ? $speechGate : .constant(false)
+                )
+                .onChange(of: speechGate) { _, enabled in settings.setSpeechGate(enabled) }
+                .disabled(!speechGateInstalled)
+
+                if !speechGateInstalled {
+                    HStack {
+                        if speechGateDownloading {
+                            ProgressView(value: speechGateDownloadProgress)
+                                .progressViewStyle(.linear)
+                        } else {
+                            Button("Download speech detector (~1.2 MB)") {
+                                startSpeechDetectorDownload()
+                            }
+                        }
+                    }
+                    if let speechGateError {
+                        Text(speechGateError)
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(JotUI.Colors.error)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } footer: {
-                Text("Listens to the finished recording on this Mac — nothing is sent — and drops one with no speech in it. Every transcription model writes something for silence: a \"Thank you.\", a subtitle credit, a repeated phrase. Turn it off if a dictation of yours is ever dropped as silent; everything else works the same either way.")
+                if speechGateInstalled {
+                    Text("Listens to the finished recording on this Mac — nothing is sent — and drops one with no speech in it. Every transcription model writes something for silence: a \"Thank you.\", a subtitle credit, a repeated phrase. Turn it off if a dictation of yours is ever dropped as silent; everything else works the same either way.")
+                } else {
+                    Text("Listens on this Mac for whether anyone spoke, so no service invents words for silence. Needs a one-time download (~1.2 MB) from huggingface.co — nothing is downloaded until you click Download.")
+                }
             }
 
             Section {
@@ -579,6 +611,9 @@ struct DictationPane: View {
             if note.object as? String == "useScreenContext" {
                 useScreenContext = settings.useScreenContext
             }
+            if note.object as? String == "speechGateModel" {
+                speechGateInstalled = SileroSpeechDetector.isInstalled
+            }
             // Auto-degrade flips this one off after three gate trips, so a stale
             // ON toggle would make the user's next tap a silent no-op.
             if note.object as? String == "smartCleanupPass" {
@@ -604,7 +639,32 @@ struct DictationPane: View {
         }
         // Apple Intelligence is switched on in System Settings, so the answer
         // can have changed by the time this pane is looked at again.
-        .onAppear { onDeviceToneReady = AppleIntelligenceRewriter().isAvailable }
+        .onAppear {
+            onDeviceToneReady = AppleIntelligenceRewriter().isAvailable
+            speechGateInstalled = SileroSpeechDetector.isInstalled
+        }
+    }
+
+    private func startSpeechDetectorDownload() {
+        speechGateError = nil
+        speechGateDownloading = true
+        speechGateDownloadProgress = 0
+        Task {
+            do {
+                try await SileroSpeechDetector.download { fraction in
+                    Task { @MainActor in speechGateDownloadProgress = fraction }
+                }
+                await MainActor.run {
+                    speechGateDownloading = false
+                    speechGateInstalled = SileroSpeechDetector.isInstalled
+                }
+            } catch {
+                await MainActor.run {
+                    speechGateDownloading = false
+                    speechGateError = "The speech detector didn't download: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 }
 
@@ -1924,7 +1984,8 @@ struct TranscriptionServiceSection: View {
         case .meta:
             return "Recordings go to Meta's Model API (api.meta.ai) under your key and Meta's terms." + Self.sharedNote(provider)
         case .microsoft:
-            return "Recordings go to your Azure Speech resource — a Microsoft Foundry resource in centralindia, eastus, northeurope, southeastasia, westus or westus2. Live uses its MAI-Transcribe-2-Streaming deployment (a preview, with no SLA)." + Self.sharedNote(provider)
+            let regions = Microsoft.batchRegions.dropLast().joined(separator: ", ") + " or " + (Microsoft.batchRegions.last ?? "")
+            return "Recordings go to your Azure Speech resource — a Microsoft Foundry resource in \(regions). Live uses its MAI-Transcribe-2-Streaming deployment (a preview, with no SLA)." + Self.sharedNote(provider)
         case .elevenLabs:
             return "Recordings go to ElevenLabs (api.elevenlabs.io) under your key. Dictionary terms are billed as keyterm prompting (+20%)." + Self.sharedNote(provider)
         case .openAI:

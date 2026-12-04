@@ -103,7 +103,7 @@ word.
 | **Google Gemini 3.5 Transcribe** *(default)* | ✓ | ✓ | Cloud, your key |
 | **Microsoft MAI-Transcribe-2** | ✓ | ✓ | Cloud, your key |
 | **xAI Grok Voice Transcribe 2.0** | ✓ | ✓ | Cloud, your key |
-| **ElevenLabs Scribe v2** | ✓ | ✗ | Cloud, your key |
+| **ElevenLabs Scribe v3** | ✓ | ✗ | Cloud, your key |
 | **OpenAI GPT-Transcribe** | ✗ | ✗ | Cloud, your key |
 | **Meta Muse Voice Transcribe** | ✗ | ✗ | Cloud, your key |
 | **OpenRouter** (any model in its speech-to-text catalog: Whisper, Deepgram, AssemblyAI, Voxtral, Qwen3-ASR…) | ✗ | ✗ | Cloud, your OpenRouter key |

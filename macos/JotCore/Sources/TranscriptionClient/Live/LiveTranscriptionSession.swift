@@ -88,6 +88,7 @@ public actor LiveTranscriptionSession {
     private var receiveLoop: Task<Void, Never>?
 
     private var finals: [String] = []
+    private var accumulatedPartial: String = ""
     private var latestPartial: String = ""
     private var failure: String?
     private var didSetup = false
@@ -299,11 +300,19 @@ public actor LiveTranscriptionSession {
                 // final and an interim must deliver both.
                 for event in dialect.decode(frame) {
                     switch event {
+                    case .partialDelta(let chunk):
+                        accumulatedPartial += chunk
+                        latestPartial = ""
+                        let preview = accumulatedPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !preview.isEmpty { partialSink.yield(preview) }
                     case .partial(let text):
                         latestPartial = text
-                        partialSink.yield(text)
+                        let preview = (accumulatedPartial + latestPartial)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !preview.isEmpty { partialSink.yield(preview) }
                     case .final(let text):
                         finals.append(text)
+                        accumulatedPartial = ""
                         latestPartial = ""
                     case .turnComplete:
                         // Only an end-of-turn for OUR activityEnd counts. One that

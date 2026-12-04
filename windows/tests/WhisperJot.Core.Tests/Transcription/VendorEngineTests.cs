@@ -139,7 +139,7 @@ public sealed class VendorEngineTests
         Assert.Equal(new Uri("https://api.elevenlabs.io/v1/speech-to-text"), request.Uri);
         Assert.Equal("el-key", request.Headers["xi-api-key"]);
         var body = request.BodyText;
-        Assert.Equal("scribe_v2", Part(body, "model_id").Body);
+        Assert.Equal("scribe_v3", Part(body, "model_id").Body);
         Assert.Equal("false", Part(body, "tag_audio_events").Body);
         Assert.Equal("none", Part(body, "timestamps_granularity").Body);
         Assert.Equal("false", Part(body, "no_verbatim").Body);

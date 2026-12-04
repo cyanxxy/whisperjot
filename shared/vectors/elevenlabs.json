@@ -1,5 +1,5 @@
 {
-  "defaultModel" : "scribe_v2",
+  "defaultModel" : "scribe_v3",
   "extractText" : [
     {
       "body" : "{\"language_code\":\"en\",\"language_probability\":0.98,\"text\":\"Hello world!\",\"words\":[]}",
@@ -30,7 +30,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -54,7 +54,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -78,7 +78,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -116,7 +116,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -154,7 +154,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -197,7 +197,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -240,7 +240,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -280,7 +280,7 @@
       "fields" : [
         {
           "name" : "model_id",
-          "value" : "scribe_v2"
+          "value" : "scribe_v3"
         },
         {
           "name" : "tag_audio_events",
@@ -383,7 +383,7 @@
       "error" : {
         "detail" : "model not found",
         "kind" : "modelUnavailable",
-        "model" : "scribe_v2"
+        "model" : "scribe_v3"
       },
       "status" : 404
     },
@@ -391,7 +391,7 @@
       "body" : "",
       "error" : {
         "kind" : "modelUnavailable",
-        "model" : "scribe_v2"
+        "model" : "scribe_v3"
       },
       "status" : 404
     },

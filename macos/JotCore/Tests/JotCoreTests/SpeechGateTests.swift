@@ -108,12 +108,40 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
-    // MARK: - The setting
+    // MARK: - Local model presence (no unsolicited downloads)
 
+    func testUninstalledDetectorReturnsNilWithoutDownloading() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("whisperjot-vad-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        XCTAssertFalse(SileroSpeechDetector.isInstalled(at: tempDir))
+        let detector = SileroSpeechDetector(modelDirectory: tempDir)
+        let verdict = await detector.containsSpeech(cafURL: audio)
+        XCTAssertNil(verdict)
+        // Must not create or download anything into the empty cache directory.
+        let contents = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        XCTAssertTrue(contents.isEmpty, "dictation path must never download Silero VAD")
+    }
 
-    // MARK: - The threshold arithmetic
+    func testIsInstalledRequiresCoreMLDataAndNoPartials() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("whisperjot-vad-check-\(UUID().uuidString)", isDirectory: true)
+        let bundle = tempDir.appendingPathComponent("silero-vad-unified-256ms-v6.2.1.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        XCTAssertFalse(SileroSpeechDetector.isInstalled(at: tempDir))
+
+        let coremlData = bundle.appendingPathComponent("coremldata.bin")
+        try Data([0x01]).write(to: coremlData)
+        XCTAssertTrue(SileroSpeechDetector.isInstalled(at: tempDir))
+
+        let partial = bundle.appendingPathComponent("weights.partial")
+        try Data([0x02]).write(to: partial)
+        XCTAssertFalse(SileroSpeechDetector.isInstalled(at: tempDir))
+    }
 
     // MARK: - The queue's view of it
 

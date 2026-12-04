@@ -25,8 +25,12 @@ public enum Microsoft {
     public static var model: String { SettingsStore().modelOverride(for: .microsoft) ?? defaultModel }
     public static let defaultStreamingDeployment = "MAI-Transcribe-2-Streaming"
     static let apiVersion = "2025-10-15"
-    /// Where MAI-Transcribe is served for batch, per the regions table.
-    public static let batchRegions = ["centralindia", "eastus", "northeurope", "southeastasia", "westus", "westus2"]
+    /// Where MAI-Transcribe is served for batch, per the Learn regions table
+    /// as of 2026-12-04.
+    public static let batchRegions = [
+        "centralindia", "centralus", "eastus", "northeurope",
+        "southeastasia", "swedencentral", "westeurope", "westus", "westus2",
+    ]
 
     /// Why a typed resource name can't be used, or nil. It becomes a host
     /// name that receives the key, so only what Azure allows in one is let
@@ -225,7 +229,7 @@ public struct MicrosoftLiveDialect: LiveDialect {
         case "conversation.item.input_audio_transcription.intermediate":
             return (json["intermediate"] as? String).flatMap { $0.isEmpty ? nil : [.partial($0)] } ?? []
         case "conversation.item.input_audio_transcription.delta":
-            return (json["delta"] as? String).flatMap { $0.isEmpty ? nil : [.partial($0)] } ?? []
+            return (json["delta"] as? String).flatMap { $0.isEmpty ? nil : [.partialDelta($0)] } ?? []
         case "conversation.item.input_audio_transcription.completed":
             let text = (json["transcript"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return (text.isEmpty ? [] : [.final(text)]) + [.turnComplete]

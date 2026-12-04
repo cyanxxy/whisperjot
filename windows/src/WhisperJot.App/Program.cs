@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using WhisperJot.Core.Identity;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -30,9 +32,13 @@ internal static class Program
     internal const string InstanceKey = "main";
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        if (TryHandleProtocolArgs(args, out var exitCode))
+        {
+            return exitCode;
+        }
         var main = AppInstance.FindOrRegisterForKey(InstanceKey);
         if (!main.IsCurrent)
         {
@@ -48,5 +54,69 @@ internal static class Program
             _ = new App(main);
         });
         return 0;
+    }
+
+    /// <summary>
+    /// Registers the custom URL scheme for an unpackaged install (the Inno Setup
+    /// .exe). Packaged (MSIX) builds declare it in Package.appxmanifest instead;
+    /// calling RegisterForProtocolActivation in a packaged process throws
+    /// E_ILLEGAL_METHOD_CALL (Windows App SDK ActivationRegistrationManager docs,
+    /// read 2026-12-01).
+    /// </summary>
+    internal static void RegisterUnpackagedProtocol(AppIdentity identity)
+    {
+        if (AppFolders.IsPackaged || Environment.ProcessPath is not { Length: > 0 } exePath)
+        {
+            return;
+        }
+        ActivationRegistrationManager.RegisterForProtocolActivation(
+            identity.UrlScheme,
+            $"{exePath},0",
+            identity.DisplayName,
+            exePath);
+    }
+
+    /// <summary>What Windows App SDK protocol registration can throw when policy or registry blocks it.</summary>
+    internal static bool IsProtocolRegistrationFailure(Exception e) =>
+        e is COMException or UnauthorizedAccessException or InvalidOperationException;
+
+    private static bool TryHandleProtocolArgs(string[] args, out int exitCode)
+    {
+        exitCode = 0;
+        if (args.Length != 1)
+        {
+            return false;
+        }
+        if (string.Equals(args[0], "--register-protocol", StringComparison.Ordinal))
+        {
+            try
+            {
+                RegisterUnpackagedProtocol(WhisperJotServices.LoadIdentity());
+            }
+            catch (Exception e) when (IsProtocolRegistrationFailure(e))
+            {
+                exitCode = 1;
+            }
+            return true;
+        }
+        if (string.Equals(args[0], "--unregister-protocol", StringComparison.Ordinal))
+        {
+            if (!AppFolders.IsPackaged)
+            {
+                try
+                {
+                    var identity = WhisperJotServices.LoadIdentity();
+                    ActivationRegistrationManager.UnregisterForProtocolActivation(
+                        identity.UrlScheme,
+                        Environment.ProcessPath ?? string.Empty);
+                }
+                catch (Exception e) when (IsProtocolRegistrationFailure(e))
+                {
+                    exitCode = 1;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 }

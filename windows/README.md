@@ -123,10 +123,12 @@ On Windows, once per PC and then for every build:
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./scripts/setup.ps1        # .NET, CMake, C++ tools, and the Vulkan SDK (x64), if missing
 powershell -ExecutionPolicy Bypass -File ./scripts/build.ps1 -Run   # the on-device engine if it is not built yet, then the app
+powershell -ExecutionPolicy Bypass -File ./scripts/release.ps1      # installable Inno Setup .exe in artifacts/release/ (needs Inno Setup 6)
 ```
 
-The engine is transcribe.cpp, which publishes no Windows binaries, so
-`build.ps1` compiles it (with Vulkan on x64) and the DLLs go beside the app. The
+The engine is transcribe.cpp, whose releases have no Windows build for Arm64, so
+`build.ps1` compiles it (with Vulkan on x64) and the DLLs go beside the app. It
+compiles it again when the pinned revision moves. The
 app project refuses to build without it, because an app that lacks it looks the
 same and quietly has no local models: `-CpuOnly` asks for an engine without
 Vulkan, and `-p:AllowNoLocalEngine=true` for an app without one.

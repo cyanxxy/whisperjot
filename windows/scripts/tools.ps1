@@ -87,3 +87,31 @@ function Find-VulkanSdk {
 function Test-WindowsSdk {
     [bool](Get-ChildItem (Join-Path "${env:ProgramFiles(x86)}" 'Windows Kits/10/Include/*/um/windows.h') -ErrorAction SilentlyContinue)
 }
+
+# Inno Setup 6's command-line compiler (ISCC.exe), or null.
+function Find-InnoSetup {
+    $candidates = @(
+        (Get-Command iscc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+        (Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe')
+        (Join-Path "$env:ProgramFiles" 'Inno Setup 6/ISCC.exe')
+        (Join-Path "$env:LOCALAPPDATA" 'Programs/Inno Setup 6/ISCC.exe')
+    )
+    foreach ($iscc in $candidates | Where-Object { $_ } | Select-Object -Unique) {
+        if (Test-Path $iscc) { return $iscc }
+    }
+    return $null
+}
+
+# The newest Windows SDK signtool.exe for this host, or null.
+function Find-SignTool {
+    $fromPath = Get-Command signtool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if ($fromPath) { return $fromPath }
+    $archDir = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $kitRoot = Join-Path "${env:ProgramFiles(x86)}" 'Windows Kits/10/bin'
+    if (-not (Test-Path $kitRoot)) { return $null }
+    Get-ChildItem $kitRoot -Directory -ErrorAction SilentlyContinue |
+        Sort-Object { $v = $null; if ([version]::TryParse($_.Name, [ref] $v)) { $v } else { [version] '0.0' } } -Descending |
+        ForEach-Object { Join-Path $_.FullName "$archDir/signtool.exe" } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+}

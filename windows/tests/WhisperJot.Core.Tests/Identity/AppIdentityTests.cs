@@ -62,6 +62,42 @@ public sealed class AppIdentityTests
         Assert.Equal(identity.UrlScheme, (string?)manifest.Descendants(uap + "Protocol").Single().Attribute("Name"));
     }
 
+    [Fact]
+    public void The_shared_identity_matches_the_Windows_installer()
+    {
+        var identity = AppIdentity.Parse(SharedIdentity());
+        var iss = File.ReadAllText(FindUp(Path.Combine("windows", "installer", "WhisperJot.iss")));
+        var props = System.Xml.Linq.XDocument.Load(FindUp(Path.Combine("windows", "Directory.Build.props")));
+        var minVersion = props.Descendants("WindowsMinVersion").Single().Value.Trim();
+        var minVersionThreePart = minVersion.EndsWith(".0", StringComparison.Ordinal) ? minVersion[..^2] : minVersion;
+
+        Assert.Contains($"AppId={identity.AppId}", iss, StringComparison.Ordinal);
+        Assert.Contains($"AppName={identity.DisplayName}", iss, StringComparison.Ordinal);
+        Assert.Contains($"MinVersion={minVersionThreePart}", iss, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_app_version_matches_across_macOS_and_Windows()
+    {
+        var yml = File.ReadAllText(FindUp(Path.Combine("macos", "project.yml")));
+        var macMatch = System.Text.RegularExpressions.Regex.Match(yml, @"MARKETING_VERSION:\s*""([^""]+)""");
+        Assert.True(macMatch.Success, "MARKETING_VERSION not found in macos/project.yml");
+        var macVersion = macMatch.Groups[1].Value;
+
+        var props = System.Xml.Linq.XDocument.Load(FindUp(Path.Combine("windows", "Directory.Build.props")));
+        var winVersion = props.Descendants("Version").Single().Value.Trim();
+        Assert.Equal(macVersion, winVersion);
+
+        var manifest = System.Xml.Linq.XDocument.Load(
+            FindUp(Path.Combine("windows", "src", "WhisperJot.App", "Package.appxmanifest")));
+        System.Xml.Linq.XNamespace foundation = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
+        var appxVersion = (string?)manifest.Descendants(foundation + "Identity").Single().Attribute("Version");
+        Assert.Equal($"{macVersion}.0", appxVersion);
+
+        var iss = File.ReadAllText(FindUp(Path.Combine("windows", "installer", "WhisperJot.iss")));
+        Assert.Contains($"#define AppVersion \"{macVersion}\"", iss, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("""{"appId":"a","storageFolderName":"b","secretStoreService":"c","urlScheme":"d"}""")]
     [InlineData("""{"displayName":" ","appId":"a","storageFolderName":"b","secretStoreService":"c","urlScheme":"d"}""")]

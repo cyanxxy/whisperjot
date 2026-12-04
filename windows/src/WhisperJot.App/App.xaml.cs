@@ -81,6 +81,14 @@ public partial class App : Application
             _loggers = new FileLoggerFactory(AppFolders.DataRoot(identity));
             _log = _loggers.CreateLogger("App");
             CrashLog.Install(_loggers.CreateLogger("Crash"), _loggers.Dispose);
+            try
+            {
+                Program.RegisterUnpackagedProtocol(identity);
+            }
+            catch (Exception e) when (Program.IsProtocolRegistrationFailure(e))
+            {
+                Log.ProtocolRegistrationFailed(_log, e);
+            }
             var owner = SynchronizationContext.Current
                 ?? throw new InvalidOperationException("The UI thread has no synchronization context.");
             _services = WhisperJotServices.Create(owner, _loggers);
@@ -312,5 +320,8 @@ public partial class App : Application
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Unhandled UI exception")]
         public static partial void Unhandled(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Registering the URL scheme for unpackaged activation failed")]
+        public static partial void ProtocolRegistrationFailed(ILogger logger, Exception exception);
     }
 }

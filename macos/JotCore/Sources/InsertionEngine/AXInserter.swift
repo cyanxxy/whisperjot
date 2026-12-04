@@ -75,6 +75,18 @@ public enum AXInserter {
         }
         let element = unsafeDowncast(focused as AnyObject, to: AXUIElement.self)
 
+        // Never write into secure fields — and never paste into one either:
+        // not every password field turns on system secure input. AppKit
+        // reports it as a subrole of AXTextField; some toolkits as the role.
+        // Checked before focus ownership: a password field in ANOTHER app (a
+        // launcher's or password manager's quick-access panel) is exactly
+        // where `.focusElsewhere` would otherwise paste the transcript.
+        if stringAttribute(kAXRoleAttribute, of: element) == kAXSecureTextFieldSubrole
+            || stringAttribute(kAXSubroleAttribute, of: element) == kAXSecureTextFieldSubrole {
+            Log.insertion.warning("AXInserter: focused element is a secure text field — refusing")
+            return .secureField
+        }
+
         // The system-wide focused element must belong to the app the user was
         // dictating into — not whatever stole focus a frame ago (audit L24).
         // Runs BEFORE the force-paste shortcut: Spotlight/Raycast/Alfred are
@@ -91,15 +103,6 @@ public enum AXInserter {
                 }
                 Log.insertion.info("AXInserter: focus is in a view service hosted by the target — treating as the target")
             }
-        }
-
-        // Never write into secure fields — and never paste into one either:
-        // not every password field turns on system secure input. AppKit
-        // reports it as a subrole of AXTextField; some toolkits as the role.
-        if stringAttribute(kAXRoleAttribute, of: element) == kAXSecureTextFieldSubrole
-            || stringAttribute(kAXSubroleAttribute, of: element) == kAXSecureTextFieldSubrole {
-            Log.insertion.warning("AXInserter: focused element is a secure text field — refusing")
-            return .secureField
         }
 
         // Terminals: no editable AX text element — go straight to paste

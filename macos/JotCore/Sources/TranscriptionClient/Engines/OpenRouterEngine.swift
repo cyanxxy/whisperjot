@@ -19,7 +19,9 @@ import Foundation
 /// one key for many vendors' transcription models. From the speech-to-text
 /// guide (docs/guides/overview/multimodal/stt), the create-transcription API
 /// reference and the errors page, as of 2026-11-12; the 401 and 404 bodies
-/// were confirmed against the live API with a fake key.
+/// were confirmed against the live API with a fake key. The keyterm refusal
+/// and the missing-model reply were read off the live API with a real key on
+/// 2026-12-04: both are checked before the balance, so neither costs credit.
 ///
 /// OpenRouter forwards the audio to whichever vendor serves the chosen model.
 /// No routing preferences are sent: the account's own privacy settings
@@ -77,23 +79,33 @@ public enum OpenRouter {
     }
 
     /// A model that cannot use keyterms rejects the whole request with a 400
-    /// (create-transcription reference). The catalog has no field saying which
-    /// models can, and the docs do not give the message text, so the only
-    /// signal is the message naming the parameter.
+    /// (create-transcription reference): "The selected model does not support
+    /// keyterms." OpenRouter refuses it itself, before any vendor is asked,
+    /// and the status is shared with every other bad request, so the signal
+    /// is the message naming the parameter. A vendor's own 400 does not name
+    /// it (OpenAI's Whisper answers "HTTP 400: Invalid request.") and may be
+    /// about one term rather than all of them, so it is not remembered: the
+    /// shared service's resend without the Dictionary covers it.
     static func refusesKeyterms(_ error: TranscriptionError) -> Bool {
         guard case .badRequest(let message) = error else { return false }
         return message.localizedCaseInsensitiveContains("keyterm")
     }
 
-    /// A vendor may answer an option it does not take with an error of its
-    /// own, which OpenRouter passes on as a 502 "Provider returned error"
-    /// rather than a 400 (the speech-to-text guide: such vendors "forward most
-    /// fields as-is, so an invalid option usually surfaces as a provider
-    /// error", read 2026-11-23). It says nothing about the cause, so the same
-    /// audio is sent once more without the terms.
+    /// A 502 is "Provider returned error": the vendor failed, for a reason
+    /// OpenRouter does not pass on. The same audio is sent once more without
+    /// the terms, in case one of them was the reason. It is not an answer
+    /// about the model, so the next dictation sends them again.
     static func maySurfaceKeyterms(_ error: TranscriptionError) -> Bool {
         if case .network("http_502") = error { return true }
         return false
+    }
+
+    /// A model OpenRouter does not have, or one that does not transcribe, is
+    /// a 400 "Model <slug> does not exist" — not the 404 its model pages give
+    /// for an unknown model. The slug is matched too: a vendor's 400 about
+    /// something else that does not exist is still a bad request.
+    static func namesMissingModel(_ message: String?, model: String) -> Bool {
+        message?.localizedCaseInsensitiveContains("Model \(model) does not exist") ?? false
     }
 
     /// WAV, the one format every vendor behind the catalog takes: "Supported
@@ -158,6 +170,11 @@ public enum OpenRouter {
         switch status {
         case 401:
             return .auth
+        case 400 where namesMissingModel(message, model: model):
+            // Settings can fix it and a resend cannot: not `.badRequest`,
+            // which uploads again without the Dictionary and then fails the
+            // recording for good.
+            return .modelUnavailable(model: model, detail: message)
         case 400, 413, 415, 422:
             return .badRequest(message ?? "http_\(status)")
         case 402:
@@ -214,16 +231,27 @@ public enum OpenRouter {
         public let name: String
     }
 
+    /// The models the picker offers: OpenRouter's listing of each model the
+    /// app also reaches with the vendor's own key (Settings → Transcription),
+    /// not the thirty-odd in its catalog. Each was sent a recording in this
+    /// engine's request, Dictionary terms attached, on 2026-12-04. ElevenLabs is
+    /// absent because OpenRouter lists Scribe v2, not the v3 the app uses.
+    /// A model typed in Advanced is still sent.
+    static let offeredModels: Set<String> = [
+        "google/gemini-3.5-transcribe", "meta/muse-voice-transcribe-1.0", "microsoft/mai-transcribe-2.5",
+        "openai/gpt-transcribe", "x-ai/grok-stt-2.0",
+    ]
+
     /// `GET /api/v1/models?output_modalities=transcription` → `{"data": [{"id", "name"}]}`.
-    /// Entries that could not be pinned are skipped; the name falls back to
-    /// the id. Sorted by name ignoring case, in code-point order, which the
+    /// Only the offered models are kept, so one OpenRouter has dropped is not
+    /// shown; the name falls back to the id. Sorted by name ignoring case, in code-point order, which the
     /// Windows port reproduces exactly (a locale-aware sort could not be
     /// pinned by a vector).
     static func catalog(from data: Data) -> [CatalogModel] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]] else { return [] }
         return entries.compactMap { entry in
-            guard let id = entry["id"] as? String, modelProblem(id) == nil, !id.isEmpty else { return nil }
+            guard let id = entry["id"] as? String, offeredModels.contains(id) else { return nil }
             return CatalogModel(id: id, name: (entry["name"] as? String) ?? id)
         }
         .sorted { sortKey($0).lexicographicallyPrecedes(sortKey($1)) }
@@ -236,8 +264,8 @@ public enum OpenRouter {
         model.name.lowercased().unicodeScalars.map(\.value) + [0] + model.id.unicodeScalars.map(\.value)
     }
 
-    /// Every transcription model OpenRouter lists; empty when the catalog
-    /// could not be read. Needs no key. A list read in the last hour is
+    /// The offered models OpenRouter lists; empty when the catalog could not
+    /// be read. Needs no key. A list read in the last hour is
     /// reused, so reopening Settings does not download it again.
     public static func transcriptionModels() async -> [CatalogModel] {
         await CatalogCache.shared.models()
@@ -246,30 +274,34 @@ public enum OpenRouter {
 
 /// The last catalog read, kept for an hour: the list changes as vendors join,
 /// not from one Settings visit to the next. A failed read is never kept, so
-/// the next visit tries again.
+/// the next visit tries again; a catalog that lists none of the offered
+/// models was read all the same, and is kept.
 actor CatalogCache {
     static let shared = CatalogCache()
     static let lifetime: TimeInterval = 3600
 
     private let http = EngineHTTP(auth: { [:] })
     private var cached: (models: [OpenRouter.CatalogModel], at: Date)?
-    private var inFlight: Task<[OpenRouter.CatalogModel], Never>?
+    private var inFlight: Task<[OpenRouter.CatalogModel]?, Never>?
 
     func models() async -> [OpenRouter.CatalogModel] {
         if let cached, Date().timeIntervalSince(cached.at) < Self.lifetime { return cached.models }
-        if let inFlight { return await inFlight.value }
+        if let inFlight { return await inFlight.value ?? [] }
         let task = Task { [http] in await Self.fetch(http) }
         inFlight = task
         let models = await task.value
         inFlight = nil
-        if !models.isEmpty { cached = (models, Date()) }
-        return models
+        if let models { cached = (models, Date()) }
+        return models ?? []
     }
 
-    private static func fetch(_ http: EngineHTTP) async -> [OpenRouter.CatalogModel] {
+    /// Nil when no catalog came back: no answer, an error, or a body that is
+    /// not one (a captive portal answers 200 too).
+    private static func fetch(_ http: EngineHTTP) async -> [OpenRouter.CatalogModel]? {
         var components = URLComponents(url: OpenRouter.host.appendingPathComponent("api/v1/models"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "output_modalities", value: "transcription")]
-        guard let url = components?.url, let (data, status) = await http.get(url), status == 200 else { return [] }
+        guard let url = components?.url, let (data, status) = await http.get(url), status == 200,
+              (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] is [[String: Any]] else { return nil }
         return OpenRouter.catalog(from: data)
     }
 }
@@ -317,11 +349,8 @@ public struct OpenRouterEngine: TranscriptionEngine {
             await refusals.insert(model)
             throw error
         } catch let error as TranscriptionError where !terms.isEmpty && OpenRouter.maySurfaceKeyterms(error) {
-            let text = try await send(audio, model: model, keywords: [], deadline: deadline)
-            // It took the audio and not the terms: that was the trouble.
-            Log.transcription.info("\(model, privacy: .public) fails with keyterms; leaving them off from now on")
-            await refusals.insert(model)
-            return text
+            Log.transcription.info("\(model, privacy: .public) failed upstream; sending once more without keyterms")
+            return try await send(audio, model: model, keywords: [], deadline: deadline)
         }
     }
 

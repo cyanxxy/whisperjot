@@ -14,13 +14,20 @@
 
 import Foundation
 
-/// Microsoft's MAI-Transcribe-2 on an Azure "Microsoft Foundry resource for
+/// Microsoft's MAI-Transcribe-2.5 on an Azure "Microsoft Foundry resource for
 /// Speech", from the Learn reference as of 2026-10-18 (api-version
 /// 2025-10-15). Both the batch and the streaming host are named after the
 /// user's resource, so the resource name is the one piece of configuration
 /// besides the key.
+///
+/// 2.5 takes the request 2 did — "MAI-Transcribe in Azure Speech", read
+/// 2026-12-04: `enhancedMode.model` is "MAI-Transcribe-2" or
+/// "MAI-Transcribe-2.5", both models take the same parameters and run in the
+/// same regions. It is a public preview (Microsoft's announcement of
+/// 2026-12-03) and has no streaming counterpart, so Live stays on
+/// MAI-Transcribe-2-Streaming.
 public enum Microsoft {
-    public static let defaultModel = "MAI-Transcribe-2"
+    public static let defaultModel = "MAI-Transcribe-2.5"
     /// The default, or the model pinned in Settings → Advanced; read per request.
     public static var model: String { SettingsStore().modelOverride(for: .microsoft) ?? defaultModel }
     public static let defaultStreamingDeployment = "MAI-Transcribe-2-Streaming"
@@ -101,7 +108,7 @@ public enum Microsoft {
             // without MAI-Transcribe.
             return .modelUnavailable(
                 model: model,
-                detail: (info.message.map { "\($0) " } ?? "") + "(MAI-Transcribe-2 runs in \(batchRegions.joined(separator: ", ")))"
+                detail: (info.message.map { "\($0) " } ?? "") + "(MAI-Transcribe runs in \(batchRegions.joined(separator: ", ")))"
             )
         case 429:
             return .rateLimitedTransient
@@ -113,7 +120,7 @@ public enum Microsoft {
     }
 }
 
-/// MAI-Transcribe-2 for a recording, through the synchronous transcription
+/// MAI-Transcribe-2.5 for a recording, through the synchronous transcription
 /// endpoint: `audio` (the FLAC) and `definition` (JSON) as multipart.
 public struct MicrosoftEngine: TranscriptionEngine {
     private let http: EngineHTTP

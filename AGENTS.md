@@ -7,7 +7,7 @@ Cursor and others). Humans are welcome to read it too.
 
 WhisperJot is a dictation app: hold the dictation key, speak, let go, and
 clean text is inserted at the cursor. It transcribes with the service the user
-picks (Gemini, Microsoft MAI-Transcribe-2, ElevenLabs, OpenAI, xAI Grok, Meta
+picks (Gemini, Microsoft MAI-Transcribe-2.5, ElevenLabs, OpenAI, xAI Grok, Meta
 Muse, OpenRouter, using the user's own key) or on-device: NVIDIA Parakeet, Apple Speech, or
 a GGUF model on transcribe.cpp. It began as a
 fork of Jot by Ammaar Reshi (Apache 2.0); keep that credit intact. The macOS app

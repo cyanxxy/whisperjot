@@ -389,7 +389,7 @@ public struct SettingsStore: Sendable {
         case gemini
         /// Meta's Muse Voice Transcribe on the Meta Model API.
         case meta
-        /// Microsoft's MAI-Transcribe-2 on an Azure Speech resource; live is
+        /// Microsoft's MAI-Transcribe-2.5 on an Azure Speech resource; live is
         /// MAI-Transcribe-2-Streaming.
         case microsoft
         /// ElevenLabs Scribe.
@@ -471,7 +471,7 @@ public struct SettingsStore: Sendable {
             switch self {
             case .gemini: return "Gemini 3.5 Transcribe"
             case .meta: return "Meta Muse Voice Transcribe"
-            case .microsoft: return "Microsoft MAI-Transcribe-2"
+            case .microsoft: return "Microsoft MAI-Transcribe-2.5"
             case .elevenLabs: return "ElevenLabs Scribe v3"
             case .openAI: return "OpenAI GPT-Transcribe"
             case .xai: return "xAI Grok Voice Transcribe 2.0"
@@ -562,7 +562,7 @@ public struct SettingsStore: Sendable {
         Self.set(variant.rawValue, forKey: "parakeetVariant")
     }
 
-    /// The Azure resource that serves MAI-Transcribe-2 — its name, which both
+    /// The Azure resource that serves MAI-Transcribe — its name, which both
     /// endpoints are built from. Not a secret; the key is in the Keychain.
     public var microsoftResource: String {
         Self.defaults.string(forKey: "microsoftResource") ?? ""

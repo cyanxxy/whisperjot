@@ -522,6 +522,11 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                 (403, #"{"error":{"code":403,"message":"Request blocked: prompt injection patterns detected","metadata":{"patterns":["x"]}}}"#),
                 (403, #"{"error":{"message":"Key limit exceeded","code":403}}"#), (403, ""),
                 (400, #"{"error":{"message":"cannot use keyterms","code":400}}"#), (400, ""), (413, ""), (422, ""),
+                // Both as the live API words them (2026-12-04).
+                (400, #"{"error":{"message":"The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.","code":400},"user_id":"user_x"}"#),
+                (400, #"{"error":{"message":"Model \#(model) does not exist","code":400}}"#),
+                // Another slug, or something else that does not exist, is not this model missing.
+                (400, #"{"error":{"message":"Model nobody/nothing does not exist","code":400}}"#),
                 (404, #"{"error":{"message":"Not Found","code":404}}"#), (404, ""), (408, ""), (429, ""),
                 (503, #"{"error":{"message":"There is no available model provider that meets your routing requirements","code":503}}"#),
                 (503, #"{"error":{"message":"Service temporarily unavailable","code":503}}"#),
@@ -540,6 +545,8 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             },
             keytermRefusals: [
                 TranscriptionError.badRequest("Model cannot use Keyterms"), .badRequest("unsupported format"),
+                .badRequest("The selected model does not support keyterms. Remove the field or choose a model whose provider supports it."),
+                .badRequest("HTTP 400: Invalid request."),
                 .modelUnavailable(model: "keyterms/x", detail: "keyterms"), .network("keyterms"),
                 .network("http_502"), .network("http_503"), .badRequest("http_502"),
             ].map {
@@ -548,14 +555,20 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                     maySurfaceKeyterms: OpenRouter.maySurfaceKeyterms($0)
                 )
             },
-            formats: ["microsoft/mai-transcribe-2", "microsoft/mai-transcribe-1.5", model, "openai/whisper-1",
+            formats: ["microsoft/mai-transcribe-2.5", "microsoft/mai-transcribe-2", model, "openai/whisper-1",
                       "meta/muse-voice-transcribe-1.0", "qwen/qwen3-asr-0.6b", "google/chirp-3", "googleish/x"]
                 .map { .init(model: $0, wav: OpenRouter.sendsWAV(model: $0)) },
             // The order is pinned too: both pickers list the same models in the same order.
             catalog: [
-                #"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/chirp-3"},{"id":"bare"},{"name":"no id"},"#
-                    + #"{"id":"x/b","name":"Whisper 10"},{"id":"x/a","name":"Whisper 9"},{"id":"x/c","name":"whisper"},"#
-                    + #"{"id":"x/d","name":"Ünicode"},{"id":"x/e","name":"Zed"}]}"#,
+                // The names are made up to pin the order; the ids are the offered ones among others.
+                #"{"data":[{"id":"openai/whisper-1","name":"OpenAI: Whisper"},{"id":"google/gemini-3.5-transcribe"},{"id":"bare"},{"name":"no id"},"#
+                    + #"{"id":"openai/gpt-transcribe","name":"Whisper 10"},{"id":"meta/muse-voice-transcribe-1.0","name":"Whisper 9"},"#
+                    + #"{"id":"x-ai/grok-stt-2.0","name":"whisper"},{"id":"microsoft/mai-transcribe-2.5","name":"Ünicode"}]}"#,
+                // As OpenRouter lists Microsoft's models: only 2.5 is offered.
+                #"{"data":[{"id":"microsoft/mai-transcribe-2","name":"Microsoft AI: MAI-Transcribe 2"},"#
+                    + #"{"id":"microsoft/mai-transcribe-2.5","name":"Microsoft AI: MAI-Transcribe 2.5"},"#
+                    + #"{"id":"microsoft/mai-transcribe-1.5","name":"Microsoft AI: MAI-Transcribe 1.5"},"#
+                    + #"{"id":"microsoft/azure-llm-speech","name":"Microsoft: Azure LLM Speech"}]}"#,
                 #"{"data":[]}"#, #"{"data":{}}"#, "garbage",
             ].map { body in
                 .init(body: body, models: OpenRouter.catalog(from: Data(body.utf8)).map { .init(id: $0.id, name: $0.name) })

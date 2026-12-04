@@ -129,7 +129,7 @@ public sealed record SettingsSnapshot
     /// <summary>Pinned models for the other services, keyed by <see cref="TranscriptionProviderInfo.StableId"/>.</summary>
     public IReadOnlyDictionary<string, string> ModelOverrides { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>The Azure resource that serves MAI-Transcribe-2: its name, which both endpoints are built from. Not a secret.</summary>
+    /// <summary>The Azure resource that serves MAI-Transcribe: its name, which both endpoints are built from. Not a secret.</summary>
     public string MicrosoftResource { get; init; } = "";
 
     /// <summary>The Foundry deployment name for live; null means the engine's default.</summary>

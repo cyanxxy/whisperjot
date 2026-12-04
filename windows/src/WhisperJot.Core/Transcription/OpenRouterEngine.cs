@@ -58,6 +58,20 @@ public static class OpenRouterApi
 
     private const string InFlightBudget = "openrouter_in_flight_budget";
 
+    /// <summary>
+    /// The models the picker offers: OpenRouter's listing of each model the
+    /// app also reaches with the vendor's own key, not the thirty-odd in its
+    /// catalog. Each was sent a recording in the engine's request, Dictionary
+    /// terms attached, on 2026-12-04. ElevenLabs is absent because OpenRouter
+    /// lists Scribe v2, not the v3 the app uses. A model typed in Advanced is
+    /// still sent.
+    /// </summary>
+    private static readonly string[] OfferedModels =
+    [
+        "google/gemini-3.5-transcribe", "meta/muse-voice-transcribe-1.0", "microsoft/mai-transcribe-2.5",
+        "openai/gpt-transcribe", "x-ai/grok-stt-2.0",
+    ];
+
     /// <summary>The limit sources of a spent budget: a guardrail's, the workspace's or the key's own credit limit.</summary>
     private static readonly string[] BudgetSources = ["openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"];
 
@@ -103,23 +117,37 @@ public static class OpenRouterApi
     }
 
     /// <summary>
-    /// A model that cannot use keyterms rejects the whole request with a 400.
-    /// The catalog does not say which models can, and the docs do not give the
-    /// message text, so the only signal is the message naming the parameter.
+    /// A model that cannot use keyterms rejects the whole request with a 400:
+    /// "The selected model does not support keyterms." (the live API,
+    /// 2026-12-04). OpenRouter refuses it itself, before any vendor is asked,
+    /// and the status is shared with every other bad request, so the signal is
+    /// the message naming the parameter. A vendor's own 400 does not name it
+    /// (OpenAI's Whisper answers "HTTP 400: Invalid request.") and may be about
+    /// one term rather than all of them, so it is not remembered: the shared
+    /// service's resend without the Dictionary covers it.
     /// </summary>
     public static bool RefusesKeyterms(TranscriptionException error) =>
         error.Kind == TranscriptionErrorKind.BadRequest
         && error.Detail?.Contains("keyterm", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
-    /// A vendor may answer an option it does not take with an error of its own,
-    /// which OpenRouter passes on as a 502 rather than a 400 (the speech-to-text
-    /// guide: such vendors "forward most fields as-is, so an invalid option
-    /// usually surfaces as a provider error", read 2026-11-23). It says nothing
-    /// about the cause, so the same audio is sent once more without the terms.
+    /// A 502 is "Provider returned error": the vendor failed, for a reason
+    /// OpenRouter does not pass on. The same audio is sent once more without
+    /// the terms, in case one of them was the reason. It is not an answer
+    /// about the model, so the next dictation sends them again.
     /// </summary>
     public static bool MaySurfaceKeyterms(TranscriptionException error) =>
         error.Kind == TranscriptionErrorKind.Network && string.Equals(error.Detail, "http_502", StringComparison.Ordinal);
+
+    /// <summary>
+    /// A model OpenRouter does not have, or one that does not transcribe, is a
+    /// 400 "Model &lt;slug&gt; does not exist" (the live API, 2026-12-04), not
+    /// the 404 its model pages give for an unknown model. The slug is matched
+    /// too: a vendor's 400 about something else that does not exist is still a
+    /// bad request.
+    /// </summary>
+    public static bool NamesMissingModel(string? message, string model) =>
+        message?.Contains($"Model {model} does not exist", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
     /// WAV, the one format every vendor behind the catalog takes: "Supported
@@ -165,6 +193,9 @@ public static class OpenRouterApi
         return status switch
         {
             401 => new TranscriptionException(TranscriptionErrorKind.Auth),
+            // Settings can fix it and a resend cannot: not BadRequest, which uploads again without the
+            // Dictionary and then fails the recording for good.
+            400 when NamesMissingModel(message, model) => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
             400 or 413 or 415 or 422 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
             // One request's up-front estimate is larger than the whole in-flight budget: retrying never fits,
             // but a model billed per second (no token estimate) does, and so does more credit; the message
@@ -218,8 +249,8 @@ public static class OpenRouterApi
 
     /// <summary>
     /// The transcription catalog, <c>{"data": [{"id", "name"}]}</c>, for the
-    /// model picker: entries that could not be pinned are dropped, the name
-    /// falls back to the id. Sorted as the macOS engine sorts: the name folded
+    /// model picker: only the offered models are kept, so one OpenRouter has
+    /// dropped is not shown; the name falls back to the id. Sorted as the macOS engine sorts: the name folded
     /// to lower case, then the id, code point by code point.
     /// </summary>
     public static IReadOnlyList<OpenRouterModel> Catalog(ReadOnlySpan<byte> body)
@@ -233,7 +264,7 @@ public static class OpenRouterApi
         }
         return [.. data.EnumerateArray()
             .Select(entry => (Id: EngineJson.String(entry, "id"), Name: EngineJson.String(entry, "name")))
-            .Where(entry => !string.IsNullOrEmpty(entry.Id) && ModelProblem(entry.Id) is null)
+            .Where(entry => entry.Id is not null && OfferedModels.Contains(entry.Id, StringComparer.Ordinal))
             .Select(entry => new OpenRouterModel(entry.Id!, entry.Name ?? entry.Id!))
             .OrderBy(SortKey, CodePointComparer.Instance)];
     }
@@ -252,7 +283,7 @@ public static class OpenRouterApi
             x is null || y is null ? Comparer<int[]?>.Default.Compare(x, y) : ((ReadOnlySpan<int>)x).SequenceCompareTo(y);
     }
 
-    /// <summary>Every transcription model OpenRouter lists right now; empty when the catalog could not be read. Needs no key.</summary>
+    /// <summary>The offered models OpenRouter lists right now; empty when the catalog could not be read. Needs no key.</summary>
     public static async Task<IReadOnlyList<OpenRouterModel>> TranscriptionModelsAsync(
         HttpClient http, CancellationToken cancellationToken, TimeProvider? time = null)
     {
@@ -346,10 +377,7 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
         }
         catch (TranscriptionException e) when (terms.Count > 0 && OpenRouterApi.MaySurfaceKeyterms(e))
         {
-            var text = await SendAsync(upload, model, [], deadline, cancellationToken).ConfigureAwait(false);
-            // It took the audio and not the terms: that was the trouble.
-            _refusedKeyterms[model] = true;
-            return text;
+            return await SendAsync(upload, model, [], deadline, cancellationToken).ConfigureAwait(false);
         }
     }
 

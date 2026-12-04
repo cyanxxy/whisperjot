@@ -75,7 +75,7 @@ public sealed class VendorEngineTests
         using var json = JsonDocument.Parse(definition);
         var enhanced = json.RootElement.GetProperty("enhancedMode");
         Assert.True(enhanced.GetProperty("enabled").GetBoolean());
-        Assert.Equal("MAI-Transcribe-2", enhanced.GetProperty("model").GetString());
+        Assert.Equal("MAI-Transcribe-2.5", enhanced.GetProperty("model").GetString());
         Assert.Equal("clean", enhanced.GetProperty("modelOptions").GetProperty("transcribeStyle").GetString());
         Assert.Equal("None", json.RootElement.GetProperty("profanityFilterMode").GetString());
         Assert.Equal("Jot", json.RootElement.GetProperty("phraseList").GetProperty("phrases")[0].GetString());
@@ -96,7 +96,7 @@ public sealed class VendorEngineTests
 
         // A setup problem, not a bad request: the queue keeps it until Settings changes.
         Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
-        Assert.Equal("MAI-Transcribe-2", error.Model);
+        Assert.Equal("MAI-Transcribe-2.5", error.Model);
         Assert.Empty(handler.Requests);
     }
 

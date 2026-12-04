@@ -190,8 +190,9 @@ architecture.
   size; a WAV or CAF header would claim it was empty.
 - **Uploads.** Gemini gets FLAC from a small built-in encoder (lossless,
   about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
-  as on macOS. Microsoft, ElevenLabs, xAI and OpenRouter get the same FLAC; OpenAI gets
+  as on macOS. Microsoft, ElevenLabs and xAI get the same FLAC; OpenAI gets
   the WAV its guide lists, and Meta the WAV its file endpoint requires.
+  OpenRouter gets WAV, and FLAC only for Google's models.
 - **Insertion.** The text goes where the cursor is when the words are ready,
   even if you switched apps while it transcribed (unlike macOS, which then
   offers "press ⌘V"). Where keys will land is asked of the window manager

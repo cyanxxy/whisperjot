@@ -14,9 +14,12 @@
 
 name: Release
 
-# Runs automatically on every version tag (`git tag v0.4.0 && git push origin v0.4.0`)
+# Runs automatically on every version tag (`git tag v0.1.0 && git push origin v0.1.0`)
 # and builds installable packages for both platforms:
-#   - macOS:   WhisperJot-<version>.dmg (arm64, Developer ID signed + notarized)
+#   - macOS:   WhisperJot-<version>.dmg (arm64, Developer ID signed + notarized),
+#              once the signing secrets exist; until then the job says so and
+#              builds nothing, and the DMG comes from macos/scripts/release.sh
+#              on the owner's Mac (docs/RELEASING.md).
 #   - Windows: WhisperJot-<version>-x64-setup.exe and -arm64-setup.exe (Inno Setup 6)
 # Both fan into the single `publish` job, which writes SHA256SUMS.txt and attaches
 # every built installer to the GitHub Release (avoiding parallel release-create races).
@@ -54,7 +57,7 @@ on:
           - Msix
           - All
       tag_name:
-        description: Optional release tag (e.g. v0.4.0) to attach assets to; leave blank for artifacts only
+        description: Optional release tag (e.g. v0.1.0) to attach assets to; leave blank for artifacts only
         type: string
         default: ''
 
@@ -68,16 +71,42 @@ jobs:
     if: github.event_name == 'push' || inputs.platforms != 'windows'
     timeout-minutes: 30
     runs-on: macos-latest
+    outputs:
+      built: ${{ steps.signing.outputs.ready }}
     steps:
+      # First, before a macOS minute goes on anything else: a DMG that is not
+      # Developer ID-signed and notarized is one Gatekeeper refuses to open, so
+      # without the secrets there is nothing here worth building. The job
+      # stops with a warning and not a failure: the Windows installers are
+      # still published, and a release whose DMG is built on the owner's Mac
+      # is not a red run. (A job-level `if` cannot read secrets, hence a step.)
+      - name: Look for the signing secrets
+        id: signing
+        env:
+          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          if [ -n "$SIGNING_CERT_P12" ] && [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=No macOS DMG from this run::SIGNING_CERT_P12 and the NOTARY_API_* secrets are not all set, so no DMG was built. Build it with macos/scripts/release.sh and attach it with gh release upload. See docs/RELEASING.md."
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.signing.outputs.ready == 'true'
 
       - name: Install build tools
+        if: steps.signing.outputs.ready == 'true'
         run: |
           brew install xcodegen
           command -v cmake >/dev/null || brew install cmake
 
       - name: Restore transcribe.cpp
         id: transcribe-cache
+        if: steps.signing.outputs.ready == 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -86,11 +115,11 @@ jobs:
           key: macos-transcribe-${{ hashFiles('macos/scripts/build-transcribe.sh') }}
 
       - name: Build transcribe.cpp
-        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        if: steps.signing.outputs.ready == 'true' && steps.transcribe-cache.outputs.cache-hit != 'true'
         run: ./macos/scripts/build-transcribe.sh
 
       - name: Save transcribe.cpp
-        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        if: steps.signing.outputs.ready == 'true' && steps.transcribe-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -99,15 +128,12 @@ jobs:
           key: ${{ steps.transcribe-cache.outputs.cache-primary-key }}
 
       - name: Import Developer ID certificate
+        if: steps.signing.outputs.ready == 'true'
         env:
           # Local-CSR Developer ID Application cert, base64-encoded .p12 + its password.
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
         run: |
-          if [ -z "$SIGNING_CERT_P12" ]; then
-            echo "::error::SIGNING_CERT_P12 secret is not set — refusing to emit an unsigned DMG. See docs/RELEASING.md."
-            exit 1
-          fi
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           security create-keychain -p ci "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
@@ -121,15 +147,12 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KEYCHAIN"
 
       - name: Store notarization credentials
+        if: steps.signing.outputs.ready == 'true'
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
         run: |
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "::error::NOTARY_API_KEY / NOTARY_API_KEY_ID / NOTARY_API_ISSUER secrets must all be set. See docs/RELEASING.md."
-            exit 1
-          fi
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
           xcrun notarytool store-credentials jot-notary \
             --key "$RUNNER_TEMP/notary.p8" \
@@ -138,9 +161,11 @@ jobs:
           rm -f "$RUNNER_TEMP/notary.p8"
 
       - name: Build, sign, and notarize DMG
+        if: steps.signing.outputs.ready == 'true'
         run: ./macos/scripts/release.sh
 
       - name: Upload macOS DMG artifact
+        if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: whisperjot-macos-arm64
@@ -151,17 +176,23 @@ jobs:
   windows:
     name: Windows · Release (${{ matrix.arch }})
     timeout-minutes: 35
+    if: github.event_name == 'push' || inputs.platforms != 'macos'
     strategy:
       fail-fast: false
+      # The legs are chosen here and not in the job's `if`: that is evaluated
+      # before the matrix is expanded and cannot read it ("context matrix is
+      # not allowed here"), which made the whole file invalid and failed a run
+      # on every push to any branch. (docs.github.com/en/actions/reference/
+      # workflows-and-actions/contexts#context-availability, read 2026-12-04.)
       matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
-    if: >-
-      (github.event_name == 'push' || inputs.platforms != 'macos') &&
-      (github.event_name == 'push' || inputs.windows_arch == 'both' || inputs.windows_arch == matrix.arch)
+        include: >-
+          ${{ fromJSON(
+            (github.event_name == 'push' || inputs.windows_arch == 'both')
+              && '[{"arch":"x64","runner":"windows-latest"},{"arch":"arm64","runner":"windows-11-arm"}]'
+            || inputs.windows_arch == 'x64'
+              && '[{"arch":"x64","runner":"windows-latest"}]'
+            || '[{"arch":"arm64","runner":"windows-11-arm"}]'
+          ) }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -261,7 +292,7 @@ jobs:
     needs: [macos, windows]
     if: >-
       always() &&
-      (needs.macos.result == 'success' || needs.windows.result == 'success') &&
+      ((needs.macos.result == 'success' && needs.macos.outputs.built == 'true') || needs.windows.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != ''))
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -277,7 +308,7 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: dist
         run: |
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Attach installers to GitHub Release

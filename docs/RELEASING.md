@@ -103,7 +103,7 @@ shippable artifact.
 ## CI releases (GitHub)
 
 `.github/workflows/release.yml` runs automatically on every version tag push
-(`git tag v0.4.0 && git push origin v0.4.0`), and can also be started by hand
+(`git tag v0.1.0 && git push origin v0.1.0`), and can also be started by hand
 (`gh workflow run Release`) to build one platform or architecture without tagging.
 
 On a `v*` tag it runs in parallel:
@@ -130,10 +130,27 @@ Add these repository secrets for CI signing:
 | `WIN_SIGNING_CERT_PFX` | Windows (optional) | base64 of an Authenticode `.pfx` |
 | `WIN_SIGNING_CERT_PASSWORD` | Windows (optional) | password for the `.pfx` |
 
-Missing macOS secrets do **not** degrade gracefully: the macOS job fails loudly
-rather than emitting an unsigned/unnotarized DMG that hits a Gatekeeper wall.
-The Windows job still finishes and publishes its `.exe` installers (unsigned,
-with a SmartScreen warning, when `WIN_SIGNING_CERT_PFX` is absent).
+Without all four required macOS secrets the macOS job builds nothing: its
+first step says so in a warning on the run and the rest are skipped, in under
+a minute, rather than emitting an unsigned/unnotarized DMG that hits a
+Gatekeeper wall. The Windows job still finishes and publishes its `.exe`
+installers (unsigned, with a SmartScreen warning, when `WIN_SIGNING_CERT_PFX`
+is absent). The DMG is then built on the Mac and attached by hand:
+
+```bash
+./macos/scripts/build-transcribe.sh        # once per engine pin; release.sh ships what is in macos/build
+./macos/scripts/release.sh
+gh release upload v<version> macos/build/release/WhisperJot-<version>.dmg
+```
+
+`SHA256SUMS.txt` on the release was written before that upload, so add the
+DMG's line to it (`shasum -a 256`) and upload it again with `--clobber`.
+
+A tag's run can restore a cache only from `main`, and what it saves is scoped
+to the tag, so no later release finds it. Each tag therefore rebuilds
+transcribe.cpp unless a `gh workflow run Release` on `main` has saved it
+within the last seven days. (docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache,
+read 2026-12-04.)
 
 ## At public launch (not before)
 

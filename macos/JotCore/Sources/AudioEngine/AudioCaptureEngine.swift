@@ -414,8 +414,23 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         // really arrive at ~10Hz, not the ~47Hz this comment used to claim
         // (docs/design/latency-audit-2026-08-19.md:53). Every threshold that
         // watches this stream has ~100ms of resolution, no more.
-        input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
-            self?.ingest(buffer, converter: converter, hwRate: hwFormat.sampleRate)
+        let hwRate = hwFormat.sampleRate
+        if #available(macOS 27.0, *) {
+            // `installTap(onBus:…)` is deprecated in macOS 27 in favour of
+            // `installAudioTap(…tapProvider:)`, checked in MacOSX27.2.sdk on
+            // 2026-12-04.
+            do {
+                try input.installAudioTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] readOnlyBuffer, _ in
+                    let buffer = AVAudioPCMBuffer(copying: readOnlyBuffer)
+                    self?.ingest(buffer, converter: converter, hwRate: hwRate)
+                }
+            } catch {
+                throw CaptureError.engineStart(String(describing: error))
+            }
+        } else {
+            input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+                self?.ingest(buffer, converter: converter, hwRate: hwRate)
+            }
         }
         self.engine = engine
 

@@ -20,7 +20,7 @@ import JotCore
 
 /// The one app window — System Settings idiom: icon-tile sidebar, grouped detail.
 /// Your data (History, Dictionary) on top; app configuration below; About at
-/// the foot. Each settings pane opens with a header saying what it is for.
+/// the foot. Each pane opens with a header saying what it is for.
 @MainActor
 final class MainWindowController: NSWindowController {
     private var hosting: NSHostingView<MainView>?
@@ -47,6 +47,8 @@ final class MainWindowController: NSWindowController {
         // Mission Control and VoiceOver.
         window.titleVisibility = .hidden
         window.center()
+        // After centring: a saved frame, when there is one, wins.
+        window.setFrameAutosaveName("MainWindow")
         super.init(window: window)
         titleObserver = model.$selection.sink { [weak window] section in
             window?.title = section.title
@@ -95,8 +97,8 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .history: return "Everything you've dictated."
         case .dictionary: return "Names and words to always get right."
         case .general: return "Your dictation key and how \(AppIdentity.displayName) starts."
-        case .dictation: return "How your words are tidied up as you speak."
-        case .transcription: return "Which service turns your voice into text, and its key."
+        case .dictation: return "How dictation sounds, looks and tidies up your words."
+        case .transcription: return "Which service turns your voice into text, and what it needs."
         case .privacy: return "What stays on this Mac and what leaves it."
         case .advanced: return "Model overrides and fallbacks, for troubleshooting."
         case .about: return ""
@@ -135,7 +137,19 @@ enum MainSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class MainWindowModel: ObservableObject {
-    @Published var selection: MainSection = .history
+    private static let lastSettingsKey = "mainWindow.lastSettingsSection"
+
+    @Published var selection: MainSection = .history {
+        didSet {
+            guard MainSection.settingsSections.contains(selection) else { return }
+            UserDefaults.standard.set(selection.rawValue, forKey: Self.lastSettingsKey)
+        }
+    }
+
+    /// The settings pane last looked at, which is where Settings… opens.
+    static var lastSettingsSection: MainSection {
+        UserDefaults.standard.string(forKey: lastSettingsKey).flatMap(MainSection.init(rawValue:)) ?? .general
+    }
 }
 
 /// A rounded, softly lit square with a white glyph — the System Settings tile.
@@ -162,58 +176,61 @@ private struct MainView: View {
     let onRetry: (DictationRecord) -> Void
     let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Void
     let onDeleteAllHistory: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
-            Divider()
+        } detail: {
             detail
         }
         .frame(minWidth: JotUI.Settings.windowWidth, minHeight: JotUI.Settings.windowHeight)
     }
 
+    /// The system's sidebar rather than a drawn one. Arrow keys, the user's
+    /// accent colour and sidebar size, and dimming in an inactive window all
+    /// come with it; a row of plain buttons had none of them.
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
-            HStack(spacing: JotUI.Spacing.xs) {
-                if let icon = AboutPane.appIcon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: JotUI.Settings.sidebarAppIcon, height: JotUI.Settings.sidebarAppIcon)
-                        .accessibilityHidden(true)
-                }
-                Text(AppIdentity.displayName)
-                    .font(JotUI.TypeScale.title())
+        List(selection: $model.selection) {
+            Section("Library") {
+                ForEach(MainSection.dataSections) { row($0) }
             }
-            .padding(.horizontal, JotUI.Spacing.xs)
-            .padding(.top, JotUI.Spacing.l)
-            .padding(.bottom, JotUI.Spacing.xs)
-
-            sidebarGroup("Library")
-            ForEach(MainSection.dataSections) { row($0) }
-            sidebarGroup("Settings")
-            ForEach(MainSection.settingsSections) { row($0) }
-            Spacer()
-            row(.about)
-                .padding(.bottom, JotUI.Spacing.s)
+            Section("Settings") {
+                ForEach(MainSection.settingsSections) { row($0) }
+            }
+            Section {
+                row(.about)
+            }
         }
-        .padding(.horizontal, JotUI.Spacing.xs)
-        .frame(width: JotUI.Settings.sidebarWidth)
-        .background(.thickMaterial)
+        .safeAreaInset(edge: .top, spacing: 0) { appHeader }
+        .navigationSplitViewColumnWidth(JotUI.Settings.sidebarWidth)
+        // Every pane lives in the sidebar, so there is nothing to show without it.
+        .toolbar(removing: .sidebarToggle)
     }
 
-    private func sidebarGroup(_ title: String) -> some View {
-        Text(title)
-            .font(JotUI.TypeScale.labelSmall())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, JotUI.Spacing.xs)
-            .padding(.top, JotUI.Spacing.s)
-            .padding(.bottom, JotUI.Spacing.xxs)
+    private var appHeader: some View {
+        HStack(spacing: JotUI.Spacing.xs) {
+            if let icon = AboutPane.appIcon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: JotUI.Settings.sidebarAppIcon, height: JotUI.Settings.sidebarAppIcon)
+                    .accessibilityHidden(true)
+            }
+            Text(AppIdentity.displayName)
+                .font(JotUI.TypeScale.title(grad: scheme.typeGrade))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, JotUI.Spacing.m)
+        .padding(.vertical, JotUI.Spacing.xs)
     }
 
     private func row(_ section: MainSection) -> some View {
-        SidebarRow(section: section, selected: model.selection == section) {
-            model.selection = section
+        Label {
+            Text(section.title)
+        } icon: {
+            IconTile(symbol: section.icon, color: section.tileColor)
         }
+        .tag(section)
     }
 
     @ViewBuilder
@@ -222,22 +239,28 @@ private struct MainView: View {
             switch model.selection {
             case .history:
                 if let store {
-                    HistoryPane(store: store, onRetry: onRetry, onCorrect: onCorrect)
+                    HeadedPane(section: .history) {
+                        HistoryPane(store: store, onRetry: onRetry, onCorrect: onCorrect)
+                    }
                 } else {
-                    ContentUnavailableView("History unavailable", systemImage: "clock.badge.exclamationmark")
+                    ContentUnavailableView(
+                        "History unavailable",
+                        systemImage: "clock.badge.exclamationmark",
+                        description: Text("Quit and reopen \(AppIdentity.displayName). Your recordings are still in the data folder: Advanced, then Show Data in Finder.")
+                    )
                 }
             case .dictionary:
-                DictionaryView()
+                HeadedPane(section: .dictionary) { DictionaryView() }
             case .general:
-                SettingsPage(section: .general) { GeneralPane() }
+                HeadedPane(section: .general) { GeneralPane() }
             case .dictation:
-                SettingsPage(section: .dictation) { DictationPane() }
+                HeadedPane(section: .dictation) { DictationPane() }
             case .transcription:
-                SettingsPage(section: .transcription) { TranscriptionPane() }
+                HeadedPane(section: .transcription) { TranscriptionPane() }
             case .privacy:
-                SettingsPage(section: .privacy) { PrivacyPane(onDeleteAllHistory: onDeleteAllHistory) }
+                HeadedPane(section: .privacy) { PrivacyPane(onDeleteAllHistory: onDeleteAllHistory) }
             case .advanced:
-                SettingsPage(section: .advanced) { AdvancedPane() }
+                HeadedPane(section: .advanced) { AdvancedPane() }
             case .about:
                 AboutPane()
             }
@@ -247,10 +270,12 @@ private struct MainView: View {
     }
 }
 
-/// A settings pane under its header: tile, title, and what the pane is for.
-private struct SettingsPage<Content: View>: View {
+/// A pane under its header: tile, title, and what the pane is for. The window
+/// title is hidden, so this is what names the pane on screen.
+private struct HeadedPane<Content: View>: View {
     let section: MainSection
     @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -262,10 +287,10 @@ private struct SettingsPage<Content: View>: View {
                 )
                 VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
                     Text(section.title)
-                        .font(JotUI.TypeScale.headline())
+                        .font(JotUI.TypeScale.headline(grad: scheme.typeGrade))
                         .foregroundStyle(JotUI.Colors.onSurface)
                     Text(section.subtitle)
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: scheme.typeGrade))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
                 Spacer(minLength: 0)
@@ -280,37 +305,24 @@ private struct SettingsPage<Content: View>: View {
     }
 }
 
-private struct SidebarRow: View {
-    let section: MainSection
-    let selected: Bool
+/// A destructive button that asks first. Its label ends in an ellipsis, which
+/// promises exactly that, and what it removes costs a download or a trip to
+/// a vendor's key page to get back.
+private struct ConfirmedButton: View {
+    let title: String
+    let question: String
+    let consequence: String
+    let confirmTitle: String
     let action: () -> Void
-    @State private var hovering = false
+    @State private var confirming = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: JotUI.Spacing.xs) {
-                IconTile(symbol: section.icon, color: section.tileColor)
-                Text(section.title)
-                    .font(JotUI.TypeScale.body())
-                    .foregroundStyle(selected ? JotUI.Colors.onPrimaryContainer : JotUI.Colors.onSurface)
-                Spacer(minLength: 0)
+        Button(title, role: .destructive) { confirming = true }
+            .confirmationDialog(question, isPresented: $confirming, titleVisibility: .visible) {
+                Button(confirmTitle, role: .destructive, action: action)
+            } message: {
+                Text(consequence)
             }
-            .padding(.horizontal, JotUI.Spacing.xs)
-            .padding(.vertical, JotUI.Spacing.xxs)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: JotUI.Radius.small, style: .continuous)
-                    .fill(selected ? JotUI.Colors.primaryContainer
-                          : hovering ? Color.primary.opacity(JotUI.StateLayer.hover)
-                          : .clear)
-            )
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        // The 8% hover layer fades in and out; selection is instant, like
-        // System Settings — the click must feel immediate.
-        .animation(JotMotion.fastEffects, value: hovering)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -318,10 +330,13 @@ private struct SidebarRow: View {
 
 struct GeneralPane: View {
     private let settings = SettingsStore()
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
 
     @State private var hotkey = SettingsStore().hotkeyKey
     @State private var doubleTapLock = SettingsStore().doubleTapLockEnabled
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLoginFailed = false
     @State private var checksForUpdates = AppUpdater.shared?.checksOnSchedule ?? false
 
     var body: some View {
@@ -350,6 +365,7 @@ struct GeneralPane: View {
                         // inverted value — this guard stops the bounce from calling
                         // into SMAppService a second time.
                         guard enabled != (SMAppService.mainApp.status == .enabled) else { return }
+                        launchAtLoginFailed = false
                         do {
                             if enabled {
                                 try SMAppService.mainApp.register()
@@ -359,8 +375,17 @@ struct GeneralPane: View {
                         } catch {
                             Log.ui.error("launch-at-login toggle failed: \(error)")
                             launchAtLogin = SMAppService.mainApp.status == .enabled
+                            // The switch snapping back on its own says nothing
+                            // about why, or where the setting can be changed.
+                            launchAtLoginFailed = true
                         }
                     }
+                if launchAtLoginFailed {
+                    Text("macOS didn't allow that. Change it in System Settings, under General, then Login Items & Extensions.")
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .foregroundStyle(JotUI.Colors.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             // A build from source has no updater, and so no row for one.
@@ -374,7 +399,7 @@ struct GeneralPane: View {
                     Button("Check Now") { updater.checkNow() }
                         .disabled(!updater.canCheck)
                 } footer: {
-                    Text("Off by default. On, \(AppIdentity.displayName) asks \(UpdateFeed.current?.url.host ?? "its update server") once a day whether there is a newer version, and tells you before installing one. The request carries the app's version and nothing about you or what you dictate.")
+                    Text("Off by default. When on, \(AppIdentity.displayName) asks \(UpdateFeed.current?.url.host ?? "its update server") once a day whether there is a newer version, and tells you before installing one. The request carries the app's version and nothing about you or what you dictate.")
                 }
             }
         }
@@ -405,6 +430,9 @@ struct GeneralPane: View {
 
 struct DictationPane: View {
     private let settings = SettingsStore()
+    private let downloads = ModelDownloads.shared
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     @State private var sounds = SettingsStore().soundsEnabled
     @State private var smartTranscription = SettingsStore().smartTranscriptionEnabled
     @State private var cleanupPass = SettingsStore().smartCleanupPassEnabled
@@ -414,9 +442,6 @@ struct DictationPane: View {
     @State private var submits = SettingsStore().submitsAfterInsert
     @State private var speechGate = SettingsStore().speechGate
     @State private var speechGateInstalled = SileroSpeechDetector.isInstalled
-    @State private var speechGateDownloading = false
-    @State private var speechGateDownloadProgress: Double = 0
-    @State private var speechGateError: String?
     @State private var liveTranscription = SettingsStore().liveTranscription
     @State private var learnFromEdits = SettingsStore().learnFromEdits
     @State private var useScreenContext = SettingsStore().useScreenContext
@@ -431,12 +456,16 @@ struct DictationPane: View {
     /// there, and its pass is the faster and better of the two.
     private var toneOnThisMac: Bool { provider != .gemini && toneModel == .onDevice }
     private var toneAvailable: Bool { toneOnThisMac ? onDeviceToneReady : hasGeminiKey }
+    /// Offered only where there is a choice to make; kept on show once made,
+    /// so "This Mac" can be undone if the model goes away.
+    private var toneChoiceOffered: Bool { provider != .gemini && (onDeviceToneReady || toneModel == .onDevice) }
 
-    /// The legacy transport is Gemini-only and has no live socket; other
-    /// services stream only where they have an API for it.
-    private var liveAvailable: Bool {
-        provider.supportsLive && !(provider == .gemini && settings.usesLegacyTranscribeEndpoint)
-    }
+    /// The previous transport is Gemini-only: it transcribes word for word
+    /// and has no live socket.
+    private var usesPreviousEndpoint: Bool { provider == .gemini && settings.usesLegacyTranscribeEndpoint }
+    private var smartAvailable: Bool { provider.supportsSmart && !usesPreviousEndpoint }
+    /// Other services stream only where they have an API for it.
+    private var liveAvailable: Bool { provider.supportsLive && !usesPreviousEndpoint }
 
     var body: some View {
         Form {
@@ -446,7 +475,7 @@ struct DictationPane: View {
                 Toggle("Show resting indicator", isOn: $showIdleDot)
                     .onChange(of: showIdleDot) { _, show in settings.setShowIdleIndicator(show) }
             } footer: {
-                Text("The resting dot grows into a Dictate button on hover; click it for hands-free. Off = the pill appears only while dictating.")
+                Text("The indicator rests as a small dot between dictations. Hover over it for a Dictate button, and click that for hands-free. When off, it appears only while you dictate.")
             }
 
             // The one switch that can decide a recording holds nothing worth
@@ -463,19 +492,17 @@ struct DictationPane: View {
                 .disabled(!speechGateInstalled)
 
                 if !speechGateInstalled {
-                    HStack {
-                        if speechGateDownloading {
-                            ProgressView(value: speechGateDownloadProgress)
-                                .progressViewStyle(.linear)
-                        } else {
-                            Button("Download speech detector (~1.2 MB)") {
-                                startSpeechDetectorDownload()
-                            }
+                    if downloads.isRunning(.speechDetector) {
+                        ProgressView(value: downloads.progress(.speechDetector) ?? 0)
+                            .progressViewStyle(.linear)
+                    } else {
+                        Button("Download Speech Detector (~1.2 MB)") {
+                            downloads.start(.speechDetector) { try await SileroSpeechDetector.download(progress: $0) }
                         }
                     }
-                    if let speechGateError {
-                        Text(speechGateError)
-                            .font(JotUI.TypeScale.labelSmall())
+                    if let failure = downloads.failure(.speechDetector) {
+                        Text("The speech detector didn't download: \(failure.localizedDescription)")
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
                             .foregroundStyle(JotUI.Colors.error)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -484,38 +511,25 @@ struct DictationPane: View {
                 if speechGateInstalled {
                     Text("Listens to the finished recording on this Mac — nothing is sent — and drops one with no speech in it. Every transcription model writes something for silence: a \"Thank you.\", a subtitle credit, a repeated phrase. Turn it off if a dictation of yours is ever dropped as silent; everything else works the same either way.")
                 } else {
-                    Text("Listens on this Mac for whether anyone spoke, so no service invents words for silence. Needs a one-time download (~1.2 MB) from huggingface.co — nothing is downloaded until you click Download.")
+                    Text("Listens on this Mac for whether anyone spoke, so no service invents words for silence. Needs a one-time download (~1.2 MB) from huggingface.co — nothing is downloaded until you click Download. Once it is here the switch is on, and you can turn it off.")
                 }
             }
 
             Section {
                 // A service without the mode shows it off, not a greyed-out
                 // ON that it would ignore; the user's choice is kept for later.
-                Toggle("Smart transcription", isOn: provider.supportsSmart ? $smartTranscription : .constant(false))
+                Toggle("Smart transcription", isOn: smartAvailable ? $smartTranscription : .constant(false))
                     .onChange(of: smartTranscription) { _, enabled in
                         settings.setSmartTranscription(enabled)
                     }
-                    .disabled(!provider.supportsSmart)
+                    .disabled(!smartAvailable)
             } footer: {
                 if !provider.supportsSmart {
-                    Text("\(provider.displayName) transcribes word for word — it has no smart mode. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
+                    Text("\(provider.displayName) transcribes word for word: it has no Smart transcription. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
+                } else if usesPreviousEndpoint {
+                    Text("Smart transcription is unavailable while the previous transcription endpoint is on in Advanced.")
                 } else {
-                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
-                }
-            }
-
-            Section {
-                Toggle("Learn words from your edits", isOn: $learnFromEdits)
-                    .onChange(of: learnFromEdits) { _, enabled in settings.setLearnFromEdits(enabled) }
-                Toggle("Use words on screen", isOn: $useScreenContext)
-                    .onChange(of: useScreenContext) { _, enabled in settings.setUseScreenContext(enabled) }
-            } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Fix a name \(AppIdentity.displayName) got wrong and it's added to your Dictionary. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
-                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service (and tone matching, if on), so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
-                    if provider == .parakeet {
-                        Text("Parakeet uses your Dictionary only and ignores words on screen (they still ride in tone matching if that's on).")
-                    }
+                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken, unless tone matching below is on, which rewrites either way.")
                 }
             }
 
@@ -526,9 +540,7 @@ struct DictationPane: View {
                         settings.setSmartCleanupPass(enabled)
                     }
                     .disabled(!toneAvailable)
-                // Offered only where there is a choice to make; kept on show
-                // once made, so "This Mac" can be undone if the model goes away.
-                if provider != .gemini, onDeviceToneReady || toneModel == .onDevice {
+                if toneChoiceOffered {
                     Picker("Tone matching runs on", selection: $toneModel) {
                         Text("Gemini").tag(SettingsStore.ToneModel.gemini)
                         Text("This Mac").tag(SettingsStore.ToneModel.onDevice)
@@ -538,46 +550,91 @@ struct DictationPane: View {
                         settings.setToneModel(model)
                     }
                 }
-                Toggle("Better hearing in loud rooms", isOn: $noiseHandling)
-                    .onChange(of: noiseHandling) { _, enabled in
-                        settings.setExperimentalNoiseHandling(enabled)
+            } header: {
+                Text("Tone matching")
+            } footer: {
+                VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
+                    if toneOnThisMac, !onDeviceToneReady {
+                        Text("Tone matching on this Mac needs Apple Intelligence. Turn it on in System Settings, and give macOS time to download its model.")
+                    } else if !toneAvailable {
+                        Text(toneChoiceOffered
+                             ? "Tone matching needs a Gemini key. Add one in Transcription, or set \"Tone matching runs on\" to This Mac."
+                             : "Tone matching needs a Gemini key. Add one in Transcription; it works with every service.")
                     }
-                Toggle("Check that pasted text was taken", isOn: $checksPastes)
-                    .onChange(of: checksPastes) { _, enabled in
-                        settings.setPasteWaitsForRead(enabled)
+                    Text("A second model rewrites the transcript so email reads like email and chat like chat. On Gemini it adds about half a second and sends the transcript text once more. Off by default.")
+                    if toneChoiceOffered {
+                        Text("On this Mac it runs on Apple Intelligence: nothing is sent and no key is needed, but it takes a second or two, misses more spoken corrections than Gemini does, and leaves dictations over about 100 words as they are.")
                     }
-                Toggle("Press Return after inserting", isOn: $submits)
-                    .onChange(of: submits) { _, enabled in
-                        settings.setSubmitsAfterInsert(enabled)
+                }
+            }
+
+            Section {
+                Toggle("Learn words from your edits", isOn: $learnFromEdits)
+                    .onChange(of: learnFromEdits) { _, enabled in settings.setLearnFromEdits(enabled) }
+                Toggle("Use words on screen", isOn: $useScreenContext)
+                    .onChange(of: useScreenContext) { _, enabled in settings.setUseScreenContext(enabled) }
+            } footer: {
+                VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
+                    Text("Fix a word \(AppIdentity.displayName) got wrong and it's added to your Dictionary: a capitalisation fix at once, a spelling change the second time you make it. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
+                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service (and tone matching, if on), so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
+                    if provider == .parakeet {
+                        Text("Parakeet uses your Dictionary only and ignores words on screen (they still ride in tone matching if that's on).")
                     }
-                Toggle("Live transcription", isOn: liveAvailable ? $liveTranscription : .constant(false))
-                    .onChange(of: liveTranscription) { _, enabled in
-                        settings.setLiveTranscription(enabled)
-                        // Switching it on is an explicit "try again" — clear the
-                        // streak that suppressed it, but keep the history so the
-                        // footer still tells the truth about how it has gone.
-                        if enabled { LiveStats(provider: provider).clearStreak() }
-                    }
-                    // The legacy transport is a different endpoint entirely, so
-                    // live cannot run alongside it. Disabling the control says so;
-                    // leaving it tappable but inert is the exact silent no-op this
-                    // app keeps writing comments about.
-                    .disabled(!liveAvailable)
+                }
+            }
+
+            // Each switch carries its own line: one footer explaining all four
+            // under shorter names left the reader matching them up.
+            Section {
+                Toggle(isOn: $noiseHandling) {
+                    Text("Better hearing in loud rooms")
+                    Text("Judges your voice against the actual room noise instead of a fixed level.")
+                }
+                .onChange(of: noiseHandling) { _, enabled in
+                    settings.setExperimentalNoiseHandling(enabled)
+                }
+                Toggle(isOn: $checksPastes) {
+                    Text("Check that pasted text was taken")
+                    Text("When your words have to be pasted and no app takes them within a second, they stay on the clipboard with a note to press ⌘V.")
+                }
+                .onChange(of: checksPastes) { _, enabled in
+                    settings.setPasteWaitsForRead(enabled)
+                }
+                Toggle(isOn: $submits) {
+                    Text("Press Return after inserting")
+                    Text("Sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too.")
+                }
+                .onChange(of: submits) { _, enabled in
+                    settings.setSubmitsAfterInsert(enabled)
+                }
+                Toggle(isOn: liveAvailable ? $liveTranscription : .constant(false)) {
+                    Text("Live transcription")
+                    Text(provider.isOnDevice
+                         ? "Transcribes as you speak instead of once you finish. If it stumbles, the finished recording is transcribed as usual, so nothing is lost."
+                         : "Streams your voice as you speak instead of uploading at the end. If the connection stumbles, it falls back to the normal upload, so nothing is lost.")
+                }
+                .onChange(of: liveTranscription) { _, enabled in
+                    settings.setLiveTranscription(enabled)
+                    // Switching it on is an explicit "try again" — clear the
+                    // streak that suppressed it, but keep the history so the
+                    // footer still tells the truth about how it has gone.
+                    if enabled { LiveStats(provider: provider).clearStreak() }
+                }
+                // The previous transport is a different endpoint entirely, so
+                // live cannot run alongside it. Disabling the control says so;
+                // leaving it tappable but inert is the exact silent no-op this
+                // app keeps writing comments about.
+                .disabled(!liveAvailable)
             } header: {
                 Text("Experimental")
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if toneOnThisMac, !onDeviceToneReady {
-                        Text("Tone matching on this Mac needs Apple Intelligence — turn it on in System Settings, and give macOS time to download its model.")
-                    } else if !toneAvailable {
-                        Text("Tone matching needs a Gemini key — add one in Settings → Transcription. It works with every service.")
-                    }
+                VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
                     if !provider.supportsLive {
                         Text("\(provider.displayName) has no streaming here, so Live transcription is off while it transcribes.")
-                    } else if provider == .gemini, settings.usesLegacyTranscribeEndpoint {
-                        Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
+                    } else if usesPreviousEndpoint {
+                        Text("Live transcription is unavailable while the previous transcription endpoint is on in Advanced.")
                     }
-                    Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. On this Mac it runs on Apple Intelligence instead: nothing is sent and no key is needed, but it takes a second or two, misses more spoken corrections than Gemini does, and leaves dictations over about 100 words as they are. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. Checking pastes watches the clipboard when your words have to be pasted: if no app takes them within a second they stay there, with a note to press ⌘V, where the paste used to be counted as done. Pressing Return sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too. All off by default.")
+                    Text("All off by default.")
                     if liveAvailable {
                         let liveStats = LiveStats(provider: provider)
                         // Live failing is invisible by design — it just looks like
@@ -644,28 +701,6 @@ struct DictationPane: View {
             speechGateInstalled = SileroSpeechDetector.isInstalled
         }
     }
-
-    private func startSpeechDetectorDownload() {
-        speechGateError = nil
-        speechGateDownloading = true
-        speechGateDownloadProgress = 0
-        Task {
-            do {
-                try await SileroSpeechDetector.download { fraction in
-                    Task { @MainActor in speechGateDownloadProgress = fraction }
-                }
-                await MainActor.run {
-                    speechGateDownloading = false
-                    speechGateInstalled = SileroSpeechDetector.isInstalled
-                }
-            } catch {
-                await MainActor.run {
-                    speechGateDownloading = false
-                    speechGateError = "The speech detector didn't download: \(error.localizedDescription)"
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Privacy & Storage
@@ -674,8 +709,6 @@ struct PrivacyPane: View {
     let onDeleteAllHistory: () -> Void
     private let settings = SettingsStore()
     @State private var retentionDays = SettingsStore().audioRetentionDays
-    @State private var confirmingDelete = false
-    @State private var confirmingKeyRemoval = false
     @State private var provider = SettingsStore().transcriptionProvider
     @State private var cleanupPass = SettingsStore().smartCleanupPassEnabled
     @State private var toneModel = SettingsStore().toneModel
@@ -698,7 +731,7 @@ struct PrivacyPane: View {
         case .microsoft: return "Sent to your Azure Speech resource with your key"
         case .elevenLabs: return "Sent to ElevenLabs (api.elevenlabs.io) with your key"
         case .openAI: return "Sent to OpenAI (api.openai.com) with your key"
-        case .xai: return "Sent to xAI (api.x.ai) with your key"
+        case .xai: return "Sent to xAI (api.x.ai), the company behind Grok, with your key"
         case .openRouter: return "Sent to OpenRouter (openrouter.ai) with your key, and on to the company serving the model"
         case .parakeet, .appleSpeech, .gguf: return "Never leaves — transcribed on this Mac"
         }
@@ -716,20 +749,34 @@ struct PrivacyPane: View {
 
     private var dictionaryDestination: String {
         if !provider.isOnDevice {
-            return "Sent with the audio, so names are spelled right as you speak"
+            let alsoTone = toneUsesGemini && provider != .gemini ? ", and to Google (Gemini) for tone matching" : ""
+            return "Sent with the audio to \(provider.displayName), so names are spelled right as you speak" + alsoTone
         }
         if toneUsesGemini {
             return "Sent to Google (Gemini) for tone matching; applied on this Mac otherwise"
         }
-        return "Never leave — applied on this Mac"
+        return "Stay on this Mac, where they are applied"
     }
 
     private var screenTermsDestination: String {
         guard useScreenContext else { return "Off — nothing from your windows is read" }
         if !provider.isOnDevice || toneUsesGemini {
-            return "Up to 30 names/terms from the active window sent per dictation (secrets and links scrubbed)"
+            return "Up to 30 names and terms from the active window sent per dictation (secrets and links scrubbed)"
         }
-        return "Up to 30 names/terms from the active window — used on this Mac only"
+        return "Up to 30 names and terms from the active window — used on this Mac only"
+    }
+
+    /// Who the app talks to, for the service and tone matching as they are set.
+    private var networkSummary: String {
+        let never = "No middleman server, no account, no analytics, no screenshots, no keystroke logging. "
+        if provider.isOnDevice {
+            return never + (toneUsesGemini
+                ? "Recordings stay on this Mac; only tone matching talks to Google (Gemini) with your key."
+                : "Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation.")
+        }
+        // Tone matching on Gemini is a second company when another one transcribes.
+        let alsoTone = toneUsesGemini && provider != .gemini ? ", and to Google (Gemini) for tone matching with your Gemini key" : ""
+        return never + "\(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key" + alsoTone + "."
     }
 
     var body: some View {
@@ -760,40 +807,31 @@ struct PrivacyPane: View {
                 LabeledContent("Transcript text") { Text(transcriptDestination) }
                 LabeledContent("Dictionary terms") { Text(dictionaryDestination) }
                 LabeledContent("Words on screen") { Text(screenTermsDestination) }
-                LabeledContent("Everything else") { Text("Never leaves this Mac") }
+                LabeledContent("History and settings") { Text("Stay on this Mac") }
             } header: {
                 Text("What leaves your Mac")
             } footer: {
-                Text(provider.isOnDevice
-                     ? (toneUsesGemini
-                        ? "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Recordings stay on this Mac; only tone matching talks to Google (Gemini) with your key."
-                        : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation.")
-                     : "No middleman server, no account, no analytics, no screenshots, no keystroke logging. \(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key.")
+                Text(networkSummary)
             }
 
             Section {
-                Button("Remove All API Keys…", role: .destructive) {
-                    confirmingKeyRemoval = true
-                }
-                .confirmationDialog(
-                    "Remove every saved API key from your Keychain? Cloud services stop working until you add a key again.",
-                    isPresented: $confirmingKeyRemoval
+                ConfirmedButton(
+                    title: "Remove All API Keys…",
+                    question: "Remove all API keys?",
+                    consequence: "Every saved API key is removed from your Keychain. Cloud services stop working until you add a key again.",
+                    confirmTitle: "Remove All API Keys"
                 ) {
-                    Button("Remove All Keys", role: .destructive) {
-                        for account in KeychainStore.Account.allCases {
-                            KeychainStore.deleteAPIKey(account: account, notify: true)
-                        }
+                    for account in KeychainStore.Account.allCases {
+                        KeychainStore.deleteAPIKey(account: account, notify: true)
                     }
                 }
-                Button("Delete All History…", role: .destructive) {
-                    confirmingDelete = true
-                }
-                .confirmationDialog(
-                    "Delete all dictation history? Audio, transcripts, and auto-learn memory (including undone words) will be removed from this Mac. Your Dictionary stays.",
-                    isPresented: $confirmingDelete
-                ) {
-                    Button("Delete Everything", role: .destructive) { onDeleteAllHistory() }
-                }
+                ConfirmedButton(
+                    title: "Delete All History…",
+                    question: "Delete all dictation history?",
+                    consequence: "Audio, transcripts and what \(AppIdentity.displayName) learned from your edits, including the words you told it not to learn, are removed from this Mac. Your Dictionary stays.",
+                    confirmTitle: "Delete History",
+                    action: onDeleteAllHistory
+                )
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
@@ -814,13 +852,115 @@ struct PrivacyPane: View {
 /// Where an API key stands, as the Settings rows show it.
 enum KeyStatus { case missing, stored, validating, valid, invalid, saveFailed, savedOffline }
 
-/// Which service transcribes — the service cards and that service's setup —
-/// then the Gemini key, which also carries tone matching for every service.
+/// Which service transcribes: the service cards, each group followed by the
+/// setup of the service picked from it, and the Gemini key, which also
+/// carries tone matching for every service.
 struct TranscriptionPane: View {
     var body: some View {
         Form {
             TranscriptionServiceSection()
-            GeminiKeySection()
+        }
+    }
+}
+
+/// A key's standing as a small symbol, with the words VoiceOver needs: the
+/// symbol alone is the only thing that says a key was checked and works.
+private struct KeyStatusBadge: View {
+    let status: KeyStatus
+
+    var body: some View {
+        Group {
+            switch status {
+            case .missing:
+                Image(systemName: "key.slash").foregroundStyle(.secondary)
+            case .stored, .savedOffline:
+                Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+            case .validating:
+                ProgressView().controlSize(.small)
+            case .valid:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
+            case .invalid, .saveFailed:
+                Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
+            }
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch status {
+        case .missing: return "No key saved"
+        case .stored: return "Key saved"
+        case .savedOffline: return "Key saved, not checked yet"
+        case .validating: return "Checking the key"
+        case .valid: return "Key checked and working"
+        case .invalid: return "Key not accepted"
+        case .saveFailed: return "Key not saved"
+        }
+    }
+}
+
+/// The rows every API key gets: the field with its standing, what went wrong
+/// if something did, and Save, Remove and where to get one.
+private struct KeyEntryRows: View {
+    let serviceName: String
+    let account: KeychainStore.Account
+    @Binding var key: String
+    let status: KeyStatus
+    let canSave: Bool
+    let keyPage: URL?
+    let save: () -> Void
+    let remove: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    private var hasStoredKey: Bool { status == .stored || status == .valid || status == .savedOffline }
+
+    var body: some View {
+        HStack {
+            SecureField("\(serviceName) API key", text: $key,
+                        prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your \(serviceName) API key"))
+                .font(JotUI.TypeScale.code)
+            KeyStatusBadge(status: status)
+        }
+        if let note {
+            Text(note.text)
+                .font(JotUI.TypeScale.labelSmall(grad: scheme.typeGrade))
+                .foregroundStyle(note.isError ? JotUI.Colors.error : .secondary)
+        }
+        HStack {
+            Button("Save & Validate", action: save)
+                .disabled(!canSave)
+            if hasStoredKey {
+                ConfirmedButton(
+                    title: "Remove Key…",
+                    question: "Remove the saved \(serviceName) API key?",
+                    consequence: "It is removed from your Keychain, and \(serviceName) stops working until you add a key again.",
+                    confirmTitle: "Remove Key",
+                    action: remove
+                )
+            }
+            Spacer()
+            if let keyPage {
+                Link("Get a key", destination: keyPage)
+                    .font(JotUI.TypeScale.labelSmall(grad: scheme.typeGrade))
+            }
+        }
+    }
+
+    private var note: (text: String, isError: Bool)? {
+        switch status {
+        case .invalid:
+            if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
+            return KeychainStore.hasKey(account)
+                ? ("That key didn't work. Your saved key is unchanged.", true)
+                : ("\(serviceName) didn't accept that key.", true)
+        case .saveFailed:
+            return ("The key validated but couldn't be saved to your Keychain. Try again.", true)
+        case .savedOffline:
+            return ("Couldn't check it just now. The key is saved, and it'll be checked on your first dictation.", false)
+        case .missing where KeychainStore.isSavedKeyUnreadable(account):
+            return ("\(AppIdentity.displayName) can't read the key an earlier version saved. Paste it again.", false)
+        default:
+            return nil
         }
     }
 }
@@ -831,56 +971,24 @@ struct GeminiKeySection: View {
     @State private var keyStatus: KeyStatus = KeychainStore.hasAPIKey ? .stored : .missing
     @State private var provider = SettingsStore().transcriptionProvider
 
-    private var hasStoredKey: Bool { keyStatus == .stored || keyStatus == .valid || keyStatus == .savedOffline }
-
     var body: some View {
         Section {
-            HStack {
-                SecureField("API key", text: $apiKey,
-                            prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your key"))
-                    .font(JotUI.TypeScale.code)
-                keyStatusBadge
-            }
-            if keyStatus == .invalid, let problem = APIKeyText.problem(APIKeyText.clean(apiKey)), !apiKey.isEmpty {
-                Text(problem)
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(JotUI.Colors.error)
-            } else if keyStatus == .invalid, KeychainStore.hasAPIKey {
-                Text("That key didn't work — your saved key is unchanged.")
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(JotUI.Colors.error)
-            }
-            if keyStatus == .missing, KeychainStore.isSavedKeyUnreadable {
-                Text("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.")
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(.secondary)
-            }
-            if keyStatus == .saveFailed {
-                Text("The key validated but couldn't be saved to your Keychain — try again.")
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(JotUI.Colors.error)
-            }
-            if keyStatus == .savedOffline {
-                Text("Couldn't check it just now — key saved; it'll be checked on your first dictation.")
-                    .font(JotUI.TypeScale.labelSmall())
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                Button("Save & Validate") { saveAndValidate() }
-                    .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
-                if hasStoredKey {
-                    Button("Remove Key…", role: .destructive) { removeKey() }
-                }
-                Spacer()
-                Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                    .font(JotUI.TypeScale.labelSmall())
-            }
+            KeyEntryRows(
+                serviceName: SettingsStore.TranscriptionProvider.gemini.displayName,
+                account: .gemini,
+                key: $apiKey,
+                status: keyStatus,
+                canSave: !apiKey.trimmingCharacters(in: .whitespaces).isEmpty,
+                keyPage: SettingsStore.TranscriptionProvider.gemini.keyPage,
+                save: saveAndValidate,
+                remove: removeKey
+            )
         } header: {
             Text(provider == .gemini ? "Gemini API key" : "Gemini API key — tone matching")
         } footer: {
             Text(provider == .gemini
                  ? "Stored in your Mac's Keychain and only ever sent to Google."
-                 : "Optional while \(provider.displayName) transcribes: Gemini is then used only to match tone to the app you're in. Stored in your Mac's Keychain and only ever sent to Google.")
+                 : "Optional while \(provider.displayName) transcribes: Gemini is then used only to match tone to the app you're in, when that is on in Dictation. Stored in your Mac's Keychain and only ever sent to Google.")
         }
         // Key saved elsewhere (onboarding, dev-file migration) while this pane is
         // open: refresh the badge — but never clobber in-flight feedback.
@@ -894,22 +1002,6 @@ struct GeminiKeySection: View {
         }
     }
 
-    @ViewBuilder
-    private var keyStatusBadge: some View {
-        switch keyStatus {
-        case .missing:
-            Image(systemName: "key.slash").foregroundStyle(.secondary)
-        case .stored, .savedOffline:
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-        case .validating:
-            ProgressView().controlSize(.small)
-        case .valid:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
-        case .invalid, .saveFailed:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
-        }
-    }
-
     private func saveAndValidate() {
         let key = APIKeyText.clean(apiKey)
         guard APIKeyText.problem(key) == nil else {
@@ -918,8 +1010,7 @@ struct GeminiKeySection: View {
         }
         keyStatus = .validating
         Task {
-            let client = GeminiClient(apiKey: { key })
-            let check = await client.validateKey(endpoint: settings.geminiConfig.endpoint)
+            let check = await ProviderServices.validate(.gemini, key: key)
             // Same rule as onboarding: a key the server REJECTED never gets
             // saved, but a check we simply could not perform must not wall the
             // user out. The distinction now comes from the response itself
@@ -950,6 +1041,8 @@ struct GeminiKeySection: View {
 
 struct AdvancedPane: View {
     private let settings = SettingsStore()
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     /// Placeholders derive from the REAL defaults — a hardcoded string went
     /// stale the day the preview model was retired (dogfood).
     private static let defaultConfig = GeminiConfig()
@@ -1007,7 +1100,7 @@ struct AdvancedPane: View {
                     overrideProblemText(endpointProblem, live: Self.normalized(endpoint) == appliedEndpoint)
                 }
                 // Gemini's transcription model matters only while Gemini
-                // transcribes; tone matching uses the formatting model either way.
+                // transcribes; tone matching uses its own model either way.
                 if provider == .gemini {
                     TextField("Transcription model", text: $transcribeModel,
                               prompt: Text(Self.defaultConfig.transcribeModel))
@@ -1018,7 +1111,7 @@ struct AdvancedPane: View {
                         overrideProblemText(transcribeModelProblem, live: Self.normalized(transcribeModel) == appliedTranscribeModel)
                     }
                 }
-                TextField("Formatting model", text: $cleanupModel,
+                TextField("Tone matching model", text: $cleanupModel,
                           prompt: Text(Self.defaultConfig.cleanupModel))
                     .font(JotUI.TypeScale.code)
                     .focused($focusedOverride, equals: .cleanupModel)
@@ -1029,7 +1122,7 @@ struct AdvancedPane: View {
                 HStack {
                     if overridesPending {
                         Text("Not applied yet")
-                            .font(JotUI.TypeScale.labelSmall())
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -1040,8 +1133,8 @@ struct AdvancedPane: View {
                 Text(provider == .gemini ? "Gemini" : "Gemini — tone matching")
             } footer: {
                 Text(provider == .gemini
-                     ? "Preview models get renamed — override here if a model 404s. The formatting model also runs tone matching. Leave blank for defaults; changes apply on Return, on leaving the field, or with Apply."
-                     : "Tone matching runs on Gemini whichever service transcribes. Leave blank for defaults; changes apply on Return, on leaving the field, or with Apply.")
+                     ? "Override a model here if Google renames one and dictation starts failing. Leave blank for the defaults; changes apply on Return, on leaving the field, or with Apply."
+                     : "Used when tone matching runs on Gemini. Leave blank for the defaults; changes apply on Return, on leaving the field, or with Apply.")
             }
             // Leaving a field commits it, like Return.
             .onChange(of: focusedOverride) { previous, _ in
@@ -1055,7 +1148,7 @@ struct AdvancedPane: View {
                             settings.setLegacyTranscribeEndpoint(enabled)
                         }
                 } footer: {
-                    Text("Gemini transcribes through its newer interactions endpoint, which is what makes Smart transcription possible. If it starts misbehaving, this switches back to the older one — transcription still works, but word for word, and Live is unavailable.")
+                    Text("Gemini normally transcribes over a newer connection, which is what makes Smart and Live transcription possible. If dictation starts failing, this switches back to the previous one: it still transcribes, but word for word and without Live.")
                 }
             }
 
@@ -1082,15 +1175,20 @@ struct AdvancedPane: View {
     /// Opens one of this app's own URL commands (whatever its scheme is).
     private static func openOwnURL(_ command: String) {
         let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
-        let scheme = (types?.first?["CFBundleURLSchemes"] as? [String])?.first ?? "jot"
-        if let url = URL(string: "\(scheme)://\(command)") { NSWorkspace.shared.open(url) }
+        guard let scheme = (types?.first?["CFBundleURLSchemes"] as? [String])?.first,
+              let url = URL(string: "\(scheme)://\(command)") else {
+            // No guessed scheme: a wrong one opens another app, or nothing.
+            Log.ui.error("no URL scheme in Info.plist; cannot open \(command, privacy: .public)")
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     /// `live`: the flawed value was saved by an older build and is still in use
     /// — "not applied" would be a lie about it.
     private func overrideProblemText(_ problem: String, live: Bool) -> some View {
-        Text(live ? "\(problem) — this saved value is still in use; fix or clear it." : "\(problem) — not applied.")
-            .font(JotUI.TypeScale.labelSmall())
+        Text(live ? "Still in use, so fix or clear it. \(problem)" : "Not applied. \(problem)")
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(JotUI.Colors.error)
     }
 
@@ -1120,6 +1218,8 @@ struct AdvancedPane: View {
 private struct ServiceModelSection: View {
     let provider: SettingsStore.TranscriptionProvider
     private let settings = SettingsStore()
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     @State private var draft = ""
     @State private var applied: String?
     @FocusState private var focused: Bool
@@ -1137,14 +1237,14 @@ private struct ServiceModelSection: View {
                 .focused($focused)
                 .onSubmit(apply)
             if let problem {
-                Text("\(problem) — not applied.")
-                    .font(JotUI.TypeScale.labelSmall())
+                Text("Not applied. \(problem)")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.error)
             }
             HStack {
                 if normalized != applied {
                     Text("Not applied yet")
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1196,6 +1296,9 @@ struct TranscriptionServiceSection: View {
     typealias Provider = SettingsStore.TranscriptionProvider
 
     private let settings = SettingsStore()
+    private let downloads = ModelDownloads.shared
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     @State private var provider = SettingsStore().transcriptionProvider
     @State private var key = ""
     @State private var status: KeyStatus = .missing
@@ -1204,8 +1307,6 @@ struct TranscriptionServiceSection: View {
     @State private var failedKeys: [Provider: KeyStatus] = [:]
     @State private var resource = SettingsStore().microsoftResource
     @State private var deployment = SettingsStore().microsoftStreamingDeployment
-    @State private var downloadProgress: Double?
-    @State private var downloadFailed = false
     @State private var modelInstalled = ParakeetModel.isInstalled
     @State private var parakeetVariant = SettingsStore().parakeetVariant
     @State private var installedVariants: Set<ParakeetVariant> = []
@@ -1231,9 +1332,6 @@ struct TranscriptionServiceSection: View {
     /// when macOS's current language has no Apple Speech model.
     @State private var appleDefaultResolvedTag: String?
     @State private var appleDefaultChecked = false
-    @State private var appleInstalling = false
-    @State private var appleInstallProgress: Double?
-    @State private var appleInstallFailed: String?
     /// Bumped when a provider's model override or local selection changes so
     /// ServiceCard subtitles (e.g. OpenRouter's chosen model) redraw at once.
     @State private var modelRevision = 0
@@ -1244,48 +1342,33 @@ struct TranscriptionServiceSection: View {
     @State private var unloadWhenIdle = SettingsStore().unloadLocalModelWhenIdle
     @State private var idleMinutes = SettingsStore().localModelIdleMinutes
     @State private var ggufModelID = SettingsStore().ggufModel?.id
-    @State private var ggufProgress: Double?
-    @State private var ggufFailed: String?
     @State private var vocabularyBoosting = SettingsStore().parakeetVocabularyBoosting
     @State private var ctcInstalled = ParakeetVocabulary.isInstalled
-    @State private var ctcProgress: Double?
-    @State private var ctcFailed: String?
     /// The Azure fields are drafts, like the Gemini overrides: they commit on
     /// Return or on leaving the field, never per keystroke.
     private enum AzureField: Hashable { case resource, deployment }
     @FocusState private var focusedAzureField: AzureField?
-
-    private var hasStoredKey: Bool {
-        status == .stored || status == .valid || status == .savedOffline
-    }
 
     /// Whether each service could transcribe right now: key saved (and, for
     /// Microsoft, a valid resource), or for Parakeet, the model downloaded.
     @State private var readiness: [Provider: Bool] = [:]
 
     var body: some View {
+        // What the picked service needs comes straight under the group it was
+        // picked from. Below both groups it sat off screen, so choosing a
+        // card that says "Needs a key" looked like it had done nothing.
         Group {
             serviceGroup("Cloud services", Provider.offered.filter { !$0.isOnDevice })
-            serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
-
-            if provider != .gemini {
-                Section {
-                    if provider == .parakeet {
-                        parakeetRows
-                    } else if provider == .appleSpeech {
-                        appleSpeechRows
-                    } else if provider == .gguf {
-                        ggufRows
-                    } else if let account = provider.keychainAccount {
-                        if provider == .microsoft { microsoftRows }
-                        // Before the key: saving a key also checks the model.
-                        if provider == .openRouter { OpenRouterModelPicker() }
-                        keyRows(account)
-                    }
-                } header: {
-                    Text(provider.isOnDevice ? "On-device model" : "\(provider.displayName) setup")
-                }
+            if provider == .gemini {
+                GeminiKeySection()
+            } else if !provider.isOnDevice {
+                setupSection
             }
+            serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
+            if provider.isOnDevice { setupSection }
+            // Tone matching can run on Gemini whichever service transcribes,
+            // so its key stays within reach.
+            if provider != .gemini { GeminiKeySection() }
         }
         .onChange(of: provider) { _, chosen in
             refreshStatus(for: chosen)
@@ -1308,7 +1391,11 @@ struct TranscriptionServiceSection: View {
                 provider = settings.transcriptionProvider
             case "apiKey":
                 modelInstalled = ParakeetModel.isInstalled
+                ctcInstalled = ParakeetVocabulary.isInstalled
                 refreshReadiness()
+            // A failed download of its model switches this back off.
+            case "parakeetVocabularyBoosting":
+                vocabularyBoosting = settings.parakeetVocabularyBoosting
             case "microsoftResource":
                 refreshReadiness()
             case "parakeetVariant":
@@ -1327,6 +1414,25 @@ struct TranscriptionServiceSection: View {
             default:
                 break
             }
+        }
+    }
+
+    private var setupSection: some View {
+        Section {
+            if provider == .parakeet {
+                parakeetRows
+            } else if provider == .appleSpeech {
+                appleSpeechRows
+            } else if provider == .gguf {
+                ggufRows
+            } else if let account = provider.keychainAccount {
+                if provider == .microsoft { microsoftRows }
+                // Before the key: saving a key also checks the model.
+                if provider == .openRouter { OpenRouterModelPicker() }
+                keyRows(account)
+            }
+        } header: {
+            Text(provider.isOnDevice ? "On-device model" : "\(provider.displayName) setup")
         }
     }
 
@@ -1375,7 +1481,7 @@ struct TranscriptionServiceSection: View {
                         ready: readiness[option] ?? false,
                         blocker: blocker(for: option),
                         preparing: (option == .parakeet && parakeetPreparing)
-                            || (option == .appleSpeech && appleInstalling)
+                            || (option == .appleSpeech && downloads.isRunning(.appleSpeech))
                     ) {
                         withAnimation(JotMotion.fastEffects) { provider = option }
                     }
@@ -1410,36 +1516,22 @@ struct TranscriptionServiceSection: View {
 
     // MARK: Key
 
-    @ViewBuilder
     private func keyRows(_ account: KeychainStore.Account) -> some View {
-        HStack {
-            SecureField("\(provider.displayName) key", text: $key,
-                        prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your \(provider.displayName) API key"))
-                .font(JotUI.TypeScale.code)
-            statusBadge
-        }
-        if let note = note(account) {
-            Text(note.text)
-                .font(JotUI.TypeScale.labelSmall())
-                .foregroundStyle(note.isError ? JotUI.Colors.error : .secondary)
-        }
-        HStack {
-            Button("Save & Validate") { saveAndValidate(account) }
-                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty
-                          || (provider == .microsoft && Microsoft.resourceNameProblem(resource) != nil))
-            if hasStoredKey {
-                Button("Remove Key…", role: .destructive) {
-                    KeychainStore.deleteAPIKey(account: account, notify: true)
-                    key = ""
-                    status = .missing
-                }
+        KeyEntryRows(
+            serviceName: provider.displayName,
+            account: account,
+            key: $key,
+            status: status,
+            canSave: !key.trimmingCharacters(in: .whitespaces).isEmpty
+                && (provider != .microsoft || Microsoft.resourceNameProblem(resource) == nil),
+            keyPage: provider.keyPage,
+            save: { saveAndValidate(account) },
+            remove: {
+                KeychainStore.deleteAPIKey(account: account, notify: true)
+                key = ""
+                status = .missing
             }
-            Spacer()
-            if let link = provider.keyPage {
-                Link("Get a key", destination: link)
-                    .font(JotUI.TypeScale.labelSmall())
-            }
-        }
+        )
     }
 
     @ViewBuilder
@@ -1448,9 +1540,11 @@ struct TranscriptionServiceSection: View {
             .font(JotUI.TypeScale.code)
             .focused($focusedAzureField, equals: .resource)
             .onSubmit { commitMicrosoft() }
-        if !resource.isEmpty, let problem = Microsoft.resourceNameProblem(resource) {
+        // An empty name is only worth a line once a key is typed: that is
+        // when it is the reason Save & Validate is greyed out.
+        if !resource.isEmpty || !key.isEmpty, let problem = Microsoft.resourceNameProblem(resource) {
             Text(problem)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.error)
         }
         TextField("Live deployment", text: $deployment, prompt: Text(Microsoft.defaultStreamingDeployment))
@@ -1469,40 +1563,6 @@ struct TranscriptionServiceSection: View {
         }
         if deployment != settings.microsoftStreamingDeployment {
             settings.setMicrosoftStreamingDeployment(deployment)
-        }
-    }
-
-    private func note(_ account: KeychainStore.Account) -> (text: String, isError: Bool)? {
-        switch status {
-        case .invalid:
-            if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
-            return KeychainStore.hasKey(account)
-                ? ("That key didn't work — your saved key is unchanged.", true)
-                : ("\(provider.displayName) didn't accept that key.", true)
-        case .saveFailed:
-            return ("The key validated but couldn't be saved to your Keychain — try again.", true)
-        case .savedOffline:
-            return ("Couldn't check it just now — key saved; it'll be checked on your first dictation.", false)
-        case .missing where KeychainStore.isSavedKeyUnreadable(account):
-            return ("This copy of \(AppIdentity.displayName) can't read the key an earlier one saved — paste it again.", false)
-        default:
-            return nil
-        }
-    }
-
-    @ViewBuilder
-    private var statusBadge: some View {
-        switch status {
-        case .missing:
-            Image(systemName: "key.slash").foregroundStyle(.secondary)
-        case .stored, .savedOffline:
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-        case .validating:
-            ProgressView().controlSize(.small)
-        case .valid:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
-        case .invalid, .saveFailed:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
         }
     }
 
@@ -1549,6 +1609,16 @@ struct TranscriptionServiceSection: View {
 
     // MARK: On-device model
 
+    /// A linear bar with its percentage, for a download in the tracker.
+    @ViewBuilder
+    private func downloadBar(_ item: ModelDownloads.Item) -> some View {
+        let fraction = downloads.progress(item) ?? 0
+        ProgressView(value: fraction)
+        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
+            .monospacedDigit()
+    }
+
     @ViewBuilder
     private var parakeetRows: some View {
         Picker("Model", selection: $parakeetVariant) {
@@ -1559,26 +1629,23 @@ struct TranscriptionServiceSection: View {
                     .tag(variant)
             }
         }
-        .disabled(downloadProgress != nil)
+        .disabled(downloads.isRunning(.parakeet))
         .onChange(of: parakeetVariant) { _, chosen in
-            downloadFailed = false
+            downloads.clearFailure(.parakeet)
             modelInstalled = ParakeetModel.isInstalled(chosen)
             guard chosen != settings.parakeetVariant else { return }
             settings.setParakeetVariant(chosen)
         }
         Text(parakeetVariant.summary)
-            .font(JotUI.TypeScale.labelSmall())
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(.secondary)
         HStack {
-            if let downloadProgress {
-                ProgressView(value: downloadProgress)
-                Text(downloadProgress.formatted(.percent.precision(.fractionLength(0))))
-                    .font(JotUI.TypeScale.labelSmall())
-                    .monospacedDigit()
+            if downloads.isRunning(.parakeet) {
+                downloadBar(.parakeet)
             } else if modelInstalled, parakeetPreparing {
                 ProgressView().controlSize(.small)
                 Text("Getting \(parakeetVariant.displayName) ready for the Neural Engine — one time only, can take a few minutes.")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
@@ -1586,10 +1653,7 @@ struct TranscriptionServiceSection: View {
                 Label("Model on this Mac", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(JotUI.Colors.success)
                 Spacer()
-                Button("Remove Model…", role: .destructive) {
-                    ParakeetModel.remove(parakeetVariant)
-                    modelInstalled = false
-                }
+                removeParakeetButton("Remove Model…", parakeetVariant)
             } else {
                 Button("Download \(parakeetVariant.displayName) (\(parakeetVariant.downloadSize))") { downloadParakeet() }
                 Spacer()
@@ -1599,66 +1663,77 @@ struct TranscriptionServiceSection: View {
         ForEach(ParakeetVariant.allCases.filter { $0 != parakeetVariant && installedVariants.contains($0) }, id: \.self) { other in
             HStack {
                 Text("\(other.displayName) is also on this Mac")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Remove", role: .destructive) {
-                    ParakeetModel.remove(other)
-                }
-                .controlSize(.small)
+                removeParakeetButton("Remove…", other)
+                    .controlSize(.small)
             }
         }
-        if downloadFailed {
-            Text("The download didn't finish — check your connection and try again.")
-                .font(JotUI.TypeScale.labelSmall())
+        if downloads.failure(.parakeet) != nil {
+            Text("The download didn't finish. Check your connection and try again.")
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.error)
         }
         Toggle("Let the Dictionary guide the model", isOn: $vocabularyBoosting)
             .onChange(of: vocabularyBoosting) { _, on in
+                guard on != settings.parakeetVocabularyBoosting else { return }
                 settings.setParakeetVocabularyBoosting(on)
-                if on, !ParakeetVocabulary.isInstalled { downloadCtcModel() }
+                if on, !ParakeetVocabulary.isInstalled { downloadVocabularyModel() }
             }
         HStack {
-            if let progress = ctcProgress {
-                ProgressView(value: progress)
-                Text(progress.formatted(.percent.precision(.fractionLength(0))))
-                    .font(JotUI.TypeScale.labelSmall())
-                    .monospacedDigit()
+            if downloads.isRunning(.parakeetVocabulary) {
+                downloadBar(.parakeetVocabulary)
             } else {
                 Text(vocabularyBoosting
                      ? (ctcInstalled
                         ? "Your Dictionary words guide the model while it transcribes, instead of only correcting its text afterwards. This decodes the recording differently, so transcripts may change slightly."
-                        : "Needs a second, smaller model for word spotting.")
+                        : "Needs a second, smaller model, downloaded from Hugging Face.")
                      : "Your Dictionary corrects the text after the model has run.")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if vocabularyBoosting, !ctcInstalled {
-                    Button("Download") { downloadCtcModel() }
+                    Button("Download") { downloadVocabularyModel() }
                 } else if ctcInstalled, !vocabularyBoosting {
-                    Button("Remove", role: .destructive) {
+                    ConfirmedButton(
+                        title: "Remove…",
+                        question: "Remove the second Parakeet model?",
+                        consequence: "It is downloaded again the next time you let the Dictionary guide the model.",
+                        confirmTitle: "Remove Model"
+                    ) {
                         ParakeetVocabulary.remove()
-                        ctcInstalled = false
                     }
                     .controlSize(.small)
                 }
             }
         }
-        if let ctcFailed {
-            Text(ctcFailed)
-                .font(JotUI.TypeScale.labelSmall())
+        if let failure = downloads.failure(.parakeetVocabulary) {
+            Text("The second model didn't download, so the Dictionary is back to correcting afterwards: \(failure.localizedDescription)")
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.error)
                 .fixedSize(horizontal: false, vertical: true)
         }
         idleUnloadRows
     }
 
+    private func removeParakeetButton(_ title: String, _ variant: ParakeetVariant) -> some View {
+        ConfirmedButton(
+            title: title,
+            question: "Remove \(variant.displayName)?",
+            consequence: "Using it again means downloading it again (\(variant.downloadSize)).",
+            confirmTitle: "Remove Model"
+        ) {
+            ParakeetModel.remove(variant)
+        }
+    }
+
     /// Shared by Parakeet and GGUF: both hold hundreds of megabytes of resident
     /// buffers and are unloaded by the same idle sweeper.
     @ViewBuilder
     private var idleUnloadRows: some View {
-        Toggle("Give the model back when idle", isOn: $unloadWhenIdle)
+        Toggle("Unload the model when idle", isOn: $unloadWhenIdle)
             .onChange(of: unloadWhenIdle) { _, on in
                 settings.setUnloadLocalModelWhenIdle(on)
             }
@@ -1667,7 +1742,7 @@ struct TranscriptionServiceSection: View {
             // reload in front of the next dictation — so it is the user's to
             // make. The store clamps to 5 minutes at the low end; these are
             // the choices worth offering inside that.
-            Picker("After", selection: $idleMinutes) {
+            Picker("Unload after", selection: $idleMinutes) {
                 // The stored value joins the list if it isn't already one of
                 // them, so a wait set by hand shows as itself instead of
                 // leaving the picker blank — and picking a row still writes
@@ -1685,7 +1760,7 @@ struct TranscriptionServiceSection: View {
         Text(unloadWhenIdle
              ? "Frees a few hundred megabytes once the model has gone unused that long. The next dictation reloads it, which takes a few seconds."
              : "The model stays loaded, so every dictation starts immediately.")
-            .font(JotUI.TypeScale.labelSmall())
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -1713,71 +1788,51 @@ struct TranscriptionServiceSection: View {
                     .tag(String?.some(model.id))
             }
         }
-        .disabled(ggufProgress != nil)
+        .disabled(downloads.isRunning(.gguf))
         .onChange(of: ggufModelID) { _, chosen in
-            ggufFailed = nil
+            downloads.clearFailure(.gguf)
             settings.setGGUFModel(chosen)
             refreshReadiness()
         }
         if let model = ggufModelID.flatMap(GGUFCatalog.artifact(id:)) {
             Text(model.summary)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(.secondary)
             HStack {
-                if let progress = ggufProgress {
-                    ProgressView(value: progress)
-                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
-                        .font(JotUI.TypeScale.labelSmall())
-                        .monospacedDigit()
+                if downloads.isRunning(.gguf) {
+                    downloadBar(.gguf)
                 } else if GGUFCatalog.isInstalled(model) {
                     Label("Model on this Mac", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(JotUI.Colors.success)
                     Spacer()
-                    Button("Remove Model…", role: .destructive) {
+                    ConfirmedButton(
+                        title: "Remove Model…",
+                        question: "Remove \(model.displayName)?",
+                        consequence: "Using it again means downloading it again (\(model.downloadSize)).",
+                        confirmTitle: "Remove Model"
+                    ) {
                         GGUFCatalog.remove(model)
                         refreshReadiness()
                     }
                 } else {
                     Button("Download \(model.displayName) (\(model.downloadSize))") {
-                        downloadGGUF(model)
+                        downloads.start(.gguf) { try await GGUFDownloader.shared.install(model, progress: $0) }
                     }
                     Spacer()
                 }
             }
             // The weights are someone else's work; say whose and under what.
             Text("\(model.licence) · \(model.repository)")
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(.secondary)
-            if let failure = ggufFailed {
-                Text(failure)
-                    .font(JotUI.TypeScale.labelSmall())
+            if let failure = downloads.failure(.gguf) {
+                Text((failure as? GGUFDownloader.Failure).map(Self.describe) ?? failure.localizedDescription)
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         idleUnloadRows
-    }
-
-    private func downloadGGUF(_ model: GGUFCatalog.Artifact) {
-        ggufFailed = nil
-        ggufProgress = 0
-        Task {
-            do {
-                try await GGUFDownloader.shared.install(model) { fraction in
-                    Task { @MainActor in ggufProgress = fraction }
-                }
-                await MainActor.run {
-                    ggufProgress = nil
-                    refreshReadiness()
-                }
-            } catch {
-                await MainActor.run {
-                    ggufProgress = nil
-                    ggufFailed = (error as? GGUFDownloader.Failure).map(Self.describe)
-                        ?? error.localizedDescription
-                }
-            }
-        }
     }
 
     /// The first line is what went wrong; the rest is what to do about it.
@@ -1797,7 +1852,7 @@ struct TranscriptionServiceSection: View {
     @ViewBuilder
     private var appleSpeechRows: some View {
         if !appleAvailable {
-            Label("This Mac has no on-device Apple speech model", systemImage: "exclamationmark.triangle.fill")
+            Label("Apple Speech isn't available on this Mac. Pick another service.", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(JotUI.Colors.error)
         } else {
             Picker("Language", selection: $appleLanguageTag) {
@@ -1810,47 +1865,48 @@ struct TranscriptionServiceSection: View {
                         .tag(String?.some(tag))
                 }
             }
-            .disabled(appleInstalling)
+            .disabled(downloads.isRunning(.appleSpeech))
             .onChange(of: appleLanguageTag) { _, chosen in
-                appleInstallFailed = nil
+                downloads.clearFailure(.appleSpeech)
                 guard chosen != settings.appleSpeechLocale?.identifier(.bcp47) else { return }
                 settings.setAppleSpeechLocale(chosen.map(Locale.init(identifier:)))
                 refreshReadiness()
             }
-            Text("Apple's model runs entirely on this Mac. macOS owns the language files, so they are shared with Dictation and cost \(AppIdentity.displayName) no download of its own.")
-                .font(JotUI.TypeScale.labelSmall())
+            Text("Apple's model runs entirely on this Mac. macOS downloads and keeps the language files, which it shares with Dictation, so they take up none of \(AppIdentity.displayName)'s own space.")
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                if let progress = appleInstallProgress {
-                    ProgressView(value: progress)
-                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
-                        .font(JotUI.TypeScale.labelSmall())
-                        .monospacedDigit()
-                } else if appleInstalling {
-                    ProgressView().controlSize(.small)
-                    Text("Asking macOS for the language files…")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                if downloads.isRunning(.appleSpeech) {
+                    if downloads.progress(.appleSpeech) != nil {
+                        downloadBar(.appleSpeech)
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text("Asking macOS for the language files…")
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
                 } else if appleSpeechReady {
                     Label("Language ready on this Mac", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(JotUI.Colors.success)
                     Spacer()
                 } else if appleLanguageTag == nil, appleDefaultChecked, appleDefaultResolvedTag == nil {
-                    Text("Apple Speech has no model for this Mac's language — pick one above.")
-                        .font(JotUI.TypeScale.labelSmall())
+                    Text("Apple Speech has no model for this Mac's language. Pick one above.")
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.error)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                 } else {
-                    Button("Download language") { installAppleSpeech() }
+                    Button("Download Language") { installAppleSpeech() }
                     Spacer()
                 }
             }
-            if let appleInstallFailed {
-                Text(appleInstallFailed)
-                    .font(JotUI.TypeScale.labelSmall())
+            if let failure = downloads.failure(.appleSpeech) {
+                Text(failure is NoAppleSpeechModel
+                     ? "Apple Speech has no model for this language."
+                     : "macOS couldn't fetch the language files: \(failure.localizedDescription)")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1888,82 +1944,37 @@ struct TranscriptionServiceSection: View {
         }
     }
 
+    /// The language asked for has no Apple Speech model to install.
+    private struct NoAppleSpeechModel: Error {}
+
     private func installAppleSpeech() {
-        appleInstallFailed = nil
-        appleInstalling = true
-        appleInstallProgress = nil
-        Task {
-            // Nothing chosen means "follow the Mac", so install what the
-            // resolver would pick rather than guessing English.
-            let requested = appleLanguageTag.map(Locale.init(identifier:)) ?? .current
-            guard let target = await AppleSpeech.resolvedLocale(for: requested) else {
-                await MainActor.run {
-                    appleInstalling = false
-                    appleInstallFailed = "Apple Speech has no model for this language."
-                }
-                return
-            }
-            do {
-                try await AppleSpeech.install(target) { fraction in
-                    Task { @MainActor in appleInstallProgress = fraction }
-                }
-                await MainActor.run {
-                    appleInstalling = false
-                    appleInstallProgress = nil
-                }
-                refreshAppleSpeech()
-            } catch {
-                await MainActor.run {
-                    appleInstalling = false
-                    appleInstallProgress = nil
-                    appleInstallFailed = "macOS couldn't fetch the language files: \(error.localizedDescription)"
-                }
-            }
+        // Nothing chosen means "follow the Mac", so install what the
+        // resolver would pick rather than guessing English.
+        let requested = appleLanguageTag.map(Locale.init(identifier:)) ?? .current
+        downloads.start(.appleSpeech) { progress in
+            guard let target = await AppleSpeech.resolvedLocale(for: requested) else { throw NoAppleSpeechModel() }
+            try await AppleSpeech.install(target, progress: progress)
         }
     }
 
-    /// The word-spotting model vocabulary boosting needs. Separate from the
-    /// main model, and only fetched when the user turns boosting on.
-    private func downloadCtcModel() {
-        ctcFailed = nil
-        ctcProgress = 0
-        Task {
+    /// The second model that lets the Dictionary guide Parakeet. Separate from
+    /// the main model, and only fetched when the user turns that on.
+    private func downloadVocabularyModel() {
+        downloads.start(.parakeetVocabulary) { progress in
             do {
-                try await ParakeetVocabulary.download { fraction in
-                    Task { @MainActor in ctcProgress = fraction }
-                }
-                await MainActor.run {
-                    ctcProgress = nil
-                    ctcInstalled = ParakeetVocabulary.isInstalled
-                }
+                try await ParakeetVocabulary.download(progress: progress)
             } catch {
-                await MainActor.run {
-                    ctcProgress = nil
-                    ctcFailed = "The word-spotting model didn't download: \(error.localizedDescription)"
-                    // Leaving the switch on with no model would silently do
-                    // nothing, so it goes back off.
-                    vocabularyBoosting = false
-                    settings.setParakeetVocabularyBoosting(false)
-                }
+                // Leaving the switch on with no model would silently do
+                // nothing, so it goes back off, whichever pane is showing.
+                SettingsStore().setParakeetVocabularyBoosting(false)
+                throw error
             }
         }
     }
 
     private func downloadParakeet() {
-        downloadFailed = false
-        downloadProgress = 0
-        Task {
-            do {
-                try await ParakeetModel.download(parakeetVariant) { fraction in
-                    // A late update must not bring back a finished bar.
-                    Task { @MainActor in if downloadProgress != nil { downloadProgress = fraction } }
-                }
-                modelInstalled = ParakeetModel.isInstalled(parakeetVariant)
-            } catch {
-                downloadFailed = true
-            }
-            downloadProgress = nil
-        }
+        let variant = parakeetVariant
+        downloads.start(.parakeet) { try await ParakeetModel.download(variant, progress: $0) }
     }
 
     // MARK: Footer
@@ -1971,12 +1982,12 @@ struct TranscriptionServiceSection: View {
     private var footer: String {
         switch provider {
         case .gemini:
-            return "Gemini transcribes your recordings. Every other service uses your own key with that company — or runs on this Mac, with no key and no network at all."
+            return "Recordings go to Google's Gemini API under your own key. The other cloud services work the same way, each with its own key; the ones under On this Mac need no key and no network."
         case .parakeet:
-            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with vocabulary boosting on it also guides the model while it transcribes."
+            return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with \"Let the Dictionary guide the model\" on it also guides the model while it transcribes."
                 + Self.sharedNote(provider)
         case .appleSpeech:
-            return "Apple's own model runs entirely on this Mac, with no key and no network — macOS owns the language files, so there is nothing for \(AppIdentity.displayName) to download. Your Dictionary guides the model while it transcribes and corrects spellings afterwards."
+            return "Apple's own model runs entirely on this Mac, with no key and no network once its language is here. macOS downloads and keeps the language files itself. Your Dictionary guides the model while it transcribes and corrects spellings afterwards."
                 + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes."
@@ -1991,17 +2002,17 @@ struct TranscriptionServiceSection: View {
         case .openAI:
             return "Recordings go to OpenAI (api.openai.com) under your key." + Self.sharedNote(provider)
         case .xai:
-            return "Recordings go to xAI (api.x.ai) under your key." + Self.sharedNote(provider)
+            return "Recordings go to xAI (api.x.ai), the company behind Grok, under your key." + Self.sharedNote(provider)
         case .openRouter:
-            return "Recordings go to OpenRouter (openrouter.ai) under your key, which passes them to the company serving the model you pick below — Google, OpenAI, ElevenLabs, Deepgram and more. Your OpenRouter privacy settings decide which of them may receive it." + Self.sharedNote(provider)
+            return "Recordings go to OpenRouter (openrouter.ai) under your key, which passes them to the company serving the model you pick below: Google, Meta, Microsoft, OpenAI or xAI. Your OpenRouter privacy settings decide which of them may receive them." + Self.sharedNote(provider)
         }
     }
 
     private static func sharedNote(_ provider: Provider) -> String {
         var notes: [String] = []
-        if !provider.supportsSmart { notes.append("It transcribes word for word: Smart transcription is off.") }
+        if !provider.supportsSmart { notes.append("It transcribes word for word: Smart transcription isn't available.") }
         if !provider.supportsLive { notes.append("Live transcription isn't available.") }
-        notes.append("Tone matching still runs through Gemini if you've added a Gemini key.")
+        notes.append("Tone matching, when it is on in Dictation, can still tidy the text: on Gemini with a Gemini key, or on this Mac.")
         return " " + notes.joined(separator: " ")
     }
 }
@@ -2060,6 +2071,8 @@ extension SettingsStore.TranscriptionProvider {
 /// them stays shown as the selection.
 private struct OpenRouterModelPicker: View {
     private let settings = SettingsStore()
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     @State private var catalog: [OpenRouter.CatalogModel] = []
     @State private var loading = true
     @State private var model = OpenRouter.model
@@ -2083,12 +2096,12 @@ private struct OpenRouterModelPicker: View {
         }
         HStack {
             Text(caption)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(.secondary)
             Spacer()
             if let browse = URL(string: "https://openrouter.ai/models?output_modalities=transcription") {
                 Link("Compare models", destination: browse)
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
             }
         }
     }
@@ -2114,6 +2127,15 @@ private struct ServiceCard: View {
     var preparing = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
+
+    /// What the service can do, as the chips show it.
+    private var capabilities: [String] {
+        [provider.isOnDevice ? "On this Mac" : "Cloud"]
+            + (provider.supportsSmart ? ["Smart"] : [])
+            + (provider.supportsLive ? ["Live"] : [])
+    }
 
     var body: some View {
         Button(action: action) {
@@ -2126,10 +2148,10 @@ private struct ServiceCard: View {
                     )
                     VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
                         Text(provider.displayName)
-                            .font(JotUI.TypeScale.title())
+                            .font(JotUI.TypeScale.title(grad: grad))
                             .foregroundStyle(JotUI.Colors.onSurface)
                         Text(modelName)
-                            .font(JotUI.TypeScale.labelSmall())
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -2140,9 +2162,7 @@ private struct ServiceCard: View {
                         .accessibilityHidden(true)
                 }
                 HStack(spacing: JotUI.Spacing.xxs) {
-                    Chip(provider.isOnDevice ? "On this Mac" : "Cloud")
-                    if provider.supportsSmart { Chip("Smart") }
-                    if provider.supportsLive { Chip("Live") }
+                    ForEach(capabilities, id: \.self) { Chip($0) }
                     Spacer(minLength: 0)
                     readinessLabel
                 }
@@ -2168,7 +2188,7 @@ private struct ServiceCard: View {
         .onHover { hovering = $0 }
         .animation(JotMotion.fastEffects, value: hovering)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(provider.displayName), \(modelName), \(readinessText)")
+        .accessibilityLabel(([provider.displayName, modelName] + capabilities + [readinessText]).joined(separator: ", "))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -2184,7 +2204,7 @@ private struct ServiceCard: View {
                 .fill(preparing ? JotUI.Colors.primary : ready ? JotUI.Colors.success : JotUI.Colors.outline)
                 .frame(width: JotUI.Onboarding.dotSize, height: JotUI.Onboarding.dotSize)
             Text(readinessText)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(ready ? JotUI.Colors.success : JotUI.Colors.onSurfaceVariant)
         }
     }
@@ -2194,10 +2214,12 @@ private struct ServiceCard: View {
 private struct Chip: View {
     let text: String
     init(_ text: String) { self.text = text }
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         Text(text)
-            .font(JotUI.TypeScale.labelSmall())
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             .padding(.horizontal, JotUI.Settings.chipHorizontalPadding)
             .padding(.vertical, JotUI.Settings.chipVerticalPadding)
@@ -2217,6 +2239,9 @@ struct AboutPane: View {
         .url(forResource: AppIdentity.iconName, withExtension: "icns")
         .flatMap(NSImage.init(contentsOf:))
 
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
+
     private var version: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         return "Version \(short) (\(Bundle.main.buildNumber))"
@@ -2228,20 +2253,20 @@ struct AboutPane: View {
             if let icon = AboutPane.appIcon {
                 Image(nsImage: icon)
                     .resizable()
-                    .frame(width: 96, height: 96)
+                    .frame(width: JotUI.Settings.aboutIcon, height: JotUI.Settings.aboutIcon)
                     .accessibilityHidden(true)
             }
-            VStack(spacing: 4) {
+            VStack(spacing: JotUI.Spacing.xxs) {
                 Text(AppIdentity.displayName)
-                    .font(JotUI.TypeScale.display())
+                    .font(JotUI.TypeScale.display(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Text(version)
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             }
             if let creator = AppIdentity.creator {
-                VStack(spacing: 4) {
-                    HStack(spacing: 4) {
+                VStack(spacing: JotUI.Spacing.xxs) {
+                    HStack(spacing: JotUI.Spacing.xxs) {
                         Text("Created by")
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         if let url = AppIdentity.creatorURL {
@@ -2251,22 +2276,22 @@ struct AboutPane: View {
                                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         }
                     }
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     // Apache 2.0 derivative: the original stays credited.
-                    HStack(spacing: 4) {
+                    HStack(spacing: JotUI.Spacing.xxs) {
                         Text("Based on Jot by")
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         Link("Ammaar Reshi", destination: JotLinks.author)
                     }
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                 }
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: JotUI.Spacing.xxs) {
                     Text("Created by")
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     Link("Ammaar Reshi", destination: JotLinks.author)
                 }
-                .font(JotUI.TypeScale.body())
+                .font(JotUI.TypeScale.body(grad: grad))
             }
 
             HStack(spacing: JotUI.Spacing.m) {
@@ -2274,12 +2299,12 @@ struct AboutPane: View {
                 Link("Privacy", destination: JotLinks.privacy)
                 Link("Report a bug", destination: JotLinks.issues)
             }
-            .font(JotUI.TypeScale.body())
+            .font(JotUI.TypeScale.body(grad: grad))
 
             Text(AppIdentity.creator == nil
                  ? "Open source under the Apache License 2.0.\nThis is not an officially supported Google product."
                  : "Open source under the Apache License 2.0.")
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)
                 .padding(.top, JotUI.Spacing.xs)

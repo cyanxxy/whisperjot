@@ -81,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.session.info("\(AppIdentity.displayName, privacy: .public) launched (build \(Bundle.main.buildNumber, privacy: .public))")
     }
 
+    /// The app menu's Settings… command (⌘,).
+    func openSettings() {
+        dictationController?.openSettings()
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     /// Cmd-Q mid-recording: finalize so the CAF is complete and the words are

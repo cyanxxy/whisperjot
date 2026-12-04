@@ -35,7 +35,7 @@ struct HistoryPane: View {
     @State private var confirmingDiscardAll = false
     @State private var hotkeyName = SettingsStore().hotkeyKey.displayName
     @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme == .dark ? 25 : 0 }
+    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -462,7 +462,7 @@ private struct RecordDetailSheet: View {
     /// The fix just saved; the record handed in predates it.
     @State private var savedText: String?
     @StateObject private var audioPlayer = AudioClipPlayer()
-    private var grad: CGFloat { scheme == .dark ? 25 : 0 }
+    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         VStack(alignment: .leading, spacing: JotUI.Spacing.m) {

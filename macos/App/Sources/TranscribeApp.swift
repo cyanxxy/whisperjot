@@ -23,5 +23,14 @@ struct JotApp: App {
         // AppKit-managed windows owned by AppDelegate; SwiftUI scenes would
         // steal focus and fight the accessory activation policy.
         Settings { EmptyView() }
+            // The scene above is only there because an App needs one. Left as
+            // it was, its own Settings… command answered ⌘, by opening that
+            // empty window instead of the real one.
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { appDelegate.openSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
+            }
     }
 }

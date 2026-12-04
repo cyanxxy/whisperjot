@@ -746,7 +746,8 @@ final class DictationController {
     }
 
     func openSettings(section: String? = nil) {
-        openMainWindow(section: section.flatMap(MainSection.init(rawValue:)) ?? .general)
+        // With no pane asked for, the one last looked at.
+        openMainWindow(section: section.flatMap(MainSection.init(rawValue:)) ?? MainWindowModel.lastSettingsSection)
     }
 
     func openDictionary() {

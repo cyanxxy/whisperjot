@@ -104,7 +104,7 @@ public enum GGUFCatalog {
         Artifact(
             id: "sensevoice_small",
             displayName: "SenseVoice Small",
-            summary: "250 MB · the lightest model here",
+            summary: "Chinese, Cantonese, English, Japanese, Korean · the lightest model here",
             repository: "handy-computer/SenseVoiceSmall-gguf",
             revision: "4a08b8e900b38a977e32eb08d5d0697d6e72ba04",
             filename: "SenseVoiceSmall-Q8_0.gguf",
@@ -117,7 +117,7 @@ public enum GGUFCatalog {
         Artifact(
             id: "granite_speech_5",
             displayName: "Granite Speech 5.0",
-            summary: "7 languages · cased and punctuated, 500 MB",
+            summary: "7 languages · cased and punctuated",
             repository: "17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF",
             revision: "62f64d9d5ad35989b06caf199cafe7155944a22b",
             filename: "granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf",
@@ -130,7 +130,7 @@ public enum GGUFCatalog {
         Artifact(
             id: "gigaam_v3",
             displayName: "GigaAM v3",
-            summary: "Russian only · cased and punctuated, 270 MB",
+            summary: "Russian only · cased and punctuated",
             repository: "handy-computer/gigaam-v3-e2e-rnnt-gguf",
             revision: "3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d",
             filename: "gigaam-v3-e2e-rnnt-Q8_0.gguf",

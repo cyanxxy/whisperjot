@@ -39,7 +39,7 @@ struct DictionaryView: View {
     @State private var feedback: String?
     @State private var feedbackClear: Task<Void, Never>?
     @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme == .dark ? 25 : 0 }
+    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,7 +92,8 @@ struct DictionaryView: View {
                     .foregroundStyle(hasTerm ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant)
             }
             .buttonStyle(.plain)
-            .help("Add to your dictionary")
+            .help("Add to your Dictionary")
+            .accessibilityLabel("Add to your Dictionary")
             .disabled(!hasTerm && newMisspelling.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -142,6 +143,7 @@ struct DictionaryView: View {
             }
             .buttonStyle(.plain)
             .help("Starred words are prioritized")
+            .accessibilityLabel(entry.starred ? "Unstar \(entry.term)" : "Star \(entry.term)")
 
             VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
                 HStack(spacing: JotUI.Spacing.xxs) {
@@ -207,6 +209,8 @@ struct DictionaryView: View {
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             }
             .buttonStyle(.plain)
+            .help("Remove from your Dictionary")
+            .accessibilityLabel("Remove \(entry.term)")
         }
         .padding(.vertical, JotUI.Settings.lineGap)
     }
@@ -257,7 +261,7 @@ struct DictionaryView: View {
         VStack(spacing: JotUI.Spacing.s) {
             Spacer()
             Image(systemName: "character.book.closed")
-                .font(.system(size: 28))
+                .font(.system(size: JotUI.Dictionary.emptyGlyph))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             Text("Teach it your words")
                 .font(JotUI.TypeScale.title(grad: grad))
@@ -281,17 +285,17 @@ struct DictionaryView: View {
             parts.append("top \(DictionaryStore.maxVocabularyTerms) bias recognition")
         }
         if autoEntryCount >= DictionaryStore.maxLearnedEntries {
-            parts.append("auto-learn full (\(autoEntryCount)/\(DictionaryStore.maxLearnedEntries))")
+            parts.append("learned words full (\(autoEntryCount)/\(DictionaryStore.maxLearnedEntries))")
         }
         return parts.joined(separator: " · ")
     }
 
     private var footerHelp: String {
         if entries.count > DictionaryStore.maxVocabularyTerms {
-            return "Starred and manual words come first in the \(DictionaryStore.maxVocabularyTerms)-word recognition bias; all \(entries.count) words still apply after transcription."
+            return "Only the first \(DictionaryStore.maxVocabularyTerms) words (starred, then added by you, then learned) are sent to guide recognition. \"Heard as\" spellings and enforced casing apply to every dictation."
         }
         if autoEntryCount >= DictionaryStore.maxLearnedEntries {
-            return "Auto-learn stops at \(DictionaryStore.maxLearnedEntries) learned words. Remove or edit learned entries to free room."
+            return "Learning from your edits stops at \(DictionaryStore.maxLearnedEntries) learned words. Remove or edit learned entries to free room."
         }
         return ""
     }
@@ -307,7 +311,7 @@ struct DictionaryView: View {
                     showingSkipped.toggle()
                 }
                 .font(JotUI.TypeScale.labelSmall(grad: grad))
-                .help("Words you undid — auto-learn won't add them again unless you allow them")
+                .help("Words you undid. \(AppIdentity.displayName) won't learn them again unless you allow them")
                 .popover(isPresented: $showingSkipped, arrowEdge: .top) {
                     skippedPopover
                 }
@@ -326,12 +330,12 @@ struct DictionaryView: View {
     private var skippedPopover: some View {
         VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
             HStack {
-                Text("Skipped by auto-learn")
+                Text("Words not to learn")
                     .font(JotUI.TypeScale.label(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Spacer()
                 if declined.count > 1 {
-                    Button("Allow all") {
+                    Button("Allow All") {
                         learningStore.allowAll()
                         declined = []
                         showingSkipped = false
@@ -391,7 +395,7 @@ struct DictionaryView: View {
         guard store.add(
             term: newTerm, misspelling: newMisspelling.isEmpty ? nil : newMisspelling, enforceCasing: casing
         ) else {
-            showFeedback(trimmedTerm.count > 60 ? "Keep terms under 60 characters" : "Already in your dictionary")
+            showFeedback(trimmedTerm.count > 60 ? "Terms can be at most 60 characters" : "Already in your Dictionary")
             return
         }
         if !trimmedMisspelling.isEmpty,
@@ -429,9 +433,9 @@ struct DictionaryView: View {
             if trimmedTerm.isEmpty {
                 showFeedback("Word can't be empty")
             } else if trimmedTerm.count > 60 {
-                showFeedback("Keep terms under 60 characters")
+                showFeedback("Terms can be at most 60 characters")
             } else {
-                showFeedback("Already in your dictionary")
+                showFeedback("Already in your Dictionary")
             }
             return
         }

@@ -177,6 +177,8 @@ enum JotUI {
         static let chipVerticalPadding: CGFloat = 2
         /// Tight vertical rhythm inside a row (title over subtitle).
         static let lineGap: CGFloat = 2
+        /// The app icon on the About pane.
+        static let aboutIcon: CGFloat = 96
     }
 
     // MARK: - Dictionary
@@ -185,6 +187,8 @@ enum JotUI {
         /// Popover listing words the user undid (skipped by auto-learn).
         static let skippedPopoverWidth: CGFloat = 260
         static let skippedListMaxHeight: CGFloat = 200
+        /// The book glyph over an empty Dictionary.
+        static let emptyGlyph: CGFloat = 28
     }
 
     // MARK: - Onboarding
@@ -221,6 +225,12 @@ enum JotUI {
         /// API key / endpoint fields.
         static let code: Font = GTFont.sansCode(13, weight: 400)
     }
+}
+
+extension ColorScheme {
+    /// The GRAD the type scale takes: dark mode thickens strokes without
+    /// shifting layout, so light text on dark keeps its weight.
+    var typeGrade: CGFloat { self == .dark ? 25 : 0 }
 }
 
 // MARK: - Variable-font plumbing

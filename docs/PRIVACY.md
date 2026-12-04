@@ -114,7 +114,7 @@ has no updater and neither control.
   it happens about once a day.
 - The request carries what any web request does (your IP address) and a
   user-agent naming the app and its version, for example
-  `WhisperJot/0.4.0 Sparkle/2.10.1`. Nothing about you, your Mac, your
+  `WhisperJot/0.1.0 Sparkle/2.10.1`. Nothing about you, your Mac, your
   settings or your dictations: Sparkle's optional system profile is not
   enabled in this app.
 - If there is a newer version you are shown it and asked. Nothing is

@@ -122,6 +122,19 @@ final class PasteInserterTests: XCTestCase {
         XCTAssertEqual(board.string, "Y")
     }
 
+    /// A password copied from a password manager is marked concealed. Putting
+    /// it back as a fresh write would outlive the manager's own clear, so the
+    /// clipboard is left empty instead.
+    func testAConcealedCopyIsNotRestored() async {
+        for marker in [PasteInserter.concealedType, PasteInserter.transientType] {
+            board.replaceContents(with: [[.string: Data("hunter2".utf8), marker: Data()]])
+            let paster = makePaster()
+            _ = await paster.paste("hello")
+            await paster.restoreTask?.value
+            XCTAssertNil(board.string, "\(marker.rawValue) must not be written back")
+        }
+    }
+
     func testUserCopyDuringRestoreWindowWins() async {
         board.userCopy("X")
         let paster = makePaster()
@@ -403,6 +416,18 @@ final class SystemPasteboardPromiseTests: XCTestCase {
     func testSomeoneElsesItemsAreStillReadInFull() {
         store.replaceContents(with: [[.string: Data("theirs".utf8)]])
         XCTAssertEqual(store.readItems().first?[.string], Data("theirs".utf8))
+    }
+
+    /// Password managers often declare `org.nspasteboard.ConcealedType` with
+    /// nil data. `readItems` must spot the type without needing payload bytes,
+    /// and without reading the password's `.string` representation.
+    func testConcealedMarkerWithNilDataIsFilteredWithoutReadingPayload() {
+        pasteboard.declareTypes([.string, PasteInserter.concealedType], owner: nil)
+        pasteboard.setString("hunter2", forType: .string)
+        let items = store.readItems()
+        XCTAssertNotNil(items.first?[PasteInserter.concealedType])
+        XCTAssertNil(items.first?[.string])
+        XCTAssertTrue(PasteInserter.userItems(items).isEmpty)
     }
 }
 

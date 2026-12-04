@@ -105,6 +105,89 @@ final class GGUFEngineTests: XCTestCase {
         XCTAssertTrue(GGUFCatalog.recommended(for: "he").contains { $0.id == "ivrit_whisper_large_v3_turbo" })
     }
 
+    // MARK: - Abort and cancellation orchestration
+
+    /// On a windowed model, once the deadline abort fires during piece 2,
+    /// piece 3 must not start an encoder pass that blows the deadline and
+    /// discards earlier pieces' words.
+    func testWindowedRunStopsAfterAbortAndKeepsEarlierPieces() async throws {
+        let window = LongClip.sampleRate * 10
+        let samples = [Float](repeating: 0.2, count: window * 3)
+        var calls = 0
+        let heard = try await GGUFRuntime.runPieces(
+            samples, window: window, until: ContinuousClock.now + .seconds(10)
+        ) { _, abort in
+            calls += 1
+            if calls == 1 { return LongClip.Run(text: "first", stoppedEarly: false) }
+            abort.raise()
+            return LongClip.Run(text: "second", stoppedEarly: true)
+        }
+        XCTAssertEqual(calls, 2, "piece 3 must not run after abort tripped")
+        XCTAssertEqual(heard, LongClip.Run(text: "first second", stoppedEarly: true))
+    }
+
+    /// Even when the pace estimate looks cheap (a short deadline), an aborted
+    /// piece must not be split and re-run.
+    func testShortDeadlineDoesNotSplitAfterAbort() async throws {
+        let samples = [Float](repeating: 0.2, count: LongClip.minimumHalf * 3)
+        var calls = 0
+        let heard = try await GGUFRuntime.runPieces(
+            samples, window: nil, until: ContinuousClock.now + .seconds(10)
+        ) { _, abort in
+            calls += 1
+            abort.raise()
+            return LongClip.Run(text: "partial", stoppedEarly: true)
+        }
+        XCTAssertEqual(calls, 1, "must not split a clip after abort tripped")
+        XCTAssertEqual(heard, LongClip.Run(text: "partial", stoppedEarly: true))
+    }
+
+    /// An abort before any words were heard must throw rather than looking
+    /// like silence.
+    func testAbortedRunWithNoWordsThrowsRatherThanReturningEmpty() async {
+        let samples = [Float](repeating: 0.2, count: LongClip.sampleRate * 5)
+        do {
+            _ = try await GGUFRuntime.runPieces(
+                samples, window: nil, until: ContinuousClock.now, abortLead: .seconds(1)
+            ) { _, _ in
+                XCTFail("must not invoke run when abort is already due")
+                return LongClip.Run(text: "", stoppedEarly: false)
+            }
+            XCTFail("expected abort failure")
+        } catch GGUFRuntime.Failure.run {
+            // Expected: failure, not emptyTranscript.
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    /// Task cancellation (Esc) must throw CancellationError even when the
+    /// aborted decode returned partial words, so downstream stages (tone pass)
+    /// do not run on a cancelled dictation.
+    func testCancelledRunRethrowsCancellationErrorEvenWithPartialWords() async {
+        let samples = [Float](repeating: 0.2, count: LongClip.sampleRate * 5)
+        let task = Task {
+            try await GGUFRuntime.runPieces(
+                samples, window: nil, until: ContinuousClock.now + .seconds(10)
+            ) { _, abort in
+                while !abort.shouldStop {
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                return LongClip.Run(text: "half a sentence", stoppedEarly: true)
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("expected CancellationError, got \(error)")
+        }
+    }
+
 }
 
 /// Opt-in: runs a real GGUF model on Metal.
@@ -227,30 +310,61 @@ final class GGUFEngineProbeTests: XCTestCase {
         guard let clip = ProcessInfo.processInfo.environment["JOT_LIVE_CLIP"] else {
             throw XCTSkip("set JOT_LIVE_CLIP=<caf>")
         }
-        let source = try AVAudioFile(forReading: URL(fileURLWithPath: clip))
-        let seconds = Double(source.length) / source.processingFormat.sampleRate
-        let copies = max(2, Int((45 / seconds).rounded(.up)))
-        let long = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("gguf-long-\(UUID().uuidString).caf")
+        let (long, seconds) = try Self.repeated(clip, toAtLeast: 45)
         defer { try? FileManager.default.removeItem(at: long) }
-        let destination = try AVAudioFile(
-            forWriting: long, settings: source.fileFormat.settings,
-            commonFormat: .pcmFormatFloat32, interleaved: false
-        )
-        for _ in 0..<copies {
-            source.framePosition = 0
-            guard let buffer = AVAudioPCMBuffer(
-                pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(source.length)
-            ) else { return XCTFail("could not buffer the clip") }
-            try source.read(into: buffer)
-            try destination.write(from: buffer)
-        }
 
         let started = Date()
         let text = try await GGUFEngine(artifact: { artifact })
             .transcribe(cafURL: long, keywords: [], deadline: 300)
-        print("\(artifact.id): \(Int(seconds * Double(copies)))s in \(Int(Date().timeIntervalSince(started) * 1000)) ms -> \(text.debugDescription)")
+        print("\(artifact.id): \(Int(seconds))s in \(Int(Date().timeIntervalSince(started) * 1000)) ms -> \(text.debugDescription)")
         XCTAssertFalse(text.isEmpty, "a long clip must still come back with words")
         await GGUFRuntime.shared.unload()
+    }
+
+    /// A deadline far shorter than the decode. `transcribe_run` blocks, so
+    /// only the abort callback can stop it: without it the deadline fired
+    /// after the whole clip was decoded and threw every word away. With it the
+    /// run stops just before the deadline and hands back what it heard.
+    func testADeadlineStopsTheRunAndKeepsTheWordsSoFar() async throws {
+        let artifact = try artifact()
+        guard let clip = ProcessInfo.processInfo.environment["JOT_LIVE_CLIP"] else {
+            throw XCTSkip("set JOT_LIVE_CLIP=<caf>")
+        }
+        let (long, seconds) = try Self.repeated(clip, toAtLeast: 600)
+        defer { try? FileManager.default.removeItem(at: long) }
+        try await GGUFRuntime.shared.prewarm(artifact)
+
+        let deadline: TimeInterval = 3
+        let started = Date()
+        let heard = try await GGUFEngine(artifact: { artifact })
+            .transcript(cafURL: long, keywords: [], deadline: deadline)
+        let elapsed = Date().timeIntervalSince(started)
+        print("\(artifact.id): \(Int(seconds))s clip, \(deadline)s deadline, back in \(Int(elapsed * 1000)) ms, partial \(heard.isPartial), \(heard.text.count) chars")
+        XCTAssertLessThan(elapsed, deadline, "the run must stop before the deadline throws its words away")
+        XCTAssertFalse(heard.text.isEmpty, "the words decoded before the stop are kept")
+        XCTAssertTrue(heard.isPartial, "a clip the run never finished is partial")
+        await GGUFRuntime.shared.unload()
+    }
+
+    /// `clip` repeated end to end until it is at least `seconds` long.
+    private static func repeated(_ clip: String, toAtLeast target: Double) throws -> (URL, Double) {
+        let source = try AVAudioFile(forReading: URL(fileURLWithPath: clip))
+        let seconds = Double(source.length) / source.processingFormat.sampleRate
+        let copies = max(2, Int((target / seconds).rounded(.up)))
+        let long = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("gguf-long-\(UUID().uuidString).caf")
+        let destination = try AVAudioFile(
+            forWriting: long, settings: source.fileFormat.settings,
+            commonFormat: .pcmFormatFloat32, interleaved: false
+        )
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(source.length)
+        ) else { throw XCTSkip("could not buffer the clip") }
+        for _ in 0..<copies {
+            source.framePosition = 0
+            try source.read(into: buffer)
+            try destination.write(from: buffer)
+        }
+        return (long, seconds * Double(copies))
     }
 }

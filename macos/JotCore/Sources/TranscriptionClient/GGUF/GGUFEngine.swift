@@ -14,6 +14,7 @@
 
 import AVFoundation
 import Foundation
+import Synchronization
 #if JOT_GGUF
 import CTranscribe
 #endif
@@ -84,6 +85,8 @@ public struct GGUFEngine: TranscriptionEngine {
             }
             guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
             return EngineTranscript(text: text, isPartial: raw.stoppedEarly)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as TranscriptionError {
             throw error
         } catch is GeminiClient.DeadlineExceeded {
@@ -165,28 +168,17 @@ actor GGUFRuntime {
         // Whisper, Parakeet and GigaAM take any length; the families that do
         // not are handed pieces, and a piece whose decode stopped before its
         // audio did is split and run again (`LongClip`).
-        var spent = Duration.zero
-        var decoded = 0
-        return try LongClip.transcribe(samples, window: window, canAfford: { remaining in
-            // At this clip's own pace so far, with half as much again to spare.
-            decoded > 0 && ContinuousClock.now + spent * (1.5 * Double(remaining) / Double(decoded)) < deadline
-        }, run: { piece in
-            try Task.checkCancellation()
-            let started = ContinuousClock.now
-            defer {
-                spent += ContinuousClock.now - started
-                decoded += piece.count
-            }
-            return try run(piece, terms: terms, artifact: artifact)
-        })
+        return try await Self.runPieces(samples, window: window, until: deadline) { piece, abort in
+            try run(piece, terms: terms, artifact: artifact, abort: abort)
+        }
     }
 
     /// One `transcribe_run`, retried on the CPU if the device failed.
     private func run(
-        _ samples: [Float], terms: [String], artifact: GGUFCatalog.Artifact
+        _ samples: [Float], terms: [String], artifact: GGUFCatalog.Artifact, abort: AbortSignal
     ) throws -> LongClip.Run {
         do {
-            return try runOnce(samples, terms: terms)
+            return try runOnce(samples, terms: terms, abort: abort)
         } catch Failure.backend(let why) {
             // The library documents this one as recoverable in-process: free
             // the session and model, reload on the CPU, retry. Slow beats
@@ -197,22 +189,32 @@ actor GGUFRuntime {
             unload()
             onCPU = true
             _ = try loaded(artifact)
-            return try runOnce(samples, terms: terms)
+            return try runOnce(samples, terms: terms, abort: abort)
         }
     }
 
-    private func runOnce(_ samples: [Float], terms: [String]) throws -> LongClip.Run {
+    private func runOnce(_ samples: [Float], terms: [String], abort: AbortSignal) throws -> LongClip.Run {
         guard let session else { throw Failure.unavailable }
         guard !samples.isEmpty else { return LongClip.Run(text: "", stoppedEarly: false) }
         var params = transcribe_run_params()
         transcribe_run_params_init(&params)
-        let status = terms.withCStrings { pointers in
-            if !pointers.isEmpty {
-                params.vocabulary = pointers.baseAddress
-                params.n_vocabulary = Int32(pointers.count)
-            }
-            return samples.withUnsafeBufferPointer { audio in
-                transcribe_run(session, audio.baseAddress, Int32(audio.count), &params)
+        // Polled on the run thread between decode steps (transcribe.h,
+        // "Cancellation", at 0.4.2). The signal outlives the run: it is held
+        // for the whole call and the callback is cleared before returning.
+        let status = withExtendedLifetime(abort) {
+            transcribe_set_abort_callback(session, { signal in
+                guard let signal else { return false }
+                return Unmanaged<AbortSignal>.fromOpaque(signal).takeUnretainedValue().shouldStop
+            }, Unmanaged.passUnretained(abort).toOpaque())
+            defer { transcribe_set_abort_callback(session, nil, nil) }
+            return terms.withCStrings { pointers in
+                if !pointers.isEmpty {
+                    params.vocabulary = pointers.baseAddress
+                    params.n_vocabulary = Int32(pointers.count)
+                }
+                return samples.withUnsafeBufferPointer { audio in
+                    transcribe_run(session, audio.baseAddress, Int32(audio.count), &params)
+                }
             }
         }
         switch status {
@@ -220,6 +222,7 @@ actor GGUFRuntime {
             return LongClip.Run(text: Self.text(of: session), stoppedEarly: false)
         case TRANSCRIBE_ERR_OUTPUT_TRUNCATED, TRANSCRIBE_ERR_OUTPUT_REPETITION,
              TRANSCRIBE_ERR_ABORTED:
+            if status == TRANSCRIBE_ERR_ABORTED { try Task.checkCancellation() }
             // Result-bearing failures: the decode stopped early — the budget
             // ran out, the output started looping — but what it did hear is
             // readable through the accessors. Throwing here would discard
@@ -344,6 +347,77 @@ actor GGUFRuntime {
 
     func prewarm(_ artifact: GGUFCatalog.Artifact) throws {}
     #endif
+
+    /// How long before the caller's deadline a run is told to stop. The
+    /// library polls between decode steps (10-50 ms on the CPU) but cannot
+    /// stop inside the encoder, so this leaves room for one encoder pass.
+    static let abortLead: Duration = .seconds(1)
+
+    /// Runs `LongClip.transcribe` under an `AbortSignal` tied to both the
+    /// deadline and task cancellation, apart from the native session so the
+    /// multi-piece abort and cancel rules are unit-tested without a model.
+    static func runPieces(
+        isolation: isolated (any Actor)? = #isolation,
+        _ samples: [Float],
+        window: Int?,
+        until deadline: ContinuousClock.Instant,
+        abortLead: Duration = abortLead,
+        run: (_ piece: [Float], _ abort: AbortSignal) throws -> LongClip.Run
+    ) async throws -> LongClip.Run {
+        var spent = Duration.zero
+        var decoded = 0
+        var heardAny = false
+        // `transcribe_run` blocks this actor until it returns, and neither the
+        // deadline nor a cancel can reach it except through this signal. It
+        // trips a little before the caller's deadline so the run hands back
+        // the words it has (`TRANSCRIBE_ERR_ABORTED` keeps them) rather than
+        // being discarded whole when the deadline fires.
+        let abort = AbortSignal(at: deadline - abortLead)
+        return try await withTaskCancellationHandler {
+            try LongClip.transcribe(samples, window: window, canAfford: { remaining in
+                // Once abort has tripped, never split and re-run — even on a
+                // short deadline where the pace estimate still looks affordable.
+                guard !abort.shouldStop, decoded > 0 else { return false }
+                // At this clip's own pace so far, with half as much again to spare.
+                return ContinuousClock.now + spent * (1.5 * Double(remaining) / Double(decoded)) < deadline
+            }, run: { piece in
+                try Task.checkCancellation()
+                if abort.shouldStop {
+                    // `transcribe_run` does not poll abort before encoding, so
+                    // starting another piece after abort already tripped would
+                    // run past the deadline and discard earlier pieces' words.
+                    if heardAny { return LongClip.Run(text: "", stoppedEarly: true) }
+                    throw Failure.run("aborted")
+                }
+                let started = ContinuousClock.now
+                defer {
+                    spent += ContinuousClock.now - started
+                    decoded += piece.count
+                }
+                let result = try run(piece, abort)
+                if result.stoppedEarly { try Task.checkCancellation() }
+                if !result.text.isEmpty { heardAny = true }
+                return result
+            })
+        } onCancel: {
+            abort.raise()
+        }
+    }
+
+    /// Tells a native run to stop: raised by a cancel, or due at a time. Read
+    /// from the run thread, so the raised flag is atomic.
+    final class AbortSignal: Sendable {
+        private let raised = Atomic(false)
+        private let due: ContinuousClock.Instant
+
+        init(at due: ContinuousClock.Instant) {
+            self.due = due
+        }
+
+        func raise() { raised.store(true, ordering: .relaxed) }
+
+        var shouldStop: Bool { raised.load(ordering: .relaxed) || ContinuousClock.now >= due }
+    }
 
     enum Failure: Error {
         case unavailable

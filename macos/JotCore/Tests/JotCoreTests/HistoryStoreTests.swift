@@ -295,4 +295,23 @@ final class HistoryStoreTests: XCTestCase {
         recovered.upsert(meta: meta, folder: folder)
         XCTAssertEqual(recovered.records().first?.displayText, "after the quarantine")
     }
+
+    /// The index runs in WAL mode, so a corrupt one usually has a `-wal` and
+    /// `-shm` beside it. Quarantining the main file alone left the old log
+    /// next to the new empty one, to be replayed into it.
+    func testQuarantineTakesTheWALWithIt() throws {
+        let databaseURL = root.appendingPathComponent("corrupt.sqlite")
+        try Data("this is not a database, not even slightly".utf8).write(to: databaseURL)
+        try Data("old log".utf8).write(to: URL(fileURLWithPath: databaseURL.path + "-wal"))
+        try Data("old index".utf8).write(to: URL(fileURLWithPath: databaseURL.path + "-shm"))
+
+        let recovered = try HistoryStore(databaseURL: databaseURL)
+
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        let quarantined = names.filter { $0.hasPrefix("corrupt.corrupt-") }.sorted()
+        XCTAssertEqual(quarantined.count, 3, "main file, WAL and shm all kept aside: \(names)")
+        XCTAssertNotNil(quarantined.first { $0.hasSuffix(".sqlite-wal") })
+        XCTAssertNotNil(quarantined.first { $0.hasSuffix(".sqlite-shm") })
+        XCTAssertEqual(recovered.records().count, 0, "a usable, empty index")
+    }
 }

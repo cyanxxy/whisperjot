@@ -105,7 +105,20 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.error("HistoryStore: open failed (\(error)) — quarantining and recreating index")
             let quarantine = databaseURL.deletingPathExtension()
                 .appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).sqlite")
-            try? FileManager.default.moveItem(at: databaseURL, to: quarantine)
+            // The WAL and its index go with the file they belong to. Left
+            // behind, the old log can be replayed into the new empty file —
+            // "overwriting a database file without also deleting any hot
+            // journal" is one of SQLite's listed ways to corrupt a database
+            // (sqlite.org/howtocorrupt.html, read 2026-12-04).
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let file = URL(fileURLWithPath: databaseURL.path + suffix)
+                guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                do {
+                    try FileManager.default.moveItem(at: file, to: URL(fileURLWithPath: quarantine.path + suffix))
+                } catch {
+                    Log.history.error("HistoryStore: could not quarantine \(file.lastPathComponent, privacy: .public): \(error)")
+                }
+            }
             return try DatabaseQueue(path: databaseURL.path, configuration: configuration)
         }
     }

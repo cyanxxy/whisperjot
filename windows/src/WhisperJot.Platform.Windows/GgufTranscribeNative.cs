@@ -23,8 +23,8 @@ namespace WhisperJot.Platform.Windows;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Declared against <c>include/transcribe.h</c> (transcribe.cpp 0.4.2, MIT),
-/// read 2026-11-25 — the same library the macOS app uses through its Swift
+/// Declared against <c>include/transcribe.h</c> (transcribe.cpp 0.5.2, MIT),
+/// read 2026-12-04 — the same library the macOS app uses through its Swift
 /// bindings, here with Vulkan instead of Metal.
 /// </para>
 /// <para>
@@ -214,6 +214,8 @@ internal static partial class GgufTranscribeNative
         internal ulong MemoryTotal;
         internal ulong MemoryFree;
         internal DeviceType Type;
+        /// <summary>Device UUID (8-4-4-4-12 hex), or null.</summary>
+        internal IntPtr DeviceUuid;
     }
 
     /// <summary><c>transcribe_vad_params</c> (<c>include/transcribe/vad.h</c> at the pinned revision, read 2026-11-23).</summary>

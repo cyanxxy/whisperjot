@@ -41,14 +41,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The pinned revision: transcribe.cpp 0.4.2 (upstream, 2026-11-11; before it,
-# Parakeet could answer some clip lengths empty or cut short, #252),
+# The pinned revision: transcribe.cpp 0.5.2 (upstream, verified 2026-12-04),
 # whose header the Swift and C# bindings are declared from. A commit, not
 # `main` — a tag or branch can move, and a moving reference would mean
 # a different library from the one the catalog's pins, the engine's status
 # handling and the probes were verified against. Moving it is a deliberate
 # change: regenerate the framework and re-run the GGUF probes.
-TRANSCRIBE_REVISION="${TRANSCRIBE_REVISION:-275cd50d2c4104c204009a197ac091b9687668e5}"
+TRANSCRIBE_REVISION="${TRANSCRIBE_REVISION:-af4ea6d44ebf23ab6b70b6d698b8bb50d2ec3982}"
 TRANSCRIBE_REPO="${TRANSCRIBE_REPO:-https://github.com/handy-computer/transcribe.cpp}"
 
 BUILD_ROOT="$PWD/build"

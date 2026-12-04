@@ -74,5 +74,16 @@ public struct GeminiLiveDialect: LiveDialect {
     public func turnStartFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityStartFrame())] }
     public func audioFrame(_ pcm: Data) -> LiveFrame { .binary(LiveProtocol.audioFrame(pcm)) }
     public func turnEndFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityEndFrame())] }
-    public func decode(_ data: Data) -> [LiveEvent] { LiveProtocol.decode(data) }
+    public func decode(_ data: Data) -> [LiveEvent] { LiveProtocol.decode(data, smart: setup.smart) }
+
+    /// VERBATIM finals are one segment each and are joined. A SMART final is
+    /// "the cumulative, cleaned, and formatted transcript for the session so
+    /// far", and the guide says to "replace its active transcript buffer with
+    /// each finalized input_transcription instead of appending, or earlier
+    /// turns will be duplicated" (live-transcribe guide, read 2026-12-04). So
+    /// in SMART mode the last final is the whole transcript.
+    public func joinFinals(_ finals: [String]) -> String {
+        guard setup.smart else { return LiveProtocol.joinFinals(finals) }
+        return (finals.last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }

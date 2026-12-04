@@ -24,8 +24,9 @@ public enum LiveEvent: Equatable, Sendable {
     /// A speculative hypothesis, replaced by later ones. **Display only.**
     /// This must never reach the cursor, History, or `rawTranscript`.
     case partial(String)
-    /// Authoritative text for a finished speech segment. In SMART mode this is
-    /// already cleaned and formatted. A turn may carry several of these, so one
+    /// Authoritative text: in VERBATIM mode one finished segment, in SMART mode
+    /// the whole cleaned transcript so far (each replaces the last, which the
+    /// dialect's `joinFinals` owns). A turn may carry several of these, so one
     /// arriving says nothing about whether more are coming — that is what
     /// `turnComplete` is for.
     case final(String)
@@ -125,7 +126,12 @@ public enum LiveProtocol {
     /// and the interim is only ever display. The two never mix: they come from
     /// different keys, and reading an interim as final is the one mistake in
     /// this file that puts speculative text on the user's cursor.
-    public static func decode(_ data: Data) -> [LiveEvent] {
+    ///
+    /// `smart`: a SMART final whose `text` is unset is the document after a
+    /// voice edit cleared it ("If a voice edit clears all text, `text` is unset
+    /// (treat as \"\")", live-transcribe guide, read 2026-12-04), so it is a
+    /// final of "", not nothing.
+    public static func decode(_ data: Data, smart: Bool = false) -> [LiveEvent] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return []
         }
@@ -141,6 +147,8 @@ public enum LiveProtocol {
         if let content = (root["serverContent"] ?? root["server_content"]) as? [String: Any] {
             if let text = transcriptText(content, "inputTranscription", "input_transcription") {
                 events.append(.final(text))
+            } else if smart, (content["inputTranscription"] ?? content["input_transcription"]) is [String: Any] {
+                events.append(.final(""))
             }
             if let text = transcriptText(content, "interimInputTranscription", "interim_input_transcription") {
                 events.append(.partial(text))

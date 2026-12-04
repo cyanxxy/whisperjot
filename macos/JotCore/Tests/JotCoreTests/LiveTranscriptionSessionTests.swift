@@ -171,11 +171,12 @@ final class LiveTranscriptionSessionTests: XCTestCase {
 
     /// A turn can carry several finals. Returning at the first one put the
     /// opening clause on the cursor and dropped the rest — a fluent prefix that
-    /// no check downstream can tell from a whole sentence.
+    /// no check downstream can tell from a whole sentence. (SMART, the
+    /// default: each final is the whole transcript so far.)
     func testFinishWaitsForTurnCompleteNotTheFirstFinal() async throws {
         let transport = FakeTransport(
             script: [setupCompleteFrame(), finalFrame("Ship it")],
-            afterEnd: [finalFrame("on Friday."), turnCompleteFrame()]
+            afterEnd: [finalFrame("Ship it on Friday."), turnCompleteFrame()]
         )
         let session = makeSession(transport)
         try await session.start()
@@ -281,6 +282,26 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         XCTAssertEqual(LiveProtocol.joinFinals(["Dear Sam,\n", "thanks."]), "Dear Sam,\nthanks.",
                        "the model's own line breaks are not ours to touch")
         XCTAssertEqual(LiveProtocol.joinFinals([]), "")
+    }
+
+    /// SMART finals are cumulative: each is the whole transcript so far, so
+    /// joining them would insert the earlier words twice.
+    func testSmartFinalsReplaceRatherThanAppend() {
+        let smart = GeminiLiveDialect(setup: LiveSetup(smart: true))
+        XCTAssertEqual(smart.joinFinals(["Ship it.", "Ship it. Then go."]), "Ship it. Then go.")
+        let verbatim = GeminiLiveDialect(setup: LiveSetup(smart: false))
+        XCTAssertEqual(verbatim.joinFinals(["Ship it.", "Then go."]), "Ship it. Then go.")
+    }
+
+    /// "Delete everything" in SMART mode arrives as a final with `text` unset;
+    /// dropping it would leave the cleared words to be inserted.
+    func testSmartFinalWithUnsetTextClearsTheTranscript() {
+        let cleared = frame(["serverContent": ["inputTranscription": [:] as [String: Any], "turnComplete": true]])
+        let smart = GeminiLiveDialect(setup: LiveSetup(smart: true))
+        XCTAssertEqual(smart.decode(cleared), [.final(""), .turnComplete])
+        XCTAssertEqual(smart.joinFinals(["Ship it.", ""]), "")
+        let verbatim = GeminiLiveDialect(setup: LiveSetup(smart: false))
+        XCTAssertEqual(verbatim.decode(cleared), [.turnComplete])
     }
 
     /// The ordering guarantee that stops the user's last words being cut off:

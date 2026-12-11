@@ -59,8 +59,8 @@ public final class ModelDownloads {
         running.insert(item)
         return Task {
             do {
-                try await work { [weak self] fraction in
-                    Task { @MainActor in self?.report(fraction, for: item) }
+                try await work { fraction in
+                    Task { @MainActor in self.report(fraction, for: item) }
                 }
             } catch {
                 failures[item] = error

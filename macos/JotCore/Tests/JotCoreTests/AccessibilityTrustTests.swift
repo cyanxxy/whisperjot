@@ -25,28 +25,37 @@ final class AccessibilityTrustTests: XCTestCase {
         XCTAssertEqual(arguments, ["reset", "Accessibility", "com.ammaar.jot"])
     }
 
-    /// The pane name and the prompt changed in the same release, so they must
-    /// agree: telling a macOS 26 user to look for "Device Control and Data
-    /// Access", or a 27 user to wait for a dialog that no longer exists, is the
-    /// failure this pairing exists to prevent.
-    func testPaneNameAndPromptAgreeOnTheRelease() {
+    /// The pane name, the prompt and the written steps change together, so
+    /// they must agree: telling a macOS 26 user to look for "Device Control
+    /// and Data Access", or leaving a 27 user waiting for a dialog that no
+    /// longer exists with no steps on screen, is the failure this pairing
+    /// exists to prevent.
+    func testPaneNamePromptAndStepsAgreeOnTheRelease() {
+        let steps = AccessibilityTrust.grantSteps(appName: "WhisperJot")
         if AccessibilityTrust.promptAppears {
             XCTAssertEqual(AccessibilityTrust.paneName, "Accessibility",
                            "macOS 26 and earlier: the list is still called Accessibility")
+            XCTAssertNil(steps, "macOS 26's own dialog carries the steps")
         } else {
-            XCTAssertEqual(AccessibilityTrust.paneName, "Device Control and Data Access",
-                           "macOS 27 renamed the list and dropped the prompt together")
+            let renamed = ["Device Control and Data Access", "System & App Protection Override"]
+            XCTAssertTrue(renamed.contains(AccessibilityTrust.paneName),
+                          "macOS 27 renamed the list, and 27.3 split it")
+            XCTAssertEqual(steps?.contains("WhisperJot"), true,
+                           "with no system dialog, the steps have to be on screen and name the app")
         }
     }
 
-    /// The deep link has to name an anchor the privacy pane actually accepts;
-    /// `Privacy_Accessibility` is this service's `revealElementKeyName` in
-    /// SecurityPrivacyExtension's TCCServiceList, and opening the URL on 27.0.1
-    /// lands on the renamed list.
-    func testSettingsURLTargetsTheAccessibilityAnchor() {
+    /// The deep links use the pane id Apple documents for macOS 13 and later
+    /// (ESClient.h: the older `com.apple.preference.security` "may stop
+    /// working"), and each names an anchor the privacy pane accepts.
+    func testSettingsURLsUseTheDocumentedPaneAndAnchors() {
         XCTAssertEqual(
             AccessibilityTrust.settingsURL.absoluteString,
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+        )
+        XCTAssertEqual(
+            AccessibilityTrust.microphoneSettingsURL.absoluteString,
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
         )
     }
 }

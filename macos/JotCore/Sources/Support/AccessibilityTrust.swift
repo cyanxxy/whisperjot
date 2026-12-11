@@ -57,11 +57,36 @@ public enum AccessibilityTrust {
     /// What System Settings calls this list, for the OS the app is running on.
     /// Never hardcode either spelling: sending someone to look for a row by the
     /// wrong name is the whole failure this exists to prevent.
+    ///
+    /// 27.3 splits "Device Control and Data Access" in two: "System & App
+    /// Protection Override" and "Accessibility", the second reserved for
+    /// assistive technologies (macOS 27.3 beta 3 release notes, 192585326,
+    /// and Apple's developer news of 2026-11-16, both read 2026-12-06). A
+    /// key tap and a posted ⌘V are the first list's business. Apple has not
+    /// yet documented which API answers for which list, so this is the name
+    /// only; `isTrusted` is unchanged and needs retesting on 27.3.
     public static var paneName: String {
+        if #available(macOS 27.3, *) {
+            return "System & App Protection Override"
+        }
         if #available(macOS 27.0, *) {
             return "Device Control and Data Access"
         }
         return "Accessibility"
+    }
+
+    /// What to do in the list once it is open, where macOS no longer says so
+    /// itself; nil on 26, whose own dialog carries the steps.
+    public static func grantSteps(appName: String) -> String? {
+        if #available(macOS 27.3, *) {
+            // Apple Support 149699 (read 2026-12-06): +, then the app, then
+            // the full override rather than a list of chosen apps.
+            return "In the list that opens, click +, choose \(appName), and pick the option that covers every app, not Choose Apps: dictation types wherever your cursor is."
+        }
+        if #available(macOS 27.0, *) {
+            return "Switch \(appName) on in the list that opens. If it isn't listed, add it with the + button."
+        }
+        return nil
     }
 
     /// Whether macOS still raises its own permission dialog (26 does, 27 does
@@ -74,15 +99,18 @@ public enum AccessibilityTrust {
 
     /// The list in System Settings › Privacy & Security.
     ///
-    /// `com.apple.preference.security` is the pre-Ventura pane id, kept because
-    /// it is measurably still the right one: opened on 27.0.1 (2026-10-31) it
-    /// lands on "Device Control and Data Access", exactly as the modern
-    /// `com.apple.settings.PrivacySecurity.extension` does, and System Settings
-    /// carries a `LegacyPaneEntry` table for it. Reports that it lands on the
-    /// wrong page on 27 do not reproduce. It is also the id the microphone
-    /// links use, so all three stay consistent.
+    /// `com.apple.settings.PrivacySecurity.extension` is the pane id Apple
+    /// gives for macOS 13 and later; the older `com.apple.preference.security`
+    /// "may stop working in a future release" (EndpointSecurity/ESClient.h in
+    /// the macOS 27.2 SDK, read 2026-12-06 — the one place Apple documents
+    /// these links). Both landed on the same list on 27.0.1.
     public static let settingsURL = URL(
-        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+    )!
+
+    /// Privacy & Security › Microphone, by the same pane id.
+    public static let microphoneSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
     )!
 
     /// Asks for the grant: raises the system prompt where there still is one,

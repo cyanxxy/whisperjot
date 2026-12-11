@@ -242,10 +242,12 @@ final class DictationController {
         // The same goes for "Skip for now" on the mic: after a finished setup, a
         // missing mic is an attention icon and a menu item that opens the
         // privacy pane, not the whole wizard at every launch.
-        let completed = SettingsStore().hasCompletedOnboarding
-        return (!SettingsStore().hasTranscriptionKey && !completed)
-            || !AXIsProcessTrusted()
-            || (AVCaptureDevice.authorizationStatus(for: .audio) != .authorized && !completed)
+        OnboardingPolicy.presentsAtLaunch(
+            completed: SettingsStore().hasCompletedOnboarding,
+            hasTranscriptionKey: SettingsStore().hasTranscriptionKey,
+            microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            accessibilityTrusted: AXIsProcessTrusted()
+        )
     }
 
     func start() {
@@ -532,7 +534,7 @@ final class DictationController {
                 }
             } else {
                 // macOS asks once; after a denial only the privacy pane can help.
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                NSWorkspace.shared.open(AccessibilityTrust.microphoneSettingsURL)
             }
         case .apiKey:
             openSettings(section: "transcription")
@@ -544,13 +546,16 @@ final class DictationController {
         }
     }
 
-    private func presentOnboarding() {
+    /// - Parameter resuming: pick up at the step it was closed on. Setup the
+    ///   user asked to run again starts from the top instead.
+    private func presentOnboarding(resuming: Bool = true) {
         guard onboardingWindow == nil else {
             onboardingWindow?.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let window = OnboardingWindowController(
+            resuming: resuming,
             onFinished: { [weak self] in
                 guard let self else { return }
                 SettingsStore().setHasCompletedOnboarding(true)
@@ -756,7 +761,7 @@ final class DictationController {
 
     /// jot://onboarding — re-run setup on demand (also drives headless UI checks).
     func presentOnboardingManually() {
-        presentOnboarding()
+        presentOnboarding(resuming: false)
     }
 
     private func openMainWindow(section: MainSection) {

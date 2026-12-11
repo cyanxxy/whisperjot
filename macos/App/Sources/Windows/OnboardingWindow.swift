@@ -15,6 +15,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 import JotCore
 
@@ -25,6 +26,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var onClosed: (() -> Void)?
 
     convenience init(
+        resuming: Bool = true,
         onFinished: @escaping () -> Void,
         onClosed: @escaping () -> Void,
         latestRecord: @escaping () -> DictationRecord? = { nil }
@@ -41,7 +43,14 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         // whose fitting size is unbounded (Spacer + maxHeight: .infinity) resizes
         // the window to near screen height.
         window.contentView = NSHostingView(
-            rootView: OnboardingFlow(onFinished: onFinished, latestRecord: latestRecord)
+            rootView: OnboardingFlow(
+                start: resuming ? OnboardingFlow.savedScreen : .welcome,
+                onFinished: {
+                    OnboardingFlow.forgetSavedScreen()
+                    onFinished()
+                },
+                latestRecord: latestRecord
+            )
                 .frame(width: 640, height: 560)
         )
         window.setContentSize(NSSize(width: 640, height: 560))
@@ -57,11 +66,32 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         self.init(window: window)
         self.onClosed = onClosed
         window.delegate = self
+        makeRoomObserver = NotificationCenter.default.addObserver(
+            forName: .onboardingMakeRoom, object: nil, queue: .main
+        ) { [weak window] _ in
+            MainActor.assumeIsolated { Self.moveAside(window) }
+        }
+    }
+
+    private var makeRoomObserver: NSObjectProtocol?
+
+    /// System Settings opens in the middle of the screen, which is where this
+    /// floating window sits: it covered the very list the user was sent to.
+    /// It steps to the right edge instead, still in sight.
+    private static func moveAside(_ window: NSWindow?) {
+        guard let window, let area = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let origin = NSPoint(
+            x: area.maxX - window.frame.width - JotUI.Spacing.l,
+            y: area.midY - window.frame.height / 2
+        )
+        window.setFrameOrigin(origin)
     }
 
     /// Red-button close mid-flow must stop any live resources — the mic-test
     /// engine kept the mic (and the orange dot) alive forever (audit #6).
     func windowWillClose(_ notification: Notification) {
+        if let makeRoomObserver { NotificationCenter.default.removeObserver(makeRoomObserver) }
+        makeRoomObserver = nil
         NotificationCenter.default.post(name: .onboardingWindowClosed, object: nil)
         onClosed?()
     }
@@ -70,6 +100,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 extension Notification.Name {
     static let onboardingWindowClosed = Notification.Name("com.ammaar.jot.onboarding.closed")
     static let onboardingJumpToScreen = Notification.Name("com.ammaar.jot.onboarding.jump")
+    /// A screen is about to open System Settings.
+    static let onboardingMakeRoom = Notification.Name("com.ammaar.jot.onboarding.make-room")
 }
 
 private struct OnboardingFlow: View {
@@ -80,7 +112,25 @@ private struct OnboardingFlow: View {
         case welcome, apiKey, microphone, accessibility, globeKey, howTo, tryIt, done
     }
 
-    @State private var screen: Screen = .welcome
+    private static let savedScreenKey = "onboarding.screen"
+
+    /// The step setup was closed on, so reopening it carries on from there
+    /// instead of walking the user past screens they already dealt with.
+    static var savedScreen: Screen {
+        Screen(rawValue: UserDefaults.standard.integer(forKey: savedScreenKey)) ?? .welcome
+    }
+
+    static func forgetSavedScreen() {
+        UserDefaults.standard.removeObject(forKey: savedScreenKey)
+    }
+
+    init(start: Screen, onFinished: @escaping () -> Void, latestRecord: @escaping () -> DictationRecord?) {
+        self.onFinished = onFinished
+        self.latestRecord = latestRecord
+        _screen = State(initialValue: start)
+    }
+
+    @State private var screen: Screen
     /// Where we came from, so Back honours screens that were skipped (the Globe
     /// step) instead of guessing with rawValue - 1. Reported from the wild:
     /// "I accidentally skipped past the key screen and I can't get back."
@@ -89,7 +139,7 @@ private struct OnboardingFlow: View {
     /// Continue, so going back looked like going on to another new screen.
     @State private var forward = true
     @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme == .dark ? 25 : 0 }
+    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -111,7 +161,7 @@ private struct OnboardingFlow: View {
             if !backStack.isEmpty {
                 Button(action: goBack) {
                     Label("Back", systemImage: "chevron.left")
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         .padding(.horizontal, JotUI.Spacing.s)
                         .padding(.vertical, 6)
@@ -125,6 +175,9 @@ private struct OnboardingFlow: View {
             }
         }
         .animation(JotMotion.expressiveDefaultSpatial, value: screen)
+        .onChange(of: screen) { _, shown in
+            UserDefaults.standard.set(shown.rawValue, forKey: Self.savedScreenKey)
+        }
         // jot://onboarding/<n> — deep-link to a screen (automation + UI checks).
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
             if let index = note.object as? Int, let target = Screen(rawValue: index) {
@@ -140,7 +193,7 @@ private struct OnboardingFlow: View {
         case .welcome: WelcomeScreen(onNext: { advance() })
         case .apiKey: ServiceSetupScreen(onNext: { advance() })
         case .microphone: MicScreen(onNext: { advance() })
-        case .accessibility: AccessibilityScreen(onNext: { advance() })
+        case .accessibility: AccessibilityScreen(onNext: { advance() }, onLater: onFinished)
         case .globeKey: GlobeKeyScreen(onNext: { advance() })
         case .howTo: HowToScreen(onNext: { advance() })
         case .tryIt: TryItScreen(onNext: { advance() }, latestRecord: latestRecord)
@@ -150,8 +203,11 @@ private struct OnboardingFlow: View {
 
     private func advance() {
         var next = Screen(rawValue: screen.rawValue + 1) ?? .done
-        // Skip the Globe screen when the system action is already Do Nothing.
-        if next == .globeKey, !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey {
+        // The Globe screen is only for someone dictating with fn whose Mac
+        // still uses that key for something else. It used to show for any
+        // dictation key, and asked for a system change that key did not need.
+        if next == .globeKey,
+           SettingsStore().hotkeyKey != .fn || !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey {
             next = .howTo
         }
         backStack.append(screen)
@@ -210,11 +266,11 @@ private struct ScreenScaffold<Content: View>: View {
     var body: some View {
         VStack(spacing: JotUI.Spacing.l) {
             Text(headline)
-                .font(JotUI.TypeScale.display(grad: scheme == .dark ? 25 : 0))
+                .font(JotUI.TypeScale.display(grad: scheme.typeGrade))
                 .foregroundStyle(JotUI.Colors.onSurface)
                 .multilineTextAlignment(.center)
             Text(body_)
-                .font(JotUI.TypeScale.body(grad: scheme == .dark ? 25 : 0))
+                .font(JotUI.TypeScale.body(grad: scheme.typeGrade))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -224,6 +280,8 @@ private struct ScreenScaffold<Content: View>: View {
 }
 
 private struct PrimaryButton: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let title: String
     var disabled = false
     let action: () -> Void
@@ -231,7 +289,7 @@ private struct PrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(JotUI.TypeScale.title())
+                .font(JotUI.TypeScale.title(grad: grad))
                 // Disabled needs its OWN pair. Keeping onPrimary (a dark navy in
                 // dark mode) over a grey container put dark text on a dark pill:
                 // 1.37:1, effectively invisible — reported from the wild.
@@ -267,6 +325,8 @@ private struct PressableButtonStyle: ButtonStyle {
 }
 
 private struct PermissionCard: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let icon: String
     let title: String
     let granted: Bool
@@ -280,7 +340,7 @@ private struct PermissionCard: View {
                 .foregroundStyle(granted ? JotUI.Colors.success : JotUI.Colors.primary)
                 .frame(width: 28)
             Text(title)
-                .font(JotUI.TypeScale.body())
+                .font(JotUI.TypeScale.body(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurface)
             Spacer()
             if granted {
@@ -302,6 +362,8 @@ private struct PermissionCard: View {
 // MARK: - Screens
 
 private struct WelcomeScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var demoLevel: Float = 0
@@ -337,21 +399,21 @@ private struct WelcomeScreen: View {
         if reduceMotion {
             VStack(spacing: 2) {
                 Text("“\(Self.heardLine)”")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .italic()
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 Text(Self.cleanLine)
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
             }
         } else {
             VStack(spacing: 2) {
                 Text(heardShown.isEmpty ? " " : "“\(heardShown)”")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .italic()
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant.opacity(cleanShown.isEmpty ? 1 : 0.45))
                 Text(cleanShown.isEmpty ? " " : cleanShown)
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
             }
             // The typewriter IS the animation — inherited implicit animations
@@ -390,6 +452,8 @@ private struct WelcomeScreen: View {
 /// own key, or Parakeet on this Mac — and set it up. Every path can be put off
 /// ("I'll add it later"): mic and Accessibility setup must never wait on a key.
 private struct ServiceSetupScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     typealias Provider = SettingsStore.TranscriptionProvider
     let onNext: () -> Void
 
@@ -412,8 +476,13 @@ private struct ServiceSetupScreen: View {
     @State private var stored = false
 
     @State private var variant = SettingsStore().parakeetVariant
-    @State private var downloadProgress: Double?
-    @State private var downloadFailed = false
+    /// Held by the app, not this screen: "Continue while it downloads" then
+    /// Back used to offer the same download again, and Settings could not see it.
+    private let downloads = ModelDownloads.shared
+    private var downloadProgress: Double? {
+        downloads.isRunning(.parakeet) ? downloads.progress(.parakeet) ?? 0 : nil
+    }
+    private var downloadFailed: Bool { downloads.failure(.parakeet) != nil }
     /// The first load compiles the model for the Neural Engine — minutes, once.
     @State private var preparing = false
 
@@ -457,9 +526,10 @@ private struct ServiceSetupScreen: View {
             unverified = false
             noModelAccess = false
             replacing = false
-            downloadFailed = false
             refreshStored()
         }
+        // The download ending is what makes the model "on this Mac".
+        .onChange(of: downloadProgress == nil) { _, _ in refreshStored() }
     }
 
     // MARK: Choice
@@ -492,12 +562,12 @@ private struct ServiceSetupScreen: View {
     private var onDeviceSetup: some View {
         VStack(spacing: JotUI.Spacing.xs) {
             Label("Runs on this Mac — no key to enter", systemImage: "checkmark.circle.fill")
-                .font(JotUI.TypeScale.body())
+                .font(JotUI.TypeScale.body(grad: grad))
                 .foregroundStyle(JotUI.Colors.success)
             Text(provider == .appleSpeech
                  ? "macOS supplies the model. If your language isn't on this Mac yet, Settings → Transcription asks macOS for it."
                  : "Choose which model to use, and download it, in Settings → Transcription.")
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -515,7 +585,7 @@ private struct ServiceSetupScreen: View {
         VStack(spacing: JotUI.Spacing.xs) {
             if !showingField {
                 Label("\(provider.displayName) key already in your Keychain", systemImage: "checkmark.circle.fill")
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.success)
                 Button("Use a different key") {
                     replacing = true
@@ -525,7 +595,7 @@ private struct ServiceSetupScreen: View {
                     noModelAccess = false
                 }
                 .buttonStyle(.plain)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             } else {
                 if provider == .microsoft {
@@ -551,7 +621,7 @@ private struct ServiceSetupScreen: View {
                 }
                 if let page = provider.keyPage {
                     Link("Get a \(provider.displayName) key", destination: page)
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                 }
             }
             // Outside the field branch: both are about a key that was just
@@ -599,9 +669,9 @@ private struct ServiceSetupScreen: View {
             validating = false
             return
         }
-        if chosen == .microsoft { SettingsStore().setMicrosoftResource(resource) }
+        let azureResource = resource
         Task {
-            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)
+            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: azureResource)
             if case .rejected(let detail) = check {
                 rejection = detail
                 failed = true
@@ -622,16 +692,16 @@ private struct ServiceSetupScreen: View {
                 validating = false
                 return
             }
+            // With the key, not before it: a resource typed beside a key the
+            // service then refused used to be saved anyway.
+            if chosen == .microsoft { SettingsStore().setMicrosoftResource(azureResource) }
             choose()
             stored = true
             replacing = false
             validating = false
-            // Needs reading, not a timed glimpse: stay, and let Continue be
-            // the user's own call.
-            if noModelAccess { return }
-            if unverified {
-                try? await Task.sleep(nanoseconds: 1_600_000_000)
-            }
+            // Both need reading, not a timed glimpse: stay, and let Continue
+            // be the user's own call.
+            if noModelAccess || unverified { return }
             onNext()
         }
     }
@@ -651,17 +721,17 @@ private struct ServiceSetupScreen: View {
             .disabled(downloadProgress != nil)
             .onChange(of: variant) { _, chosen in
                 SettingsStore().setParakeetVariant(chosen)
-                downloadFailed = false
+                downloads.clearFailure(.parakeet)
                 refreshStored()
             }
             Text("\(variant.summary) · \(variant.downloadSize)")
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
 
             if let downloadProgress {
                 ProgressView(value: downloadProgress)
                 Text("Downloading from Hugging Face — \(downloadProgress.formatted(.percent.precision(.fractionLength(0))))")
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     .monospacedDigit()
                 // The download carries on without this screen; setup need not wait.
@@ -670,11 +740,11 @@ private struct ServiceSetupScreen: View {
                     onNext()
                 }
                 .buttonStyle(.plain)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.primary)
             } else if stored {
                 Label("\(variant.displayName) is on this Mac", systemImage: "checkmark.circle.fill")
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.success)
                 if preparing {
                     HStack(spacing: JotUI.Spacing.xs) {
@@ -697,24 +767,9 @@ private struct ServiceSetupScreen: View {
     }
 
     private func download() {
-        guard downloadProgress == nil else { return }
         let chosen = variant
-        downloadFailed = false
-        downloadProgress = 0
         choose()
-        Task {
-            do {
-                try await ParakeetModel.download(chosen) { fraction in
-                    // A late update must not bring back a finished bar.
-                    Task { @MainActor in if downloadProgress != nil { downloadProgress = fraction } }
-                }
-                downloadProgress = nil
-                refreshStored()
-            } catch {
-                downloadProgress = nil
-                downloadFailed = true
-            }
-        }
+        downloads.start(.parakeet) { try await ParakeetModel.download(chosen, progress: $0) }
     }
 
     // MARK: Shared
@@ -740,13 +795,13 @@ private struct ServiceSetupScreen: View {
         // bar nudges toward Settings → Transcription until it is done.
         Button("I'll add it later", action: onNext)
             .buttonStyle(.plain)
-            .font(JotUI.TypeScale.labelSmall())
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
     }
 
     private func note(_ text: String, isError: Bool) -> some View {
         Text(text)
-            .font(JotUI.TypeScale.labelSmall())
+            .font(JotUI.TypeScale.labelSmall(grad: grad))
             .foregroundStyle(isError ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -755,6 +810,8 @@ private struct ServiceSetupScreen: View {
 
 /// One service in the onboarding grid: tile, name, and where it runs.
 private struct ServiceChoice: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let provider: SettingsStore.TranscriptionProvider
     let selected: Bool
     let action: () -> Void
@@ -765,13 +822,13 @@ private struct ServiceChoice: View {
             HStack(spacing: JotUI.Spacing.xs) {
                 IconTile(symbol: provider.symbol, color: provider.tint)
                 Text(provider.displayName)
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if provider.isOnDevice {
                     Text("On this Mac")
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.success)
                 }
             }
@@ -801,6 +858,8 @@ private struct ServiceChoice: View {
 }
 
 private struct MicScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
     @State private var granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     @State private var level: Float = 0
@@ -828,7 +887,12 @@ private struct MicScreen: View {
     /// macOS asks ONCE per install. After a denial the prompt never reappears,
     /// so the button must stop pretending and send the user to System Settings.
     @State private var denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
-        || AVCaptureDevice.authorizationStatus(for: .audio) == .restricted
+    /// Blocked by a profile or parental controls: "the user can't change the
+    /// authorization status" (AVAuthorizationStatus.restricted, read
+    /// 2026-12-06), so there is no switch to send them to.
+    @State private var restricted = AVCaptureDevice.authorizationStatus(for: .audio) == .restricted
+    /// Why the check could not start, when it could not.
+    @State private var meterFailure: String?
     /// After a denial the grant happens in System Settings, which tells us
     /// nothing — without a poll the screen kept saying "switched off" after
     /// the user had switched it on.
@@ -838,11 +902,15 @@ private struct MicScreen: View {
     // CHECK, so it behaves like one: say hello, Jot hears you, it moves on.
     private var headline: String {
         if granted { return "Say hello." }
+        if restricted { return "The mic is blocked on this Mac." }
         return denied ? "The mic is switched off." : "Turn on the mic."
     }
     private var sub: String {
         if heard { return "Heard you loud and clear." }
         if granted { return "\(AppIdentity.displayName) is listening — this just checks your mic." }
+        if restricted {
+            return "A setting managed for this Mac stops apps using the microphone, so it can't be turned on here. Whoever manages the Mac can allow it."
+        }
         return denied
             ? "macOS only asks once. Turn \(AppIdentity.displayName) on under Privacy & Security → Microphone, then come back."
             : "macOS asks once. \(AppIdentity.displayName) only ever records while you're dictating."
@@ -865,7 +933,6 @@ private struct MicScreen: View {
                     .frame(width: 200, height: 48)
                     .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
                     .animation(JotMotion.expressiveDefaultSpatial, value: heard)
-        .animation(JotMotion.defaultEffects, value: maxLevel >= 0.06)
                     .onAppear(perform: startMeter)
                     .onDisappear(perform: stopMeter)
                     .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
@@ -876,12 +943,13 @@ private struct MicScreen: View {
                     // never answer "is this working?".
                     if let status = micStatus {
                         Text(status.text)
-                            .font(JotUI.TypeScale.labelSmall())
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
                             .foregroundStyle(status.bad ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 340)
                             .transition(.opacity)
+                            .animation(JotMotion.defaultEffects, value: status.text)
                     }
                     if inputs.count > 1 {
                         Picker("", selection: Binding(
@@ -910,25 +978,36 @@ private struct MicScreen: View {
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .frame(maxWidth: 260)
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        // The menu bar's picker says this too: the choice is
+                        // the Mac's, not only this app's.
+                        Text("Sets your Mac's input device")
+                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     }
 
                     // Speaking IS the continue gesture; the quiet link remains for
                     // silent environments and users who can't speak.
                     Button("Continue without speaking") { advance() }
                         .buttonStyle(.plain)
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                } else if restricted {
+                    Button("Continue without the mic", action: { advance() })
+                        .buttonStyle(.bordered)
                 } else {
+                    // "Continue", not "Grant": the button before a system
+                    // alert says it leads to one and does not word the answer
+                    // (HIG, Privacy, pre-alert screens, read 2026-12-06).
                     PermissionCard(
                         icon: "mic.fill",
                         title: "Microphone",
                         granted: granted,
-                        actionTitle: denied ? "Open Settings" : "Grant"
+                        actionTitle: denied ? "Open Settings" : "Continue"
                     ) {
                         if denied {
-                            NSWorkspace.shared.open(URL(string:
-                                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                            NotificationCenter.default.post(name: .onboardingMakeRoom, object: nil)
+                            NSWorkspace.shared.open(AccessibilityTrust.microphoneSettingsURL)
                         } else {
                             AVCaptureDevice.requestAccess(for: .audio) { ok in
                                 Task { @MainActor in
@@ -943,7 +1022,7 @@ private struct MicScreen: View {
                     // saying what is still missing.
                     Button("Skip for now", action: { advance() })
                         .buttonStyle(.plain)
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
             }
@@ -956,6 +1035,10 @@ private struct MicScreen: View {
         .onDisappear(perform: stopGrantPoll)
         .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
             stopGrantPoll()
+        }
+        // Clicking back from System Settings is the moment the answer changed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            checkGrant(bringForward: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: .jotDefaultInputChanged).receive(on: RunLoop.main)) { _ in
             inputs = AudioInputDevices.list()
@@ -980,19 +1063,20 @@ private struct MicScreen: View {
     private func startGrantPoll() {
         guard !granted, grantPoll == nil else { return }
         grantPoll = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            Task { @MainActor in
-                let status = AVCaptureDevice.authorizationStatus(for: .audio)
-                if status == .authorized, !granted {
-                    micGranted()
-                    // They are standing in System Settings; bring the flow back
-                    // so the mic check is in front of them.
-                    NSApp.activate(ignoringOtherApps: true)
-                    granted = true
-                    denied = false
-                }
-                if granted { stopGrantPoll() }
-            }
+            Task { @MainActor in checkGrant(bringForward: true) }
         }
+    }
+
+    private func checkGrant(bringForward: Bool) {
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, !granted {
+            micGranted()
+            // They are standing in System Settings; bring the flow back so
+            // the mic check is in front of them.
+            if bringForward { NSApp.activate(ignoringOtherApps: true) }
+            granted = true
+            denied = false
+        }
+        if granted { stopGrantPoll() }
     }
 
     private func stopGrantPoll() {
@@ -1021,6 +1105,9 @@ private struct MicScreen: View {
     private var micStatus: (text: String, bad: Bool)? {
         guard !heard else { return nil }
         let name = currentInputName ?? "this input"
+        if let meterFailure {
+            return ("The mic check couldn't start on \(name): \(meterFailure)", true)
+        }
         if deadDevice {
             return ("No sound is reaching \(AppIdentity.displayName) from \(name). Pick a different input below.", true)
         }
@@ -1045,6 +1132,7 @@ private struct MicScreen: View {
         deadDevice = false
         maxLevel = 0
         settled = false
+        meterFailure = nil
         deadCheck?.invalidate()
         // Bluetooth inputs can take a second or two to negotiate before the first
         // buffer lands, so this waits well past the built-in mic's ~270ms.
@@ -1070,8 +1158,17 @@ private struct MicScreen: View {
         // sits in $TMPDIR outside retention and outside "Delete all history"
         // until the OS happens to sweep it.
         try? FileManager.default.removeItem(at: Self.micTestScratch)
-        try? engine.start(writingTo: Self.micTestScratch)
-        meter = engine
+        do {
+            try engine.start(writingTo: Self.micTestScratch)
+            meter = engine
+        } catch {
+            // Said, not swallowed: four seconds later the screen used to blame
+            // the input device for a check that never began.
+            Log.audio.error("onboarding mic check failed to start: \(error.localizedDescription, privacy: .public)")
+            meterFailure = error.localizedDescription
+            deadCheck?.invalidate()
+            deadCheck = nil
+        }
     }
 
     private func stopMeter() {
@@ -1092,7 +1189,11 @@ private struct MicScreen: View {
 }
 
 private struct AccessibilityScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
+    /// Finishes setup with this still to do; the menu bar says so from then on.
+    let onLater: () -> Void
     @State private var granted = AccessibilityTrust.isTrusted
     @State private var pollTimer: Timer?
     @State private var slowGrantTimer: Timer?
@@ -1101,21 +1202,22 @@ private struct AccessibilityScreen: View {
     var body: some View {
         ScreenScaffold("Let it type for you.", "macOS needs your OK before \(AppIdentity.displayName) can place text at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
-                // The list's name changed in macOS 27, so it comes from
-                // AccessibilityTrust — naming it anything else sends people
-                // hunting for a row that is not there on their Mac.
+                // The list's name changes between macOS releases, so it comes
+                // from AccessibilityTrust — naming it anything else sends
+                // people hunting for a row that is not there on their Mac.
                 PermissionCard(icon: "keyboard", title: AccessibilityTrust.paneName, granted: granted) {
+                    NotificationCenter.default.post(name: .onboardingMakeRoom, object: nil)
+                    startSlowGrantTimer()
                     Task { await AccessibilityTrust.request() }
                 }
-                if !granted, !AccessibilityTrust.promptAppears {
-                    // macOS 27 raises no permission dialog of its own (see
-                    // AccessibilityTrust), so Grant only opens the list. These
-                    // are the two steps that dialog used to carry. On 26 the
-                    // dialog still says them, and repeating it here is noise.
-                    Text("Switch \(AppIdentity.displayName) on in the list that opens. If it isn't listed, add it with the + button.")
-                        .font(JotUI.TypeScale.labelSmall())
+                if !granted, let steps = AccessibilityTrust.grantSteps(appName: AppIdentity.displayName) {
+                    // Where macOS raises no dialog of its own, these are the
+                    // steps that dialog used to carry.
+                    Text(steps)
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                         .transition(.opacity)
                 }
                 if slowGrant && !granted {
@@ -1130,38 +1232,59 @@ private struct AccessibilityScreen: View {
                         }
                         .buttonStyle(.link)
                     }
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                     .transition(.opacity)
                 }
                 PrimaryButton(title: "Continue", disabled: !granted, action: onNext)
+                if !granted {
+                    // Never a dead end: a Mac whose owner cannot grant this
+                    // (or will not yet) used to have only the red button.
+                    Button("Set up later", action: onLater)
+                        .buttonStyle(.plain)
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        .help("The dictation key stays off until this is granted. The menu bar icon takes you back here.")
+                }
             }
             .animation(JotMotion.defaultEffects, value: slowGrant && !granted)
         }
         .onAppear {
             pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-                Task { @MainActor in
-                    let trusted = AccessibilityTrust.isTrusted
-                    if trusted, !granted {
-                        // Wake the engine NOW — otherwise the Try-It screen two
-                        // steps later is dead until relaunch (production pass 2).
-                        NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
-                        // They are standing in System Settings right now. Bring
-                        // the flow back so the next step is in front of them
-                        // rather than behind whatever they were just using.
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
-                    granted = trusted
-                }
-            }
-            slowGrantTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
-                Task { @MainActor in slowGrant = true }
+                Task { @MainActor in recheck(bringForward: true) }
             }
         }
         .onDisappear(perform: stopTimers)
         .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
             stopTimers()
+        }
+        // Clicking back from System Settings is the moment the answer changed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recheck(bringForward: false)
+        }
+    }
+
+    private func recheck(bringForward: Bool) {
+        let trusted = AccessibilityTrust.isTrusted
+        if trusted, !granted {
+            // Wake the engine NOW — otherwise the Try-It screen two steps
+            // later is dead until relaunch (production pass 2).
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
+            // They are standing in System Settings right now. Bring the flow
+            // back so the next step is in front of them rather than behind
+            // whatever they were just using.
+            if bringForward { NSApp.activate(ignoringOtherApps: true) }
+        }
+        granted = trusted
+    }
+
+    /// Counted from the click on Grant. Counted from the screen appearing, the
+    /// "already switched on?" hint reached people who were still reading.
+    private func startSlowGrantTimer() {
+        guard slowGrantTimer == nil, !slowGrant else { return }
+        slowGrantTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
+            Task { @MainActor in slowGrant = true }
         }
     }
 
@@ -1174,6 +1297,8 @@ private struct AccessibilityScreen: View {
 }
 
 private struct GlobeKeyScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
     @State private var fixed = !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey
     @State private var pollTimer: Timer?
@@ -1183,10 +1308,10 @@ private struct GlobeKeyScreen: View {
             VStack(spacing: JotUI.Spacing.m) {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
                     Text("In Keyboard settings, set:")
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     Text("Press 🌐 key to  →  Do Nothing")
-                        .font(JotUI.TypeScale.title())
+                        .font(JotUI.TypeScale.title(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurface)
                 }
                 .padding(JotUI.Spacing.m)
@@ -1194,18 +1319,19 @@ private struct GlobeKeyScreen: View {
 
                 if fixed {
                     Label("Done — the Globe key is yours", systemImage: "checkmark.circle.fill")
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: grad))
                         .foregroundStyle(JotUI.Colors.success)
                 } else {
                     Button("Open Keyboard Settings") {
+                        NotificationCenter.default.post(name: .onboardingMakeRoom, object: nil)
                         NSWorkspace.shared.open(FnUsageAdvisor.keyboardSettingsURL)
                     }
                     .buttonStyle(.bordered)
                 }
 
                 if FnUsageAdvisor.karabinerIsPresent() {
-                    Text("Karabiner-Elements is running — if fn doesn't respond, add \(AppIdentity.displayName) to its exclusions.")
-                        .font(JotUI.TypeScale.labelSmall())
+                    Text("Karabiner-Elements is on this Mac — if fn doesn't respond, add \(AppIdentity.displayName) to its exclusions.")
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         .multilineTextAlignment(.center)
                 }
@@ -1234,8 +1360,13 @@ private struct GlobeKeyScreen: View {
 /// Teach the product, not just prove it works (dogfood): the three gestures,
 /// with the user's ACTUAL configured key, before the hands-on Try It.
 private struct HowToScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
-    private let keyName = SettingsStore().hotkeyKey.displayName
+    /// Chosen here as well as in Settings: a keyboard with no fn key the Mac
+    /// can see left its owner at Try It with a key that could never arrive.
+    @State private var key = SettingsStore().hotkeyKey
+    private var keyName: String { key.displayName }
 
     var body: some View {
         ScreenScaffold("Talk to \(AppIdentity.displayName).", "Three gestures — that's the whole product.") {
@@ -1251,6 +1382,17 @@ private struct HowToScreen: View {
                 .padding(JotUI.Spacing.m)
                 .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface)
                     .shadow(color: .black.opacity(0.1), radius: 12, y: 2))
+                Picker("Dictation key", selection: $key) {
+                    ForEach(HotkeyKey.allCases, id: \.self) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: 260)
+                .onChange(of: key) { _, chosen in SettingsStore().setHotkeyKey(chosen) }
+                Text("No fn or Globe key on your keyboard? Pick another one.")
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 PrimaryButton(title: "Got it", action: onNext)
             }
         }
@@ -1266,10 +1408,10 @@ private struct HowToScreen: View {
             .frame(width: 132, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Text(detail)
-                    .font(JotUI.TypeScale.labelSmall())
+                    .font(JotUI.TypeScale.labelSmall(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1292,6 +1434,8 @@ private struct HowToScreen: View {
 }
 
 private struct TryItScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onNext: () -> Void
     var latestRecord: () -> DictationRecord? = { nil }
     @State private var text = ""
@@ -1303,6 +1447,22 @@ private struct TryItScreen: View {
     /// History row is otherwise whatever the user said last week, and typing
     /// into the field by hand used to put it on screen as "You said".
     @State private var appearedAt = Date()
+    @FocusState private var fieldFocused: Bool
+
+    /// What is still missing for a dictation to work, said here: an empty
+    /// field with no reason given reads as a broken app.
+    private var blocker: String? {
+        if !AccessibilityTrust.isTrusted {
+            return "The dictation key is off until \(AccessibilityTrust.paneName) is granted. Go back a few steps, or finish and use the menu bar icon."
+        }
+        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            return "The microphone isn't allowed yet, so nothing can be heard. Go back to the mic step to turn it on."
+        }
+        if !SettingsStore().hasTranscriptionKey {
+            return "No transcription service is set up yet, so a dictation is saved to History instead of typed. Go back to choose one, or add it later in Settings."
+        }
+        return nil
+    }
 
     private let keyName = SettingsStore().hotkeyKey.displayName
     private var hasWords: Bool {
@@ -1311,23 +1471,32 @@ private struct TryItScreen: View {
     private static let script = "Let's schedule the meeting for 1pm — actually, no, make it 2pm."
 
     var body: some View {
-        ScreenScaffold("Try it.", "Click into the field, hold \(keyName), and change your mind mid-sentence:") {
+        ScreenScaffold("Try it.", "Hold \(keyName) and change your mind mid-sentence:") {
             VStack(spacing: JotUI.Spacing.s) {
+                if let blocker {
+                    Text(blocker)
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .foregroundStyle(JotUI.Colors.error)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 400)
+                }
                 if revealRaw == nil {
                     Text("“\(Self.script)”")
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: grad))
                         .italic()
                         .foregroundStyle(JotUI.Colors.onSurface)
                         .padding(.horizontal, JotUI.Spacing.m)
                         .padding(.vertical, JotUI.Spacing.xs)
                         .background(Capsule().fill(JotUI.Colors.surfaceContainer))
                     Text("(or say anything you like)")
-                        .font(JotUI.TypeScale.labelSmall())
+                        .font(JotUI.TypeScale.labelSmall(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $text)
-                        .font(JotUI.TypeScale.bodyLarge())
+                        .focused($fieldFocused)
+                        .font(JotUI.TypeScale.bodyLarge(grad: grad))
                         .scrollContentBackground(.hidden)
                         .padding(JotUI.Spacing.s)
                         .frame(width: 400, height: 96)
@@ -1335,7 +1504,7 @@ private struct TryItScreen: View {
                         .overlay(RoundedRectangle(cornerRadius: JotUI.Radius.large).strokeBorder(JotUI.Colors.outlineVariant.opacity(0.4), lineWidth: 1))
                     if text.isEmpty {
                         Text("Your words will land here.")
-                            .font(JotUI.TypeScale.bodyLarge())
+                            .font(JotUI.TypeScale.bodyLarge(grad: grad))
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant.opacity(0.6))
                             .padding(JotUI.Spacing.m)
                             .allowsHitTesting(false)
@@ -1357,7 +1526,7 @@ private struct TryItScreen: View {
                     ConfettiBurst()
                         .frame(height: 40)
                     Text("You just dictated \(text.split(separator: " ").count) words. That's the whole trick.")
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
                 // Words in the field = the moment to move forward. Skipping is a
@@ -1368,23 +1537,23 @@ private struct TryItScreen: View {
                 } else {
                     Button("Skip for now", action: onNext)
                         .buttonStyle(.plain)
-                        .font(JotUI.TypeScale.body())
+                        .font(JotUI.TypeScale.body(grad: grad))
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                         .padding(.vertical, JotUI.Spacing.s)
                 }
             }
             .animation(JotMotion.expressiveDefaultSpatial, value: revealRaw)
         }
-        .onChange(of: text) { _, newValue in
-            if !celebrated, newValue.split(separator: " ").count >= 2 {
-                celebrated = true
-            }
+        .onChange(of: text) { _, _ in
             if hasWords, fetchTask == nil {
                 fetchReveal()
             }
         }
         .onAppear {
             appearedAt = Date()
+            // Words land at the cursor, so the cursor is put here: without a
+            // click into the field they had nowhere to go.
+            fieldFocused = true
             // Every earlier activation trigger can miss (key, mic and
             // Accessibility all granted before setup began) — this screen is
             // useless without a live key, so make sure there is one.
@@ -1399,11 +1568,11 @@ private struct TryItScreen: View {
     private func revealRow(label: String, value: String, emphasized: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: JotUI.Spacing.xs) {
             Text(label)
-                .font(JotUI.TypeScale.labelSmall())
+                .font(JotUI.TypeScale.labelSmall(grad: grad))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .frame(width: 62, alignment: .trailing)
             Text(value)
-                .font(emphasized ? JotUI.TypeScale.body() : JotUI.TypeScale.labelSmall())
+                .font(emphasized ? JotUI.TypeScale.body(grad: grad) : JotUI.TypeScale.labelSmall(grad: grad))
                 .italic(!emphasized)
                 .foregroundStyle(emphasized ? JotUI.Colors.onSurface : JotUI.Colors.onSurfaceVariant)
                 .lineLimit(2)
@@ -1430,6 +1599,9 @@ private struct TryItScreen: View {
                 guard !Task.isCancelled else { return }
                 guard let record = latestRecord(), record.startedAt >= appearedAt,
                       let clean = record.cleanedTranscript, !clean.isEmpty else { continue }
+                // A dictation made on this screen, and only that: two words
+                // typed by hand used to earn "You just dictated 2 words".
+                celebrated = true
 
                 if let raw = record.rawTranscript, Self.normalized(raw) != Self.normalized(clean) {
                     revealRaw = raw
@@ -1469,10 +1641,15 @@ private struct TryItScreen: View {
 }
 
 private struct DoneScreen: View {
+    @Environment(\.colorScheme) private var scheme
+    private var grad: CGFloat { scheme.typeGrade }
     let onFinish: () -> Void
-    // Default ON — consent by visibility; the finish handler reconciles against
-    // the real SMAppService state, so unchecking on a re-run actually disables.
-    @State private var launchAtLogin = true
+    // Default ON the first time — consent by visibility. On a re-run it shows
+    // what is actually set: pre-ticked regardless, finishing setup again used
+    // to switch back on a login item the user had turned off.
+    @State private var launchAtLogin = SettingsStore().hasCompletedOnboarding
+        ? SMAppService.mainApp.status == .enabled
+        : true
 
     var body: some View {
         ScreenScaffold("You're set.", "\(AppIdentity.displayName) lives in your menu bar now. Hold \(SettingsStore().hotkeyKey.displayName) anywhere and start talking.") {
@@ -1482,7 +1659,7 @@ private struct DoneScreen: View {
                 // "strips your ums" read as jargon to a first-time user (Kat,
                 // from the wild) — name the filler words plainly instead.
                 Text("It removes filler words like \"umm\" and \"uhh\", follows your change of mind, and takes \"new paragraph\" literally. Teach it your jargon in Settings → Dictionary.")
-                    .font(JotUI.TypeScale.body())
+                    .font(JotUI.TypeScale.body(grad: grad))
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1502,6 +1679,12 @@ private struct DoneScreen: View {
                         // Dev/translocated builds throw routinely — never block
                         // finishing onboarding on the login item.
                         Log.ui.error("onboarding launch-at-login failed: \(error)")
+                    }
+                    // Registered but waiting on the user: macOS wants it allowed
+                    // in Login Items, and says nothing unless the list is shown
+                    // (SMAppService.Status.requiresApproval, read 2026-12-06).
+                    if launchAtLogin, SMAppService.mainApp.status == .requiresApproval {
+                        SMAppService.openSystemSettingsLoginItems()
                     }
                     onFinish()
                 }

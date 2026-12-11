@@ -116,7 +116,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true # menu bar app: no Dock icon
-        NSMicrophoneUsageDescription: "WhisperJot uses the microphone only while you dictate — holding the dictation key or in hands-free mode — and for the mic check during setup. What it records goes to the transcription service you chose, with your own key, or stays on this Mac with Parakeet."
+        NSMicrophoneUsageDescription: "WhisperJot records only while you dictate and during the mic check in setup, and sends that audio to the transcription service you chose with your own key, or keeps it on this Mac when you chose an on-device model."
         NSHumanReadableCopyright: "Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0."
         LSMinimumSystemVersion: "26.0"
         SUFeedURL: $(JOT_UPDATE_FEED_URL)

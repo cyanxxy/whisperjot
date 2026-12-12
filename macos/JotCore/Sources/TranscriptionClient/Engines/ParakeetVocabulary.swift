@@ -196,14 +196,19 @@ public actor ParakeetVocabulary {
         let ctc = try await loadedCtcModels()
         let manager = SlidingWindowAsrManager()
         try await manager.loadModels(models)
-        // Plain terms carry no CTC token IDs; the session tokenizes them with
-        // the CTC tokenizer at configure time (FluidAudio #851), so building
-        // the context in code is enough.
+        try await Self.configureBoosting(on: manager, terms: terms, ctcModels: ctc)
+        return manager
+    }
+
+    /// Plain terms carry no CTC token IDs; the session tokenizes them with
+    /// the CTC tokenizer at configure time (FluidAudio #851).
+    static func configureBoosting(
+        on manager: SlidingWindowAsrManager, terms: [String], ctcModels: CtcModels
+    ) async throws {
         try await manager.configureVocabularyBoosting(
             vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
-            ctcModels: ctc
+            ctcModels: ctcModels
         )
-        return manager
     }
 
     /// The loaded word-spotting models, or nil when they are not installed.
@@ -224,12 +229,4 @@ public actor ParakeetVocabulary {
     /// One second of audio per buffer. FluidAudio converts to 16 kHz mono
     /// itself, and our captures already are, so this only chunks.
     static let framesPerBuffer: AVAudioFrameCount = 16_000
-
-    /// How many buffers a clip of `seconds` is fed as — the arithmetic the
-    /// streaming loop relies on, pinned by a test without touching Core ML.
-    static func bufferCount(forSeconds seconds: Double, sampleRate: Double = 16_000) -> Int {
-        let frames = Int((seconds * sampleRate).rounded(.down))
-        guard frames > 0 else { return 0 }
-        return (frames + Int(framesPerBuffer) - 1) / Int(framesPerBuffer)
-    }
 }

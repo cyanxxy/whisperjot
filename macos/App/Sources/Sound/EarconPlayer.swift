@@ -21,7 +21,7 @@ import JotCore
 @MainActor
 final class EarconPlayer {
     enum Earcon: String, CaseIterable {
-        case start, stop, lock, success, cancel, error, celebration
+        case start, stop, lock, success, cancel, error
     }
 
     private var players: [Earcon: AVAudioPlayer] = [:]
@@ -29,8 +29,7 @@ final class EarconPlayer {
     var enabled: Bool { SettingsStore().soundsEnabled }
 
     init() {
-        // Loading 7 players blocks the caller (~120ms measured) — never on the
-        // main thread at launch, and never in front of the first key press.
+        // Loading the players blocks (~100ms) — never on the main thread at launch.
         loadInBackground()
     }
 

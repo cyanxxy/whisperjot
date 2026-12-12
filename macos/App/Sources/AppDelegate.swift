@@ -39,11 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // jot:// URL that cold-launched the app (production pass 2).
         registerURLHandler()
         // Before ANYTHING reads the Keychain, defaults, or History: carry over
-        // everything from the app's pre-rename identity.
-        WhisperJotMigration.runIfNeeded()
-        LegacyMigration.runIfNeeded()
-        // AFTER LegacyMigration: smartFormatting is in its key list and has to be
-        // pulled out of the old defaults domain before this reads it.
+        // everything from the app's pre-rename identities.
+        IdentityMigration.runIfNeeded()
+        // AFTER IdentityMigration: smartFormatting has to be pulled out of the
+        // old defaults domain before this reads it.
         FormattingSettingsMigration.runIfNeeded()
     }
 
@@ -65,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onOpenHistory: { [weak controller] in controller?.openHistory() },
             onPasteLast: { [weak controller] in controller?.pasteLastTranscript() },
             onOpenSettings: { [weak controller] in controller?.openSettings() },
-            onStartHandsFree: { [weak controller] in controller?.startHandsFree() },
+            onToggleHandsFree: { [weak controller] in controller?.toggleHandsFree() },
             onOpenAbout: { [weak controller] in controller?.openSettings(section: "about") },
             onFixSetup: { [weak controller] in controller?.fixSetup() }
         )
@@ -94,20 +93,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// before either ran. Wait for them (never for the network), capped so a
     /// wedged audio engine can never block quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            guard let controller = dictationController, controller.needsTerminationGrace else {
-                return .terminateNow
-            }
-            terminationReplied = false
-            Task { @MainActor [weak self] in
-                await controller.prepareForTermination()
-                self?.replyToTermination(timedOut: false)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.terminationGrace) { [weak self] in
-                self?.replyToTermination(timedOut: true)
-            }
-            return .terminateLater
+        guard let controller = dictationController, controller.needsTerminationGrace else {
+            return .terminateNow
         }
+        terminationReplied = false
+        Task { @MainActor [weak self] in
+            await controller.prepareForTermination()
+            self?.replyToTermination(timedOut: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.terminationGrace) { [weak self] in
+            self?.replyToTermination(timedOut: true)
+        }
+        return .terminateLater
     }
 
     /// Release the GGUF model before anything static is torn down.
@@ -127,11 +124,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// History are written atomically when they change, and the recording's
     /// own drain has already run by this point.
     func applicationWillTerminate(_ notification: Notification) {
-        // A transcript pasted in the last second is still on the clipboard,
-        // waiting for its restore — and with pastes checked it may be a
-        // promise only this process can keep. Give the user's clipboard back
-        // while there is still a process to do it.
-        MainActor.assumeIsolated { PasteInserter.shared.restoreNow() }
+        // Restore the clipboard now while this process can still fulfill promises.
+        PasteInserter.shared.restoreNow()
 
         let freed = DispatchSemaphore(value: 0)
         Task.detached {
@@ -164,12 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.reply(toApplicationShouldTerminate: true)
     }
 
-    /// jot:// URL scheme — Raycast/Shortcuts automation + headless UI checks.
-    /// jot://settings[/general|dictation|privacy|advanced] | history | dictionary
+    /// URL scheme — Raycast/Shortcuts automation + headless UI checks:
+    /// settings[/general|dictation|transcription|privacy|advanced|about] | history | dictionary
     ///   | onboarding | start-hands-free | stop | toggle | cancel
-    /// NOTE: registered via NSAppleEventManager in didFinishLaunching — the
-    /// NSApplicationDelegate application(_:open:) path is NOT delivered under the
-    /// SwiftUI App lifecycle.
+    /// Registered via NSAppleEventManager in willFinishLaunching — the
+    /// NSApplicationDelegate application(_:open:) path is not delivered under SwiftUI App.
     func registerURLHandler() {
         NSAppleEventManager.shared().setEventHandler(
             self,
@@ -204,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "history": self?.dictationController?.openHistory()
             case "dictionary": self?.dictationController?.openDictionary()
             case "onboarding":
-                self?.dictationController?.presentOnboardingManually()
+                self?.dictationController?.presentOnboarding(resuming: false)
                 if let section, let index = Int(section) {
                     // A freshly created window hasn't subscribed yet — give the
                     // flow view one beat before the jump (automation hook).

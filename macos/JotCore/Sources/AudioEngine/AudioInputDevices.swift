@@ -36,17 +36,13 @@ public enum AudioInputDevices {
     }
 
     public static func list() -> [Device] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
+        var address = address(kAudioHardwarePropertyDevices)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else {
+        guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr else {
             return []
         }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else {
+        guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &ids) == noErr else {
             return []
         }
         return ids.compactMap { id in
@@ -57,31 +53,15 @@ public enum AudioInputDevices {
 
     /// Signal, never poll: CoreAudio tells us when the default input moves.
     public static func startMonitoringDefaultChanges() {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main
-        ) { _, _ in
+        var address = address(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectAddPropertyListenerBlock(systemObject, &address, DispatchQueue.main) { _, _ in
             NotificationCenter.default.post(name: .jotDefaultInputChanged, object: nil)
         }
     }
 
     public static func currentDefaultID() -> AudioDeviceID? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID) == noErr,
-              deviceID != 0 else {
-            return nil
-        }
-        return deviceID
+        let id: AudioDeviceID? = property(of: systemObject, selector: kAudioHardwarePropertyDefaultInputDevice)
+        return id.flatMap { $0 != 0 ? $0 : nil }
     }
 
     /// Name of whatever the engine will actually record from right now.
@@ -89,16 +69,43 @@ public enum AudioInputDevices {
         currentDefaultID().flatMap(name(of:))
     }
 
+    /// How the default input is attached — built-in, Bluetooth, USB, etc.
+    static func transportDescription() -> String {
+        guard let device = currentDefaultID() else { return "no-device" }
+        guard let transport: UInt32 = property(of: device, selector: kAudioDevicePropertyTransportType) else {
+            return "unknown"
+        }
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return "built-in"
+        case kAudioDeviceTransportTypeBluetooth: return "bluetooth"
+        case kAudioDeviceTransportTypeBluetoothLE: return "bluetooth-le"
+        case kAudioDeviceTransportTypeUSB: return "usb"
+        case kAudioDeviceTransportTypeAggregate: return "aggregate"
+        case kAudioDeviceTransportTypeVirtual: return "virtual"
+        case kAudioDeviceTransportTypeContinuityCaptureWired,
+             kAudioDeviceTransportTypeContinuityCaptureWireless: return "continuity"
+        case kAudioDeviceTransportTypeDisplayPort, kAudioDeviceTransportTypeHDMI: return "display"
+        case kAudioDeviceTransportTypeThunderbolt: return "thunderbolt"
+        case kAudioDeviceTransportTypeAirPlay: return "airplay"
+        default: return "other"
+        }
+    }
+
+    /// The device's current nominal sample rate — what a prepared graph's tap
+    /// format must still match before it is started.
+    static func nominalSampleRate(of device: AudioDeviceID) -> Double? {
+        guard let rate: Float64 = property(of: device, selector: kAudioDevicePropertyNominalSampleRate), rate > 0 else {
+            return nil
+        }
+        return rate
+    }
+
     @discardableResult
     public static func setDefault(id: AudioDeviceID) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
+        var address = address(kAudioHardwarePropertyDefaultInputDevice)
         var deviceID = id
         let status = AudioObjectSetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+            systemObject, &address, 0, nil,
             UInt32(MemoryLayout<AudioDeviceID>.size), &deviceID
         )
         if status != noErr {
@@ -107,28 +114,43 @@ public enum AudioInputDevices {
         return status == noErr
     }
 
-    private static func hasInputStreams(_ id: AudioDeviceID) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreams,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
+    private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
+
+    private static func address(
+        _ selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain
         )
+    }
+
+    private static func property<T>(
+        of object: AudioObjectID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> T? {
+        var address = address(selector, scope: scope)
+        var size = UInt32(MemoryLayout<T>.size)
+        return withUnsafeTemporaryAllocation(byteCount: MemoryLayout<T>.size, alignment: MemoryLayout<T>.alignment) { buffer in
+            guard let base = buffer.baseAddress,
+                  AudioObjectGetPropertyData(object, &address, 0, nil, &size, base) == noErr else {
+                return nil
+            }
+            return base.load(as: T.self)
+        }
+    }
+
+    private static func hasInputStreams(_ id: AudioDeviceID) -> Bool {
+        var address = address(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput)
         var size: UInt32 = 0
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
     private static func name(of id: AudioDeviceID) -> String? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioObjectPropertyName,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var name: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &name) == noErr,
-              let cfName = name?.takeRetainedValue() else {
+        guard let name: Unmanaged<CFString> = property(of: id, selector: kAudioObjectPropertyName) else {
             return nil
         }
-        return cfName as String
+        return name.takeRetainedValue() as String
     }
 }

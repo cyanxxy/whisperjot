@@ -101,16 +101,12 @@ public extension GeminiClient {
 ///  - aistudio.google.com/docs/audio — the 20 MB request ceiling enforced in
 ///    `AudioLimits`.
 /// The Live/WebSocket dialect cites its own pages in `LiveDialect`.
-public actor GeminiClient {
-    private let session: URLSession
-    private let apiKey: @Sendable () -> String?
+public final class GeminiClient: Sendable {
+    private let http: EngineHTTP
 
     public init(apiKey: @escaping @Sendable () -> String?) {
-        let config = URLSessionConfiguration.ephemeral
-        config.waitsForConnectivity = false // fail fast into the retry/queue path
-        config.timeoutIntervalForResource = TimeoutPolicy.resourceCeiling
-        self.session = URLSession(configuration: config)
-        self.apiKey = apiKey
+        // Header, never ?key= — query strings leak into logs and proxies.
+        self.http = EngineHTTP(auth: { apiKey().map { ["x-goog-api-key": $0] } ?? [:] })
     }
 
     // MARK: - Calls
@@ -216,42 +212,23 @@ public actor GeminiClient {
     }
 
     public func validateKey(endpoint: URL) async -> KeyCheck {
-        var request = URLRequest(url: endpoint.appendingPathComponent("v1beta/models").appending(queryItems: [URLQueryItem(name: "pageSize", value: "1")]))
-        request.timeoutInterval = 10
-        applyAuth(&request)
-        guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse else {
-            return .unreachable
-        }
-        switch http.statusCode {
-        case 200:
-            return .valid
-        case 400, 401, 403:
-            // A bad key returns 400 with API_KEY_INVALID on this API, not 401 —
-            // measured. Treating only 401 as rejection would call it unreachable.
-            return .rejected(Self.errorMessage(from: data))
-        case 408, 429, 500...599:
-            // "Too many requests" is not an answer about the key.
-            return .unreachable
-        default:
-            return .rejected(Self.errorMessage(from: data))
-        }
+        await http.validateKey(
+            endpoint.appendingPathComponent("v1beta/models").appending(queryItems: [URLQueryItem(name: "pageSize", value: "1")]),
+            errorMessage: Self.errorMessage(from:)
+        )
     }
 
     /// First model in `candidates` this key can actually reach, or nil if none.
     /// Onboarding runs this so "your key works" means more than "the key
-    /// authenticates" — though not everything: the docs are explicit that a
-    /// 200 from the model metadata read "doesn't guarantee that inference
-    /// calls" succeed, because verification and billing gates answer only on
-    /// the inference path. That is why `httpError` keeps a distinct
-    /// account-action message for those 403s instead of blaming the model.
+    /// authenticates" — though not everything: a 200 from the model metadata
+    /// read doesn't guarantee inference succeeds (billing/verification gates
+    /// answer only on inference, handled in `httpError`).
     public func resolveAvailableModel(from candidates: [String], endpoint: URL) async -> String? {
         for model in candidates {
-            var request = URLRequest(url: endpoint.appendingPathComponent("v1beta/models/\(model)"))
-            request.timeoutInterval = 8
-            applyAuth(&request)
-            guard let (_, response) = try? await session.data(for: request) else { continue }
-            if (response as? HTTPURLResponse)?.statusCode == 200 { return model }
+            if let (_, status) = await http.get(endpoint.appendingPathComponent("v1beta/models/\(model)"), timeout: 8),
+               status == 200 {
+                return model
+            }
         }
         return nil
     }
@@ -268,70 +245,22 @@ public actor GeminiClient {
         return try Self.extractText(from: data)
     }
 
-    /// Shared transport for EVERY Gemini call: auth, the true wall-clock deadline,
-    /// and the HTTP status → TranscriptionError mapping. That mapping must never
-    /// fork per-endpoint — RetryQueue branches on `.rateLimitedDaily` vs
-    /// `.rateLimitedTransient` to decide between "keep this row queued forever"
-    /// and "mark it failed", so two copies would drift into a data-loss bug.
     private func post(
         path: String,
         body: Data,
         endpoint: URL,
         deadline: TimeInterval,
         modelLabel: String,
-        /// False when the model is named in the BODY rather than the URL path
-        /// (interactions). A 403/404 there may be about the ENDPOINT, not the
-        /// model, so the error detail names both rather than "your key can't
-        /// use this model" alone — onboarding's preflight GETs the model
-        /// resource and passes for exactly that user.
-        modelIsInPath: Bool = true,
-        isRetryAfter429: Bool = false
+        modelIsInPath: Bool = true
     ) async throws -> Data {
-        let url = endpoint.appendingPathComponent(path)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = deadline
-        applyAuth(&request)
-        request.httpBody = body
-
-        let data: Data
-        let response: URLResponse
-        do {
-            // URLRequest.timeoutInterval is an IDLE timer; enforce the true
-            // overall deadline ourselves (audit L5).
-            (data, response) = try await Self.withDeadline(seconds: deadline) { [session, request] in
-                try await session.data(for: request)
-            }
-        } catch is DeadlineExceeded {
-            throw TranscriptionError.timeout
-        } catch let error as URLError {
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-                throw TranscriptionError.offline
-            case .timedOut:
-                throw TranscriptionError.timeout
-            default:
-                throw TranscriptionError.network(error.code.rawValue.description)
-            }
-        }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw TranscriptionError.network("non-http")
-        }
-        if http.statusCode == 200 { return data }
-        // F5: per-minute throttles carry a short retryDelay — honor it once.
-        if http.statusCode == 429, !isRetryAfter429,
-           let delay = Self.retryDelaySeconds(from: data, headers: http), delay <= EngineHTTP.maxInlineWait {
-            Log.transcription.info("GeminiClient: 429 with retryDelay \(delay, format: .fixed(precision: 1))s — waiting once")
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            return try await post(path: path, body: body, endpoint: endpoint, deadline: deadline,
-                                  modelLabel: modelLabel, modelIsInPath: modelIsInPath, isRetryAfter429: true)
-        }
-        let error = Self.httpError(status: http.statusCode, data: data,
-                                   modelLabel: modelLabel, modelIsInPath: modelIsInPath)
-        Log.transcription.error("GeminiClient: \(http.statusCode) on \(path, privacy: .public) (\(modelLabel, privacy: .public)) → \(String(describing: error), privacy: .private)")
-        throw error
+        try await http.post(
+            endpoint.appendingPathComponent(path),
+            body: body, contentType: "application/json", deadline: deadline,
+            label: "GeminiClient (\(modelLabel))",
+            waitsOnce: { status, _ in status == 429 },
+            retryDelay: { response, data in Self.retryDelaySeconds(from: data, headers: response) },
+            error: { Self.httpError(status: $0, data: $1, modelLabel: modelLabel, modelIsInPath: modelIsInPath) }
+        )
     }
 
     /// Non-200 status + body → the error the rest of the app branches on. Pure,
@@ -505,12 +434,21 @@ public actor GeminiClient {
     /// The parts of a google.rpc error body we classify on.
     struct ErrorInfo: Equatable {
         var message: String?
-        var status: String?
         /// google.rpc.ErrorInfo `reason`s from `details`.
-        var reasons: [String]
+        var reasons: [String] = []
         /// The documented `snake_case` code (or the URI carrying it) when the
         /// body has one. Empty for the numeric `code: 400` form.
         var code: String = ""
+
+        init(fault: [String: Any]?) {
+            guard let fault else { return }
+            self.message = fault["message"] as? String
+            let details = fault["details"] as? [[String: Any]] ?? []
+            self.reasons = details.compactMap { $0["reason"] as? String }
+            // A numeric `code: 400` stringifies to "400", which matches no
+            // documented code and must not be mistaken for one.
+            self.code = (fault["code"] as? String) ?? ""
+        }
 
         /// Reasons that mean "this key, as a key, is unusable". Matching the
         /// `API_KEY_` family covers INVALID (bad and expired), SERVICE_BLOCKED,
@@ -529,20 +467,11 @@ public actor GeminiClient {
         }
     }
 
-    /// Tolerates both envelopes (see `errorMessage(from:)`).
+    /// Tolerates both `{error:{...}}` (:generateContent) and `[{error:{...}}]` (interactions).
     static func errorInfo(from data: Data) -> ErrorInfo {
         let root = try? JSONSerialization.jsonObject(with: data)
         let object = (root as? [String: Any]) ?? (root as? [[String: Any]])?.first
-        guard let error = object?["error"] as? [String: Any] else {
-            return ErrorInfo(message: nil, status: nil, reasons: [])
-        }
-        let details = error["details"] as? [[String: Any]] ?? []
-        return ErrorInfo(
-            message: error["message"] as? String,
-            status: error["status"] as? String,
-            reasons: details.compactMap { $0["reason"] as? String },
-            code: (error["code"] as? String) ?? ""
-        )
+        return ErrorInfo(fault: object?["error"] as? [String: Any])
     }
 
     /// A 403 the user fixes on their ACCOUNT, not in this app. The docs list
@@ -648,7 +577,6 @@ public actor GeminiClient {
     /// return what is in hand, marked partial so History says words may be
     /// missing. With nothing in hand, the error is thrown as usual.
     static func continuedInteraction(
-        isolation: isolated (any Actor)? = #isolation,
         deadline: TimeInterval,
         maxRounds: Int = maxContinuations,
         clock: () -> Date = Date.init,
@@ -852,22 +780,8 @@ public actor GeminiClient {
     /// read now because reading both costs nothing and only one of them can be
     /// wrong.
     static func interactionFault(in json: [String: Any]) -> ErrorInfo {
-        let fault: [String: Any]?
-        if let errors = json["errors"] as? [[String: Any]], let first = errors.first {
-            fault = first
-        } else {
-            fault = json["error"] as? [String: Any]
-        }
-        guard let fault else { return ErrorInfo(message: nil, status: nil, reasons: []) }
-        let details = fault["details"] as? [[String: Any]] ?? []
-        return ErrorInfo(
-            message: fault["message"] as? String,
-            status: fault["status"] as? String,
-            reasons: details.compactMap { $0["reason"] as? String },
-            // A numeric `code: 400` stringifies to "400", which matches no
-            // documented code and must not be mistaken for one.
-            code: (fault["code"] as? String) ?? ""
-        )
+        let fault = (json["errors"] as? [[String: Any]])?.first ?? (json["error"] as? [String: Any])
+        return ErrorInfo(fault: fault)
     }
 
     static func mapInteractionStatus(
@@ -920,33 +834,6 @@ public actor GeminiClient {
         return nil
     }
 
-    struct DeadlineExceeded: Error {}
-
-    /// Races an operation against a hard wall-clock deadline.
-    static func withDeadline<T: Sendable>(seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw DeadlineExceeded()
-            }
-            let result = try await group.next()!
-            group.cancelAll()
-            return result
-        }
-    }
-
-    deinit {
-        session.invalidateAndCancel() // transient clients (key validation) must not leak (audit L33)
-    }
-
-    private func applyAuth(_ request: inout URLRequest) {
-        // Header, never ?key= — query strings leak into logs and proxies.
-        if let key = apiKey() {
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        }
-    }
-
     // MARK: - Response parsing (pure, tested)
 
     static func extractText(from data: Data) throws -> String {
@@ -964,28 +851,10 @@ public actor GeminiClient {
             throw TranscriptionError.safetyBlocked
         }
         let parts = (first["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
-        let text = parts.compactMap { $0["text"] as? String }.joined()
-        return text
+        return parts.compactMap { $0["text"] as? String }.joined()
     }
 
-    /// The two endpoints do NOT share an error envelope, measured 2026-08-20:
-    ///   :generateContent  bad key  -> {"error":{...}}
-    ///   /v1beta/interactions        -> [{"error":{...}}]   (array-wrapped)
-    ///   :generateContent  bad model -> {"code":404,"status":"NOT_FOUND"}
-    ///   /v1beta/interactions        -> {"code":"not_found"} (String code, no status)
-    /// Casting straight to [String: Any] loses the message on the array form and
-    /// the user gets a bare "http_400" instead of "API key not valid".
     static func errorMessage(from data: Data) -> String? {
-        let root = try? JSONSerialization.jsonObject(with: data)
-        let object: [String: Any]?
-        if let dict = root as? [String: Any] {
-            object = dict
-        } else if let array = root as? [[String: Any]] {
-            object = array.first
-        } else {
-            object = nil
-        }
-        guard let error = object?["error"] as? [String: Any] else { return nil }
-        return error["message"] as? String
+        errorInfo(from: data).message
     }
 }

@@ -59,15 +59,9 @@ public actor SileroSpeechDetector: SpeechDetecting {
     /// further.
     public static let speechProbability: Float = 0.4
 
-    /// One chunk over the threshold is enough. Each is 256 ms
-    /// (`VadManager.chunkSize` = 4096 at 16 kHz), already longer than the
-    /// 160 ms of speech Hex requires before it believes a clip, so counting
-    /// chunks would only make this stricter than the model's own resolution.
-    public static let speechChunks = 1
-
     /// FluidAudio's default cache root for models
     /// (`~/Library/Application Support/FluidAudio/Models`).
-    public static var modelsRoot: URL {
+    static var modelsRoot: URL {
         let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first!
@@ -77,13 +71,8 @@ public actor SileroSpeechDetector: SpeechDetecting {
     }
 
     /// Directory holding the cached Silero VAD repository.
-    public static var directory: URL {
+    static var directory: URL {
         modelsRoot.appendingPathComponent(Repo.vad.folderName, isDirectory: true)
-    }
-
-    /// Path to the compiled Core ML bundle inside `directory`.
-    public static var modelURL: URL {
-        directory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
     }
 
     /// Whether the Silero VAD bundle is completely present on disk.
@@ -124,12 +113,6 @@ public actor SileroSpeechDetector: SpeechDetecting {
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "speechGateModel")
     }
 
-    /// Removes the cached Silero VAD model from disk.
-    public static func remove() {
-        try? FileManager.default.removeItem(at: directory)
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "speechGateModel")
-    }
-
     private let modelDirectory: URL
     private var manager: VadManager?
     private var loading: Task<VadManager, Error>?
@@ -154,7 +137,7 @@ public actor SileroSpeechDetector: SpeechDetecting {
             guard !results.isEmpty else { return nil }
             let speaking = results.filter { $0.probability >= Self.speechProbability }.count
             let loudest = results.map(\.probability).max() ?? 0
-            let verdict = speaking >= Self.speechChunks
+            let verdict = speaking >= 1
             Log.transcription.info(
                 "speech detector: \(speaking, privacy: .public)/\(results.count, privacy: .public) chunks over \(Self.speechProbability, format: .fixed(precision: 2), privacy: .public), peak \(loudest, format: .fixed(precision: 2), privacy: .public) — \(verdict ? "speech" : "no speech", privacy: .public)"
             )
@@ -179,7 +162,7 @@ public actor SileroSpeechDetector: SpeechDetecting {
             mlConfig.computeUnits = config.computeUnits
             let model = try await MLModel.load(contentsOf: bundleURL, configuration: mlConfig)
             let manager = VadManager(config: config, vadModel: model)
-            Log.transcription.info("speech detector loaded in \(Self.milliseconds(since: started), privacy: .public) ms")
+            Log.transcription.info("speech detector loaded in \(started.elapsedMilliseconds, privacy: .public) ms")
             return manager
         }
         Task { await adopt() }
@@ -206,11 +189,6 @@ public actor SileroSpeechDetector: SpeechDetecting {
     private static let config = VadConfig(
         defaultThreshold: speechProbability, computeUnits: .cpuAndNeuralEngine
     )
-
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
-        let elapsed = ContinuousClock.now - start
-        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
-    }
 }
 
 /// Puts the speech detector in front of whichever service transcribes — the

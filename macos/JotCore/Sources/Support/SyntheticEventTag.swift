@@ -12,12 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import CoreGraphics
 import Foundation
 
-/// Marker for CGEvents we synthesize ourselves (the InsertionEngine's ⌘V).
-/// The event tap filters on this so our own keystrokes never feed the hotkey
-/// grammar or trip the accidental-chord guard.
+/// Marker and poster for CGEvents we synthesize ourselves (⌘V, Return).
+/// The event tap filters on `magic` so our own keystrokes never feed the
+/// hotkey grammar or trip the accidental-chord guard.
 public enum SyntheticEventTag {
     /// "JotUI" + arbitrary suffix — set via CGEventField.eventSourceUserData.
     public static let magic: Int64 = 0x4A4F_0001
+
+    /// Posts a tagged synthetic key down/up pair with a 10 ms gap (zero-gap
+    /// synthetic keystrokes are dedupe-prone in Chromium).
+    static func postKeystroke(_ keyCode: CGKeyCode, flags: CGEventFlags) async -> Bool {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return false
+        }
+        for event in [down, up] {
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: magic)
+        }
+        down.post(tap: .cghidEventTap)
+        try? await Task.sleep(for: .milliseconds(10))
+        up.post(tap: .cghidEventTap)
+        return true
+    }
 }

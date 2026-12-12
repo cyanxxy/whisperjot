@@ -94,8 +94,7 @@ public enum TranscriptDiff {
         var trailing = ""
         for character in text {
             if character.isWhitespace {
-                if word.isEmpty { trailing.append(character) }
-                else { trailing.append(character) }
+                trailing.append(character)
             } else {
                 if !trailing.isEmpty {
                     if !word.isEmpty {

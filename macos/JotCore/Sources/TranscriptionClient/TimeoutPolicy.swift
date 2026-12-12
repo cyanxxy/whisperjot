@@ -46,4 +46,30 @@ public enum TimeoutPolicy {
     /// because no other file may define a timeout constant (critic
     /// reconciliation #9); it used to sit inline in GeminiClient.
     public static let resourceCeiling: TimeInterval = 600
+
+    struct DeadlineExceeded: Error {}
+
+    /// Races an operation against a hard wall-clock deadline.
+    static func withDeadline<T: Sendable>(
+        seconds: TimeInterval,
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                throw DeadlineExceeded()
+            }
+            let result = try await group.next()!
+            group.cancelAll()
+            return result
+        }
+    }
+}
+
+extension ContinuousClock.Instant {
+    var elapsedMilliseconds: Int {
+        let elapsed = ContinuousClock.now - self
+        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+    }
 }

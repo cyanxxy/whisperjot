@@ -120,29 +120,28 @@ public struct LearningStore: @unchecked Sendable {
         }
     }
 
+    private func mutate<T>(_ body: (inout LearningEvidence) -> T) -> T {
+        var evidence = load()
+        let result = body(&evidence)
+        save(evidence)
+        return result
+    }
+
     /// Accumulate and persist in one step; returns what crossed its threshold.
     @discardableResult
     public func record(_ corrections: [LearnedCorrection], now: Date = Date()) -> [LearnedCorrection] {
         guard !corrections.isEmpty else { return [] }
-        var evidence = load()
-        let learned = EditLearner.accumulate(corrections, into: &evidence, now: now)
-        save(evidence)
-        return learned
+        return mutate { EditLearner.accumulate(corrections, into: &$0, now: now) }
     }
 
     /// A fix made in History: accepted at once, never against an undo.
     public func recordExplicit(_ corrections: [LearnedCorrection]) -> [LearnedCorrection] {
         guard !corrections.isEmpty else { return [] }
-        var evidence = load()
-        let accepted = EditLearner.acceptExplicit(corrections, into: &evidence)
-        save(evidence)
-        return accepted
+        return mutate { EditLearner.acceptExplicit(corrections, into: &$0) }
     }
 
     public func decline(term: String) {
-        var evidence = load()
-        evidence.decline(term: term)
-        save(evidence)
+        mutate { $0.decline(term: term) }
     }
 
     /// Remove `term` from the never-learn-again list so edits can teach it again.

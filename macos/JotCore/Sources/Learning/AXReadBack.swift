@@ -48,24 +48,26 @@ public struct AXReadBack: EditReading {
 
     public func capture(inserted: String, expectedPID: pid_t?, bundleID: String?) async -> Result<InsertionObservation, CaptureMiss> {
         guard !SecureInput.isActive else { return .failure(.secureInput) }
-        guard let element = Self.focusedElement() else { return .failure(.noFocusedElement) }
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success else { return .failure(.noFocusedElement) }
+        guard let element = Self.focusedElement(), let pid = AXElement.pid(of: element) else {
+            return .failure(.noFocusedElement)
+        }
         // Same rule as insertion: the focus must still be in the app we
         // dictated into, or this is someone else's field.
         if let expectedPID, pid != expectedPID { return .failure(.otherApp) }
-        guard Self.isReadableTextElement(element) else { return .failure(.notTextElement) }
+        guard AXElement.isReadableTextElement(element) else { return .failure(.notTextElement) }
 
         // Right after an insert the cursor sits just past the inserted text —
         // or one line break past it when "Press Return after inserting" is on.
         // A selection, or a cursor at the start, means something else happened
         // in between — don't guess.
-        guard let cursor = Self.selectedRange(of: element) else { return .failure(.noCursor) }
+        guard let cursor = AXElement.rangeAttribute(kAXSelectedTextRangeAttribute, of: element) else {
+            return .failure(.noCursor)
+        }
         guard cursor.length == 0 else { return .failure(.selection) }
         guard !inserted.isEmpty, cursor.location > 0 else { return .failure(.cursorBeforeText) }
         let readLength = min(cursor.location, inserted.utf16.count + EditLearner.contextRadius + Self.maxTrailingSlack)
         let readStart = cursor.location - readLength
-        guard let text = Self.string(in: element, range: NSRange(location: readStart, length: readLength)) else {
+        guard let text = AXElement.string(in: element, range: NSRange(location: readStart, length: readLength), wholeValueCap: Self.wholeValueCap) else {
             return .failure(.unreadable)
         }
         // Prove the text is where we think it is. A paste that hasn't landed
@@ -187,15 +189,14 @@ public struct AXReadBack: EditReading {
     public func read(_ observation: InsertionObservation) async -> ObservedWindow? {
         guard !SecureInput.isActive, let element = observation.element?.element else { return nil }
         AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, pid == observation.pid else { return nil }
+        guard AXElement.pid(of: element) == observation.pid else { return nil }
         // Also proves the element still exists: a closed window answers
         // kAXErrorInvalidUIElement here and the check is skipped.
-        guard Self.isReadableTextElement(element) else { return nil }
+        guard AXElement.isReadableTextElement(element) else { return nil }
 
         var range = observation.readRange()
         guard range.location >= 0 else { return nil }
-        let total = Self.characterCount(of: element)
+        let total = AXElement.characterCount(of: element)
         var clipped = true
         if let total {
             guard total > range.location else { return nil }
@@ -203,14 +204,15 @@ public struct AXReadBack: EditReading {
             clipped = end < total
             range.length = end - range.location
         }
-        if let text = Self.string(in: element, range: range) {
+        if let text = AXElement.string(in: element, range: range, wholeValueCap: Self.wholeValueCap) {
             return ObservedWindow(text: text, isClipped: clipped)
         }
         // Unknown length and the padded read overshot: some apps reject a range
         // past the end instead of clamping. Try again without the trailing pad.
         guard total == nil else { return nil }
         range.length = observation.contextBefore.utf16.count + observation.inserted.utf16.count
-        return Self.string(in: element, range: range).map { ObservedWindow(text: $0, isClipped: true) }
+        return AXElement.string(in: element, range: range, wholeValueCap: Self.wholeValueCap)
+            .map { ObservedWindow(text: $0, isClipped: true) }
     }
 
     public func isFocused(_ observation: InsertionObservation) async -> Bool {
@@ -218,89 +220,11 @@ public struct AXReadBack: EditReading {
         return CFEqual(focused, observed)
     }
 
-    // MARK: - AX primitives
-
     private static func focusedElement() -> AXUIElement? {
-        // No timeout on `system`: on the system-wide element it is not this
-        // call's timeout, it is the PROCESS's default for every element, and
-        // AXInserter depends on that default being its 1.5s — a learner's 0.25s
-        // landing mid-insert would time out the user's words. This one query
-        // runs under that default; it is off the main actor, so a slow answer
-        // only delays learning. Everything after it is bounded per element.
-        let system = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        let element = unsafeDowncast(focused as AnyObject, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(element, messagingTimeout)
-        return element
-    }
-
-    /// Exists, and is not a password field. Checked by role AND subrole: apps
-    /// disagree on which one carries AXSecureTextField.
-    static func isReadableTextElement(_ element: AXUIElement) -> Bool {
-        var roleRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success else {
-            return false
-        }
-        if (roleRef as? String) == kAXSecureTextFieldSubrole as String { return false }
-        var subroleRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
-           (subroleRef as? String) == kAXSecureTextFieldSubrole as String {
-            return false
-        }
-        return true
-    }
-
-    static func selectedRange(of element: AXUIElement) -> CFRange? {
-        rangeAttribute(kAXSelectedTextRangeAttribute, of: element)
-    }
-
-    static func rangeAttribute(_ attribute: String, of element: AXUIElement) -> CFRange? {
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &valueRef) == .success,
-              let value = valueRef, CFGetTypeID(value) == AXValueGetTypeID() else {
-            return nil
-        }
-        var range = CFRange()
-        guard AXValueGetValue(unsafeDowncast(value as AnyObject, to: AXValue.self), .cfRange, &range) else { return nil }
-        return range
-    }
-
-    static func characterCount(of element: AXUIElement) -> Int? {
-        var countRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success else {
-            return nil
-        }
-        return (countRef as? NSNumber)?.intValue
-    }
-
-    /// The text in `range` (UTF-16), preferring the parameterized attribute so
-    /// the rest of the field never crosses the process boundary.
-    static func string(in element: AXUIElement, range: NSRange) -> String? {
-        guard range.location >= 0, range.length > 0 else { return nil }
-        var cfRange = CFRange(location: range.location, length: range.length)
-        if let parameter = AXValueCreate(.cfRange, &cfRange) {
-            var resultRef: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(
-                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &resultRef
-            ) == .success, let text = resultRef as? String {
-                return text
-            }
-        }
-        // Fallback for apps without range reads: only a field we KNOW is small
-        // (an unknown length is refused, never fetched to find out), sliced
-        // here and the remainder dropped on the spot.
-        guard let total = characterCount(of: element), total <= wholeValueCap else { return nil }
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
-              let value = valueRef as? String else {
-            return nil
-        }
-        let whole = value as NSString
-        guard NSMaxRange(range) <= whole.length else { return nil }
-        return whole.substring(with: range)
+        // No timeout on `system`: on the system-wide element it sets the
+        // PROCESS's default, and AXInserter depends on that being 1.5s.
+        AXElement.elementAttribute(
+            kAXFocusedUIElementAttribute, of: AXUIElementCreateSystemWide(), timeout: messagingTimeout
+        )
     }
 }

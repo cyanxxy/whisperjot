@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
 import JotCore
 import Observation
-import SwiftUI
 
 /// The pill's semantic state — a pure projection of coordinator state
 /// (experience spec owns all timing/lifecycle; critic reconciliation #7).
@@ -55,4 +55,9 @@ final class PillModel {
     var corrected: String = ""
     /// The kept/cut runs to animate. Empty means show plain text.
     var correction: [TranscriptDiff.Segment] = []
+
+    /// Direct UI callbacks wired by `DictationController`.
+    var onStop: (() -> Void)?
+    var onDotTap: (() -> Void)?
+    var onUndoLearned: (() -> Void)?
 }

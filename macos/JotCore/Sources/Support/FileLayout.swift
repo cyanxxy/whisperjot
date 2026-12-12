@@ -40,13 +40,26 @@ public enum FileLayout {
         appSupportRoot.appendingPathComponent("recordings", isDirectory: true)
     }
 
-    /// Creates (if needed) and returns a fresh session folder. Name is
-    /// timestamp-prefixed for human sortability in Finder.
-    public static func makeSessionFolder(id: UUID, now: Date = Date()) throws -> URL {
+    /// Shared timestamp format for session folder names (`yyyyMMdd-HHmmss-<id>`).
+    static func sessionDateFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        let name = "\(formatter.string(from: now))-\(id.uuidString.prefix(8))"
+        return formatter
+    }
+
+    /// Lists session subdirectories inside `root` (defaults to `recordingsRoot`).
+    public static func sessionFolders(in root: URL = recordingsRoot) -> [URL] {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil
+        )) ?? []
+        return items.filter(\.hasDirectoryPath)
+    }
+
+    /// Creates (if needed) and returns a fresh session folder. Name is
+    /// timestamp-prefixed for human sortability in Finder.
+    public static func makeSessionFolder(id: UUID, now: Date = Date()) throws -> URL {
+        let name = "\(sessionDateFormatter().string(from: now))-\(id.uuidString.prefix(8))"
         let url = recordingsRoot.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

@@ -51,36 +51,20 @@ enum RetryDisposition: Equatable {
         switch error {
         case .offline:
             return .offline
-        case .network:
-            return online ? .transient(code: "network") : .offline
-        case .timeout:
-            return online ? .transient(code: "timeout") : .offline
+        case .network, .timeout:
+            return online ? .transient(code: error.errorCode) : .offline
         case .localModel:
             // The row's own failure whatever the path is doing: it spends an
             // attempt and the drain carries on.
-            return .transient(code: "local_model")
+            return .transient(code: error.errorCode)
         case .rateLimitedTransient:
             return .throttled
-        case .auth:
-            return .accountWall(error, code: "auth")
-        case .rateLimitedDaily:
-            return .accountWall(error, code: "quota")
-        case .modelUnavailable(let model, let detail):
-            return .configWall(message: detail ?? "model \(model) not accessible")
-        case .badRequest(let message):
-            return .permanent(code: "bad_request", message: message)
-        case .emptyTranscript:
-            return .permanent(code: "empty", message: nil)
-        case .safetyBlocked:
-            return .permanent(code: "safety", message: nil)
-        case .noSpeech:
-            // Near-unreachable: a row only reaches the queue after the gate
-            // already passed it at capture time. A recovered recording from a
-            // crashed process has not been gated, though, and this is where
-            // one with no speech in it lands. The row fails rather than
-            // disappearing — the recording is the user's, and a detector that
-            // is wrong about it must leave them a manual Retry.
-            return .permanent(code: "no_speech", message: nil)
+        case .auth, .rateLimitedDaily:
+            return .accountWall(error, code: error.errorCode)
+        case .modelUnavailable:
+            return .configWall(message: error.errorDetail ?? "")
+        case .badRequest, .emptyTranscript, .safetyBlocked, .noSpeech:
+            return .permanent(code: error.errorCode, message: error.errorDetail)
         }
     }
 }
@@ -362,9 +346,7 @@ public final class RetryQueue {
         if meta.rawTranscript != nil {
             meta.status = .recovered
             if !meta.isPartial { meta.errorCode = nil }
-            guard store.persist(meta: meta, folder: folder) else { return .skipped }
-            RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
-            return .recovered
+            return finish(meta, folder: folder) ? .recovered : .skipped
         }
         let cafURL = FileLayout.audioCAF(in: folder)
         guard FileManager.default.fileExists(atPath: cafURL.path) else {
@@ -476,9 +458,6 @@ public final class RetryQueue {
                 meta.errorCode = "offline"
                 guard store.persist(meta: meta, folder: folder) else { return .deleted }
                 return .queuedForNetwork
-            case .throttled:
-                fail(&meta, folder: folder, code: "rate_limit", message: nil)
-                return .failed
             case .accountWall(let wall, let code):
                 // A row already queued keeps its promise; anything else (incl.
                 // an older crash interruption, which no automatic drain picks
@@ -488,14 +467,15 @@ public final class RetryQueue {
                 }
                 onDrainBlocked?(wall)
                 return .blocked
-            case .configWall(let message):
-                fail(&meta, folder: folder, code: "model", message: message)
-                return .failed
-            case .permanent(let code, let message):
+            default:
+                let (code, message): (String, String?) = switch disposition {
+                case .throttled: ("rate_limit", nil)
+                case .configWall(let msg): ("model", msg)
+                case .permanent(let code, let msg): (code, msg)
+                case .transient(let code): (code, nil)
+                default: ("unknown", nil)
+                }
                 fail(&meta, folder: folder, code: code, message: message)
-                return .failed
-            case .transient(let code):
-                fail(&meta, folder: folder, code: code, message: nil)
                 return .failed
             }
         }
@@ -516,26 +496,9 @@ public final class RetryQueue {
     }
 
     private func transcribe(_ meta: inout SessionMeta, cafURL: URL) async throws {
-        let context = DictationContext(
-            targetAppBundleID: meta.targetAppBundleID,
-            targetAppName: meta.targetAppName
-        )
-        let result = try await transcription.transcribe(
-            audioURL: cafURL,
-            durationSeconds: meta.audioDurationSeconds
-                ?? FileLayout.estimatedDuration(ofCAF: cafURL)
-                ?? 60,
-            context: context
-        )
+        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL)
         onTranscriptionSucceeded?()
-        meta.rawTranscript = result.rawTranscript
-        meta.cleanedTranscript = result.cleanedTranscript
-        meta.modelID = result.modelID
-        // .recovered, NOT .awaitingChip: the text was never put on the
-        // clipboard, so no chip may promise "Ready to paste".
-        meta.status = .recovered
-        meta.errorCode = result.isPartial ? SessionMeta.partialTranscriptCode : nil
-        meta.errorMessage = nil
+        meta.applyRecovered(result)
     }
 
     /// The user's fix is newer and deliberate, so it beats a second opinion
@@ -549,9 +512,7 @@ public final class RetryQueue {
     /// Persists a successful transcription. False when the row was deleted
     /// mid-flight — it stays deleted.
     private func finish(_ meta: SessionMeta, folder: URL) -> Bool {
-        guard store.persist(meta: meta, folder: folder) else { return false }
-        RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
-        return true
+        store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
     }
 
     private func fail(_ meta: inout SessionMeta, folder: URL, code: String, message: String?) {

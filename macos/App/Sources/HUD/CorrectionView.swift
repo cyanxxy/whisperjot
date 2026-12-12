@@ -35,11 +35,9 @@ struct CorrectionView: View {
 
     let segments: [TranscriptDiff.Segment]
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var marked = false
     @State private var collapsed = false
-
-    /// `.q .cut.is-marked { color: var(--chip-cut) }` — the site's cut red.
-    private static let cutInk = Color(red: 0xC5 / 255, green: 0x22 / 255, blue: 0x1F / 255)
 
     /// Long enough to read a few words before they go. The site holds 780ms
     /// between marking and collapsing.
@@ -80,8 +78,8 @@ struct CorrectionView: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 if segment.isCut {
                     Text(segment.text)
-                        .foregroundStyle(marked ? Self.cutInk : JotUI.Colors.onSurfaceVariant)
-                        .strikethrough(marked, color: Self.cutInk)
+                        .foregroundStyle(marked ? JotUI.Colors.cutInk : JotUI.Colors.onSurfaceVariant)
+                        .strikethrough(marked, color: JotUI.Colors.cutInk)
                         // Collapsing horizontally is what makes the sentence
                         // close up. Fading alone would leave a hole where the
                         // words were.
@@ -105,7 +103,7 @@ struct CorrectionView: View {
     }
 
     private func run() {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard !reduceMotion else {
             // The edit still reads — it simply does not animate.
             marked = true
             collapsed = true

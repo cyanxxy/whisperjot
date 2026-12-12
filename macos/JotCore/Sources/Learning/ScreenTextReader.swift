@@ -36,12 +36,12 @@ public struct ScreenTextReader: Sendable {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
         var parts: [String] = []
-        if let window = Self.element(app, kAXFocusedWindowAttribute),
-           let title = Self.stringAttribute(window, kAXTitleAttribute) {
+        if let window = AXElement.elementAttribute(kAXFocusedWindowAttribute, of: app, timeout: Self.messagingTimeout),
+           let title = AXElement.stringAttribute(kAXTitleAttribute, of: window), !title.isEmpty {
             parts.append(title)
         }
-        if let focused = Self.element(app, kAXFocusedUIElementAttribute),
-           AXReadBack.isReadableTextElement(focused),
+        if let focused = AXElement.elementAttribute(kAXFocusedUIElementAttribute, of: app, timeout: Self.messagingTimeout),
+           AXElement.isReadableTextElement(focused),
            let text = Self.visibleText(of: focused) {
             parts.append(text)
         }
@@ -51,46 +51,27 @@ public struct ScreenTextReader: Sendable {
     /// The visible range when the app reports one (terminals and text views
     /// do), else the stretch leading up to the cursor.
     private static func visibleText(of element: AXUIElement) -> String? {
-        if let visible = AXReadBack.rangeAttribute(kAXVisibleCharacterRangeAttribute, of: element), visible.length > 0 {
+        if let visible = AXElement.rangeAttribute(kAXVisibleCharacterRangeAttribute, of: element), visible.length > 0 {
             // Keep the end: the newest lines sit at the bottom of a terminal.
             let length = min(visible.length, maxCharacters)
             let range = NSRange(location: visible.location + visible.length - length, length: length)
-            if let text = AXReadBack.string(in: element, range: range) { return text }
+            if let text = AXElement.string(in: element, range: range, wholeValueCap: AXReadBack.wholeValueCap) { return text }
         }
-        guard let cursor = AXReadBack.selectedRange(of: element), cursor.location >= 0 else { return nil }
+        guard let cursor = AXElement.rangeAttribute(kAXSelectedTextRangeAttribute, of: element), cursor.location >= 0 else { return nil }
         let start = max(0, cursor.location - maxCharacters * 3 / 4)
-        let total = AXReadBack.characterCount(of: element)
+        let total = AXElement.characterCount(of: element)
         var length = maxCharacters
         if let total {
             length = min(length, total - start)
         }
         guard length > 0 else { return nil }
-        if let text = AXReadBack.string(in: element, range: NSRange(location: start, length: length)) {
+        if let text = AXElement.string(in: element, range: NSRange(location: start, length: length), wholeValueCap: AXReadBack.wholeValueCap) {
             return text
         }
-        // Unknown length and the 6,000-char read overshot: some apps reject a
-        // range past the end instead of clamping. Retry clamped to the cursor,
-        // which we know lies inside the field.
+        // Unknown length and the 6,000-char read overshot: retry clamped to the cursor.
         guard total == nil else { return nil }
         let clamped = cursor.location - start
         guard clamped > 0 else { return nil }
-        return AXReadBack.string(in: element, range: NSRange(location: start, length: clamped))
-    }
-
-    private static func element(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &ref) == .success,
-              let value = ref, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        let element = unsafeDowncast(value as AnyObject, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(element, messagingTimeout)
-        return element
-    }
-
-    private static func stringAttribute(_ element: AXUIElement, _ attribute: String) -> String? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
-        return (ref as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return AXElement.string(in: element, range: NSRange(location: start, length: clamped), wholeValueCap: AXReadBack.wholeValueCap)
     }
 }

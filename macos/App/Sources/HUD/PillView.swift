@@ -91,13 +91,10 @@ struct PillView: View {
             EmptyView()
 
         case .idleDot:
-            IdleDotView(glass: glass)
+            IdleDotView(glass: glass, onTap: { model.onDotTap?() })
                 .padding(.vertical, 20) // stable panel hit area
 
         case .listening(let locked):
-            // Live mode: the pill grows to carry the words as they arrive. Capped
-            // and tail-anchored so a long dictation scrolls rather than pushing
-            // the panel past its bounds.
             pillSurface(width: model.partial.isEmpty ? (locked ? 268 : 200) : 520) {
                 HStack(spacing: JotUI.Spacing.s) {
                     if locked {
@@ -110,18 +107,7 @@ struct PillView: View {
                     }
                     WaveformView(level: model.level, processing: false)
                     if !model.partial.isEmpty {
-                        Text(model.partial)
-                            .font(JotUI.TypeScale.labelSmall())
-                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                            .lineLimit(1)
-                            .truncationMode(.head) // the newest words matter most
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            // The text changes at token cadence; animating each
-                            // change would make it jitter continuously.
-                            .animation(nil, value: model.partial)
-                            .accessibilityHidden(true) // VoiceOver must not read a moving guess
-                            // Sweeps once when the finished text lands.
-                            .geminiSweep(trigger: model.corrected)
+                        partialText
                     }
                     if locked {
                         stopButton
@@ -132,12 +118,6 @@ struct PillView: View {
             .animation(withinState, value: model.partial.isEmpty)
 
         case .processing:
-            // In live mode the sentence is already on screen, so keep it there.
-            // Swapping it for generic bars at key-up throws away the words the
-            // user just watched arrive AND removes the thing the correction is
-            // about to happen to — the sweep fires on text that is no longer
-            // rendered, so the moment is invisible. The batch path has no partial
-            // and still gets the bars, unchanged.
             if model.partial.isEmpty {
                 pillSurface(width: model.slow ? 220 : 132) {
                     HStack(spacing: JotUI.Spacing.s) {
@@ -154,25 +134,11 @@ struct PillView: View {
             } else {
                 pillSurface(width: 520) {
                     HStack(spacing: JotUI.Spacing.s) {
-                        // A small four-colour tick keeps "working" legible while
-                        // the sentence holds its place.
                         WaveformView(level: 0, processing: true)
                             .frame(width: 34)
                         if model.correction.isEmpty {
-                            Text(model.partial)
-                                .font(JotUI.TypeScale.labelSmall())
-                                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .animation(nil, value: model.partial)
-                                .accessibilityHidden(true)
-                                .geminiSweep(trigger: model.corrected)
+                            partialText
                         } else {
-                            // The edit itself: fillers and self-corrections struck
-                            // out, then closed up. Keyed on the corrected text so a
-                            // second dictation restarts the beats rather than
-                            // reusing the previous view's finished state.
                             CorrectionView(segments: model.correction)
                                 .id(model.corrected)
                                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -205,25 +171,30 @@ struct PillView: View {
 
     // MARK: - Pieces
 
-    /// Liquid Glass on macOS 26+ (the pill is transient functional UI — exactly
-    /// where the HIG wants glass); a plain Material-surface capsule earlier.
-    /// No borders, no edge glows — the glass edge is the only edge.
+    private var partialText: some View {
+        Text(model.partial)
+            .font(JotUI.TypeScale.labelSmall())
+            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            .lineLimit(1)
+            .truncationMode(.head) // newest words matter most
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .animation(nil, value: model.partial)
+            .accessibilityHidden(true) // VoiceOver must not read a moving guess
+            .geminiSweep(trigger: model.corrected)
+    }
+
+    /// Borderless Liquid Glass capsule clipped to its own shape so overflowing
+    /// text can never draw past the glass edge.
     private func pillSurface<Content: View>(
         width: CGFloat?,
-        tint: Color? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         content()
             .padding(.horizontal, JotUI.Spacing.m)
-            .frame(width: width, height: 48)
-            .frame(maxWidth: width == nil ? 560 : nil)
-            // Content is clipped to the capsule, not merely framed by it. A frame
-            // constrains layout but does not stop a child drawing outside it, so
-            // a line of text wider than the pill painted straight across the
-            // surface and past its edge. Every state gets this, not just the one
-            // that happened to overflow first.
+            .frame(width: width, height: JotUI.Pill.height)
+            .frame(maxWidth: width == nil ? JotUI.Pill.maxWidth : nil)
             .clipShape(Capsule())
-            .gtGlassCapsule(tint: tint, morphingIn: glass)
+            .gtGlassCapsule(morphingIn: glass)
     }
 
     /// Notices and error chips: hug short text, wrap long text to two lines
@@ -261,7 +232,7 @@ struct PillView: View {
 
     private var stopButton: some View {
         Button {
-            NotificationCenter.default.post(name: .pillStopTapped, object: nil)
+            model.onStop?()
         } label: {
             RoundedRectangle(cornerRadius: JotUI.Pill.stopIconRadius)
                 .fill(JotUI.Colors.onPrimary)
@@ -305,7 +276,7 @@ struct PillView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Button("Undo") {
-                    NotificationCenter.default.post(name: .pillUndoLearnedTapped, object: nil)
+                    model.onUndoLearned?()
                 }
                 .buttonStyle(.plain)
                 .font(JotUI.TypeScale.label())
@@ -366,6 +337,7 @@ private struct IdleDotView: View {
     /// The pill's glass namespace: pressing fn morphs this capsule into the
     /// listening pill rather than swapping it out.
     let glass: Namespace.ID
+    let onTap: () -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -377,9 +349,7 @@ private struct IdleDotView: View {
     private static let contentBloom = Animation.spring(response: 0.34, dampingFraction: 0.7).delay(0.05)
 
     var body: some View {
-        Button {
-            NotificationCenter.default.post(name: .pillDotTapped, object: nil)
-        } label: {
+        Button(action: onTap) {
             HStack(spacing: JotUI.Spacing.xs) {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 11, weight: .semibold))
@@ -392,7 +362,7 @@ private struct IdleDotView: View {
             .opacity(hovering ? 1 : 0)
             .scaleEffect(hovering ? 1 : 0.4)
             .blur(radius: hovering || reduceMotion ? 0 : 4)
-            .animation(reduceMotion ? .linear(duration: 0.15) : (hovering ? Self.contentBloom : Self.settle), value: hovering)
+            .animation(reduceMotion ? JotMotion.reducedMotion : (hovering ? Self.contentBloom : Self.settle), value: hovering)
             // One frame, continuously morphed — never two views.
             .frame(width: hovering ? 116 : 40, height: hovering ? 34 : 8)
             .background(
@@ -401,7 +371,7 @@ private struct IdleDotView: View {
             )
             .gtGlassCapsule(morphingIn: glass)
             .contentShape(Capsule().scale(hovering ? 1.2 : 2.4)) // generous hit + hover target
-            .animation(reduceMotion ? .linear(duration: 0.15) : (hovering ? Self.bloom : Self.settle), value: hovering)
+            .animation(reduceMotion ? JotMotion.reducedMotion : (hovering ? Self.bloom : Self.settle), value: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -541,10 +511,4 @@ private struct CheckmarkShape: Shape {
         path.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.02, y: rect.minY + rect.height * 0.15))
         return path
     }
-}
-
-extension Notification.Name {
-    static let pillStopTapped = Notification.Name("com.ammaar.jot.pill.stop")
-    static let pillDotTapped = Notification.Name("com.ammaar.jot.pill.dot")
-    static let pillUndoLearnedTapped = Notification.Name("com.ammaar.jot.pill.undo-learned")
 }

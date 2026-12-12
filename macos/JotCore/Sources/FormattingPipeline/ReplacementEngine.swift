@@ -93,8 +93,10 @@ public enum ReplacementEngine {
     /// canonical equivalence — so it may keep a rule that then does not
     /// match, never drop one that would. A wrong form that starts with
     /// punctuation ("(x)") is always kept.
+    private static let wordRegex = try? NSRegularExpression(pattern: "\\w+")
+
     static func possibleMatches(_ rules: [Rule], in text: String) -> [Rule] {
-        guard !rules.isEmpty, let word = try? NSRegularExpression(pattern: "\\w+") else { return rules }
+        guard !rules.isEmpty, let word = wordRegex else { return rules }
         func fold(_ string: String) -> String { string.folding(options: [.caseInsensitive], locale: nil) }
         let words = Set(word.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
             Range($0.range, in: text).map { fold(String(text[$0])) }
@@ -131,9 +133,8 @@ public enum ReplacementEngine {
     /// uppercase (gRPC, iPhone) — or when its WRONG side does ("NPM"→"npm" is a
     /// deliberate lowercase rule; ALL-CAPS propagation would silently undo it).
     static func propagateCase(from original: String, to replacement: String, wrong: String = "") -> String {
-        let hasExplicitCasing = replacement.dropFirst().contains(where: { $0.isUppercase })
-            || replacement.first?.isUppercase == true
-            || wrong.contains(where: { $0.isUppercase })
+        let hasExplicitCasing = replacement.contains(where: \.isUppercase)
+            || wrong.contains(where: \.isUppercase)
             || (!wrong.isEmpty && wrong.lowercased() == replacement.lowercased())
         if hasExplicitCasing {
             return replacement // dictionary term carries its own casing (gRPC, iPhone)

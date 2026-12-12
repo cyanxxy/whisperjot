@@ -205,10 +205,6 @@ public enum GGUFCatalog {
         GGUFDownloader.size(of: fileURL(artifact)) == artifact.bytes
     }
 
-    public static var installed: [Artifact] {
-        all.filter { isInstalled($0) }
-    }
-
     public static func remove(_ artifact: Artifact) {
         try? FileManager.default.removeItem(at: fileURL(artifact))
         try? FileManager.default.removeItem(at: partialURL(artifact))
@@ -227,8 +223,6 @@ public enum GGUFCatalog {
         case wrongSize(expected: Int64, got: Int64)
         /// The file is not the model the catalog says it is.
         case wrongArchitecture(expected: String, got: String?)
-        case transport(String)
-        case cancelled
     }
 
     /// Checks a downloaded file against its pin, then against its own header,

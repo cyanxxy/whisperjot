@@ -179,7 +179,7 @@ public struct EditLearner: Sendable {
                 return merge(wrong, into: right[0], anchoredBothSides: true, explicit: explicit).map { [$0] } ?? []
             }
             if wrong.count == 1, (2...3).contains(right.count) {
-                return split(wrong[0], into: right, explicit: explicit).map { [$0] } ?? []
+                return split(wrong[0], into: right).map { [$0] } ?? []
             }
             return [] // a different number of words on each side is rephrasing
         }
@@ -195,7 +195,7 @@ public struct EditLearner: Sendable {
             return [merged]
         }
         if wrong.count == 1, atEndOfText, (2...3).contains(right.count),
-           let splitted = split(wrong[0], into: right, explicit: explicit) {
+           let splitted = split(wrong[0], into: right) {
             return [splitted]
         }
         guard wrong.count <= Self.maxCorrectionsPerCheck, right.count >= wrong.count else { return [] }
@@ -268,7 +268,7 @@ public struct EditLearner: Sendable {
 
     /// One word → 2–3 word proper name ("openai" → "Open AI",
     /// "claudecode" → "Claude Code").
-    private func split(_ wrong: Word, into right: [Word], explicit: Bool) -> LearnedCorrection? {
+    private func split(_ wrong: Word, into right: [Word]) -> LearnedCorrection? {
         let rightTexts = right.map(\.text)
         guard rightTexts.contains(where: Self.startsWithUppercase),
               rightTexts.allSatisfy({ $0.contains(where: \.isLetter) }),

@@ -34,21 +34,21 @@ public final class DictationCoordinator: ObservableObject {
         lastResult = nil
     }
 
-    public struct Session {
-        public let id: UUID
-        public let folder: URL
-        public let startedAt: Date
-        public var context: DictationContext
-        public var meta: SessionMeta
+    private struct Session {
+        let id: UUID
+        let folder: URL
+        let startedAt: Date
+        var context: DictationContext
+        var meta: SessionMeta
         /// Peak mic level from capture — silence vs dropped-transcript evidence.
-        public var peakLevel: Float = 1.0
+        var peakLevel: Float = 1.0
         /// False when nothing measured the loudness — `peakLevel` is then a
         /// placeholder, not evidence of silence.
-        public var peakIsTrustworthy = true
+        var peakIsTrustworthy = true
         /// The clip MEASURABLY rose above the room (false when the room was
         /// never measured). Recorded at finalize so the empty-transcript call
         /// judges the clip on the same evidence that let it upload.
-        public var roseAboveRoom = false
+        var roseAboveRoom = false
     }
 
     /// Below this metered peak the user simply didn't speak (F9b). Scale matches
@@ -242,30 +242,6 @@ public final class DictationCoordinator: ObservableObject {
 
     private var screenTermsTask: Task<[String], Never>?
 
-    public convenience init(
-        audioFactory: @escaping @MainActor () -> AudioCapturing,
-        transcription: TranscriptionServicing,
-        insertion: TextInserting,
-        contextProvider: @escaping @MainActor () -> DictationContext = { DictationContext() },
-        now: @escaping () -> Date = Date.init,
-        noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
-        secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
-        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil },
-        screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
-    ) {
-        self.init(
-            audioFactory: audioFactory,
-            transcription: transcription,
-            insertion: insertion,
-            contextProvider: contextProvider,
-            now: now,
-            noiseHandlingEnabled: noiseHandlingEnabled,
-            secureInputActive: secureInputActive,
-            makeLiveSessionWithScreenTerms: { _ in makeLiveSession() },
-            screenTerms: screenTerms
-        )
-    }
-
     public init(
         audioFactory: @escaping @MainActor () -> AudioCapturing,
         transcription: TranscriptionServicing,
@@ -274,7 +250,7 @@ public final class DictationCoordinator: ObservableObject {
         now: @escaping () -> Date = Date.init,
         noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
-        makeLiveSessionWithScreenTerms: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing?,
+        makeLiveSession: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
         shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false },
         postProcessLive: @escaping @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult = { result, _ in result }
@@ -285,7 +261,7 @@ public final class DictationCoordinator: ObservableObject {
         self.contextProvider = contextProvider
         self.now = now
         self.noiseHandlingEnabled = noiseHandlingEnabled
-        self.makeLiveSession = makeLiveSessionWithScreenTerms
+        self.makeLiveSession = makeLiveSession
         self.secureInputActive = secureInputActive
         self.screenTerms = screenTerms
         self.shouldDiscardAsNoSpeech = shouldDiscardAsNoSpeech
@@ -320,59 +296,28 @@ public final class DictationCoordinator: ObservableObject {
             cancelSession(hint: nil)
             return true
         case .shortTapHint:
-            handleShortTap()
+            handleInterrupt(hint: Self.coachTip, kind: "short tap")
             return true
         case .abortAccidental:
-            handleAccidentalChord()
+            handleInterrupt(hint: nil, kind: "accidental chord")
             return true
         }
     }
 
-    /// An accidental chord is context-sensitive for the same reason as a short
-    /// tap (audit #1 — a chord must NEVER destroy someone else's session):
-    ///  - hands-free recording → the fn press was a stop gesture on a UI-started
-    ///    session (grammar-locked sessions finalize on key-down and never reach
-    ///    here) — finalize, don't destroy the words
-    ///  - the chord's own young session (warming / unlocked) → silent cancel
-    ///    (the original accidental-chord guard, unchanged)
-    ///  - a session in flight → ignored; the transcript is sacred
-    private func handleAccidentalChord() {
+    /// Context-sensitive handling for both quick taps and accidental chords:
+    /// a tap/chord must NEVER destroy someone else's hands-free or in-flight session.
+    private func handleInterrupt(hint: String?, kind: String) {
         switch state {
         case .recording(locked: true):
             finalizeSession()
         case .warming where pendingLockIn:
-            finalizeSession() // hands-free whose engine is still coming up
-        case .warming, .recording:
-            cancelSession(hint: nil)
-        case .finalizing, .transcribing, .inserting:
-            Log.session.info("accidental chord ignored — session in flight")
-        default:
-            break
-        }
-    }
-
-    /// A quick tap is context-sensitive (audit finding #1 — a tap must NEVER
-    /// destroy someone else's session):
-    ///  - hands-free recording (or hands-free still warming) → the tap STOPS
-    ///    it (finalize)
-    ///  - the tap's own young session (warming / unlocked recording) → cancel + coach
-    ///  - a session in flight (finalizing/transcribing/inserting) → ignored;
-    ///    the transcript is sacred
-    ///  - idle/terminal → just the coaching hint
-    private func handleShortTap() {
-        switch state {
-        case .recording(locked: true):
-            finalizeSession()
-        case .warming where pendingLockIn:
-            // UI-started hands-free, engine still coming up: the tap is the
-            // same stop gesture, not the tap's own young session to coach.
             finalizeSession()
         case .warming, .recording:
-            cancelSession(hint: Self.coachTip)
+            cancelSession(hint: hint)
         case .finalizing, .transcribing, .inserting:
-            Log.session.info("short tap ignored — session in flight")
+            Log.session.info("\(kind, privacy: .public) ignored — session in flight")
         default:
-            coachingHint = Self.coachTip
+            if let hint { coachingHint = hint }
         }
     }
 
@@ -406,7 +351,7 @@ public final class DictationCoordinator: ObservableObject {
 
     @discardableResult
     private func beginSession() -> Bool {
-        guard state == .idle || state.isTerminal else {
+        guard state.isAtRest else {
             Log.session.info("begin ignored: session already active (\(String(describing: self.state), privacy: .public))")
             // Say so. This used to return silently: no earcon, no notice, no
             // History row — the user spoke a whole sentence into a dictation
@@ -492,13 +437,21 @@ public final class DictationCoordinator: ObservableObject {
             capture.onWriteFailure = { [weak self, weak capture] in
                 Task { @MainActor [weak self] in
                     guard let self, let capture, self.capture === capture else { return }
-                    self.handleWriteFailure()
+                    self.abortRecording(
+                        errorCode: "disk_write",
+                        hint: "Disk problem — dictating what was captured",
+                        log: "sustained CAF write failures — finalizing with what we have (F22)"
+                    )
                 }
             }
             capture.onEngineDied = { [weak self, weak capture] message in
                 Task { @MainActor [weak self] in
                     guard let self, let capture, self.capture === capture else { return }
-                    self.handleEngineDeath(message)
+                    self.abortRecording(
+                        errorCode: "engine_died",
+                        hint: "\(message) — dictating what was captured",
+                        log: "audio engine died mid-recording (\(message)) — finalizing with what we have"
+                    )
                 }
             }
             // Prewarm-on-keydown: engine starts before grammar classification so
@@ -518,7 +471,7 @@ public final class DictationCoordinator: ObservableObject {
             Log.session.error("session folder could not be created: \(error)")
             apply(.engineFailed(.storage))
             capture = nil
-            discardSessionArtifacts()
+            discardArtifacts(of: session)
             self.session = nil
             return false
         }
@@ -604,7 +557,7 @@ public final class DictationCoordinator: ObservableObject {
                 trackTeardown { _ = await failed.stop() }
             }
             self.capture = nil
-            discardSessionArtifacts()
+            discardArtifacts(of: session)
             self.session = nil
         }
     }
@@ -637,25 +590,13 @@ public final class DictationCoordinator: ObservableObject {
         capStopTask?.cancel(); capStopTask = nil
     }
 
-    private func handleWriteFailure() {
+    /// Disk write failure or unrecoverable engine death: finalize loudly with
+    /// whatever audio was already captured rather than silently dropping words.
+    private func abortRecording(errorCode: String, hint: String, log: String) {
         guard case .recording = state else { return }
-        Log.audio.error("sustained CAF write failures — finalizing with what we have (F22)")
-        updateMeta { $0.errorCode = "disk_write" }
-        // F22: degrade loudly, never silently — the pill stopping on its own
-        // with no reason reads as a crash, and the next dictation would hit the
-        // same disk.
-        coachingHint = "Disk problem — dictating what was captured"
-        finalizeSession()
-    }
-
-    /// Engine died mid-recording and could not be revived: a pill that keeps
-    /// "listening" while nothing records loses every word after the seam.
-    /// Finalize with the partial audio — same shape as handleWriteFailure.
-    private func handleEngineDeath(_ message: String) {
-        guard case .recording = state else { return }
-        Log.audio.error("audio engine died mid-recording (\(message, privacy: .public)) — finalizing with what we have")
-        updateMeta { $0.errorCode = "engine_died" }
-        coachingHint = "\(message) — dictating what was captured"
+        Log.audio.error("\(log, privacy: .public)")
+        updateMeta { $0.errorCode = errorCode }
+        coachingHint = hint
         finalizeSession()
     }
 
@@ -787,16 +728,13 @@ public final class DictationCoordinator: ObservableObject {
             if heldFor < Self.blipHoldThreshold {
                 // Accidental blip: released before the first buffer landed. Not an
                 // error — and not worth storing (pill feedback only).
-                lastSilenceReason = .noSpeech
-                apply(.silenceOnly)
-                discardSessionArtifacts()
-                self.session = nil
+                discardAsSilence()
                 return
             }
             // Zero frames = nothing a Retry could ever transcribe. Show the
             // error in the pill, store no dead-end row (blip/discard doctrine).
             apply(.noAudioCaptured)
-            discardSessionArtifacts()
+            discardArtifacts(of: session)
             self.session = nil
             return
         }
@@ -825,10 +763,7 @@ public final class DictationCoordinator: ObservableObject {
         // Micro-clips can't contain a word — classify locally, never upload
         // (the API errors on them, which used to surface as Failed).
         guard result.durationSeconds >= Self.minimumSendableDuration else {
-            lastSilenceReason = .noSpeech
-            apply(.silenceOnly)
-            discardSessionArtifacts()
-            self.session = nil
+            discardAsSilence()
             return
         }
         // Digital silence (muted mic, zero input volume) can't transcribe either:
@@ -849,10 +784,7 @@ public final class DictationCoordinator: ObservableObject {
         if !result.peakIsTrustworthy {
             Log.audio.info("peak unmeasured — uploading rather than guessing silence")
         } else if result.peakLevel < Self.silencePeakThreshold, separation != nil, !session.roseAboveRoom {
-            lastSilenceReason = .noSpeech
-            apply(.silenceOnly)
-            discardSessionArtifacts()
-            self.session = nil
+            discardAsSilence()
             return
         }
         // Quitting: meta already says .recorded and the CAF is closed, which is
@@ -976,10 +908,7 @@ public final class DictationCoordinator: ObservableObject {
         // succeeded (`SileroSpeechDetector` returns nil otherwise), so a
         // missing or broken model can never reach here.
         if case .some(.noSpeech) = error as? TranscriptionError {
-            lastSilenceReason = .noSpeech
-            apply(.silenceOnly)
-            discardSessionArtifacts()
-            session = nil
+            discardAsSilence()
             return
         }
         // Empty transcript: silence is judged by AUDIO ENERGY, not duration —
@@ -998,10 +927,7 @@ public final class DictationCoordinator: ObservableObject {
             // Energy decides; the duration escape hatch only covers true blips —
             // a LOUD 1s "Hi!" with a dropped transcript is a real failure (F9a).
             if quietByEnergy || duration < 0.6 {
-                lastSilenceReason = .noSpeech
-                apply(.silenceOnly)
-                discardSessionArtifacts()
-                session = nil
+                discardAsSilence()
                 return
             }
             // Loud room, nothing rising above it. The model is right that there is
@@ -1035,29 +961,10 @@ public final class DictationCoordinator: ObservableObject {
             session = nil
             return
         }
-        let failure: DictationFailure
-        let code: String
-        var detail: String?
-        switch error as? TranscriptionError {
-        case .offline: failure = .network; code = "offline" // handled above
-        case .badRequest(let message):
-            failure = .badRequest; code = "bad_request"; detail = message
-        case .modelUnavailable(let model, let message):
-            failure = .modelAccess; code = "model"
-            detail = message ?? "model \(model) not accessible"
-        case .network: failure = .network; code = "network"
-        case .auth: failure = .auth; code = "auth"
-        case .rateLimitedDaily: failure = .quotaExhausted; code = "quota"
-        case .rateLimitedTransient: failure = .rateLimited; code = "rate_limit"
-        case .timeout: failure = .timeout; code = "timeout"
-        case .localModel(let message):
-            failure = .localModel; code = "local_model"; detail = message
-        case .emptyTranscript: failure = .validation; code = "empty"
-        case .safetyBlocked: failure = .safetyBlocked; code = "safety"
-        // Handled above as a quiet discard; never reaches the failure matrix.
-        case .noSpeech: failure = .validation; code = "no_speech"
-        case nil: failure = .network; code = "unknown"
-        }
+        let transcriptionError = error as? TranscriptionError
+        let failure = transcriptionError?.failure ?? .network
+        let code = transcriptionError?.errorCode ?? "unknown"
+        let detail = transcriptionError?.errorDetail
         updateMeta { $0.status = .failed; $0.errorCode = code; $0.errorMessage = detail }
         apply(.transcriptFailed(failure))
         session = nil
@@ -1128,9 +1035,11 @@ public final class DictationCoordinator: ObservableObject {
         if session?.id == cancelled.id { session = nil }
     }
 
-    /// Removes the session folder and asks the app to drop its History row.
-    private func discardSessionArtifacts() {
+    private func discardAsSilence() {
+        lastSilenceReason = .noSpeech
+        apply(.silenceOnly)
         discardArtifacts(of: session)
+        session = nil
     }
 
     private func discardArtifacts(of session: Session?) {

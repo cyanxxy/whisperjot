@@ -15,6 +15,7 @@
 import AVFoundation
 import FluidAudio
 import Foundation
+import Synchronization
 
 /// Parakeet transcribing *while* the key is held, so the text is ready when it
 /// comes up instead of starting then.
@@ -40,7 +41,7 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
 
     private let variant: ParakeetVariant
     private let replacementRules: @Sendable () -> [ReplacementEngine.Rule]
-    private let stats: LiveStats
+    private let outcome: LiveOutcomeRecorder
     private let biasTerms: [String]
 
     private let pcm: AsyncStream<Data>
@@ -48,15 +49,10 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
     private let partialOut: AsyncStream<String>
     private let partialInput: AsyncStream<String>.Continuation
 
-    /// Bytes the MODEL has been handed, not bytes we were given. Audio sitting
-    /// in our own queue has not been transcribed, and counting it would make a
-    /// stream that fell behind look complete — the exact failure the
-    /// reconciliation exists to catch.
+    /// Bytes the MODEL has been handed, not bytes we were given.
     private let delivered = ByteCount()
-    private let lock = NSLock()
     private var pump: Task<Void, Never>?
     private var partialPump: Task<Void, Never>?
-    private var recorded = false
 
     public init(
         variant: ParakeetVariant,
@@ -67,7 +63,7 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
         self.variant = variant
         self.biasTerms = biasTerms
         self.replacementRules = replacementRules
-        self.stats = stats
+        self.outcome = LiveOutcomeRecorder(stats: stats)
         (pcm, pcmInput) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
         (partialOut, partialInput) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -107,7 +103,7 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             // hasn't finished warming yet — not that live streaming is broken.
             // Counting it would trip the 30-minute breaker after 3 cold starts.
             if (error as? ParakeetLive.LiveError) != .notReady {
-                record { $0.recordFallback(.neverOpened) }
+                outcome.record { $0.recordFallback(.neverOpened) }
             }
             throw error
         }
@@ -137,7 +133,7 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             // The model never caught up with the microphone. Nothing is lost —
             // the CAF has every byte — but this stream cannot be trusted.
             Log.transcription.info("local stream did not drain within \(deadline, privacy: .public)s — transcribing the clip instead")
-            record { $0.recordFallback(.truncated) }
+            outcome.record { $0.recordFallback(.truncated) }
             await ParakeetLive.shared.cancel()
             partialInput.finish()
             return nil
@@ -156,42 +152,23 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
             text = finished
         case .timedOut:
             Log.transcription.info("local stream finish timed out after \(deadline, privacy: .public)s — transcribing the clip instead")
-            record { $0.recordFallback(.noFinal) }
+            outcome.record { $0.recordFallback(.noFinal) }
             await ParakeetLive.shared.cancel()
             return nil
         case .failed(let error):
             Log.transcription.info("local stream failed (\(error.localizedDescription, privacy: .public)) — transcribing the clip instead")
-            record { $0.recordFallback(.truncated) }
+            outcome.record { $0.recordFallback(.truncated) }
             return nil
         }
 
-        // The reconciliation: every byte the CAF got, the model got.
-        let expected = framesWritten * 2
-        let accepted = Int64(delivered.total)
-        guard accepted == expected else {
-            Log.transcription.info(
-                "local stream byte mismatch: model took \(accepted) of \(expected) — treating as truncated, transcribing the clip instead"
-            )
-            record { $0.recordFallback(.truncated) }
-            return nil
-        }
-        // Apply the same artifact stripping batch ParakeetEngine runs, so live
-        // never inserts "[BLANK_AUDIO]" or similar model noise.
-        let trimmed = LocalTranscriptHygiene.strip(text)
-        guard !trimmed.isEmpty else {
-            Log.transcription.info("local stream produced no text — transcribing the clip instead")
-            record { $0.recordFallback(.noFinal) }
-            return nil
-        }
-
-        record { $0.recordSuccess() }
-        // Dictionary rules run once over the whole transcript, never per
-        // window — the same reason the socket path gives: a multi-word rule
-        // split across a window boundary would never fire.
-        let corrected = ReplacementEngine.apply(replacementRules(), to: trimmed)
-        return TranscriptionResult(
-            rawTranscript: trimmed, cleanedTranscript: corrected,
-            modelID: "\(variant.modelID)-live"
+        return outcome.finalize(
+            text: text,
+            acceptedBytes: Int64(delivered.total),
+            framesWritten: framesWritten,
+            modelID: "\(variant.modelID)-live",
+            source: "local stream",
+            stripArtifacts: true,
+            replacementRules: replacementRules
         )
     }
 
@@ -234,24 +211,18 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
         await ParakeetLive.shared.cancel()
     }
 
-    private func record(_ verdict: (LiveStats) -> Void) {
-        lock.lock()
-        let first = !recorded
-        recorded = true
-        lock.unlock()
-        if first { verdict(stats) }
-    }
-
     // MARK: - Conversion
+
+    private static let pcmFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true
+    )
 
     /// 16 kHz mono Int16 bytes — what `AudioCaptureEngine.pcmBytes` produces —
     /// as a PCM buffer. nil for a partial frame or an allocation failure.
     static func buffer(from data: Data) -> AVAudioPCMBuffer? {
         let frames = data.count / 2
         guard frames > 0,
-              let format = AVAudioFormat(
-                commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true
-              ),
+              let format = pcmFormat,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let channel = buffer.int16ChannelData
         else { return nil }
@@ -263,21 +234,10 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
     }
 
     /// A counter the audio pump and `finish` both touch.
-    final class ByteCount: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = 0
-
-        func add(_ bytes: Int) {
-            lock.lock()
-            value += bytes
-            lock.unlock()
-        }
-
-        var total: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return value
-        }
+    final class ByteCount: Sendable {
+        private let value = Atomic<Int>(0)
+        func add(_ bytes: Int) { value.wrappingAdd(bytes, ordering: .relaxed) }
+        var total: Int { value.load(ordering: .relaxed) }
     }
 }
 
@@ -326,10 +286,7 @@ actor ParakeetLive {
         if ParakeetVocabulary.shouldBoost(keywords: biasTerms),
            let ctc = try? await ParakeetVocabulary.shared.ctcModelsIfInstalled() {
             let terms = ParakeetVocabulary.usableTerms(from: biasTerms)
-            try await manager.configureVocabularyBoosting(
-                vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
-                ctcModels: ctc
-            )
+            try await ParakeetVocabulary.configureBoosting(on: manager, terms: terms, ctcModels: ctc)
         }
         let updates = await manager.transcriptionUpdates
         try await manager.startStreaming()

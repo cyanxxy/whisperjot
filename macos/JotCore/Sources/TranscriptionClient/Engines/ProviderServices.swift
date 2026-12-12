@@ -83,32 +83,70 @@ public enum ProviderServices {
         }
     }
 
-    /// The live session for the chosen service, or nil where it has none or
-    /// its key is missing. The caller has already checked that Live is on.
-    public static func liveSession(
-        for provider: SettingsStore.TranscriptionProvider, vocabulary: [String]
-    ) -> (session: LiveTranscriptionSession, modelID: String)? {
-        liveSession(for: provider, vocabulary: { vocabulary })
+    /// Builds a live transcriber for the currently configured provider, or nil
+    /// when live mode is off, paused by the circuit breaker, or unavailable.
+    @MainActor
+    public static func makeLiveTranscriber(
+        screenTerms: @escaping @Sendable () async -> [String]
+    ) -> LiveTranscribing? {
+        let settings = SettingsStore()
+        guard settings.liveTranscriptionActive else { return nil }
+        let provider = settings.transcriptionProvider
+        let stats = LiveStats(provider: provider)
+        if let until = stats.pausedUntil {
+            Log.transcription.info(
+                "live paused for \(provider.rawValue, privacy: .public) after \(stats.consecutiveFailures) consecutive failures until \(until, privacy: .public) — falling back to batch"
+            )
+            return nil
+        }
+        let dictionary = DictionaryStore()
+        if provider == .parakeet {
+            return ParakeetLiveTranscriber(
+                variant: settings.parakeetVariant,
+                biasTerms: dictionary.sanitizedVocabulary(),
+                replacementRules: { DictionaryStore().replacementRules() },
+                stats: stats
+            )
+        }
+        let useScreen = settings.useScreenContext
+        let vocabulary: @Sendable () async -> [String] = {
+            let extra = useScreen ? await screenTerms() : []
+            return DictionaryStore().sanitizedVocabulary(adding: extra)
+        }
+        guard let live = liveSession(for: provider, vocabulary: vocabulary) else { return nil }
+        return LiveTranscriber(
+            session: live.session, modelID: live.modelID,
+            replacementRules: { DictionaryStore().replacementRules() },
+            stats: stats
+        )
     }
 
-    /// Async-vocabulary variant so live sessions can pick up screen-context
-    /// hints that resolve while audio buffers in the ring.
+    /// The live session for the chosen service, or nil where it has none or
+    /// its key is missing. The caller has already checked that Live is on.
     public static func liveSession(
         for provider: SettingsStore.TranscriptionProvider,
         vocabulary: @escaping @Sendable () async -> [String]
     ) -> (session: LiveTranscriptionSession, modelID: String)? {
         let settings = SettingsStore()
         switch provider {
+        case .gemini:
+            // Presence from memory; key read off-main on connect to avoid key-press latency.
+            guard KeychainStore.hasAPIKey else { return nil }
+            let smart = settings.smartTranscriptionEnabled
+            let session = LiveTranscriptionSession(build: {
+                let vocab = await vocabulary()
+                let transport = WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" })
+                return (transport, GeminiLiveDialect(setup: LiveSetup(smart: smart, customVocabulary: vocab)))
+            })
+            return (session, "gemini-3.5-transcribe-live")
         case .microsoft:
             let resource = settings.microsoftResource
             guard Microsoft.resourceNameProblem(resource) == nil, KeychainStore.hasKey(.microsoft) else { return nil }
             let deployment = settings.microsoftStreamingDeployment
             // Microsoft Learn's `/mai/v1/realtime?intent=transcription` docs
             // (checked 2026-11-22) do not document `phrase_list` inside
-            // `session.audio.input.transcription` (only Voice Live's
-            // `session.input_audio_transcription` documents it), so vocabulary
-            // is intentionally not sent in `session.update`; `ReplacementEngine`
-            // still applies all Dictionary rules post-transcript.
+            // `session.audio.input.transcription`, so vocabulary is not sent here;
+            // `ReplacementEngine` still applies Dictionary rules post-transcript.
             let transport = WebSocketTransport(request: {
                 var request = URLRequest(url: MicrosoftLiveDialect.url(resource: resource))
                 request.setValue(KeychainStore.loadAPIKey(.microsoft) ?? "", forHTTPHeaderField: "api-key")
@@ -130,7 +168,7 @@ public enum ProviderServices {
                 return (transport, GrokLiveDialect())
             })
             return (session, "\(Grok.model)-live")
-        case .gemini, .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf:
+        case .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf:
             return nil
         }
     }

@@ -14,43 +14,35 @@
 
 import AVFoundation
 import Foundation
-import JotCore
 
 /// Keeps one capture graph built and prepared while the app is idle, so a key
 /// press pays only `engine.start()`.
 ///
-/// Measured on this machine (Bluetooth route): building the graph costs 75–135ms
-/// — `engine.inputNode` alone is 42–68ms of HAL work — and that window is exactly
-/// where a user's first words are lost. Preparing is not recording: no audio
-/// flows and no microphone indicator appears until start().
-///
-/// Concurrency: a spare is built on a utility queue and only published once fully
-/// prepared, so nothing ever touches a graph that is still being built.
+/// Measured on Bluetooth routes: building the graph costs 75–135 ms, which is
+/// where the first words are lost. Preparing does not start audio or light the
+/// mic indicator.
 @MainActor
-final class WarmEnginePool {
+public final class WarmEnginePool {
     private var spare: AudioCaptureEngine?
     private var buildingSpare = false
-    /// Bumped by refresh(). A build that finishes under an older generation was
-    /// started for a route that no longer exists, and is dropped on arrival.
+    /// Bumped by `refresh()`. A build from an older generation is dropped on arrival.
     private var generation = 0
 
-    /// The engine for a session that is starting right now. Immediately begins
-    /// building the next spare so back-to-back dictations stay warm.
-    func take() -> AudioCaptureEngine {
+    public init() {}
+
+    /// The engine for a session starting now; immediately starts preparing the next spare.
+    public func take() -> AudioCaptureEngine {
         defer { prewarmNext() }
         if let spare {
             self.spare = nil
             return spare
         }
-        // Cold path (first launch, mic just authorized, device changed): correct,
-        // just slower — the session builds its own graph.
         return AudioCaptureEngine()
     }
 
-    func prewarmNext() {
+    public func prewarmNext() {
         guard spare == nil, !buildingSpare else { return }
-        // Never touch the mic stack before the user has granted access: doing so
-        // would trigger the permission prompt out of nowhere.
+        // Never touch the mic stack before authorization: it triggers the OS prompt.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         buildingSpare = true
         let builtFor = generation
@@ -61,8 +53,6 @@ final class WarmEnginePool {
                 guard let self else { return }
                 self.buildingSpare = false
                 guard builtFor == self.generation else {
-                    // refresh() ran mid-build: start over for the route that is
-                    // actually there now.
                     Log.audio.info("warm capture graph went stale mid-build — rebuilding")
                     self.prewarmNext()
                     return
@@ -72,11 +62,8 @@ final class WarmEnginePool {
         }
     }
 
-    /// Drop the spare (e.g. the input device changed under it) and build a fresh
-    /// one for the new route. A build already in flight was started for the old
-    /// route: it is marked stale here and replaced the moment it lands, rather
-    /// than published as if it were fresh.
-    func refresh() {
+    /// Drops the spare when the input route changes and builds a fresh one.
+    public func refresh() {
         generation += 1
         spare = nil
         prewarmNext()

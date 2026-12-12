@@ -38,8 +38,6 @@ struct DictionaryView: View {
     /// a broken button.
     @State private var feedback: String?
     @State private var feedbackClear: Task<Void, Never>?
-    @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme.typeGrade }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,21 +70,12 @@ struct DictionaryView: View {
 
     private var addRow: some View {
         HStack(spacing: JotUI.Spacing.s) {
-            TextField("Add a word or phrase…", text: $newTerm)
-                .textFieldStyle(.plain)
-                .font(JotUI.TypeScale.body(grad: grad))
-                .focused($focusedField, equals: .addTerm)
-                .onSubmit(add)
-            // Two plain fields in one strip read as one box: a click in the
-            // middle landed in the optional one, and + stayed grey with no
-            // word to add. The divider makes them two.
-            Divider()
-            TextField("Usually heard as… (optional)", text: $newMisspelling)
-                .textFieldStyle(.plain)
-                .font(JotUI.TypeScale.body(grad: grad))
-                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                .focused($focusedField, equals: .addMisspelling)
-                .onSubmit(add)
+            termFields(
+                placeholder: "Add a word or phrase…",
+                term: $newTerm, misspelling: $newMisspelling,
+                termFocus: .addTerm, misspellingFocus: .addMisspelling,
+                onSubmit: add
+            )
             Button(action: add) {
                 Image(systemName: "plus.circle.fill")
                     .foregroundStyle(hasTerm ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant)
@@ -102,25 +91,42 @@ struct DictionaryView: View {
         .padding(JotUI.Spacing.m)
     }
 
-    private var filtered: [FilteredEntry] {
-        // Same order the pipeline uses (starred, then manual/CSV, then learned,
-        // newest first within each) so the list reflects what gets prioritized.
+    @ViewBuilder
+    private func termFields(
+        placeholder: String,
+        term: Binding<String>,
+        misspelling: Binding<String>,
+        termFocus: Field,
+        misspellingFocus: Field,
+        onSubmit: @escaping () -> Void
+    ) -> some View {
+        TextField(placeholder, text: term)
+            .textFieldStyle(.plain)
+            .jotFont(.body)
+            .focused($focusedField, equals: termFocus)
+            .onSubmit(onSubmit)
+        // Two plain fields in one strip read as one box without a divider.
+        Divider()
+        TextField("Usually heard as… (optional)", text: misspelling)
+            .textFieldStyle(.plain)
+            .jotFont(.body)
+            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            .focused($focusedField, equals: misspellingFocus)
+            .onSubmit(onSubmit)
+    }
+
+    private var filtered: [DictionaryEntry] {
+        // Same order the pipeline uses (starred, then manual/CSV, then learned).
         let base = DictionaryStore.prioritized(entries)
-        let matching = search.isEmpty ? base : base.filter {
+        guard !search.isEmpty else { return base }
+        return base.filter {
             $0.term.localizedCaseInsensitiveContains(search)
                 || ($0.misspelling?.localizedCaseInsensitiveContains(search) ?? false)
         }
-        return matching.map { FilteredEntry(entry: $0) }
-    }
-
-    private struct FilteredEntry: Identifiable {
-        let entry: DictionaryEntry
-        var id: UUID { entry.id }
     }
 
     private var entryList: some View {
-        List(filtered) { item in
-            let entry = item.entry
+        List(filtered) { entry in
             if editingID == entry.id {
                 editRow(for: entry)
             } else {
@@ -148,13 +154,11 @@ struct DictionaryView: View {
             VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
                 HStack(spacing: JotUI.Spacing.xxs) {
                     Text(entry.term)
-                        .font(JotUI.TypeScale.body(grad: grad))
+                        .jotFont(.body)
                         .foregroundStyle(JotUI.Colors.onSurface)
                     if entry.source == .auto {
-                        // Learned from an edit, not typed — say so, so a
-                        // surprising entry has an obvious explanation.
                         Image(systemName: "sparkles")
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .jotFont(.labelSmall)
                             .foregroundStyle(JotUI.Colors.primary)
                             .help("Learned from your edits — remove it to undo")
                             .accessibilityLabel("Learned from your edits")
@@ -162,7 +166,7 @@ struct DictionaryView: View {
                 }
                 if let misspelling = entry.misspelling, !misspelling.isEmpty {
                     Text("\"\(misspelling)\" → \(entry.term)")
-                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .jotFont(.labelSmall)
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
             }
@@ -174,7 +178,7 @@ struct DictionaryView: View {
                 beginEdit(entry)
             } label: {
                 Image(systemName: "pencil")
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
             }
             .buttonStyle(.plain)
@@ -186,7 +190,7 @@ struct DictionaryView: View {
                 reload()
             } label: {
                 Image(systemName: "textformat")
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(entry.enforcesCasing ? JotUI.Colors.primary : JotUI.Colors.onSurfaceVariant.opacity(JotUI.StateLayer.inactiveIcon))
             }
             .buttonStyle(.plain)
@@ -205,7 +209,7 @@ struct DictionaryView: View {
                 reload()
             } label: {
                 Image(systemName: "xmark")
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             }
             .buttonStyle(.plain)
@@ -217,18 +221,12 @@ struct DictionaryView: View {
 
     private func editRow(for entry: DictionaryEntry) -> some View {
         HStack(spacing: JotUI.Spacing.xs) {
-            TextField("Word or phrase…", text: $editTerm)
-                .textFieldStyle(.plain)
-                .font(JotUI.TypeScale.body(grad: grad))
-                .focused($focusedField, equals: .editTerm)
-                .onSubmit { saveEdit(for: entry) }
-            Divider()
-            TextField("Usually heard as… (optional)", text: $editMisspelling)
-                .textFieldStyle(.plain)
-                .font(JotUI.TypeScale.body(grad: grad))
-                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                .focused($focusedField, equals: .editMisspelling)
-                .onSubmit { saveEdit(for: entry) }
+            termFields(
+                placeholder: "Word or phrase…",
+                term: $editTerm, misspelling: $editMisspelling,
+                termFocus: .editTerm, misspellingFocus: .editMisspelling,
+                onSubmit: { saveEdit(for: entry) }
+            )
             Button {
                 saveEdit(for: entry)
             } label: {
@@ -264,10 +262,10 @@ struct DictionaryView: View {
                 .font(.system(size: JotUI.Dictionary.emptyGlyph))
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             Text("Teach it your words")
-                .font(JotUI.TypeScale.title(grad: grad))
+                .jotFont(.title)
                 .foregroundStyle(JotUI.Colors.onSurface)
             Text("Names, jargon, product terms — add them once,\nthey're spelled right in every dictation.")
-                .font(JotUI.TypeScale.body(grad: grad))
+                .jotFont(.body)
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 .multilineTextAlignment(.center)
             Spacer()
@@ -279,8 +277,12 @@ struct DictionaryView: View {
         entries.filter { $0.source == .auto }.count
     }
 
+    private static func wordCount(_ n: Int) -> String {
+        "\(n) \(n == 1 ? "word" : "words")"
+    }
+
     private var footerSummary: String {
-        var parts = ["\(entries.count) \(entries.count == 1 ? "word" : "words")"]
+        var parts = [Self.wordCount(entries.count)]
         if entries.count > DictionaryStore.maxVocabularyTerms {
             parts.append("top \(DictionaryStore.maxVocabularyTerms) bias recognition")
         }
@@ -303,14 +305,14 @@ struct DictionaryView: View {
     private var footer: some View {
         HStack {
             Text(feedback ?? footerSummary)
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .foregroundStyle(feedback == nil ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.primary)
                 .help(feedback == nil ? footerHelp : "")
             if !declined.isEmpty {
                 Button("\(declined.count) skipped") {
                     showingSkipped.toggle()
                 }
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .help("Words you undid. \(AppIdentity.displayName) won't learn them again unless you allow them")
                 .popover(isPresented: $showingSkipped, arrowEdge: .top) {
                     skippedPopover
@@ -318,9 +320,9 @@ struct DictionaryView: View {
             }
             Spacer()
             Button("Import CSV…", action: importCSV)
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
             Button("Export CSV…", action: exportCSV)
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .disabled(entries.isEmpty)
         }
         .buttonStyle(.link)
@@ -331,7 +333,7 @@ struct DictionaryView: View {
         VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
             HStack {
                 Text("Words not to learn")
-                    .font(JotUI.TypeScale.label(grad: grad))
+                    .jotFont(.label)
                     .foregroundStyle(JotUI.Colors.onSurface)
                 Spacer()
                 if declined.count > 1 {
@@ -341,11 +343,11 @@ struct DictionaryView: View {
                         showingSkipped = false
                     }
                     .buttonStyle(.link)
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                 }
             }
             Text("Words you undid won't be learned again automatically.")
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             Divider()
             ScrollView {
@@ -353,7 +355,7 @@ struct DictionaryView: View {
                     ForEach(declined.reversed(), id: \.self) { term in
                         HStack {
                             Text(term)
-                                .font(JotUI.TypeScale.body(grad: grad))
+                                .jotFont(.body)
                                 .foregroundStyle(JotUI.Colors.onSurface)
                                 .lineLimit(1)
                             Spacer()
@@ -363,7 +365,7 @@ struct DictionaryView: View {
                                 if declined.isEmpty { showingSkipped = false }
                             }
                             .buttonStyle(.link)
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .jotFont(.labelSmall)
                         }
                     }
                 }
@@ -378,30 +380,22 @@ struct DictionaryView: View {
 
     private func add() {
         guard hasTerm else {
-            // Only the "heard as" side is filled: say which box the word goes
-            // in and put the cursor there, rather than doing nothing.
             showFeedback("Type the correct spelling in the first box")
             focusedField = .addTerm
             return
         }
         let trimmedTerm = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMisspelling = newMisspelling.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The spelling dictionary decides whether one capitalised word is a
-        // name ("Mansour") or an ordinary word ("Apple"); the shape alone
-        // cannot, and the user can flip it on the row either way.
         let casing = DictionaryEntry.defaultEnforcesCasing(
             trimmedTerm, isOrdinaryWord: SystemLexicon.isOrdinaryWord
         )
         guard store.add(
             term: newTerm, misspelling: newMisspelling.isEmpty ? nil : newMisspelling, enforceCasing: casing
         ) else {
-            showFeedback(trimmedTerm.count > 60 ? "Terms can be at most 60 characters" : "Already in your Dictionary")
+            showRejectionFeedback(for: trimmedTerm)
             return
         }
-        if !trimmedMisspelling.isEmpty,
-           let saved = store.entries().first(where: { $0.term.lowercased() == trimmedTerm.lowercased() }),
-           saved.misspelling == nil {
-            showFeedback("Added \"\(trimmedTerm)\" — ignored invalid \"heard as\" spelling")
+        warnIfMisspellingIgnored(raw: newMisspelling, verb: "Added", term: trimmedTerm) {
+            $0.term.lowercased() == trimmedTerm.lowercased()
         }
         newTerm = ""
         newMisspelling = ""
@@ -424,28 +418,38 @@ struct DictionaryView: View {
 
     private func saveEdit(for entry: DictionaryEntry) {
         let trimmedTerm = editTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMisspelling = editMisspelling.trimmingCharacters(in: .whitespacesAndNewlines)
         guard store.update(
             id: entry.id,
             term: editTerm,
             misspelling: editMisspelling.isEmpty ? nil : editMisspelling
         ) else {
-            if trimmedTerm.isEmpty {
-                showFeedback("Word can't be empty")
-            } else if trimmedTerm.count > 60 {
-                showFeedback("Terms can be at most 60 characters")
-            } else {
-                showFeedback("Already in your Dictionary")
-            }
+            showRejectionFeedback(for: trimmedTerm)
             return
         }
-        if !trimmedMisspelling.isEmpty,
-           let updated = store.entries().first(where: { $0.id == entry.id }),
-           updated.misspelling == nil {
-            showFeedback("Saved \"\(trimmedTerm)\" — ignored invalid \"heard as\" spelling")
+        warnIfMisspellingIgnored(raw: editMisspelling, verb: "Saved", term: trimmedTerm) {
+            $0.id == entry.id
         }
         cancelEdit()
         reload()
+    }
+
+    private func showRejectionFeedback(for trimmedTerm: String) {
+        if trimmedTerm.isEmpty {
+            showFeedback("Word can't be empty")
+        } else if trimmedTerm.count > 60 {
+            showFeedback("Terms can be at most 60 characters")
+        } else {
+            showFeedback("Already in your Dictionary")
+        }
+    }
+
+    private func warnIfMisspellingIgnored(
+        raw: String, verb: String, term: String, find: (DictionaryEntry) -> Bool
+    ) {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let saved = store.entries().first(where: find),
+              saved.misspelling == nil else { return }
+        showFeedback("\(verb) \"\(term)\" — ignored invalid \"heard as\" spelling")
     }
 
     private func reload() {
@@ -477,7 +481,7 @@ struct DictionaryView: View {
         let count = store.importCSV(csv, isOrdinaryWord: SystemLexicon.isOrdinaryWord)
         Log.ui.info("Dictionary: imported \(count) entries")
         reload()
-        showFeedback(count == 0 ? "Nothing new to import" : "Imported \(count) \(count == 1 ? "word" : "words")")
+        showFeedback(count == 0 ? "Nothing new to import" : "Imported \(Self.wordCount(count))")
     }
 
     private func exportCSV() {
@@ -489,7 +493,7 @@ struct DictionaryView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try store.exportCSV().write(to: url, atomically: true, encoding: .utf8)
-            showFeedback("Exported \(entries.count) \(entries.count == 1 ? "word" : "words")")
+            showFeedback("Exported \(Self.wordCount(entries.count))")
         } catch {
             Log.ui.error("Dictionary export failed: \(error)")
             showFeedback("Export failed — couldn't write the file")

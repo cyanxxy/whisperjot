@@ -165,64 +165,31 @@ public enum OpenRouter {
     }
 
     static func httpError(status: Int, data: Data, model: String) -> TranscriptionError {
-        // `{"error": {"code": <int>, "message", "metadata"}}`, the shape every engine reads.
         let message = Multipart.errorMessage(from: data)
         switch status {
-        case 401:
-            return .auth
         case 400 where namesMissingModel(message, model: model):
-            // Settings can fix it and a resend cannot: not `.badRequest`,
-            // which uploads again without the Dictionary and then fails the
-            // recording for good.
             return .modelUnavailable(model: model, detail: message)
-        case 400, 413, 415, 422:
-            return .badRequest(message ?? "http_\(status)")
         case 402:
             let limit = limit(from: data)
-            if limit.exceedsWholeBudget {
-                // Retrying never fits, but a model billed per second (no token
-                // estimate) does, and so does more credit; the message says
-                // so, and the failed row stays retryable by hand.
-                return .modelUnavailable(model: model, detail: message)
-            }
-            if limit.isInFlightHold {
-                // Recent dictations' costs still settling, with credit left:
-                // it clears in seconds. Not "out of credit", which tells the
-                // user to top up and makes History wait for the next day.
-                return .rateLimitedTransient
-            }
-            // Out of credits, or the key's limit: waiting a minute does not clear it.
+            if limit.exceedsWholeBudget { return .modelUnavailable(model: model, detail: message) }
+            if limit.isInFlightHold { return .rateLimitedTransient }
             return .rateLimitedDaily
         case 403:
             if let source = limit(from: data).source, budgetSources.contains(source) {
-                // A spent budget: the account's quota, not this model's.
                 return .rateLimitedDaily
             }
-            // A guardrail or a moderation flag: the key is fine but this
-            // request is refused, and the message says why. Not
-            // `.badRequest`, which the shared service answers with a
-            // keyword-less re-upload that would be refused the same way.
             return .modelUnavailable(model: model, detail: message)
-        case 404:
-            return .modelUnavailable(model: model, detail: message)
-        case 429:
-            return .rateLimitedTransient
         case 503 where excludedByRouting(message):
             return .modelUnavailable(model: model, detail: message)
-        case 408, 500...599:
-            // 408, 502, 504, 524 and 529 are a slow or down provider upstream.
-            return .network("http_\(status)")
+        case 408:
+            return .network("http_408")
         default:
-            return .network(message ?? "http_\(status)")
+            return EngineHTTP.standardError(status: status, message: message, model: model)
         }
     }
 
     static func extractText(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = json["text"] as? String else {
-            throw TranscriptionError.network("unparseable transcribe response")
-        }
-        return text
+        try EngineHTTP.extractString(from: data)
     }
 
     /// One entry of the transcription catalog, for the model picker.
@@ -361,9 +328,10 @@ public struct OpenRouterEngine: TranscriptionEngine {
     }
 
     private func send(_ audio: EncodedAudio, model: String, keywords: [String], deadline: TimeInterval) async throws -> String {
-        var form = Multipart()
-        for field in OpenRouter.formFields(model: model, keywords: keywords) { form.field(field.name, field.value) }
-        form.file("file", filename: audio.filename, contentType: audio.contentType, data: audio.data)
+        let form = Multipart(
+            fields: OpenRouter.formFields(model: model, keywords: keywords),
+            filename: audio.filename, contentType: audio.contentType, data: audio.data
+        )
         let data = try await http.post(
             OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
             label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
@@ -372,18 +340,8 @@ public struct OpenRouterEngine: TranscriptionEngine {
         return try OpenRouter.extractText(from: data)
     }
 
-    /// The key resource answers 401 for a bad key. Only the key is checked:
-    /// a model is picked from the catalog, and one typed in Advanced that
-    /// OpenRouter lacks fails its dictation as unavailable, with the audio
-    /// kept — Settings would otherwise refuse a good key over a model name.
+    /// The key resource answers 401 for a bad key. Only the key is checked.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await http.get(OpenRouter.host.appendingPathComponent("api/v1/key")) else {
-            return .unreachable
-        }
-        switch status {
-        case 200: return .valid
-        case 408, 429, 500...599: return .unreachable
-        default: return .rejected(Multipart.errorMessage(from: data))
-        }
+        await http.validateKey(OpenRouter.host.appendingPathComponent("api/v1/key"))
     }
 }

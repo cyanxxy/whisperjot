@@ -117,15 +117,7 @@ public actor LiveTranscriptionSession {
     }
 
     public init(transport: LiveTransport, dialect: any LiveDialect, ring: PCMRing = PCMRing()) {
-        self.transport = transport
-        self.dialect = dialect
-        self.buildSession = nil
-        self.ring = ring
-        // Control items must never be dropped, so this stream is unbounded — it
-        // carries at most a handful of wakeups, not audio. The audio is in the
-        // ring, which is the only thing with a drop policy.
-        (self.commands, self.commandSink) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
-        (self.partials, self.partialSink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.init(transport: transport, dialect: dialect, build: nil, ring: ring)
     }
 
     /// Defers constructing the transport and dialect until `start()`, so
@@ -135,10 +127,22 @@ public actor LiveTranscriptionSession {
         ring: PCMRing = PCMRing(),
         build: @escaping @Sendable () async -> (transport: LiveTransport, dialect: any LiveDialect)
     ) {
-        self.transport = nil
-        self.dialect = nil
+        self.init(transport: nil, dialect: nil, build: build, ring: ring)
+    }
+
+    private init(
+        transport: LiveTransport?,
+        dialect: (any LiveDialect)?,
+        build: (@Sendable () async -> (transport: LiveTransport, dialect: any LiveDialect))?,
+        ring: PCMRing
+    ) {
+        self.transport = transport
+        self.dialect = dialect
         self.buildSession = build
         self.ring = ring
+        // Control items must never be dropped, so this stream is unbounded — it
+        // carries at most a handful of wakeups, not audio. The audio is in the
+        // ring, which is the only thing with a drop policy.
         (self.commands, self.commandSink) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
         (self.partials, self.partialSink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -183,8 +187,6 @@ public actor LiveTranscriptionSession {
         for frame in dialect.openingFrames() {
             try await transport.send(frame)
         }
-        // A service that never acknowledges setup is set up once it is open.
-        if !dialect.waitsForSetupAck { didSetup = true }
 
         // Wait for setupComplete before streaming. Audio arriving meanwhile is
         // already accumulating in the ring, so nothing is lost by waiting.

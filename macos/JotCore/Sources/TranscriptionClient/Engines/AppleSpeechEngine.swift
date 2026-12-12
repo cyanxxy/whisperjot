@@ -96,10 +96,6 @@ public enum AppleSpeech {
             .contains { $0.identifier(.bcp47) == wanted }
     }
 
-    public static func status(_ locale: Locale) async -> AssetInventory.Status {
-        await AssetInventory.status(forModules: [transcriber(locale)])
-    }
-
     /// Downloads this locale's assets. Explicit, from Settings — never from
     /// the dictation path, where it would turn one hold into a silent
     /// several-hundred-megabyte download.
@@ -123,11 +119,6 @@ public enum AppleSpeech {
         await MainActor.run {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "appleSpeechInstalled")
         }
-    }
-
-    /// Hands a locale's assets back, so the OS may reclaim them.
-    public static func release(_ locale: Locale) async {
-        await Reservations.shared.release(locale)
     }
 
     static func transcriber(_ locale: Locale) -> DictationTranscriber {
@@ -162,11 +153,6 @@ public enum AppleSpeech {
                     "could not reserve \(locale.identifier(.bcp47), privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
             }
-        }
-
-        func release(_ locale: Locale) async {
-            _ = await AssetInventory.release(reservedLocale: locale)
-            held.removeAll { $0 == locale }
         }
     }
 }
@@ -203,21 +189,11 @@ public struct AppleSpeechEngine: TranscriptionEngine {
                 detail: "Install the \(resolved.identifier(.bcp47)) model in Settings → Transcription"
             )
         }
-        // The deadline is the caller's, not the model's: a wedged local run
-        // must surface as a timeout the user can retry, not as a hang.
-        do {
-            let raw = try await GeminiClient.withDeadline(seconds: deadline) {
-                try await Self.run(cafURL: cafURL, locale: resolved, keywords: keywords)
-            }
-            let text = LocalTranscriptHygiene.strip(raw)
-            if text.isEmpty, !raw.isEmpty {
-                Log.transcription.info("Apple Speech produced only a model artifact — reading it as silence")
-                throw TranscriptionError.emptyTranscript
-            }
-            return text
-        } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.localModel("apple-speech: no answer within the deadline")
-        }
+        return try await LocalEngine.run(
+            errorPrefix: "apple-speech", artifactLabel: "Apple Speech", deadline: deadline
+        ) {
+            EngineTranscript(text: try await Self.run(cafURL: cafURL, locale: resolved, keywords: keywords))
+        }.text
     }
 
     private static func run(cafURL: URL, locale: Locale, keywords: [String]) async throws -> String {
@@ -248,7 +224,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
         }
         let text = try await collected.value
         Log.transcription.info(
-            "Apple Speech (\(locale.identifier(.bcp47), privacy: .public)) in \(Self.milliseconds(since: started), privacy: .public) ms"
+            "Apple Speech (\(locale.identifier(.bcp47), privacy: .public)) in \(started.elapsedMilliseconds, privacy: .public) ms"
         )
         guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
         return text
@@ -267,10 +243,5 @@ public struct AppleSpeechEngine: TranscriptionEngine {
         return pieces.joined(separator: " ")
             .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
-        let elapsed = ContinuousClock.now - start
-        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
     }
 }

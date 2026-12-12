@@ -128,43 +128,28 @@ public struct EngineTranscriptionService: TranscriptionServicing {
 
         let heard = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
-            primary: { try await sendWithRetry(audioURL, keywords: keywords, deadline: deadline) },
+            primary: {
+                try await EngineHTTP.withTransientRetry(label: engine.modelID, retryLocalModel: true) {
+                    try await send(audioURL, keywords: keywords, deadline: deadline)
+                }
+            },
             // The re-send exists for a cloud model's nondeterminism. A local
             // one would only make the user wait twice for "no speech".
             resend: engine.answersTheSameTwice
                 ? nil
                 : { try await send(audioURL, keywords: keywords, deadline: deadline) }
         )
-        let raw = heard.text
-        let isPartial = heard.isPartial
 
-        let route = Self.toneRoute(
-            passOn: tonePassOn, choice: toneModel, hasGeminiKey: KeychainStore.hasAPIKey,
-            onDeviceTakesIt: onDevice.isAvailable && onDevice.takes(raw)
+        return await TonePass.apply(
+            raw: heard.text,
+            isPartial: heard.isPartial,
+            modelID: engine.modelID,
+            provider: .parakeet, // any non-Gemini provider uses `toneRoute`
+            context: context,
+            gemini: gemini,
+            onDevice: onDevice,
+            settings: settings
         )
-        switch route {
-        case .none:
-            // The Dictionary's hard guarantee holds on every path (audit L9).
-            let text = ReplacementEngine.apply(DictionaryStore().replacementRules(), to: raw)
-            return TranscriptionResult(rawTranscript: raw, cleanedTranscript: text, modelID: engine.modelID, isPartial: isPartial)
-        case .gemini:
-            let geminiConfig = settings.geminiConfig
-            let cleaned = await gemini.cleanupOrFallback(raw: raw, context: context, config: geminiConfig)
-            return TranscriptionResult(
-                rawTranscript: raw, cleanedTranscript: cleaned,
-                modelID: "\(engine.modelID)+\(geminiConfig.cleanupModel)",
-                isPartial: isPartial
-            )
-        case .onDevice:
-            let cleaned = await TonePass(settings: settings).run(raw: raw, context: context) { instructions, request in
-                try await onDevice.rewrite(instructions: instructions, request: request)
-            }
-            return TranscriptionResult(
-                rawTranscript: raw, cleanedTranscript: cleaned,
-                modelID: "\(engine.modelID)+\(onDevice.modelID)",
-                isPartial: isPartial
-            )
-        }
     }
 
     /// The one place an engine request is sent. A 400 with keywords attached
@@ -179,20 +164,34 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             return try await engine.transcript(cafURL: audioURL, keywords: [], deadline: deadline)
         }
     }
+}
 
-    private func sendWithRetry(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
+/// Shared execution wrapper for on-device engines (`ParakeetEngine`,
+/// `AppleSpeechEngine`, `GGUFEngine`): enforces the caller's deadline, strips
+/// subtitle/model artifacts, and maps timeouts/failures consistently.
+enum LocalEngine {
+    static func run(
+        errorPrefix: String,
+        artifactLabel: String,
+        deadline: TimeInterval,
+        work: @escaping @Sendable () async throws -> EngineTranscript
+    ) async throws -> EngineTranscript {
         do {
-            return try await send(audioURL, keywords: keywords, deadline: deadline)
-        } catch let error as TranscriptionError {
-            switch error {
-            case .network, .timeout, .localModel:
-                // One silent retry for transient classes (audio is safe on disk).
-                Log.transcription.info("\(engine.modelID, privacy: .public) retrying after \(String(describing: error), privacy: .public)")
-                try await Task.sleep(nanoseconds: 500_000_000)
-                return try await send(audioURL, keywords: keywords, deadline: deadline)
-            default:
-                throw error
+            let raw = try await TimeoutPolicy.withDeadline(seconds: deadline, work)
+            let text = LocalTranscriptHygiene.strip(raw.text)
+            if text.isEmpty, !raw.text.isEmpty {
+                Log.transcription.info("\(artifactLabel, privacy: .public) produced only a model artifact — reading it as silence")
+                throw TranscriptionError.emptyTranscript
             }
+            return EngineTranscript(text: text, isPartial: raw.isPartial)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as TranscriptionError {
+            throw error
+        } catch is TimeoutPolicy.DeadlineExceeded {
+            throw TranscriptionError.localModel("\(errorPrefix): no answer within the deadline")
+        } catch {
+            throw TranscriptionError.localModel("\(errorPrefix): \(error.localizedDescription)")
         }
     }
 }

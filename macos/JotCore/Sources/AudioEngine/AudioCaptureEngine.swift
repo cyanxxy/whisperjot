@@ -95,7 +95,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// Both under stateLock; `tailWaiter` is non-nil exactly while `tail` is parked.
     private var tailWaiter: CheckedContinuation<Void, Never>?
     private var tail = TailDrainTracker()
-    private var writer: CAFWriter?
+    private var outputFile: AVAudioFile?
     /// The default input at session start — used to DETECT changes, never to pin.
     private var sessionDevice: AudioDeviceID?
     private var configObserver: NSObjectProtocol?
@@ -108,7 +108,6 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// buffer has been written — that is what the tail drain is for.
     private var stopping = false
     private var stopped = false
-    private var startedAt: Date?
     private var gapMarkers: [Double] = []
     /// Circuit breaker: a config-change storm must never eat a session
     /// (the M2 field bug: rebuild → notification → rebuild, zero frames captured).
@@ -134,9 +133,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// What `installTap` actually delivers, per the latency audit.
     static let expectedBuffersPerSecond: Double = 10
 
-    // Level metering (throttled to ~30Hz)
-    private var levelAccumulator: Float = 0
-    private var levelSampleCount = 0
+    // Level metering
     private var peakLevel: Float = 0
     /// The authoritative peak: computed on the WRITE queue from the converted
     /// buffer, which is 16kHz mono Int16 by construction. No hardware change, no
@@ -177,12 +174,12 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             // inputNode was touched; reading afterwards could stamp an old-route
             // graph with the new route's id, pass start()'s match check, and
             // record the first dictation on new AirPods from the wrong mic.
-            let device = AudioDeviceQuery.defaultInputDevice()
+            let device = AudioInputDevices.currentDefaultID()
             do {
                 try buildEngine(reason: "prewarm", start: false)
                 // The route moved mid-build (75–135ms on Bluetooth): which device
                 // the graph caught is unknowable, so it is worth nothing.
-                guard AudioDeviceQuery.defaultInputDevice() == device else {
+                guard AudioInputDevices.currentDefaultID() == device else {
                     Log.audio.info("prewarm discarded: the default input changed while the graph was being built")
                     tearDownEngine()
                     return
@@ -206,33 +203,38 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             // mystery: Bluetooth routes cost far more than the built-in mic.
             Log.audio.info("capture start: \(ms, format: .fixed(precision: 1))ms on \(AudioInputDevices.currentDefaultName() ?? "unknown", privacy: .public)")
         }
-        stateLock.lock()
-        pcmSink = pcmSink0
-        framesWritten = 0
-        stopping = false
-        stopped = false
-        gapMarkers = []
-        startedAt = Date()
-        peakLevel = 0
-        writtenPeakLevel = 0
-        meteringDidRun = false
-        writtenPeakDidRun = false
-        firstBufferLogged = false
-        startedClock = startClock
-        watchdogRestarts = 0
-        stateLock.unlock()
+        withStateLock {
+            pcmSink = pcmSink0
+            framesWritten = 0
+            stopping = false
+            stopped = false
+            gapMarkers = []
+            peakLevel = 0
+            writtenPeakLevel = 0
+            meteringDidRun = false
+            writtenPeakDidRun = false
+            firstBufferLogged = false
+            startedClock = startClock
+            watchdogRestarts = 0
+        }
 
         // The queue is idle at key-down (no observer exists yet, so no rebuild
         // can be pending): this is a hop, not a wait, and the warm path still
         // pays only engine.start().
         try queue.sync {
-            writer = try CAFWriter(url: url, format: targetFormat)
-            sessionDevice = AudioDeviceQuery.defaultInputDevice()
+            try? FileManager.default.removeItem(at: url)
+            outputFile = try AVAudioFile(
+                forWriting: url,
+                settings: targetFormat.settings,
+                commonFormat: .pcmFormatInt16,
+                interleaved: true
+            )
+            sessionDevice = AudioInputDevices.currentDefaultID()
             rebuildCount = 0
             // Reuse the prepared graph unless the input device — or its format —
             // moved under us while it sat idle.
             if isPrewarmed, let engine {
-                let currentRate = sessionDevice.flatMap(AudioDeviceQuery.nominalSampleRate(of:))
+                let currentRate = sessionDevice.flatMap(AudioInputDevices.nominalSampleRate(of:))
                 if WarmGraphCheck.isReusable(
                     prewarmedDevice: prewarmedDevice,
                     sessionDevice: sessionDevice,
@@ -300,8 +302,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             await onWriteQueue {
                 self.withStateLock { self.stopped = true; self.pcmSink = nil }
                 self.releaseEngine()
-                self.writer?.close()
-                self.writer = nil
+                self.outputFile = nil
             }
         }
 
@@ -323,7 +324,6 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             durationSeconds: Double(frames) / targetFormat.sampleRate,
             gapMarkers: gaps,
             peakLevel: effectivePeak,
-            writtenPeakLevel: writtenPeak,
             peakIsTrustworthy: metered || written
         )
     }
@@ -334,14 +334,15 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// cleared under the lock before it is resumed.
     private func awaitTailBuffer(after mark: UInt64, timeoutSeconds: Double) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            stateLock.lock()
-            guard !stopped, tailWaiter == nil, tail.park(after: mark) else {
-                stateLock.unlock()
+            let parked = withStateLock { () -> Bool in
+                guard !stopped, tailWaiter == nil, tail.park(after: mark) else { return false }
+                tailWaiter = continuation
+                return true
+            }
+            guard parked else {
                 continuation.resume()
                 return
             }
-            tailWaiter = continuation
-            stateLock.unlock()
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
                 self?.resumeTailWaiter()
             }
@@ -367,21 +368,24 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
     /// Unconditional: the cap expired or the engine is going away.
     private func resumeTailWaiter() {
-        stateLock.lock()
-        let waiter = tailWaiter
-        tailWaiter = nil
-        tail.unpark()
-        stateLock.unlock()
+        let waiter = withStateLock { () -> CheckedContinuation<Void, Never>? in
+            let waiter = tailWaiter
+            tailWaiter = nil
+            tail.unpark()
+            return waiter
+        }
         waiter?.resume()
     }
 
     /// Write queue: buffer `stamp` is done, written or not. Wakes stop() only if
     /// this is the buffer it is waiting for.
     private func landTailBuffer(_ stamp: UInt64) {
-        stateLock.lock()
-        let waiter = tail.land(stamp) ? tailWaiter : nil
-        if waiter != nil { tailWaiter = nil }
-        stateLock.unlock()
+        let waiter = withStateLock { () -> CheckedContinuation<Void, Never>? in
+            guard tail.land(stamp) else { return nil }
+            let waiter = tailWaiter
+            tailWaiter = nil
+            return waiter
+        }
         waiter?.resume()
     }
 
@@ -501,7 +505,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// config-change rebuild, and the watchdog's own restart.
     private func armFirstBufferWatchdog() {
         dispatchPrecondition(condition: .onQueue(queue))
-        let transport = AudioDeviceQuery.transportDescription()
+        let transport = AudioInputDevices.transportDescription()
         let deadline = FirstBufferWatchdog.deadline(forTransport: transport)
         let armed = withStateLock { () -> UInt64 in
             startGeneration += 1
@@ -566,7 +570,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private func respondToConfigurationChange(from source: AVAudioEngine?) {
         dispatchPrecondition(condition: .onQueue(queue))
         let (isStopping, frames) = withStateLock { (stopping, framesWritten) }
-        let newDefault = AudioDeviceQuery.defaultInputDevice()
+        let newDefault = AudioInputDevices.currentDefaultID()
         // The notification means "the engine stopped because its configuration
         // changed". A running engine (spurious/self-induced notice) or one we
         // already replaced has nothing to rebuild.
@@ -640,11 +644,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             return tail.deliver()
         }
         queue.async { [weak self] in
-            guard let self, let writer = self.writer else { return }
-            self.stateLock.lock()
-            let isStopped = self.stopped
-            self.stateLock.unlock()
-            guard !isStopped else { return }
+            guard let self, let outputFile = self.outputFile, !self.withStateLock({ self.stopped }) else { return }
 
             let ratio = self.targetFormat.sampleRate / hwRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
@@ -675,12 +675,12 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             }
             self.recordWrittenPeak(out)
             do {
-                try writer.write(out)
-                self.stateLock.lock()
-                self.framesWritten += Int64(out.frameLength)
-                self.consecutiveWriteFailures = 0
-                let sink = self.pcmSink
-                self.stateLock.unlock()
+                try outputFile.write(from: out)
+                let sink = self.withStateLock { () -> (@Sendable (Data) -> Void)? in
+                    self.framesWritten += Int64(out.frameLength)
+                    self.consecutiveWriteFailures = 0
+                    return self.pcmSink
+                }
                 // A stop() waiting on the tail can finish now — if this is the
                 // buffer the HAL was filling at key-up, it is the audio that used
                 // to be thrown away.
@@ -696,18 +696,19 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             } catch {
                 Log.audio.error("AudioCaptureEngine: CAF write failed: \(error)")
                 self.landTailBuffer(stamp)
-                self.stateLock.lock()
-                self.consecutiveWriteFailures += 1
-                // Every failed write is a hole in the recording, whether or not
-                // the run is long enough to end the session. Without this, a
-                // short burst of failures left a transcript quietly missing a
-                // chunk with nothing in meta.json saying so — the opposite of
-                // what gap markers exist for.
-                self.gapMarkers.append(Double(self.framesWritten) / self.targetFormat.sampleRate)
-                let failing = self.consecutiveWriteFailures
-                let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
-                if shouldReport { self.writeFailureReported = true }
-                self.stateLock.unlock()
+                let (failing, shouldReport) = self.withStateLock { () -> (Int, Bool) in
+                    self.consecutiveWriteFailures += 1
+                    // Every failed write is a hole in the recording, whether or not
+                    // the run is long enough to end the session. Without this, a
+                    // short burst of failures left a transcript quietly missing a
+                    // chunk with nothing in meta.json saying so — the opposite of
+                    // what gap markers exist for.
+                    self.gapMarkers.append(Double(self.framesWritten) / self.targetFormat.sampleRate)
+                    let failing = self.consecutiveWriteFailures
+                    let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
+                    if shouldReport { self.writeFailureReported = true }
+                    return (failing, shouldReport)
+                }
                 if shouldReport {
                     Log.audio.error("AudioCaptureEngine: \(failing) consecutive write failures — ending the session (F22)")
                     self.onWriteFailure?()
@@ -729,19 +730,14 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             reportMeteringBlind(buffer)
             return
         }
-        levelAccumulator += rms
-        levelSampleCount += 1
         // Compressive curve: quiet speech lands mid-range instead of hugging the
         // floor, loud speech saturates gracefully — the bars feel ALIVE.
-        let averageRMS = levelAccumulator / Float(levelSampleCount)
-        let level = AudioLevelCurve.level(fromRMS: averageRMS)
-        levelAccumulator = 0
-        levelSampleCount = 0
-        stateLock.lock()
-        peakLevel = max(peakLevel, level)
-        meteringDidRun = true
-        let callback = levelCallback
-        stateLock.unlock()
+        let level = AudioLevelCurve.level(fromRMS: rms)
+        let callback = withStateLock { () -> (@Sendable (Float) -> Void)? in
+            peakLevel = max(peakLevel, level)
+            meteringDidRun = true
+            return levelCallback
+        }
         callback?(level)
     }
 
@@ -766,10 +762,11 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     }
 
     private func reportMeteringBlind(_ buffer: AVAudioPCMBuffer) {
-        stateLock.lock()
-        let shouldLog = !meteringBlindReported
-        meteringBlindReported = true
-        stateLock.unlock()
+        let shouldLog = withStateLock { () -> Bool in
+            let first = !meteringBlindReported
+            meteringBlindReported = true
+            return first
+        }
         guard shouldLog else { return }
         Log.audio.error("level metering blind: unreadable buffer format \(buffer.format, privacy: .public) — falling back to the written-peak measurement")
     }
@@ -778,24 +775,24 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private func recordWrittenPeak(_ out: AVAudioPCMBuffer) {
         guard out.frameLength > 0, let rms = Self.meanSquareRoot(of: out) else { return }
         let level = AudioLevelCurve.level(fromRMS: rms)
-        stateLock.lock()
-        writtenPeakLevel = max(writtenPeakLevel, level)
-        writtenPeakDidRun = true
-        stateLock.unlock()
+        withStateLock {
+            writtenPeakLevel = max(writtenPeakLevel, level)
+            writtenPeakDidRun = true
+        }
     }
 
     /// Phase 0: the number that actually matters for capture latency, and the one
     /// any voice-processing watchdog must be calibrated against.
     private func logFirstBufferIfNeeded(_ buffer: AVAudioPCMBuffer) {
-        stateLock.lock()
-        let shouldLog = !firstBufferLogged
-        firstBufferLogged = true
-        let startedClock = self.startedClock
-        stateLock.unlock()
-        guard shouldLog, let startedClock else { return }
+        let startedClock = withStateLock { () -> DispatchTime? in
+            guard !firstBufferLogged else { return nil }
+            firstBufferLogged = true
+            return self.startedClock
+        }
+        guard let startedClock else { return }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - startedClock.uptimeNanoseconds) / 1_000_000
         let format = buffer.format
-        Log.audio.info("first buffer: \(ms, format: .fixed(precision: 1))ms after start on \(AudioInputDevices.currentDefaultName() ?? "unknown", privacy: .public) [\(AudioDeviceQuery.transportDescription(), privacy: .public)] — tap \(Int(format.sampleRate))Hz/\(format.channelCount)ch/\(format.commonFormat.rawValue)\(format.isInterleaved ? "/interleaved" : ""), \(buffer.frameLength) frames")
+        Log.audio.info("first buffer: \(ms, format: .fixed(precision: 1))ms after start on \(AudioInputDevices.currentDefaultName() ?? "unknown", privacy: .public) [\(AudioInputDevices.transportDescription(), privacy: .public)] — tap \(Int(format.sampleRate))Hz/\(format.channelCount)ch/\(format.commonFormat.rawValue)\(format.isInterleaved ? "/interleaved" : ""), \(buffer.frameLength) frames")
     }
 
     public enum CaptureError: Error, Equatable {
@@ -803,75 +800,4 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         case converterUnavailable
         case engineStart(String)
     }
-}
-
-// MARK: - CoreAudio device helpers
-
-enum AudioDeviceQuery {
-    static func defaultInputDevice() -> AudioDeviceID? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID
-        )
-        return (status == noErr && deviceID != 0) ? deviceID : nil
-    }
-
-    /// How the default input is attached — built-in, Bluetooth, USB, aggregate.
-    /// Logged because it is the single biggest predictor of capture-start latency
-    /// (a Bluetooth HFP renegotiation is an order of magnitude slower than the
-    /// built-in mic), so any deadline built on first-buffer timing must be a
-    /// function of this, never a constant.
-    static func transportDescription() -> String {
-        guard let device = defaultInputDevice() else { return "no-device" }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyTransportType,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var transport: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else {
-            return "unknown"
-        }
-        switch transport {
-        case kAudioDeviceTransportTypeBuiltIn: return "built-in"
-        case kAudioDeviceTransportTypeBluetooth: return "bluetooth"
-        case kAudioDeviceTransportTypeBluetoothLE: return "bluetooth-le"
-        case kAudioDeviceTransportTypeUSB: return "usb"
-        case kAudioDeviceTransportTypeAggregate: return "aggregate"
-        case kAudioDeviceTransportTypeVirtual: return "virtual"
-        case kAudioDeviceTransportTypeContinuityCaptureWired,
-             kAudioDeviceTransportTypeContinuityCaptureWireless: return "continuity"
-        case kAudioDeviceTransportTypeDisplayPort, kAudioDeviceTransportTypeHDMI: return "display"
-        case kAudioDeviceTransportTypeThunderbolt: return "thunderbolt"
-        case kAudioDeviceTransportTypeAirPlay: return "airplay"
-        default: return "other"
-        }
-    }
-
-    /// The device's current nominal sample rate — what a prepared graph's tap
-    /// format must still match before it is started.
-    static func nominalSampleRate(of device: AudioDeviceID) -> Double? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var rate = Float64(0)
-        var size = UInt32(MemoryLayout<Float64>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr, rate > 0 else {
-            return nil
-        }
-        return rate
-    }
-
-    // NOTE: device *pinning* (kAudioOutputUnitProperty_CurrentDevice or
-    // AUAudioUnit.setDeviceID on the input node) was probed on macOS 26 and leaves
-    // the engine running with a silent tap — do not reintroduce it on AVAudioEngine.
 }

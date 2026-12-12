@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import Synchronization
 
 /// The buffer between the audio write queue and the WebSocket.
 ///
@@ -35,18 +36,21 @@ import Foundation
 /// path may only replace the real transcript when `acceptedBytes` reconciles
 /// against the frames written to disk, and this type is what makes that
 /// checkable.
-public final class PCMRing: @unchecked Sendable {
+public final class PCMRing: Sendable {
 
     /// 16kHz mono Int16 = 32,000 bytes per second of audio.
     public static let bytesPerSecond = 32_000
 
+    private struct State {
+        var chunks: [Data] = []
+        var queuedBytes = 0
+        var accepted: Int64 = 0
+        var dropped: Int64 = 0
+        var droppedChunkCount = 0
+    }
+
     private let capacityBytes: Int
-    private var chunks: [Data] = []
-    private var queuedBytes = 0
-    private var accepted: Int64 = 0
-    private var dropped: Int64 = 0
-    private var droppedChunkCount = 0
-    private let lock = NSLock()
+    private let state = Mutex(State())
 
     /// - Parameter seconds: how much audio may sit unsent before the oldest is
     ///   dropped. Must comfortably exceed connect time + setup handshake + a
@@ -67,15 +71,15 @@ public final class PCMRing: @unchecked Sendable {
     /// fall back.
     public func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        chunks.append(chunk)
-        queuedBytes += chunk.count
-        while queuedBytes > capacityBytes, !chunks.isEmpty {
-            let evicted = chunks.removeFirst()
-            queuedBytes -= evicted.count
-            dropped += Int64(evicted.count)
-            droppedChunkCount += 1
+        state.withLock { s in
+            s.chunks.append(chunk)
+            s.queuedBytes += chunk.count
+            while s.queuedBytes > capacityBytes, !s.chunks.isEmpty {
+                let evicted = s.chunks.removeFirst()
+                s.queuedBytes -= evicted.count
+                s.dropped += Int64(evicted.count)
+                s.droppedChunkCount += 1
+            }
         }
     }
 
@@ -83,47 +87,29 @@ public final class PCMRing: @unchecked Sendable {
     /// this; bytes are counted as accepted only once they have actually been
     /// handed to the socket, which is why `markAccepted` is separate.
     public func drain() -> [Data] {
-        lock.lock()
-        defer { lock.unlock() }
-        let out = chunks
-        chunks.removeAll(keepingCapacity: true)
-        queuedBytes = 0
-        return out
+        state.withLock { s in
+            let out = s.chunks
+            s.chunks.removeAll(keepingCapacity: true)
+            s.queuedBytes = 0
+            return out
+        }
     }
 
     /// Recorded after `send` returns without throwing. Kept separate from
     /// `drain` so a chunk that failed mid-send is not counted as delivered —
     /// counting on drain would make a failed send look like a complete stream.
     public func markAccepted(_ byteCount: Int) {
-        lock.lock()
-        accepted += Int64(byteCount)
-        lock.unlock()
+        state.withLock { $0.accepted += Int64(byteCount) }
     }
 
     /// Bytes the socket has actually taken. Compared against `framesWritten * 2`
     /// to decide whether the live transcript may be trusted.
-    public var acceptedBytes: Int64 {
-        lock.lock(); defer { lock.unlock() }
-        return accepted
-    }
+    public var acceptedBytes: Int64 { state.withLock { $0.accepted } }
 
     /// Non-zero means the transcript is missing audio. On its own this is enough
     /// to disqualify a session from promotion, without waiting for the byte
     /// reconciliation to notice.
-    public var didDrop: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return dropped > 0
-    }
+    public var didDrop: Bool { state.withLock { $0.dropped > 0 } }
 
-    public var droppedChunks: Int {
-        lock.lock(); defer { lock.unlock() }
-        return droppedChunkCount
-    }
-
-    /// Human-readable, for the log line written at the end of every live session.
-    public var summary: String {
-        lock.lock(); defer { lock.unlock() }
-        let seconds = Double(dropped) / Double(Self.bytesPerSecond)
-        return "accepted=\(accepted)B dropped=\(dropped)B (\(String(format: "%.2f", seconds))s, \(droppedChunkCount) chunks)"
-    }
+    public var droppedChunks: Int { state.withLock { $0.droppedChunkCount } }
 }

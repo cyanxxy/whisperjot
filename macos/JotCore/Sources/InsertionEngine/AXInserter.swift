@@ -61,28 +61,23 @@ public enum AXInserter {
         // in 1.5s is demoted instead of freezing the app. A timed-out SET gets
         // a patient read-back before any ⌘V: it may have landed (audit #9).
         AXUIElementSetMessagingTimeout(system, 1.5)
-        var focusedRef: CFTypeRef?
-        let fetched = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focusedRef)
-        guard fetched == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+        guard let element = AXElement.elementAttribute(kAXFocusedUIElementAttribute, of: system) else {
             // Some apps (several terminals among them) never answer for a
             // focused element. Fall back to the focused APPLICATION — enough
             // to tell the target from a launcher panel that stole the keys.
+            let focusedAppPID = AXElement.elementAttribute(kAXFocusedApplicationAttribute, of: system)
+                .flatMap(AXElement.pid(of:))
             return focusFetchFailedVerdict(
-                focusedAppPID: focusedApplicationPID(system),
+                focusedAppPID: focusedAppPID,
                 targetPID: targetPID,
                 forcePaste: forcePaste
             )
         }
-        let element = unsafeDowncast(focused as AnyObject, to: AXUIElement.self)
 
-        // Never write into secure fields — and never paste into one either:
-        // not every password field turns on system secure input. AppKit
-        // reports it as a subrole of AXTextField; some toolkits as the role.
-        // Checked before focus ownership: a password field in ANOTHER app (a
-        // launcher's or password manager's quick-access panel) is exactly
-        // where `.focusElsewhere` would otherwise paste the transcript.
-        if stringAttribute(kAXRoleAttribute, of: element) == kAXSecureTextFieldSubrole
-            || stringAttribute(kAXSubroleAttribute, of: element) == kAXSecureTextFieldSubrole {
+        // Never write into secure fields — and never paste into one either.
+        // Checked before focus ownership so a password field in another app
+        // isn't pasted into via `.focusElsewhere`.
+        if AXElement.isSecureTextField(element) {
             Log.insertion.warning("AXInserter: focused element is a secure text field — refusing")
             return .secureField
         }
@@ -92,17 +87,14 @@ public enum AXInserter {
         // Runs BEFORE the force-paste shortcut: Spotlight/Raycast/Alfred are
         // non-activating panels, so the frontmost app still reads as the
         // terminal while the keys go to the launcher.
-        if let targetPID {
-            var elementPID: pid_t = 0
-            if AXUIElementGetPid(element, &elementPID) == .success, elementPID != targetPID {
-                let owner = bundleIdentifier(ofPID: elementPID)
-                let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                if !ownsFocus(elementOwnerBundleID: owner, frontmostPID: frontPID, targetPID: targetPID) {
-                    Log.insertion.info("AXInserter: focused element belongs to a different app — pasting where the keys are")
-                    return .focusElsewhere
-                }
-                Log.insertion.info("AXInserter: focus is in a view service hosted by the target — treating as the target")
+        if let targetPID, let elementPID = AXElement.pid(of: element), elementPID != targetPID {
+            let owner = bundleIdentifier(ofPID: elementPID)
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if !ownsFocus(elementOwnerBundleID: owner, frontmostPID: frontPID, targetPID: targetPID) {
+                Log.insertion.info("AXInserter: focused element belongs to a different app — pasting where the keys are")
+                return .focusElsewhere
             }
+            Log.insertion.info("AXInserter: focus is in a view service hosted by the target — treating as the target")
         }
 
         // Terminals: no editable AX text element — go straight to paste
@@ -111,7 +103,7 @@ public enum AXInserter {
 
         // Readable value is the precondition for verification; without it we cannot
         // prove the insert landed, so we fall to paste rather than risk a double.
-        guard let before = stringValue(of: element) else { return .notPossible }
+        guard let before = AXElement.stringAttribute(kAXValueAttribute, of: element) else { return .notPossible }
 
         var settable = DarwinBoolean(false)
         AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable)
@@ -130,12 +122,12 @@ public enum AXInserter {
         // sleep the full budget: most apps answer on the first step.
         let patient = setResult == .cannotComplete || setSeconds >= slowSetThreshold
         let (checks, step): (Int, UInt64) = patient ? (patientChecks, 100_000_000) : (quickChecks, 40_000_000)
-        var after = stringValue(of: element)
+        var after = AXElement.stringAttribute(kAXValueAttribute, of: element)
         var verdict = readBackVerdict(before: before, after: after)
         var check = 0
         while verdict == .notPossible && check < checks {
             try? await Task.sleep(nanoseconds: step)
-            after = stringValue(of: element)
+            after = AXElement.stringAttribute(kAXValueAttribute, of: element)
             verdict = readBackVerdict(before: before, after: after)
             check += 1
         }
@@ -188,31 +180,6 @@ public enum AXInserter {
     }
 
     // MARK: - Plumbing
-
-    private static func stringValue(of element: AXUIElement) -> String? {
-        stringAttribute(kAXValueAttribute, of: element)
-    }
-
-    private static func stringAttribute(_ attribute: String, of element: AXUIElement) -> String? {
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &valueRef) == .success else {
-            return nil
-        }
-        return valueRef as? String
-    }
-
-    private static func focusedApplicationPID(_ system: AXUIElement) -> pid_t? {
-        var appRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &appRef) == .success,
-              let app = appRef, CFGetTypeID(app) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(unsafeDowncast(app as AnyObject, to: AXUIElement.self), &pid) == .success else {
-            return nil
-        }
-        return pid
-    }
 
     /// XPC view services aren't always registered as running applications,
     /// so fall back to the bundle that contains the executable.

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import Synchronization
 
 /// The coordinator's view of a live session.
 ///
@@ -55,16 +56,62 @@ public protocol LiveTranscribing: AnyObject, Sendable {
     var partials: AsyncStream<String> { get }
 }
 
+/// One-shot stats verdict and byte-reconciliation helper shared by remote
+/// (`LiveTranscriber`) and local (`ParakeetLiveTranscriber`) streaming paths.
+final class LiveOutcomeRecorder: Sendable {
+    private let stats: LiveStats
+    private let recorded = Atomic<Bool>(false)
+
+    init(stats: LiveStats) {
+        self.stats = stats
+    }
+
+    /// Records at most one verdict per dictation, whichever path reaches it first.
+    func record(_ verdict: (LiveStats) -> Void) {
+        if !recorded.exchange(true, ordering: .relaxed) {
+            verdict(stats)
+        }
+    }
+
+    /// Reconciles bytes processed against `framesWritten * 2`, records success,
+    /// and applies Dictionary replacement rules once over the finished transcript.
+    func finalize(
+        text: String,
+        acceptedBytes: Int64,
+        framesWritten: Int64,
+        modelID: String,
+        source: String,
+        stripArtifacts: Bool = false,
+        replacementRules: () -> [ReplacementEngine.Rule]
+    ) -> TranscriptionResult? {
+        let expected = framesWritten * 2
+        guard acceptedBytes == expected else {
+            Log.transcription.info(
+                "\(source, privacy: .public) byte mismatch: took \(acceptedBytes) of \(expected) — treating as truncated, falling back to batch"
+            )
+            record { $0.recordFallback(.truncated) }
+            return nil
+        }
+        let cleanedRaw = stripArtifacts ? LocalTranscriptHygiene.strip(text) : text
+        guard !cleanedRaw.isEmpty else {
+            Log.transcription.info("\(source, privacy: .public) produced no text — falling back to batch")
+            record { $0.recordFallback(.noFinal) }
+            return nil
+        }
+        record { $0.recordSuccess() }
+        let corrected = ReplacementEngine.apply(replacementRules(), to: cleanedRaw)
+        return TranscriptionResult(rawTranscript: cleanedRaw, cleanedTranscript: corrected, modelID: modelID)
+    }
+}
+
 /// Wraps a `LiveTranscriptionSession` and turns a clean stream into the same
 /// `TranscriptionResult` the batch path produces.
-public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
+public final class LiveTranscriber: LiveTranscribing {
 
     private let session: LiveTranscriptionSession
     private let replacementRules: @Sendable () -> [ReplacementEngine.Rule]
     private let modelID: String
-    private let stats: LiveStats
-    private let recordLock = NSLock()
-    private var recorded = false
+    private let outcome: LiveOutcomeRecorder
 
     public init(session: LiveTranscriptionSession,
                 modelID: String,
@@ -73,7 +120,7 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
         self.session = session
         self.modelID = modelID
         self.replacementRules = replacementRules
-        self.stats = stats
+        self.outcome = LiveOutcomeRecorder(stats: stats)
     }
 
     /// Partials for the HUD. Nothing here may become the transcript.
@@ -83,14 +130,8 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
         do {
             try await session.start()
         } catch {
-            // Counted here rather than at finish(), because a session that never
-            // opened never reaches finish() with a reason — and "could not
-            // connect" is exactly the failure a user most needs named. But not
-            // when we closed it ourselves: a tap too short to keep, Esc, or a
-            // silence discard aborts the handshake, and counting those would let
-            // three quick taps switch live mode off.
             if (error as? LiveError) != .abandoned {
-                record { $0.recordFallback(.neverOpened) }
+                outcome.record { $0.recordFallback(.neverOpened) }
             }
             throw error
         }
@@ -101,9 +142,8 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
     }
 
     public func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
-        let outcome = await session.finish(deadline: deadline)
         let text: String
-        switch outcome {
+        switch await session.finish(deadline: deadline) {
         case .completed(let finished):
             text = finished
         case .cancelled:
@@ -112,44 +152,21 @@ public final class LiveTranscriber: LiveTranscribing, @unchecked Sendable {
         case .unusable(let why):
             Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .public)")
             let setupCompleted = await session.setupCompleted
-            record { $0.recordFallback(LiveStats.classify(why, setupCompleted: setupCompleted)) }
+            outcome.record { $0.recordFallback(LiveStats.classify(why, setupCompleted: setupCompleted)) }
             return nil
         }
 
-        // The reconciliation. Everything else about a live session can look
-        // healthy while audio went missing — this is the only check that sees it.
-        let expected = framesWritten * 2
-        let accepted = await session.acceptedBytes
-        guard accepted == expected else {
-            Log.transcription.info(
-                "live byte mismatch: socket took \(accepted) of \(expected) — treating as truncated, uploading instead"
-            )
-            record { $0.recordFallback(.truncated) }
-            return nil
-        }
-
-        // Dictionary corrections run once over the whole transcript, never per
-        // chunk: rules are sorted longest-wrong-form-first with word-boundary
-        // lookarounds, so a multi-word rule split across a chunk boundary would
-        // never fire and the trailing lookahead would misfire at a chunk edge.
-        record { $0.recordSuccess() }
-        let corrected = ReplacementEngine.apply(replacementRules(), to: text)
-        return TranscriptionResult(rawTranscript: text, cleanedTranscript: corrected, modelID: modelID)
+        return outcome.finalize(
+            text: text,
+            acceptedBytes: await session.acceptedBytes,
+            framesWritten: framesWritten,
+            modelID: modelID,
+            source: "live",
+            replacementRules: replacementRules
+        )
     }
 
     public func abort() async {
         await session.abort()
-    }
-
-    /// One verdict per dictation, whichever path reaches it first. A handshake
-    /// that fails and a finish that then finds no setup describe the same
-    /// failure, and counting it twice would trip the breaker on half the
-    /// evidence.
-    private func record(_ verdict: (LiveStats) -> Void) {
-        recordLock.lock()
-        let first = !recorded
-        recorded = true
-        recordLock.unlock()
-        if first { verdict(stats) }
     }
 }

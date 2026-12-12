@@ -44,22 +44,8 @@ public enum Grok {
     /// before it is called a bad request.
     static func httpError(status: Int, data: Data) -> TranscriptionError {
         let message = Multipart.errorMessage(from: data)
-        switch status {
-        case 401, 403:
-            return .auth
-        case 400 where message.map(isKeyProblem) ?? false:
-            return .auth
-        case 400, 413, 415, 422:
-            return .badRequest(message ?? "http_\(status)")
-        case 404:
-            return .modelUnavailable(model: model, detail: message)
-        case 429:
-            return .rateLimitedTransient
-        case 500...599:
-            return .network("http_\(status)")
-        default:
-            return .network(message ?? "http_\(status)")
-        }
+        if status == 400, message.map(isKeyProblem) ?? false { return .auth }
+        return EngineHTTP.standardError(status: status, message: message, model: model)
     }
 
     static func isKeyProblem(_ message: String) -> Bool {
@@ -68,11 +54,7 @@ public enum Grok {
     }
 
     static func extractText(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = json["text"] as? String else {
-            throw TranscriptionError.network("unparseable transcribe response")
-        }
-        return text
+        try EngineHTTP.extractString(from: data)
     }
 }
 
@@ -90,9 +72,10 @@ public struct GrokEngine: TranscriptionEngine {
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
-        var form = Multipart()
-        for field in Grok.formFields(keywords: keywords, clean: clean()) { form.field(field.name, field.value) }
-        form.file("file", filename: "audio.flac", contentType: "audio/flac", data: flac)
+        let form = Multipart(
+            fields: Grok.formFields(keywords: keywords, clean: clean()),
+            filename: "audio.flac", contentType: "audio/flac", data: flac
+        )
         let data = try await http.post(
             Grok.host.appendingPathComponent("v1/stt"), multipart: form, deadline: deadline,
             label: modelID, error: Grok.httpError
@@ -101,24 +84,15 @@ public struct GrokEngine: TranscriptionEngine {
     }
 
     /// `GET /v1/api-key`: 200 with the key's state, 400 for an invalid key,
-    /// 401 for none. A key that is blocked or disabled answers 200 — and is
-    /// still no good, so its flags are read.
+    /// 401 for none. A blocked or disabled key answers 200, so inspect its flags.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await http.get(Grok.host.appendingPathComponent("v1/api-key")) else {
-            return .unreachable
-        }
-        switch status {
-        case 200:
+        await http.validateKey(Grok.host.appendingPathComponent("v1/api-key"), on200: { data in
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             for flag in ["api_key_blocked", "api_key_disabled", "team_blocked"] where json[flag] as? Bool == true {
                 return .rejected("This key is \(flag.replacingOccurrences(of: "_", with: " "))")
             }
             return .valid
-        case 408, 429, 500...599:
-            return .unreachable
-        default:
-            return .rejected(Multipart.errorMessage(from: data))
-        }
+        })
     }
 }
 
@@ -147,9 +121,6 @@ public struct GrokLiveDialect: LiveDialect {
         return components.url!
     }
 
-    public func openingFrames() -> [LiveFrame] { [] }
-    public var waitsForSetupAck: Bool { true }
-    public func turnStartFrames() -> [LiveFrame] { [] }
     public func audioFrame(_ pcm: Data) -> LiveFrame { .binary(pcm) }
     public func turnEndFrames() -> [LiveFrame] { [.json(["type": "audio.done"])] }
 

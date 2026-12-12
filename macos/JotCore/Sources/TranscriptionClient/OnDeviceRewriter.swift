@@ -84,7 +84,7 @@ public struct AppleIntelligenceRewriter: OnDeviceRewriter {
 
     public func rewrite(instructions: String, request: String) async throws -> String {
         let session = LanguageModelSession(model: model, instructions: instructions)
-        return try await GeminiClient.withDeadline(seconds: Self.deadline) {
+        return try await TimeoutPolicy.withDeadline(seconds: Self.deadline) {
             try await session.respond(to: request, options: Self.options).content
         }
     }

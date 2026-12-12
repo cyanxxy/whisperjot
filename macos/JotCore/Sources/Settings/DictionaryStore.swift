@@ -252,65 +252,53 @@ public struct DictionaryStore: Sendable {
         return true
     }
 
-    public func toggleStar(id: UUID) {
+    /// Loads entries, finds the first match, applies `edit`, and saves only when `edit` returns `true`.
+    @discardableResult
+    private func mutateEntry(
+        where match: (DictionaryEntry) -> Bool,
+        _ edit: (inout DictionaryEntry) -> Bool
+    ) -> DictionaryEntry? {
         var current = entries()
-        if let index = current.firstIndex(where: { $0.id == id }) {
-            current[index].starred.toggle()
-            save(current)
-        }
+        guard let index = current.firstIndex(where: match), edit(&current[index]) else { return nil }
+        let updated = current[index]
+        save(current)
+        return updated
     }
 
-    /// Flips whether this term's casing is enforced. Stores the answer
-    /// explicitly, so the shape default never decides for it again.
+    public func toggleStar(id: UUID) {
+        mutateEntry(where: { $0.id == id }) { $0.starred.toggle(); return true }
+    }
+
+    /// Flips whether this term's casing is enforced, storing the answer explicitly.
     public func toggleCasing(id: UUID) {
-        guard let entry = entries().first(where: { $0.id == id }) else { return }
-        setCasing(id: id, enforced: !entry.enforcesCasing)
+        mutateEntry(where: { $0.id == id }) { $0.enforceCasing = !$0.enforcesCasing; return true }
     }
 
     public func setCasing(id: UUID, enforced: Bool) {
-        var current = entries()
-        guard let index = current.firstIndex(where: { $0.id == id }) else { return }
-        current[index].enforceCasing = enforced
-        save(current)
+        mutateEntry(where: { $0.id == id }) { $0.enforceCasing = enforced; return true }
     }
 
     /// Sets or clears an entry's "heard as" misspelling.
     public func setMisspelling(id: UUID, misspelling: String?) {
-        var current = entries()
-        guard let index = current.firstIndex(where: { $0.id == id }) else { return }
-        let clean = Self.usableMisspelling(misspelling, for: current[index].term)
-        guard current[index].misspelling != clean else { return }
-        current[index].misspelling = clean
-        save(current)
+        mutateEntry(where: { $0.id == id }) { entry in
+            let clean = Self.usableMisspelling(misspelling, for: entry.term)
+            guard entry.misspelling != clean else { return false }
+            entry.misspelling = clean
+            return true
+        }
     }
 
-    /// A casing fix the learner saw for a term the Dictionary already has,
-    /// spelled exactly as the user fixed it: turns that entry's casing on.
-    /// Returns it when this changed anything.
-    ///
-    /// `addLearned` adds nothing for a term already here, so without this a
-    /// user correcting "kubernetes" to their own entry "Kubernetes" taught
-    /// nothing, however often they did it. An entry whose term is cased
-    /// differently from the fix is left alone: the user's own spelling wins.
+    /// A casing fix the learner saw for an exact-match existing entry: turns casing enforcement on.
     @discardableResult
     public func enforceLearnedCasing(term: String) -> DictionaryEntry? {
-        var current = entries()
-        guard let index = current.firstIndex(where: { $0.term == term }),
-              !current[index].enforcesCasing else { return nil }
-        current[index].enforceCasing = true
-        save(current)
-        return current[index]
+        mutateEntry(where: { $0.term == term }) { entry in
+            guard !entry.enforcesCasing else { return false }
+            entry.enforceCasing = true
+            return true
+        }
     }
 
-    /// A spelling fix the learner saw for a term the Dictionary already has,
-    /// spelled exactly as the user fixed it, when that entry has no "heard as"
-    /// rule yet: attaches the rule and returns the updated entry.
-    ///
-    /// `addLearned` adds nothing for a term already here, so without this a
-    /// user who already added "Kubernetes" without a misspelling and keeps
-    /// fixing "cooper netties" → "Kubernetes" taught nothing. An existing
-    /// misspelling, a differently cased entry, or a wrong form already mapped
-    /// elsewhere is left alone: the user's own choices win.
+    /// A spelling fix the learner saw for an exact-match existing entry with no "heard as" rule yet.
     @discardableResult
     public func addLearnedMisspelling(term: String, wrongForm: String) -> DictionaryEntry? {
         guard let rule = Self.usableMisspelling(wrongForm, for: term) else { return nil }

@@ -217,24 +217,10 @@ public struct InsertionCoordinator: TextInserting {
         }
     }
 
-    /// Return by its position on the keyboard (`kVK_Return`, the same key on
-    /// every layout), tagged like the ⌘V so the hotkey tap knows it is ours.
+    /// Return by its position on the keyboard (`kVK_Return`, same on every
+    /// layout), tagged with cleared flags so a held dictation modifier cannot
+    /// turn it into ⇧Return or ⌥Return.
     private static func postReturn() async -> Bool {
-        guard let source = CGEventSource(stateID: .privateState) else { return false }
-        let keyCode = CGKeyCode(kVK_Return)
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-            return false
-        }
-        for event in [down, up] {
-            // A modifier still held from the dictation key would turn this
-            // into ⇧Return or ⌥Return, which is a line break, not a send.
-            event.flags = []
-            event.setIntegerValueField(.eventSourceUserData, value: SyntheticEventTag.magic)
-        }
-        down.post(tap: .cghidEventTap)
-        try? await Task.sleep(for: .milliseconds(10))
-        up.post(tap: .cghidEventTap)
-        return true
+        await SyntheticEventTag.postKeystroke(CGKeyCode(kVK_Return), flags: [])
     }
 }

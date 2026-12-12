@@ -35,46 +35,64 @@ public struct TonePass: Sendable {
         onDevice: any OnDeviceRewriter = AppleIntelligenceRewriter(),
         settings: SettingsStore = SettingsStore()
     ) async -> TranscriptionResult {
-        guard settings.formattingPolicy.cleanupPass else { return result }
-        let provider = settings.transcriptionProvider
+        await apply(
+            raw: result.rawTranscript,
+            existingCleaned: result.cleanedTranscript,
+            isPartial: result.isPartial,
+            modelID: result.modelID,
+            provider: settings.transcriptionProvider,
+            context: context,
+            gemini: gemini,
+            onDevice: onDevice,
+            settings: settings
+        )
+    }
+
+    /// Unified tone-pass routing shared by `GeminiTranscriptionService`,
+    /// `EngineTranscriptionService`, and `applyToLive`. When `existingCleaned`
+    /// is nil (batch paths), `.none` applies Dictionary replacement rules; live
+    /// callers pass their already-replaced transcript.
+    static func apply(
+        raw: String,
+        existingCleaned: String? = nil,
+        isPartial: Bool = false,
+        modelID: String,
+        provider: SettingsStore.TranscriptionProvider,
+        context: DictationContext,
+        gemini: GeminiTranscriptionService,
+        onDevice: any OnDeviceRewriter = AppleIntelligenceRewriter(),
+        settings: SettingsStore = SettingsStore()
+    ) async -> TranscriptionResult {
+        let passOn = settings.formattingPolicy.cleanupPass
+        let route: EngineTranscriptionService.ToneRoute
         if provider == .gemini {
-            let config = settings.geminiConfig
-            let cleaned = await gemini.cleanupOrFallback(
-                raw: result.rawTranscript, context: context, config: config
-            )
-            return TranscriptionResult(
-                rawTranscript: result.rawTranscript,
-                cleanedTranscript: cleaned,
-                modelID: "\(result.modelID)+\(config.cleanupModel)"
+            route = passOn ? .gemini : .none
+        } else {
+            route = EngineTranscriptionService.toneRoute(
+                passOn: passOn,
+                choice: settings.toneModel,
+                hasGeminiKey: KeychainStore.hasAPIKey,
+                onDeviceTakesIt: onDevice.isAvailable && onDevice.takes(raw)
             )
         }
-        let route = EngineTranscriptionService.toneRoute(
-            passOn: true,
-            choice: settings.toneModel,
-            hasGeminiKey: KeychainStore.hasAPIKey,
-            onDeviceTakesIt: onDevice.isAvailable && onDevice.takes(result.rawTranscript)
-        )
         switch route {
         case .none:
-            return result
+            let text = existingCleaned ?? ReplacementEngine.apply(DictionaryStore().replacementRules(), to: raw)
+            return TranscriptionResult(rawTranscript: raw, cleanedTranscript: text, modelID: modelID, isPartial: isPartial)
         case .gemini:
             let config = settings.geminiConfig
-            let cleaned = await gemini.cleanupOrFallback(
-                raw: result.rawTranscript, context: context, config: config
-            )
+            let cleaned = await gemini.cleanupOrFallback(raw: raw, context: context, config: config)
             return TranscriptionResult(
-                rawTranscript: result.rawTranscript,
-                cleanedTranscript: cleaned,
-                modelID: "\(result.modelID)+\(config.cleanupModel)"
+                rawTranscript: raw, cleanedTranscript: cleaned,
+                modelID: "\(modelID)+\(config.cleanupModel)", isPartial: isPartial
             )
         case .onDevice:
-            let cleaned = await TonePass(settings: settings).run(raw: result.rawTranscript, context: context) { instructions, request in
+            let cleaned = await TonePass(settings: settings).run(raw: raw, context: context) { instructions, request in
                 try await onDevice.rewrite(instructions: instructions, request: request)
             }
             return TranscriptionResult(
-                rawTranscript: result.rawTranscript,
-                cleanedTranscript: cleaned,
-                modelID: "\(result.modelID)+\(onDevice.modelID)"
+                rawTranscript: raw, cleanedTranscript: cleaned,
+                modelID: "\(modelID)+\(onDevice.modelID)", isPartial: isPartial
             )
         }
     }

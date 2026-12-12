@@ -243,7 +243,7 @@ final class HotkeyProcessorTests: XCTestCase {
     func testLockReleasedWhileKeyStillHeldLeavesReleaseInert() {
         send(.hotkeyDown, at: 0)
         send(.spaceLock, at: 0.5)
-        processor.sessionEnded(press: processor.press)
+        _ = processor.sessionEnded(press: processor.press)
         XCTAssertEqual(send(.hotkeyUp, at: 0.8).intents, [], "the Space-lock's own release")
         XCTAssertEqual(send(.hotkeyDown, at: 2).intents, [.begin])
     }
@@ -260,7 +260,7 @@ final class HotkeyProcessorTests: XCTestCase {
 
     func testHeldPressGoesInertWhenItsSessionEnds() {
         send(.hotkeyDown, at: 0)
-        processor.sessionEnded(press: processor.press)
+        _ = processor.sessionEnded(press: processor.press)
         XCTAssertFalse(processor.isSessionActive)
         // A Space tapped while still holding used to lock a session that no
         // longer existed, and the next press was eaten as its stop.
@@ -294,7 +294,7 @@ final class HotkeyProcessorTests: XCTestCase {
 
     func testPressWithKeyNoLongerDownIsDropped() {
         send(.hotkeyDown, at: 0)
-        processor.sessionEnded(press: processor.press)
+        _ = processor.sessionEnded(press: processor.press)
         XCTAssertFalse(processor.isSessionActive)
     }
 

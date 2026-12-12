@@ -57,16 +57,16 @@ public final class ModelDownloads {
         guard !running.contains(item) else { return nil }
         failures[item] = nil
         running.insert(item)
-        return Task {
+        return Task { [weak self] in
             do {
                 try await work { fraction in
-                    Task { @MainActor in self.report(fraction, for: item) }
+                    Task { @MainActor in self?.report(fraction, for: item) }
                 }
             } catch {
-                failures[item] = error
+                self?.failures[item] = error
             }
-            running.remove(item)
-            fractions[item] = nil
+            self?.running.remove(item)
+            self?.fractions[item] = nil
         }
     }
 

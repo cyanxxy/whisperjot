@@ -46,6 +46,22 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Whether words may be missing from the transcript.
     public var isPartial: Bool { rawTranscript != nil && errorCode == Self.partialTranscriptCode }
 
+    var dictationContext: DictationContext {
+        DictationContext(targetAppBundleID: targetAppBundleID, targetAppName: targetAppName)
+    }
+
+    /// Applies a background transcription result (retry or crash recovery) —
+    /// `.recovered`, never `.awaitingChip` (text was never placed on the
+    /// clipboard), clearing any stale error fields.
+    mutating func applyRecovered(_ result: TranscriptionResult) {
+        rawTranscript = result.rawTranscript
+        cleanedTranscript = result.cleanedTranscript
+        modelID = result.modelID
+        status = .recovered
+        errorCode = result.isPartial ? Self.partialTranscriptCode : nil
+        errorMessage = nil
+    }
+
     /// What the shape of this file is. Optional (like every field added after
     /// v1) so meta.json written by older builds still decodes, and read back
     /// as `1` when absent.
@@ -260,10 +276,7 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     static func startDate(forFolderNamed name: String) -> Date? {
         let parts = name.split(separator: "-")
         guard parts.count >= 2 else { return nil }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.date(from: "\(parts[0])-\(parts[1])")
+        return FileLayout.sessionDateFormatter().date(from: "\(parts[0])-\(parts[1])")
     }
 
     static func creationDate(of url: URL) -> Date? {

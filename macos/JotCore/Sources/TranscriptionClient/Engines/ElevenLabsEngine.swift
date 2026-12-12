@@ -55,26 +55,8 @@ public enum ElevenLabs {
 
     static func httpError(status: Int, data: Data) -> TranscriptionError {
         let message = Multipart.errorMessage(from: data) ?? validationMessage(from: data)
-        switch status {
-        case 401:
-            return .auth
-        case 400, 413, 415, 422:
-            return .badRequest(message ?? "http_\(status)")
-        case 402:
-            // insufficient_credits: does not clear by waiting a minute.
-            return .rateLimitedDaily
-        case 403:
-            // A key that lacks the speech-to-text permission.
-            return .auth
-        case 404:
-            return .modelUnavailable(model: model, detail: message)
-        case 429:
-            return .rateLimitedTransient
-        case 500...599:
-            return .network("http_\(status)")
-        default:
-            return .network(message ?? "http_\(status)")
-        }
+        if status == 402 { return .rateLimitedDaily }
+        return EngineHTTP.standardError(status: status, message: message, model: model)
     }
 
     /// FastAPI's validation shape: `{"detail": [{"msg": …}]}`.
@@ -85,11 +67,7 @@ public enum ElevenLabs {
     }
 
     static func extractText(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = json["text"] as? String else {
-            throw TranscriptionError.network("unparseable transcribe response")
-        }
-        return text
+        try EngineHTTP.extractString(from: data)
     }
 }
 
@@ -106,9 +84,10 @@ public struct ElevenLabsEngine: TranscriptionEngine {
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
-        var form = Multipart()
-        for field in ElevenLabs.formFields(keywords: keywords, clean: clean()) { form.field(field.name, field.value) }
-        form.file("file", filename: "audio.flac", contentType: "audio/flac", data: flac)
+        let form = Multipart(
+            fields: ElevenLabs.formFields(keywords: keywords, clean: clean()),
+            filename: "audio.flac", contentType: "audio/flac", data: flac
+        )
         let data = try await http.post(
             ElevenLabs.host.appendingPathComponent("v1/speech-to-text"), multipart: form, deadline: deadline,
             label: modelID, error: ElevenLabs.httpError
@@ -117,16 +96,8 @@ public struct ElevenLabsEngine: TranscriptionEngine {
     }
 
     /// `GET /v1/user`: 401 for a bad key (measured). A key restricted to
-    /// speech-to-text may be refused this read with 403 while being exactly
-    /// right for dictation, so 403 is accepted.
+    /// speech-to-text may be refused this read with 403 while being right for dictation.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await http.get(ElevenLabs.host.appendingPathComponent("v1/user")) else {
-            return .unreachable
-        }
-        switch status {
-        case 200, 403: return .valid
-        case 408, 429, 500...599: return .unreachable
-        default: return .rejected(Multipart.errorMessage(from: data))
-        }
+        await http.validateKey(ElevenLabs.host.appendingPathComponent("v1/user"), acceptedStatuses: [200, 403])
     }
 }

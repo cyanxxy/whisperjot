@@ -62,31 +62,14 @@ public enum OpenAI {
 
     static func httpError(status: Int, data: Data) -> TranscriptionError {
         let info = errorInfo(from: data)
-        switch status {
-        case 401, 403:
-            return .auth
-        case 400, 413, 415, 422:
-            return .badRequest(info.message ?? "http_\(status)")
-        case 404:
-            return .modelUnavailable(model: model, detail: info.message)
-        case 429:
-            if billingCodes.contains(info.code ?? "") || info.type == "insufficient_quota" {
-                return .rateLimitedDaily
-            }
-            return .rateLimitedTransient
-        case 500...599:
-            return .network("http_\(status)")
-        default:
-            return .network(info.message ?? "http_\(status)")
+        if status == 429, billingCodes.contains(info.code ?? "") || info.type == "insufficient_quota" {
+            return .rateLimitedDaily
         }
+        return EngineHTTP.standardError(status: status, message: info.message, model: model)
     }
 
     static func extractText(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = json["text"] as? String else {
-            throw TranscriptionError.network("unparseable transcribe response")
-        }
-        return text
+        try EngineHTTP.extractString(from: data)
     }
 }
 
@@ -108,9 +91,10 @@ public struct OpenAIEngine: TranscriptionEngine {
         // but with almost nothing to spare — and roughly half that as FLAC.
         let flac = try AudioUpload.flac(from: cafURL)
         try AudioLimits.checkUpload(audioBytes: flac.count, provider: .openAI)
-        var form = Multipart()
-        for field in OpenAI.formFields(keywords: keywords) { form.field(field.name, field.value) }
-        form.file("file", filename: "audio.flac", contentType: "audio/flac", data: flac)
+        let form = Multipart(
+            fields: OpenAI.formFields(keywords: keywords),
+            filename: "audio.flac", contentType: "audio/flac", data: flac
+        )
         let data = try await http.post(
             OpenAI.host.appendingPathComponent("v1/audio/transcriptions"), multipart: form, deadline: deadline,
             label: modelID, error: OpenAI.httpError
@@ -120,14 +104,10 @@ public struct OpenAIEngine: TranscriptionEngine {
 
     /// The model resource: 200 means the key works AND can use the model.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await http.get(OpenAI.host.appendingPathComponent("v1/models/\(OpenAI.model)")) else {
-            return .unreachable
-        }
-        switch status {
-        case 200: return .valid
-        case 408, 429, 500...599: return .unreachable
-        case 404: return .rejected("This key can't use \(OpenAI.model)")
-        default: return .rejected(OpenAI.errorInfo(from: data).message)
-        }
+        await http.validateKey(
+            OpenAI.host.appendingPathComponent("v1/models/\(OpenAI.model)"),
+            on404: { _ in "This key can't use \(OpenAI.model)" },
+            errorMessage: { OpenAI.errorInfo(from: $0).message }
+        )
     }
 }

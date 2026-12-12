@@ -34,9 +34,17 @@ public struct RetentionPolicy: Sendable {
         audioRetentionDays: Int = SettingsStore().audioRetentionDays
     ) {
         guard audioRetentionDays < 0, isPurgeEligible(meta, audioRetentionDays: audioRetentionDays) else { return }
-        for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
+        _ = removeAudio(in: folder)
+    }
+
+    private static func removeAudio(in folder: URL) -> Int {
+        var removed = 0
+        for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)]
+        where FileManager.default.fileExists(atPath: audio.path) {
             try? FileManager.default.removeItem(at: audio)
+            removed += 1
         }
+        return removed
     }
 
     /// A partial transcript is not yet the transcript "never keep" waits for:
@@ -55,11 +63,8 @@ public struct RetentionPolicy: Sendable {
         let cutoff = audioRetentionDays < 0
             ? now.addingTimeInterval(60) // everything eligible, incl. just-finished
             : now.addingTimeInterval(-Double(audioRetentionDays) * 86_400)
-        let folders = (try? FileManager.default.contentsOfDirectory(
-            at: recordingsRoot, includingPropertiesForKeys: nil
-        )) ?? []
         var purged = 0
-        for folder in folders where folder.hasDirectoryPath {
+        for folder in FileLayout.sessionFolders(in: recordingsRoot) {
             // Transcript-less cancelled rows are retention-IMMUNE: their audio is
             // the only artifact (the >=10s keep rule preserved it precisely so
             // Retry works), and History advertises "audio kept". Purging it made
@@ -68,15 +73,21 @@ public struct RetentionPolicy: Sendable {
                   meta.startedAt < cutoff,
                   Self.isPurgeEligible(meta, audioRetentionDays: audioRetentionDays)
             else { continue }
-            for audio in [FileLayout.audioCAF(in: folder), FileLayout.audioFLAC(in: folder)] {
-                if FileManager.default.fileExists(atPath: audio.path) {
-                    try? FileManager.default.removeItem(at: audio)
-                    purged += 1
-                }
-            }
+            purged += Self.removeAudio(in: folder)
         }
         if purged > 0 {
             Log.history.info("RetentionPolicy: purged \(purged) audio file(s) older than \(self.audioRetentionDays)d")
         }
+    }
+}
+
+extension HistoryStore {
+    /// Persists `meta` and immediately purges audio under the "never keep" policy.
+    /// Returns `false` if the row was deleted mid-flight so it stays deleted.
+    @discardableResult
+    func persistAndPurge(meta: SessionMeta, folder: URL, audioRetentionDays: Int) -> Bool {
+        guard persist(meta: meta, folder: folder) else { return false }
+        RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays)
+        return true
     }
 }

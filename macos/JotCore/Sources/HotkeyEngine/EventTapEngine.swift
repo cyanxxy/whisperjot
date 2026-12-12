@@ -56,8 +56,6 @@ public final class EventTapEngine: @unchecked Sendable {
     /// internal thread — the owner hops to the main actor, and hands the press
     /// back with `resetGrammar` and `sessionEnded`.
     public var onIntent: ((HotkeyIntent, Int) -> Void)?
-    /// Called when the tap had to be revived (telemetry for the #1 field failure).
-    public var onTapRevived: (() -> Void)?
 
     private let lock = NSLock()
     /// Every consume/pass decision lives here (pure, tested); guarded by `lock`.
@@ -82,39 +80,29 @@ public final class EventTapEngine: @unchecked Sendable {
     }
 
     public func setKey(_ newKey: HotkeyKey) {
-        lock.lock()
-        let fx = router.setKey(newKey, at: ProcessInfo.processInfo.systemUptime)
-        lock.unlock()
+        let fx = lock.withLock { router.setKey(newKey, at: ProcessInfo.processInfo.systemUptime) }
         apply(fx)
     }
 
     public func setDoubleTapLockEnabled(_ enabled: Bool) {
-        lock.lock()
-        router.doubleTapLockEnabled = enabled
-        lock.unlock()
+        lock.withLock { router.doubleTapLockEnabled = enabled }
     }
 
     /// The coordinator refused `press`'s .begin — the grammar's session is phantom.
     public func resetGrammar(press: Int) {
-        lock.lock()
-        router.resetGrammar(press: press)
-        lock.unlock()
+        lock.withLock { router.resetGrammar(press: press) }
     }
 
     /// The coordinator stopped capturing `press`'s session without the
     /// grammar's say-so (pill stop, cap, engine death, sleep) — release any
     /// lock the grammar still holds.
     public func sessionEnded(press: Int) {
-        lock.lock()
-        let fx = router.sessionEnded(press: press)
-        lock.unlock()
+        let fx = lock.withLock { router.sessionEnded(press: press) }
         apply(fx)
     }
 
     public func setExternalSessionActive(_ active: Bool) {
-        lock.lock()
-        router.externalSessionActive = active
-        lock.unlock()
+        lock.withLock { router.externalSessionActive = active }
     }
 
     /// Starts the tap. Returns false (state == .permissionDenied) without Accessibility trust.
@@ -149,8 +137,11 @@ public final class EventTapEngine: @unchecked Sendable {
     }
 
     public func stop() {
-        doubleTapTimer?.cancel(); doubleTapTimer = nil
-        healthTimer?.cancel(); healthTimer = nil
+        // Confined to timerQueue (audit L17) so cancel/nil never races apply().
+        timerQueue.sync {
+            doubleTapTimer?.cancel(); doubleTapTimer = nil
+            healthTimer?.cancel(); healthTimer = nil
+        }
         let (runLoop, tapPort): (CFRunLoop?, CFMachPort?) = lock.withLock {
             let handles = (_runLoop, _tapPort)
             _tapPort = nil
@@ -216,7 +207,6 @@ public final class EventTapEngine: @unchecked Sendable {
                 CGEvent.tapEnable(tap: tapPort, enable: true)
                 Log.hotkey.warning("EventTapEngine: tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public) — re-enabled")
                 resyncKeyState()
-                onTapRevived?()
             }
             return Unmanaged.passUnretained(event)
         }
@@ -227,9 +217,7 @@ public final class EventTapEngine: @unchecked Sendable {
         let decision: HotkeyRouter.Decision
         switch type {
         case .flagsChanged:
-            lock.lock()
-            decision = router.flagsChanged(keyCode: keyCode, flags: event.flags, at: now)
-            lock.unlock()
+            decision = lock.withLock { router.flagsChanged(keyCode: keyCode, flags: event.flags, at: now) }
 
         case .keyDown:
             // Our own synthetic events (the InsertionEngine's ⌘V) are tagged with a
@@ -238,17 +226,13 @@ public final class EventTapEngine: @unchecked Sendable {
                 return Unmanaged.passUnretained(event)
             }
             let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            lock.lock()
-            decision = router.keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now)
-            lock.unlock()
+            decision = lock.withLock { router.keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now) }
 
         case .keyUp:
             guard event.getIntegerValueField(.eventSourceUserData) != SyntheticEventTag.magic else {
                 return Unmanaged.passUnretained(event)
             }
-            lock.lock()
-            decision = router.keyUp(keyCode: keyCode)
-            lock.unlock()
+            decision = lock.withLock { router.keyUp(keyCode: keyCode) }
 
         default:
             return Unmanaged.passUnretained(event)
@@ -258,9 +242,7 @@ public final class EventTapEngine: @unchecked Sendable {
     }
 
     private var currentKey: HotkeyKey {
-        lock.lock()
-        defer { lock.unlock() }
-        return router.key
+        lock.withLock { router.key }
     }
 
     private func apply(_ fx: HotkeyProcessor.Effects) {
@@ -278,9 +260,9 @@ public final class EventTapEngine: @unchecked Sendable {
                 timer.schedule(deadline: .now() + delay)
                 timer.setEventHandler { [weak self] in
                     guard let self else { return }
-                    self.lock.lock()
-                    let fx = self.router.doubleTapTimeout(at: ProcessInfo.processInfo.systemUptime)
-                    self.lock.unlock()
+                    let fx = self.lock.withLock {
+                        self.router.doubleTapTimeout(at: ProcessInfo.processInfo.systemUptime)
+                    }
                     self.apply(fx)
                 }
                 timer.resume()
@@ -301,16 +283,17 @@ public final class EventTapEngine: @unchecked Sendable {
         let key = currentKey
         // Read outside the lock: it is a round-trip to the window server.
         let physicallyDown = Self.isPhysicallyDown(key)
-        lock.lock()
-        guard router.key == key else { lock.unlock(); return } // re-keyed meanwhile
-        let wasHeld = router.keyIsDown
-        let fx = router.resync(keyPhysicallyDown: physicallyDown, at: ProcessInfo.processInfo.systemUptime)
-        let released = wasHeld && !router.keyIsDown
-        lock.unlock()
-        if released {
+        let result: (fx: HotkeyProcessor.Effects, released: Bool)? = lock.withLock {
+            guard router.key == key else { return nil } // re-keyed meanwhile
+            let wasHeld = router.keyIsDown
+            let fx = router.resync(keyPhysicallyDown: physicallyDown, at: ProcessInfo.processInfo.systemUptime)
+            return (fx, wasHeld && !router.keyIsDown)
+        }
+        guard let result else { return }
+        if result.released {
             Log.hotkey.warning("EventTapEngine: \(key.rawValue, privacy: .public) released while the tap was off — synthesized key-up")
         }
-        apply(fx)
+        apply(result.fx)
     }
 
     /// The HID-level state, which our session tap's consumption never touches.
@@ -351,9 +334,11 @@ public final class EventTapEngine: @unchecked Sendable {
             guard revived else { return }
             Log.hotkey.warning("EventTapEngine: health poll found tap disabled — re-enabled")
             self.resyncKeyState() // takes the lock itself, so never inside it
-            self.onTapRevived?()
         }
         timer.resume()
-        healthTimer = timer
+        timerQueue.async { [weak self] in
+            self?.healthTimer?.cancel()
+            self?.healthTimer = timer
+        }
     }
 }

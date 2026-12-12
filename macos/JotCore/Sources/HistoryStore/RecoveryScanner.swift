@@ -82,8 +82,7 @@ public final class RecoveryScanner {
             switch disposition {
             case .surfaceStoredTranscript:
                 meta.status = .recovered
-                guard store.persist(meta: meta, folder: folder) else { continue }
-                RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
+                guard store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays()) else { continue }
                 if index == 0 {
                     onRecovered?(Self.recoveredMessage(for: meta))
                 }
@@ -95,26 +94,10 @@ public final class RecoveryScanner {
 
             case .autoTranscribe:
                 do {
-                    // Crashed sessions never wrote a duration — estimate from the
-                    // CAF so the network deadline scales properly (audit #7).
-                    let duration = meta.audioDurationSeconds
-                        ?? FileLayout.estimatedDuration(ofCAF: cafURL)
-                        ?? 60
-                    let context = DictationContext(
-                        targetAppBundleID: meta.targetAppBundleID,
-                        targetAppName: meta.targetAppName
-                    )
-                    let result = try await transcription.transcribe(
-                        audioURL: cafURL, durationSeconds: duration, context: context
-                    )
-                    meta.rawTranscript = result.rawTranscript
-                    meta.cleanedTranscript = result.cleanedTranscript
-                    meta.modelID = result.modelID
-                    if result.isPartial { meta.errorCode = SessionMeta.partialTranscriptCode }
-                    meta.status = .recovered // text ready, user decides in History — never on the clipboard
+                    let result = try await transcription.transcribeSaved(meta, cafURL: cafURL)
+                    meta.applyRecovered(result)
                     // Deleted while the upload ran (Delete All at launch): stay deleted.
-                    guard store.persist(meta: meta, folder: folder) else { continue }
-                    RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
+                    guard store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays()) else { continue }
                     onRecovered?(Self.recoveredMessage(for: meta))
                     Log.history.info("RecoveryScanner: recovered \(record.id, privacy: .public)")
                 } catch {
@@ -143,30 +126,18 @@ public final class RecoveryScanner {
         var meta = original
         // Path state is unknown this early; it doesn't matter — offline and
         // transient both land in the queue, which tells them apart later.
-        switch RetryDisposition.classify(error, online: true) {
-        case .offline:
-            meta.status = .queuedForRetry
-            meta.errorCode = "offline"
-        case .transient(let code):
-            meta.status = .queuedForRetry
-            meta.errorCode = code
-        case .throttled:
-            meta.status = .queuedForRetry
-            meta.errorCode = "rate_limit"
-        case .accountWall(_, let code):
-            // failed + "auth"/"quota": re-sent on the next launch, key change
-            // or (quota) new quota day — exactly when they can succeed.
-            meta.status = .failed
-            meta.errorCode = code
-        case .configWall(let message):
-            meta.status = .failed
-            meta.errorCode = "model"
-            meta.errorMessage = message
-        case .permanent(let code, let message):
-            meta.status = .failed
-            meta.errorCode = code
-            meta.errorMessage = message
-        }
+        let (status, code, message): (SessionMeta.Status, String, String?) =
+            switch RetryDisposition.classify(error, online: true) {
+            case .offline: (.queuedForRetry, "offline", nil)
+            case .transient(let code): (.queuedForRetry, code, nil)
+            case .throttled: (.queuedForRetry, "rate_limit", nil)
+            case .accountWall(_, let code): (.failed, code, nil)
+            case .configWall(let message): (.failed, "model", message)
+            case .permanent(let code, let message): (.failed, code, message)
+            }
+        meta.status = status
+        meta.errorCode = code
+        if let message { meta.errorMessage = message }
         store.persist(meta: meta, folder: folder)
         Log.history.warning("RecoveryScanner: recovery transcription failed — \(meta.status.rawValue, privacy: .public)/\(meta.errorCode ?? "-", privacy: .public) (\(error))")
     }

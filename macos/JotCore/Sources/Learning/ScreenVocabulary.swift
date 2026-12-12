@@ -87,6 +87,43 @@ public enum ScreenVocabulary {
         return out
     }
 
+    /// End-to-end screen-hint collection for a live dictation when "Use words on
+    /// screen" is enabled. Reading, scrubbing and ranking run off the main actor;
+    /// lexicon lookups run in small main-actor chunks so `NSSpellChecker` never
+    /// stalls recording frames or pill animations.
+    public static func collectTerms(for context: DictationContext) async -> [String] {
+        guard SettingsStore().useScreenContext, let pid = context.targetPID,
+              let text = await ScreenTextReader().read(pid: pid) else { return [] }
+        let known = Set(DictionaryStore().vocabulary().map { $0.lowercased() })
+        let candidates = rankedCandidates(in: text, excluding: known)
+        guard !candidates.isEmpty else { return [] }
+
+        let chunkSize = 16
+        var terms: [String] = []
+        var index = 0
+        while index < candidates.count, terms.count < maxTerms, !Task.isCancelled {
+            let end = min(index + chunkSize, candidates.count)
+            let batch = Array(candidates[index..<end])
+            let remaining = maxTerms - terms.count
+            let accepted = await MainActor.run { () -> [String] in
+                let learner = EditLearner(isOrdinaryWord: SystemLexicon.isOrdinaryWord)
+                var out: [String] = []
+                for candidate in batch {
+                    guard out.count < remaining else { break }
+                    if !learner.isOrdinary(candidate) { out.append(candidate) }
+                }
+                return out
+            }
+            terms.append(contentsOf: accepted)
+            index = end
+            if index < candidates.count, terms.count < maxTerms {
+                await Task.yield()
+            }
+        }
+        Log.learning.info("screen hints: \(terms.count) from \(context.targetAppBundleID ?? "unknown app", privacy: .public)")
+        return terms
+    }
+
     private struct Candidate {
         var term: String
         var count = 0

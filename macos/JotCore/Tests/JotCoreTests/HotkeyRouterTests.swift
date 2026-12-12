@@ -94,7 +94,7 @@ final class HotkeyRouterTests: XCTestCase {
 
     func testHeldRightCommandThenSpaceLocks() {
         router = HotkeyRouter(key: .rightCommand)
-        router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
+        _ = router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
         let d = keyDown(space, flags: rightCmd, at: 0.6)
         XCTAssertTrue(d.consume)
         XCTAssertEqual(d.effects.intents, [.lockIn])
@@ -102,7 +102,7 @@ final class HotkeyRouterTests: XCTestCase {
 
     func testQuickControlSpacePassesThroughForRightControl() {
         router = HotkeyRouter(key: .rightControl)
-        router.flagsChanged(keyCode: 62, flags: rightCtl, at: 0)
+        _ = router.flagsChanged(keyCode: 62, flags: rightCtl, at: 0)
         XCTAssertFalse(keyDown(space, flags: rightCtl, at: 0.1).consume, "⌃Space switches input source")
     }
 
@@ -114,7 +114,7 @@ final class HotkeyRouterTests: XCTestCase {
         XCTAssertNotEqual(d.effects.intents, [.lockIn])
         // Right ⌘ held with Left ⌘ too: the other side counts as another modifier.
         router = HotkeyRouter(key: .rightCommand)
-        router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
+        _ = router.flagsChanged(keyCode: 54, flags: rightCmd, at: 0)
         let both = CGEventFlags(rawValue: rightCmd.rawValue | leftCmd.rawValue)
         XCTAssertFalse(keyDown(space, flags: both, at: 3).consume)
     }

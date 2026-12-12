@@ -41,7 +41,6 @@ public struct NoiseFloorEstimator: Sendable {
     private var samples: [Double] = []
 
     public private(set) var peakDB: Double = AudioLevelCurve.floorDBFS
-    public private(set) var sampleCount: Int = 0
 
     public init(capacity: Int = 600) {
         self.capacity = max(Self.minimumSamples, capacity)
@@ -51,7 +50,6 @@ public struct NoiseFloorEstimator: Sendable {
     public mutating func ingest(level: Float) {
         let db = AudioLevelCurve.dBFS(fromLevel: level)
         peakDB = max(peakDB, db)
-        sampleCount += 1
         if samples.count == capacity { samples.removeFirst() }
         samples.append(db)
     }

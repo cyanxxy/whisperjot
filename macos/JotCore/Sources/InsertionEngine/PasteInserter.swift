@@ -252,9 +252,7 @@ public final class PasteInserter {
     /// that promise where it matters: it returns the moment the clipboard is
     /// read, and spends the delay only on a paste that nothing took.
     public func paste(_ text: String) async -> Result {
-        supersedeAwaitedRead()
-        restoreTask?.cancel()
-        restoreTask = nil
+        cancelPendingWork()
         let snapshot: [ItemData]
         if let pending, pasteboard.changeCount == pending.changeCount {
             // Our previous transcript is still what's on the clipboard and its
@@ -376,55 +374,43 @@ public final class PasteInserter {
             guard !Task.isCancelled, let self,
                   let pending = self.pending, pending.changeCount == ourChangeCount else { return }
             self.pending = nil
-            // Restore only if nothing else touched the pasteboard since our
-            // write — a user copy mid-flight wins. An empty snapshot restores
-            // an empty clipboard: that IS what the user had.
-            if self.pasteboard.changeCount == ourChangeCount,
-               self.pasteboard.readItems().first?[Self.sessionMarker] != nil {
-                self.pasteboard.replaceContents(with: pending.snapshot)
-            }
+            self.restoreIfStillOurs(pending)
         }
     }
 
-    /// A newer write owns the clipboard now, so the paste waiting on its
-    /// promise has nothing left to learn: let it go rather than have it time
-    /// out a second later and report the newer text as its own, unread.
-    private func supersedeAwaitedRead() {
+    private func cancelPendingWork() {
         awaitedRead?.settle(.superseded)
         awaitedRead = nil
-    }
-
-    private func abandon(_ read: ReadWait) {
-        if awaitedRead === read { awaitedRead = nil }
-    }
-
-    /// Hands the user's clipboard back now instead of when the timer says.
-    ///
-    /// For quitting. A promise is kept by this process, so one nobody has read
-    /// yet dies with it and leaves a clipboard that pastes nothing; and the
-    /// fixed-delay path strands the transcript there instead, in place of
-    /// whatever the user had copied.
-    public func restoreNow() {
-        supersedeAwaitedRead()
         restoreTask?.cancel()
         restoreTask = nil
-        guard let pending else { return }
-        self.pending = nil
+    }
+
+    /// Restore only if nothing else touched the pasteboard since our write —
+    /// a user copy mid-flight wins.
+    private func restoreIfStillOurs(_ pending: PendingRestore) {
         if pasteboard.changeCount == pending.changeCount,
            pasteboard.readItems().first?[Self.sessionMarker] != nil {
             pasteboard.replaceContents(with: pending.snapshot)
         }
     }
 
+    private func abandon(_ read: ReadWait) {
+        if awaitedRead === read { awaitedRead = nil }
+    }
+
+    /// Hands the user's clipboard back now instead of when the timer says (for quitting).
+    public func restoreNow() {
+        cancelPendingWork()
+        guard let pending else { return }
+        self.pending = nil
+        restoreIfStillOurs(pending)
+    }
+
     /// Puts text on the clipboard WITHOUT restore — the tier-3 floor and the
     /// focus-changed path ("Copied — press ⌘V"). Marked transient so clipboard
     /// managers don't archive transcripts (audit L22).
     public func copyOnly(_ text: String) {
-        // This write is meant to stay. The changeCount guard would already
-        // stop a pending restore from undoing it; drop it explicitly anyway.
-        supersedeAwaitedRead()
-        restoreTask?.cancel()
-        restoreTask = nil
+        cancelPendingWork()
         pending = nil
         var item: ItemData = [:]
         item[.string] = Data(text.utf8)
@@ -442,22 +428,7 @@ public final class PasteInserter {
     }
 
     private static func postCmdV() async -> Bool {
-        guard let source = CGEventSource(stateID: .privateState) else { return false }
-        let keyCode = CGKeyCode(Sauce.shared.keyCode(for: .v))
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-            return false
-        }
-        for event in [down, up] {
-            event.flags = .maskCommand
-            event.setIntegerValueField(.eventSourceUserData, value: SyntheticEventTag.magic)
-        }
-        down.post(tap: .cghidEventTap)
-        // Yield, don't block: zero-gap synthetic keystrokes are dedupe-prone in
-        // Chromium, but the wait belongs off the main thread.
-        try? await Task.sleep(nanoseconds: 10_000_000)
-        up.post(tap: .cghidEventTap)
-        return true
+        await SyntheticEventTag.postKeystroke(CGKeyCode(Sauce.shared.keyCode(for: .v)), flags: .maskCommand)
     }
 
     /// What of the clipboard is the user's to have back. Our own transcript

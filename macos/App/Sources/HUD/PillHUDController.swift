@@ -14,7 +14,6 @@
 
 import AppKit
 import SwiftUI
-import JotCore
 
 /// Owns the non-activating NSPanel that hosts the pill. Fixed-size panel; the pill
 /// animates its own bounds inside (avoids NSWindow frame-animation jank).
@@ -41,31 +40,26 @@ final class PillHUDController {
         panel.becomesKeyOnlyIfNeeded = true
         panel.acceptsMouseMovedEvents = true
         panel.contentView = NSHostingView(
-            rootView: PillRootView(model: model)
+            rootView: VStack {
+                Spacer(minLength: 0)
+                PillView(model: model)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, JotUI.Spacing.xs)
         )
-        reposition()
+        repositionToActiveScreen()
     }
 
     func show() {
-        reposition()
+        repositionToActiveScreen()
         panel.orderFrontRegardless()
     }
 
-    /// Called at each session start so the pill follows the display the user is
-    /// actually dictating on (audit L14 — it used to stick to the launch screen).
+    /// Bottom-center of the screen hosting the focused window — where the text
+    /// will actually land. Falls back to mouse screen, then main screen.
+    /// Called at each session start so the pill follows the active display
+    /// without jumping mid-session (spec §1.1).
     func repositionToActiveScreen() {
-        reposition()
-    }
-
-    func hide() {
-        panel.orderOut(nil)
-    }
-
-    /// Bottom-center of the screen hosting the FOCUSED window — where the text
-    /// will actually land. Mouse position is only a fallback: keyboard-first
-    /// users routinely dictate on one display with the pointer parked on
-    /// another (production pass 2). Doesn't jump mid-session (spec §1.1).
-    private func reposition() {
         let screen = Self.screenOfFocusedWindow()
             ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
             ?? NSScreen.main
@@ -100,18 +94,5 @@ final class PillHUDController {
         guard let primary = NSScreen.screens.first else { return nil }
         let cocoaPoint = NSPoint(x: midX, y: primary.frame.maxY - midY)
         return NSScreen.screens.first(where: { $0.frame.contains(cocoaPoint) })
-    }
-}
-
-private struct PillRootView: View {
-    let model: PillModel
-
-    var body: some View {
-        VStack {
-            Spacer(minLength: 0)
-            PillView(model: model)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 8)
     }
 }

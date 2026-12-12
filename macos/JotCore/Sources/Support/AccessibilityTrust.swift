@@ -113,6 +113,11 @@ public enum AccessibilityTrust {
         string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
     )!
 
+    @MainActor
+    public static func openMicrophoneSettings() {
+        NSWorkspace.shared.open(microphoneSettingsURL)
+    }
+
     /// Asks for the grant: raises the system prompt where there still is one,
     /// files the app's row, and opens the list so the user can switch it on —
     /// or add it with **+**. A no-op once trusted. For a first run; the menu's

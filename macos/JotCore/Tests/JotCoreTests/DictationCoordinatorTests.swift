@@ -182,7 +182,7 @@ final class DictationCoordinatorTests: XCTestCase {
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
             secureInputActive: { secureInput },
-            makeLiveSession: makeLiveSession,
+            makeLiveSession: { _ in makeLiveSession() },
             screenTerms: screenTerms
         )
         lastCoordinator = coordinator
@@ -1063,7 +1063,7 @@ extension DictationCoordinatorTests {
         c.onSessionDiscard = { discarded.append($0) }
         capture.result = AudioCaptureResult(
             framesWritten: 16_000, durationSeconds: 1.0,
-            peakLevel: 0, writtenPeakLevel: 0, peakIsTrustworthy: false
+            peakLevel: 0, peakIsTrustworthy: false
         )
         c.handle(.begin)
         await pump()
@@ -1081,7 +1081,7 @@ extension DictationCoordinatorTests {
         c.onSessionDiscard = { discarded.append($0) }
         capture.result = AudioCaptureResult(
             framesWritten: 16_000, durationSeconds: 1.0,
-            peakLevel: 0, writtenPeakLevel: 0, peakIsTrustworthy: false
+            peakLevel: 0, peakIsTrustworthy: false
         )
         c.handle(.begin)
         await pump()
@@ -1182,7 +1182,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSessionWithScreenTerms: { getter in
+            makeLiveSession: { getter in
                 let live = SlowFallbackLive(fetchTerms: getter)
                 liveBox = live
                 return live
@@ -1219,7 +1219,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSessionWithScreenTerms: { _ in live },
+            makeLiveSession: { _ in live },
             shouldDiscardAsNoSpeech: { _ in true }
         )
         lastCoordinator = c
@@ -1247,7 +1247,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSessionWithScreenTerms: { _ in live },
+            makeLiveSession: { _ in live },
             postProcessLive: { result, _ in
                 TranscriptionResult(
                     rawTranscript: result.rawTranscript,

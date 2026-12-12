@@ -206,9 +206,7 @@ public enum KeychainStore {
 
     // MARK: - Read
 
-    public static func loadAPIKey() -> String? { loadAPIKey(.gemini) }
-
-    public static func loadAPIKey(_ account: Account) -> String? {
+    public static func loadAPIKey(_ account: Account = .gemini) -> String? {
         let known = withMemory(account) { ($0.cachedKey, $0.unreadable) }
         if let key = known.0 { return key }
         // Already refused this launch: another query would only raise the
@@ -356,10 +354,13 @@ public enum KeychainStore {
         let refused = isSavedKeyUnreadable(account) || loginItemIsForeign(account)
         for dataProtection in [true, false] {
             let query = baseQuery(account, dataProtection: dataProtection)
+            func replace() -> OSStatus {
+                SecItemDelete(query as CFDictionary)
+                return SecItemAdd(addAttributes(for: key, account, dataProtection: dataProtection) as CFDictionary, nil)
+            }
             var status: OSStatus
             if !dataProtection, refused {
-                SecItemDelete(query as CFDictionary)
-                status = SecItemAdd(addAttributes(for: key, account, dataProtection: dataProtection) as CFDictionary, nil)
+                status = replace()
             } else {
                 status = SecItemUpdate(
                     query as CFDictionary,
@@ -370,8 +371,7 @@ public enum KeychainStore {
                 status = SecItemAdd(addAttributes(for: key, account, dataProtection: dataProtection) as CFDictionary, nil)
             } else if !dataProtection, isAccessDenied(status) {
                 Log.permissions.info("KeychainStore: login item not writable by this build (\(status)) — replacing it")
-                SecItemDelete(query as CFDictionary)
-                status = SecItemAdd(addAttributes(for: key, account, dataProtection: dataProtection) as CFDictionary, nil)
+                status = replace()
             }
             if status == errSecSuccess {
                 // loadAPIKey reads data-protection first, so a leftover login
@@ -410,20 +410,5 @@ public enum KeychainStore {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
         }
         return deleted
-    }
-
-    /// Dev bootstrap until onboarding (M7): if ~/.config/jot/apikey.dev
-    /// exists, migrate its contents into the Keychain and DELETE the file. Lets
-    /// contributors seed a key without any UI, without leaving plaintext behind.
-    public static func migrateDevKeyFileIfPresent() {
-        let fileURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/jot/apikey.dev")
-        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
-        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        if saveAPIKey(key) {
-            try? FileManager.default.removeItem(at: fileURL)
-            Log.permissions.info("KeychainStore: migrated dev key file into Keychain (file deleted)")
-        }
     }
 }

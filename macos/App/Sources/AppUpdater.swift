@@ -67,8 +67,6 @@ final class AppUpdater: NSObject, @preconcurrency SPUStandardUserDriverDelegate 
 
     var canCheck: Bool { controller.updater.canCheckForUpdates }
 
-    var lastCheck: Date? { controller.updater.lastUpdateCheckDate }
-
     /// Also how an update that is waiting is brought to the front.
     func checkNow() {
         NSApp.activate(ignoringOtherApps: true)

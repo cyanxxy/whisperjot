@@ -22,45 +22,23 @@ import Foundation
 /// System Settings → Keyboard → "Press 🌐 key to" → "Do Nothing" (research:
 /// macos-architecture.md §a).
 public enum FnUsageAdvisor {
-    public enum GlobeKeyAction: Equatable, Sendable {
-        /// Pref missing = OS default behavior (emoji picker on most Macs) — conflict.
-        case systemDefault
-        case changeInputSource // 1
-        case showEmoji // 2
-        case startDictation // 3
-        case doNothing // 0
-        case unknown(Int)
-
-        public var conflictsWithFnHotkey: Bool {
-            switch self {
-            case .doNothing: return false
-            default: return true
-            }
-        }
-    }
-
-    public static func currentGlobeKeyAction() -> GlobeKeyAction {
-        guard let value = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int else {
-            return .systemDefault
-        }
-        switch value {
-        case 0: return .doNothing
-        case 1: return .changeInputSource
-        case 2: return .showEmoji
-        case 3: return .startDictation
-        default: return .unknown(value)
-        }
+    /// True unless System Settings → Keyboard → "Press 🌐 key to" is set to
+    /// "Do Nothing" (`AppleFnUsageType == 0`). Missing pref defaults to the
+    /// OS emoji/input action, which conflicts with using fn as the dictation key.
+    public static var globeKeyConflictsWithFn: Bool {
+        (CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int) != 0
     }
 
     /// Deep link to the Keyboard pane where "Press 🌐 key to" lives.
-    public static let keyboardSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!
+    public static func openKeyboardSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else { return }
+        NSWorkspace.shared.open(url)
+    }
 
     /// Karabiner-Elements' virtual HID driver grabs fn before our tap — warn the user.
     public static func karabinerIsPresent() -> Bool {
-        let apps = NSWorkspace.shared.runningApplications
-        if apps.contains(where: { $0.bundleIdentifier?.hasPrefix("org.pqrs.Karabiner") == true }) {
-            return true
-        }
-        return FileManager.default.fileExists(atPath: "/Applications/Karabiner-Elements.app")
+        NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier?.hasPrefix("org.pqrs.Karabiner") == true
+        } || FileManager.default.fileExists(atPath: "/Applications/Karabiner-Elements.app")
     }
 }

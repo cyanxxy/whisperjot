@@ -62,6 +62,60 @@ public enum TranscriptionError: Error, Equatable, Sendable {
     /// an empty answer. Only the detector raises this — never a model.
     case noSpeech
     case safetyBlocked
+
+    /// Persisted `SessionMeta.errorCode` for this error (pinned by shared vectors).
+    var errorCode: String {
+        switch self {
+        case .offline: return "offline"
+        case .network: return "network"
+        case .badRequest: return "bad_request"
+        case .auth: return "auth"
+        case .modelUnavailable: return "model"
+        case .rateLimitedDaily: return "quota"
+        case .rateLimitedTransient: return "rate_limit"
+        case .timeout: return "timeout"
+        case .localModel: return "local_model"
+        case .emptyTranscript: return "empty"
+        case .noSpeech: return "no_speech"
+        case .safetyBlocked: return "safety"
+        }
+    }
+
+    var failure: DictationFailure {
+        switch self {
+        case .offline, .network: return .network
+        case .badRequest: return .badRequest
+        case .auth: return .auth
+        case .modelUnavailable: return .modelAccess
+        case .rateLimitedDaily: return .quotaExhausted
+        case .rateLimitedTransient: return .rateLimited
+        case .timeout: return .timeout
+        case .localModel: return .localModel
+        case .emptyTranscript, .noSpeech: return .validation
+        case .safetyBlocked: return .safetyBlocked
+        }
+    }
+
+    var errorDetail: String? {
+        switch self {
+        case .badRequest(let message), .localModel(let message): return message
+        case .modelUnavailable(let model, let detail): return detail ?? "model \(model) not accessible"
+        default: return nil
+        }
+    }
+}
+
+extension TranscriptionServicing {
+    /// Transcribes a persisted CAF for retry or crash recovery, estimating duration if missing.
+    func transcribeSaved(_ meta: SessionMeta, cafURL: URL) async throws -> TranscriptionResult {
+        try await transcribe(
+            audioURL: cafURL,
+            durationSeconds: meta.audioDurationSeconds
+                ?? FileLayout.estimatedDuration(ofCAF: cafURL)
+                ?? 60,
+            context: meta.dictationContext
+        )
+    }
 }
 
 /// Snapshot of where the user was dictating, captured at hotkey-down.

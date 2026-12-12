@@ -72,28 +72,16 @@ public struct GGUFEngine: TranscriptionEngine {
         let samples = try Self.samples(of: cafURL)
         guard !samples.isEmpty else { throw TranscriptionError.emptyTranscript }
         let until = ContinuousClock.now + .seconds(deadline)
-        do {
-            let raw = try await GeminiClient.withDeadline(seconds: deadline) {
-                try await GGUFRuntime.shared.transcribe(
-                    samples: samples, artifact: artifact, vocabulary: keywords, until: until
-                )
-            }
-            let text = LocalTranscriptHygiene.strip(raw.text)
-            if text.isEmpty, !raw.text.isEmpty {
-                Log.transcription.info("\(artifact.id, privacy: .public) produced only a model artifact — reading it as silence")
-                throw TranscriptionError.emptyTranscript
-            }
-            guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
-            return EngineTranscript(text: text, isPartial: raw.stoppedEarly)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as TranscriptionError {
-            throw error
-        } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.localModel("gguf: no answer within the deadline")
-        } catch {
-            throw TranscriptionError.localModel("gguf: \(error.localizedDescription)")
+        let result = try await LocalEngine.run(
+            errorPrefix: "gguf", artifactLabel: artifact.id, deadline: deadline
+        ) {
+            let raw = try await GGUFRuntime.shared.transcribe(
+                samples: samples, artifact: artifact, vocabulary: keywords, until: until
+            )
+            return EngineTranscript(text: raw.text, isPartial: raw.stoppedEarly)
         }
+        guard !result.text.isEmpty else { throw TranscriptionError.emptyTranscript }
+        return result
     }
 
     /// The capture CAF as the 16 kHz mono float samples the library takes.
@@ -298,7 +286,7 @@ actor GGUFRuntime {
             architecture: artifact.architecture, reportedMilliseconds: Self.reportedCeiling(of: created)
         )
         Log.transcription.info(
-            "loaded \(artifact.id, privacy: .public) on \(self.onCPU ? "the CPU" : "Metal", privacy: .public) in \(Self.milliseconds(since: started), privacy: .public) ms, window \(self.window.map { "\($0 / 16) ms" } ?? "unbounded", privacy: .public)"
+            "loaded \(artifact.id, privacy: .public) on \(self.onCPU ? "the CPU" : "Metal", privacy: .public) in \(started.elapsedMilliseconds, privacy: .public) ms, window \(self.window.map { "\($0 / 16) ms" } ?? "unbounded", privacy: .public)"
         )
         return created
     }
@@ -328,11 +316,6 @@ actor GGUFRuntime {
             "unloaded \(self.loadedID ?? "GGUF model", privacy: .public) after \(idle.components.seconds, privacy: .public)s idle"
         )
         unload()
-    }
-
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
-        let elapsed = ContinuousClock.now - start
-        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
     }
     #else
     func transcribe(

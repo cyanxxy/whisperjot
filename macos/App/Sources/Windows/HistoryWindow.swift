@@ -14,8 +14,9 @@
 
 import AppKit
 import AVFoundation
-import SwiftUI
 import JotCore
+import Observation
+import SwiftUI
 
 /// The History pane of the main window: proof that nothing is ever lost.
 /// Stats up top, day-grouped searchable list, row → detail sheet with
@@ -33,9 +34,7 @@ struct HistoryPane: View {
     @State private var detailRecord: DictationRecord?
     @State private var showAllAttention = false
     @State private var confirmingDiscardAll = false
-    @State private var hotkeyName = SettingsStore().hotkeyKey.displayName
-    @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme.typeGrade }
+    private let settings = ObservableSettings.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,11 +46,6 @@ struct HistoryPane: View {
             }
         }
         .onAppear(perform: reload)
-        .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            if note.object as? String == "hotkeyKey" {
-                hotkeyName = SettingsStore().hotkeyKey.displayName
-            }
-        }
         // Live pane: dictations landing, retries draining, and deletions all
         // announce themselves — no polling, no guessed delays.
         .onReceive(
@@ -97,7 +91,7 @@ struct HistoryPane: View {
                     .foregroundStyle(.secondary)
                 TextField("Search your dictations", text: $query)
                     .textFieldStyle(.plain)
-                    .font(JotUI.TypeScale.body(grad: grad))
+                    .jotFont(.body)
                     .onChange(of: query) { _, _ in reload() }
             }
             .padding(.horizontal, JotUI.Spacing.s)
@@ -112,26 +106,31 @@ struct HistoryPane: View {
     private func stat(value: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(value)
-                .font(JotUI.TypeScale.title(grad: grad))
+                .jotFont(.title)
                 .monospacedDigit()
                 // A dictation landing while the pane is open rolls the counts
                 // up rather than cutting to the new number.
                 .contentTransition(.numericText())
             Text(label)
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .foregroundStyle(.secondary)
         }
     }
 
     // MARK: - List
 
-    private var groupedTimeline: [(day: String, items: [DictationRecord])] {
+    @MainActor
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.doesRelativeDateFormatting = true
+        return formatter
+    }()
+
+    private var groupedTimeline: [(day: String, items: [DictationRecord])] {
         var groups: [(String, [DictationRecord])] = []
         for record in timeline {
-            let day = formatter.string(from: record.startedAt)
+            let day = Self.dayFormatter.string(from: record.startedAt)
             if groups.last?.0 == day {
                 groups[groups.count - 1].1.append(record)
             } else {
@@ -141,20 +140,15 @@ struct HistoryPane: View {
         return groups.map { (day: $0.0, items: $0.1) }
     }
 
-    /// Rows needing action (retryable) — pinned above the timeline of words.
-    private var attention: [DictationRecord] {
-        records.filter { record in
-            record.displayText.isEmpty || SessionMeta.Status(rawValue: record.status) == .queuedForRetry
-                || SessionMeta.Status(rawValue: record.status) == .failed
-        }
+    private static func needsAttention(_ record: DictationRecord) -> Bool {
+        let status = SessionMeta.Status(rawValue: record.status)
+        return record.displayText.isEmpty || status == .queuedForRetry || status == .failed
     }
 
-    private var timeline: [DictationRecord] {
-        records.filter { record in
-            !record.displayText.isEmpty && SessionMeta.Status(rawValue: record.status) != .queuedForRetry
-                && SessionMeta.Status(rawValue: record.status) != .failed
-        }
-    }
+    /// Rows needing action (retryable) — pinned above the timeline of words.
+    private var attention: [DictationRecord] { records.filter(Self.needsAttention) }
+
+    private var timeline: [DictationRecord] { records.filter { !Self.needsAttention($0) } }
 
     private var recordList: some View {
         List {
@@ -169,20 +163,20 @@ struct HistoryPane: View {
                             showAllAttention.toggle()
                         }
                         .buttonStyle(.link)
-                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .jotFont(.labelSmall)
                     }
                 } header: {
                     HStack(spacing: JotUI.Spacing.xxs) {
                         Circle().fill(JotUI.Colors.gYellow).frame(width: 6, height: 6)
                         Text("Needs attention (\(attention.count))")
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .jotFont(.labelSmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Discard All") {
                             confirmingDiscardAll = true
                         }
                         .buttonStyle(.link)
-                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .jotFont(.labelSmall)
                         .confirmationDialog(
                             "Discard all \(attention.count) recordings that need attention? Their audio will be deleted.",
                             isPresented: $confirmingDiscardAll
@@ -204,7 +198,7 @@ struct HistoryPane: View {
                     }
                 } header: {
                     Text(group.day)
-                        .font(JotUI.TypeScale.labelSmall(grad: grad))
+                        .jotFont(.labelSmall)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -220,11 +214,11 @@ struct HistoryPane: View {
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(attentionTitle(record))
-                        .font(JotUI.TypeScale.body(grad: grad))
+                        .jotFont(.body)
                         .foregroundStyle(.primary)
                     if let message = record.errorMessage, !message.isEmpty {
                         Text(message)
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .jotFont(.labelSmall)
                             .foregroundStyle(JotUI.Colors.error)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -236,7 +230,7 @@ struct HistoryPane: View {
                         }
                         Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
                     }
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -304,7 +298,7 @@ struct HistoryPane: View {
             HStack(spacing: JotUI.Spacing.s) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(record.displayText.isEmpty ? "—" : String(record.displayText.prefix(110)))
-                        .font(JotUI.TypeScale.body(grad: grad))
+                        .jotFont(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     HStack(spacing: JotUI.Spacing.xs) {
@@ -319,7 +313,7 @@ struct HistoryPane: View {
                             Text("Some words may be missing")
                         }
                     }
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -332,7 +326,7 @@ struct HistoryPane: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Copy") { copy(record) }
+            Button("Copy") { Self.copyToPasteboard(record.displayText) }
             Button("Retry Transcription") { onRetry(record) }
             Divider()
             Button("Delete", role: .destructive) {
@@ -344,22 +338,19 @@ struct HistoryPane: View {
 
     @ViewBuilder
     private func statusChip(_ record: DictationRecord) -> some View {
-        // Timeline rows all carry words; only paste-state chips remain relevant
-        // (failures live in the Needs-attention shelf above).
         switch SessionMeta.Status(rawValue: record.status) {
         case .awaitingChip:
-            // Only trustworthy for a few minutes — the clipboard moves on.
             if Date().timeIntervalSince(record.startedAt) < 300 {
-                chip("Ready to paste", color: JotUI.Colors.primary)
+                PillChip(text: "Ready to paste", color: JotUI.Colors.primary)
             } else {
-                chip("Wasn't pasted", color: Color.secondary)
+                PillChip(text: "Wasn't pasted", color: .secondary)
             }
         case .recovered:
-            chip("Recovered", color: JotUI.Colors.primary)
+            PillChip(text: "Recovered", color: JotUI.Colors.primary)
         case .heldSecure:
-            chip("Kept — secure field", color: Color.secondary)
+            PillChip(text: "Kept — secure field", color: .secondary)
         case .cancelled:
-            chip("Cancelled", color: Color.secondary)
+            PillChip(text: "Cancelled", color: .secondary)
         default:
             EmptyView()
         }
@@ -386,15 +377,6 @@ struct HistoryPane: View {
         }
     }
 
-    private func chip(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(JotUI.TypeScale.labelSmall(grad: grad))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.12)))
-    }
-
     private var emptyState: some View {
         VStack(spacing: JotUI.Spacing.m) {
             Spacer()
@@ -406,9 +388,9 @@ struct HistoryPane: View {
                 }
             }
             Text("Nothing here yet")
-                .font(JotUI.TypeScale.title(grad: grad))
-            Text("Hold \(hotkeyName) and say hello.")
-                .font(JotUI.TypeScale.body(grad: grad))
+                .jotFont(.title)
+            Text("Hold \(settings.hotkeyKey.displayName) and say hello.")
+                .jotFont(.body)
                 .foregroundStyle(.secondary)
             Spacer()
         }
@@ -417,10 +399,10 @@ struct HistoryPane: View {
 
     // MARK: - Actions
 
-    private func copy(_ record: DictationRecord) {
+    static func copyToPasteboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(record.displayText, forType: .string)
+        pasteboard.setString(text, forType: .string)
     }
 
     private func reload() {
@@ -452,7 +434,6 @@ private struct RecordDetailSheet: View {
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
     @State private var showRaw = false
     @State private var editing = false
     @State private var draft = ""
@@ -461,8 +442,7 @@ private struct RecordDetailSheet: View {
     @State private var draftBase = ""
     /// The fix just saved; the record handed in predates it.
     @State private var savedText: String?
-    @StateObject private var audioPlayer = AudioClipPlayer()
-    private var grad: CGFloat { scheme.typeGrade }
+    @State private var audioPlayer = AudioClipPlayer()
 
     var body: some View {
         VStack(alignment: .leading, spacing: JotUI.Spacing.m) {
@@ -492,49 +472,40 @@ private struct RecordDetailSheet: View {
                         onSave(draftBase, fixed)
                     }
                     .keyboardShortcut("s", modifiers: .command)
-                } else {
-                    if !editableText.isEmpty {
-                        Button {
-                            startEditing()
-                            showRaw = false
-                            editing = true
-                        } label: {
-                            Label("Fix", systemImage: "pencil")
-                        }
-                        .help("Correct a word and \(AppIdentity.displayName) learns it for next time")
+                } else if !editableText.isEmpty {
+                    Button {
+                        startEditing()
+                        showRaw = false
+                    } label: {
+                        Label("Fix", systemImage: "pencil")
                     }
-                    if !editableText.isEmpty {
-                        Button {
-                            let pasteboard = NSPasteboard.general
-                            pasteboard.clearContents()
-                            pasteboard.setString(shownText, forType: .string)
-                        } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
-                        }
+                    .help("Correct a word and \(AppIdentity.displayName) learns it for next time")
+                    Button {
+                        HistoryPane.copyToPasteboard(shownText)
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
                     }
                 }
             }
 
             if editing {
                 TextEditor(text: $draft)
-                    .font(JotUI.TypeScale.bodyLarge(grad: grad))
+                    .jotFont(.bodyLarge)
                     .frame(minHeight: 120, maxHeight: 260)
                 if editableText != draftBase {
-                    // A retry finished under the open editor. Saving still keeps
-                    // the user's version, but they must know it replaces new text.
                     HStack {
                         Text("A retry replaced this text while you were editing. Saving keeps your version.")
-                            .font(JotUI.TypeScale.labelSmall(grad: grad))
+                            .jotFont(.labelSmall)
                         Button("Start from the new text", action: startEditing)
                     }
                 }
                 Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
-                    .font(JotUI.TypeScale.labelSmall(grad: grad))
+                    .jotFont(.labelSmall)
                     .foregroundStyle(.secondary)
             } else if editableText.isEmpty, let message = record.errorMessage, !message.isEmpty {
                 ScrollView {
                     Text(message)
-                        .font(JotUI.TypeScale.body(grad: grad))
+                        .jotFont(.body)
                         .foregroundStyle(JotUI.Colors.error)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,7 +514,7 @@ private struct RecordDetailSheet: View {
             } else {
                 ScrollView {
                     Text(shownText)
-                        .font(JotUI.TypeScale.bodyLarge(grad: grad))
+                        .jotFont(.bodyLarge)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -640,25 +611,26 @@ private struct RecordDetailSheet: View {
             }
         } else {
             Text("Audio removed by retention policy")
-                .font(JotUI.TypeScale.labelSmall(grad: grad))
+                .jotFont(.labelSmall)
                 .foregroundStyle(.secondary)
         }
     }
 
     private func metaLabel(_ text: String) -> some View {
-        Text(text).font(JotUI.TypeScale.labelSmall(grad: grad)).foregroundStyle(.secondary)
+        Text(text).jotFont(.labelSmall).foregroundStyle(.secondary)
     }
 
     private func metaValue(_ text: String) -> some View {
-        Text(text).font(JotUI.TypeScale.labelSmall(grad: grad))
+        Text(text).jotFont(.labelSmall)
     }
 }
 
 /// Bridges `AVAudioPlayerDelegate` into SwiftUI state so the Play/Stop button
 /// resets cleanly when a clip finishes playing on its own.
 @MainActor
-private final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published private(set) var isPlaying = false
+@Observable
+private final class AudioClipPlayer: NSObject, AVAudioPlayerDelegate {
+    private(set) var isPlaying = false
     private var player: AVAudioPlayer?
 
     func play(url: URL) {
@@ -677,8 +649,8 @@ private final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDe
         isPlaying = false
     }
 
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        let finishedID = ObjectIdentifier(player)
+    nonisolated private func clearIfCurrent(_ finished: AVAudioPlayer) {
+        let finishedID = ObjectIdentifier(finished)
         Task { @MainActor in
             if let current = self.player, ObjectIdentifier(current) == finishedID {
                 self.player = nil
@@ -687,13 +659,11 @@ private final class AudioClipPlayer: NSObject, ObservableObject, AVAudioPlayerDe
         }
     }
 
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        clearIfCurrent(player)
+    }
+
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        let finishedID = ObjectIdentifier(player)
-        Task { @MainActor in
-            if let current = self.player, ObjectIdentifier(current) == finishedID {
-                self.player = nil
-                self.isPlaying = false
-            }
-        }
+        clearIfCurrent(player)
     }
 }

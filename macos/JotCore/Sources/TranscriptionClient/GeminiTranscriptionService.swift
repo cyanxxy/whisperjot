@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import Synchronization
 
 /// The transcription pipeline.
 ///
@@ -40,15 +41,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
         let config = settings.geminiConfig
-        let flacURL = audioURL.deletingLastPathComponent().appendingPathComponent("audio.flac")
-
-        let encoded = try FLACEncoder.encode(cafURL: audioURL, flacURL: flacURL)
-        Log.transcription.info("FLAC \(encoded.byteCount) bytes in \(Int(encoded.encodeSeconds * 1000))ms")
-        let flacData = try Data(contentsOf: encoded.url)
-        // The FLAC is derived data (re-encoded from the CAF on any retry) — once
-        // it's in memory the file is pure duplication. Storage policy: the CAF is
-        // the only audio artifact that persists.
-        try? FileManager.default.removeItem(at: encoded.url)
+        let flacData = try AudioUpload.flac(from: audioURL)
 
         let policy = settings.formattingPolicy
         // Read once per dictation: a toggle flipped mid-flight must not change
@@ -58,14 +51,14 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         let heard = try await Self.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
             primary: {
-                try await transcribeWithRetry(
-                    flacData: flacData, config: config, policy: policy,
-                    vocabulary: vocabulary, deadline: deadline
-                )
+                try await EngineHTTP.withTransientRetry(label: "transcribe") {
+                    try await sendTranscribe(
+                        flacData: flacData, config: config, policy: policy,
+                        vocabulary: vocabulary, deadline: deadline
+                    )
+                }
             },
             // NB: goes through the same policy-aware call as the primary path.
-            // Sending this one down the old endpoint would leave a rare branch
-            // silently on a different pipeline.
             resend: {
                 try await sendTranscribe(
                     flacData: flacData, config: config, policy: policy,
@@ -73,29 +66,15 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 )
             }
         )
-        let trimmedRaw = heard.text
 
-        guard policy.cleanupPass else {
-            // Dictionary rules are a HARD guarantee — they apply on every path
-            // (audit L9). The gate is deliberately NOT run here: with no second
-            // model there is no independent reference, and validate(raw:X, cleaned:X)
-            // passes trivially, so running it would be theatre rather than safety.
-            let rules = DictionaryStore().replacementRules()
-            let text = ReplacementEngine.apply(rules, to: trimmedRaw)
-            return TranscriptionResult(
-                rawTranscript: trimmedRaw,
-                cleanedTranscript: text,
-                modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)",
-                isPartial: heard.isPartial
-            )
-        }
-
-        let cleaned = await cleanupOrFallback(raw: trimmedRaw, context: context, config: config)
-        return TranscriptionResult(
-            rawTranscript: trimmedRaw,
-            cleanedTranscript: cleaned,
-            modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)+\(config.cleanupModel)",
-            isPartial: heard.isPartial
+        return await TonePass.apply(
+            raw: heard.text,
+            isPartial: heard.isPartial,
+            modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)",
+            provider: .gemini,
+            context: context,
+            gemini: self,
+            settings: settings
         )
     }
 
@@ -138,20 +117,15 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// entry cannot disable the feature until relaunch with nothing telling
     /// the user why. Empty vocabulary is never suppressed.
     private static let vocabularySuppressed = Suppression()
-    final class Suppression: @unchecked Sendable {
-        private let lock = NSLock()
-        private var blocked: [String]?
+    final class Suppression: Sendable {
+        private let blocked = Mutex<[String]?>(nil)
         func isBlocked(_ vocabulary: [String]) -> Bool {
             guard !vocabulary.isEmpty else { return false }
-            lock.lock(); defer { lock.unlock() }
-            return blocked == vocabulary
+            return blocked.withLock { $0 == vocabulary }
         }
         func block(_ vocabulary: [String]) {
             guard !vocabulary.isEmpty else { return }
-            lock.lock(); blocked = vocabulary; lock.unlock()
-        }
-        func reset() {
-            lock.lock(); blocked = nil; lock.unlock()
+            blocked.withLock { $0 = vocabulary }
         }
     }
 
@@ -238,31 +212,6 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
                 mode: policy.mode, customVocabulary: terms, deadline: deadline
             )
-        }
-    }
-
-    private func transcribeWithRetry(
-        flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
-        vocabulary: VocabularyPlan, deadline: TimeInterval
-    ) async throws -> EngineTranscript {
-        do {
-            return try await sendTranscribe(
-                flacData: flacData, config: config, policy: policy,
-                vocabulary: vocabulary, deadline: deadline
-            )
-        } catch let error as TranscriptionError {
-            switch error {
-            case .network, .timeout:
-                // One silent retry for transient classes (audio is safe on disk).
-                Log.transcription.info("transcribe retrying after \(String(describing: error), privacy: .public)")
-                try await Task.sleep(nanoseconds: 500_000_000)
-                return try await sendTranscribe(
-                    flacData: flacData, config: config, policy: policy,
-                    vocabulary: vocabulary, deadline: deadline
-                )
-            default:
-                throw error
-            }
         }
     }
 

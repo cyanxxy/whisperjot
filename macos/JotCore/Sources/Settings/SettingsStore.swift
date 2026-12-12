@@ -43,74 +43,57 @@ public struct SettingsStore: Sendable {
         NotificationCenter.default.post(name: .gtSettingDidChange, object: key)
     }
 
+    private static func bool(_ key: String, default fallback: Bool = false) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? fallback
+    }
+
+    private static func rawEnum<T: RawRepresentable>(_ key: String, default fallback: T) -> T where T.RawValue == String {
+        defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? fallback
+    }
+
+    private static func trimmed(_ raw: String?) -> String? {
+        let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value?.isEmpty ?? true) ? nil : value
+    }
+
     /// Single source of truth for endpoint-override validity — the Settings UI
     /// warning and the effective config MUST use the same predicate, or one of
     /// them lies about which endpoint is in use.
     public static func usableEndpointURL(_ raw: String?) -> URL? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
-              let url = URL(string: raw),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+              GeminiConfig.endpointOverrideProblem(raw) == nil else {
             return nil
         }
-        return url
+        return URL(string: raw)
     }
 
     /// True once the user finished onboarding — a deliberate "I'll add it later"
     /// must not re-trap them in the wizard every launch.
-    public var hasCompletedOnboarding: Bool {
-        Self.defaults.bool(forKey: "hasCompletedOnboarding")
-    }
-
-    public func setHasCompletedOnboarding(_ done: Bool) {
-        Self.set(done, forKey: "hasCompletedOnboarding")
-    }
+    public var hasCompletedOnboarding: Bool { Self.bool("hasCompletedOnboarding") }
+    public func setHasCompletedOnboarding(_ done: Bool) { Self.set(done, forKey: "hasCompletedOnboarding") }
 
     public var geminiConfig: GeminiConfig {
         var config = GeminiConfig()
-        if let url = Self.usableEndpointURL(Self.defaults.string(forKey: "endpointOverride")) {
-            config.endpoint = url
-        }
-        if let model = Self.defaults.string(forKey: "transcribeModelOverride"), !model.isEmpty {
-            config.transcribeModel = model
-        }
-        if let model = Self.defaults.string(forKey: "cleanupModelOverride"), !model.isEmpty {
-            config.cleanupModel = model
-        }
+        if let url = Self.usableEndpointURL(endpointOverride) { config.endpoint = url }
+        if let model = transcribeModelOverride, !model.isEmpty { config.transcribeModel = model }
+        if let model = cleanupModelOverride, !model.isEmpty { config.cleanupModel = model }
         return config
     }
 
     /// Double-tap the dictation key to lock hands-free. OFF by default: firm taps
-    /// routinely exceed the hold threshold, misreading tap-tap as hold→finalize
-    /// (dogfood). The timing-free gesture is Space-while-holding.
-    public var doubleTapLockEnabled: Bool {
-        Self.defaults.object(forKey: "doubleTapLock") as? Bool ?? false
-    }
+    /// routinely exceed the hold threshold; the timing-free gesture is Space-while-holding.
+    public var doubleTapLockEnabled: Bool { Self.bool("doubleTapLock") }
+    public func setDoubleTapLock(_ enabled: Bool) { Self.set(enabled, forKey: "doubleTapLock") }
 
-    public func setDoubleTapLock(_ enabled: Bool) {
-        Self.set(enabled, forKey: "doubleTapLock")
-    }
+    /// Show the resting dot at the bottom of the screen when idle.
+    public var showIdleIndicator: Bool { Self.bool("showIdleIndicator", default: true) }
+    public func setShowIdleIndicator(_ show: Bool) { Self.set(show, forKey: "showIdleIndicator") }
 
-    /// Show the resting dot at the bottom of the screen when idle. Off = the pill
-    /// only appears while dictating.
-    public var showIdleIndicator: Bool {
-        Self.defaults.object(forKey: "showIdleIndicator") as? Bool ?? true
-    }
+    public var soundsEnabled: Bool { Self.bool("soundsEnabled", default: true) }
+    public func setSoundsEnabled(_ enabled: Bool) { Self.set(enabled, forKey: "soundsEnabled") }
 
-    public func setShowIdleIndicator(_ show: Bool) {
-        Self.set(show, forKey: "showIdleIndicator")
-    }
-
-    public var soundsEnabled: Bool {
-        Self.defaults.object(forKey: "soundsEnabled") as? Bool ?? true
-    }
-
-    public func setSoundsEnabled(_ enabled: Bool) {
-        Self.set(enabled, forKey: "soundsEnabled")
-    }
-
-    public var hotkeyKey: HotkeyKey {
-        (Self.defaults.string(forKey: "hotkeyKey")).flatMap(HotkeyKey.init(rawValue:)) ?? .fn
-    }
+    public var hotkeyKey: HotkeyKey { Self.rawEnum("hotkeyKey", default: .fn) }
+    public func setHotkeyKey(_ key: HotkeyKey) { Self.set(key.rawValue, forKey: "hotkeyKey") }
 
     // MARK: - Formatting policy
 
@@ -132,20 +115,12 @@ public struct SettingsStore: Sendable {
     }
 
     public var formattingPolicy: FormattingPolicy {
-        FormattingPolicy(
-            nativeSmart: Self.defaults.object(forKey: "smartTranscription") as? Bool ?? true,
-            cleanupPass: Self.defaults.object(forKey: "smartCleanupPass") as? Bool ?? false
-        )
+        FormattingPolicy(nativeSmart: smartTranscriptionEnabled, cleanupPass: smartCleanupPassEnabled)
     }
 
     /// Native `mode: "smart"` — the default transcription path.
-    public var smartTranscriptionEnabled: Bool {
-        Self.defaults.object(forKey: "smartTranscription") as? Bool ?? true
-    }
-
-    public func setSmartTranscription(_ enabled: Bool) {
-        Self.set(enabled, forKey: "smartTranscription")
-    }
+    public var smartTranscriptionEnabled: Bool { Self.bool("smartTranscription", default: true) }
+    public func setSmartTranscription(_ enabled: Bool) { Self.set(enabled, forKey: "smartTranscription") }
 
     /// Which model runs the tone pass over a word-for-word transcript.
     public enum ToneModel: String, Sendable, CaseIterable {
@@ -159,220 +134,81 @@ public struct SettingsStore: Sendable {
         case onDevice
     }
 
-    /// Gemini unless the user picks otherwise: the choice trades quality for
-    /// privacy, so it is theirs to make, and a stored Gemini key says nothing
-    /// about which they want.
-    public var toneModel: ToneModel {
-        Self.defaults.string(forKey: "toneModel").flatMap(ToneModel.init(rawValue:)) ?? .gemini
-    }
+    public var toneModel: ToneModel { Self.rawEnum("toneModel", default: .gemini) }
+    public func setToneModel(_ model: ToneModel) { Self.set(model.rawValue, forKey: "toneModel") }
 
-    public func setToneModel(_ model: ToneModel) {
-        Self.set(model.rawValue, forKey: "toneModel")
-    }
-
-    /// The opt-in second pass through the cleanup model — this is what carries
-    /// per-app tone. Off by default: it costs a round trip and sends the
-    /// transcript text a second time.
-    public var smartCleanupPassEnabled: Bool {
-        Self.defaults.object(forKey: "smartCleanupPass") as? Bool ?? false
-    }
+    /// Opt-in second pass through the cleanup model for per-app tone.
+    public var smartCleanupPassEnabled: Bool { Self.bool("smartCleanupPass") }
 
     public func setSmartCleanupPass(_ enabled: Bool) {
         if enabled {
-            // A deliberate re-enable is a clean slate. This moved here with the
-            // gate counter: auto-degrade now switches THIS flag off, so leaving
-            // the clear on setSmartFormatting would resurrect the bug where one
-            // stale trip inside the old 24h window instantly re-degrades.
+            // A deliberate re-enable clears the auto-degrade trip window.
             Self.defaults.removeObject(forKey: "gateTrips")
         }
         Self.set(enabled, forKey: "smartCleanupPass")
     }
 
-    /// Escape hatch back to the pre-native-smart transport.
-    ///
-    /// `/v1beta/interactions` is days old. For the cost of one settings row, a
-    /// server-side regression in smart mode becomes something a user can switch
-    /// off rather than something that needs a hotfix release. Smart formatting is
-    /// unavailable on the legacy endpoint (`mode` returns an empty transcript
-    /// there), so this necessarily means verbatim + the optional tone pass.
-    /// Remove once native smart has a clean dogfood run.
-    public var usesLegacyTranscribeEndpoint: Bool {
-        Self.defaults.bool(forKey: "legacyTranscribeEndpoint")
-    }
+    /// Escape hatch back to the pre-native-smart `/v1beta/models/...:generateContent` transport.
+    public var usesLegacyTranscribeEndpoint: Bool { Self.bool("legacyTranscribeEndpoint") }
+    public func setLegacyTranscribeEndpoint(_ enabled: Bool) { Self.set(enabled, forKey: "legacyTranscribeEndpoint") }
 
-    public func setLegacyTranscribeEndpoint(_ enabled: Bool) {
-        Self.set(enabled, forKey: "legacyTranscribeEndpoint")
-    }
+    /// Experimental: judge speech relative to the room instead of fixed thresholds.
+    public var experimentalNoiseHandling: Bool { Self.bool("experimentalNoiseHandling") }
+    public func setExperimentalNoiseHandling(_ enabled: Bool) { Self.set(enabled, forKey: "experimentalNoiseHandling") }
 
-    public func setHotkeyKey(_ key: HotkeyKey) {
-        Self.set(key.rawValue, forKey: "hotkeyKey")
-    }
+    /// Experimental: put pasted words on the clipboard as a promise and wait to see it read.
+    public var pasteWaitsForRead: Bool { Self.bool("pasteWaitsForRead") }
+    public func setPasteWaitsForRead(_ enabled: Bool) { Self.set(enabled, forKey: "pasteWaitsForRead") }
 
-    /// Experimental: judge speech RELATIVE to the room instead of against fixed
-    /// thresholds that assume a quiet one, and (once probed) let macOS suppress
-    /// background voices. Off by default until dogfood data earns the flip.
-    ///
-    /// One key gates every behaviour in the noise work, so there is exactly one
-    /// thing to turn on, one thing to turn off, and one thing to flip when the
-    /// numbers are in. The measurements it would act on are recorded either way —
-    /// `NoiseFloorEstimator` runs unconditionally.
-    public var experimentalNoiseHandling: Bool {
-        Self.defaults.bool(forKey: "experimentalNoiseHandling")
-    }
+    /// Press Return once the words are inserted (checks every paste like `pasteWaitsForRead`).
+    public var submitsAfterInsert: Bool { Self.bool("submitsAfterInsert") }
+    public func setSubmitsAfterInsert(_ enabled: Bool) { Self.set(enabled, forKey: "submitsAfterInsert") }
 
-    public func setExperimentalNoiseHandling(_ enabled: Bool) {
-        Self.set(enabled, forKey: "experimentalNoiseHandling")
-    }
-
-    /// Experimental: when the words have to be pasted, put them on the
-    /// clipboard as a promise and wait to see it read (`PasteInserter`).
-    ///
-    /// Off by default because the two things it changes are both visible and
-    /// neither has been lived with yet: a paste that no app took now ends as
-    /// "Copied — press ⌘V" with the words left on the clipboard, a second
-    /// after the key-up, where it used to be reported as inserted; and an app
-    /// that takes longer than that second to read the clipboard gets the same
-    /// ending, with its paste then landing anyway.
-    public var pasteWaitsForRead: Bool {
-        Self.defaults.bool(forKey: "pasteWaitsForRead")
-    }
-
-    public func setPasteWaitsForRead(_ enabled: Bool) {
-        Self.set(enabled, forKey: "pasteWaitsForRead")
-    }
-
-    /// Press Return once the words are in, so a chat message or a prompt is
-    /// sent without reaching for the keyboard (`InsertionCoordinator`).
-    ///
-    /// Off by default: Return is the one keystroke here that cannot be taken
-    /// back. It also checks every paste the way `pasteWaitsForRead` does,
-    /// because a Return after a paste no app took would send the message
-    /// without the words.
-    public var submitsAfterInsert: Bool {
-        Self.defaults.bool(forKey: "submitsAfterInsert")
-    }
-
-    public func setSubmitsAfterInsert(_ enabled: Bool) {
-        Self.set(enabled, forKey: "submitsAfterInsert")
-    }
-
-    /// Which GGUF model transcribes, when that service is chosen. An id
-    /// this build does not know (a downgrade, or a model we dropped) reads as
-    /// nothing chosen rather than failing a dictation.
+    /// Which GGUF model transcribes when that service is chosen.
     public var ggufModel: GGUFCatalog.Artifact? {
         Self.defaults.string(forKey: "ggufModel").flatMap(GGUFCatalog.artifact(id:))
     }
+    public func setGGUFModel(_ id: String?) { Self.set(id, forKey: "ggufModel") }
 
-    public func setGGUFModel(_ id: String?) {
-        Self.set(id, forKey: "ggufModel")
-    }
+    /// Let the Dictionary bias Parakeet's decoder using the optional word-spotting model.
+    public var parakeetVocabularyBoosting: Bool { Self.bool("parakeetVocabularyBoosting") }
+    public func setParakeetVocabularyBoosting(_ enabled: Bool) { Self.set(enabled, forKey: "parakeetVocabularyBoosting") }
 
-    /// Let the Dictionary bias Parakeet's decoder, not just correct its
-    /// output. OFF by default for two reasons, both in
-    /// `ParakeetVocabulary`'s notes: it needs a second model downloaded, and
-    /// it decodes the clip on a different path (overlapping windows), so the
-    /// default stays exactly what shipped.
-    public var parakeetVocabularyBoosting: Bool {
-        Self.defaults.bool(forKey: "parakeetVocabularyBoosting")
-    }
+    /// Unload the on-device model after `localModelIdleMinutes` of inactivity.
+    public var unloadLocalModelWhenIdle: Bool { Self.bool("unloadLocalModelWhenIdle") }
+    public func setUnloadLocalModelWhenIdle(_ enabled: Bool) { Self.set(enabled, forKey: "unloadLocalModelWhenIdle") }
 
-    public func setParakeetVocabularyBoosting(_ enabled: Bool) {
-        Self.set(enabled, forKey: "parakeetVocabularyBoosting")
-    }
-
-    /// Give the loaded on-device model back when nothing has used it for a
-    /// while. OFF by default, and deliberately: a reload costs seconds (the
-    /// first one on a Mac, minutes), so this trades the next dictation's
-    /// latency for a few hundred megabytes. Worth it on a small Mac, wrong as
-    /// a default.
-    public var unloadLocalModelWhenIdle: Bool {
-        Self.defaults.bool(forKey: "unloadLocalModelWhenIdle")
-    }
-
-    public func setUnloadLocalModelWhenIdle(_ enabled: Bool) {
-        Self.set(enabled, forKey: "unloadLocalModelWhenIdle")
-    }
-
-    /// How long the model may sit unused before it is given back. Clamped to
-    /// 5 minutes at the low end: anything shorter and an ordinary pause
-    /// between dictations starts paying for a reload.
+    /// Minutes before unloading an idle local model (clamped to 5...240).
     public var localModelIdleMinutes: Int {
-        let stored = Self.defaults.object(forKey: "localModelIdleMinutes") as? Int ?? 15
-        return max(5, min(stored, 240))
+        max(5, min(Self.defaults.object(forKey: "localModelIdleMinutes") as? Int ?? 15, 240))
     }
-
     public func setLocalModelIdleMinutes(_ minutes: Int) {
         Self.set(max(5, min(minutes, 240)), forKey: "localModelIdleMinutes")
     }
 
-    /// Which language Apple Speech transcribes in. Unset means the Mac's own
-    /// language, resolved through Apple's locale equivalence
-    /// (`AppleSpeech.resolvedLocale`), so most people never choose one.
+    /// Language override for Apple Speech; nil uses the Mac's language.
     public var appleSpeechLocale: Locale? {
         Self.defaults.string(forKey: "appleSpeechLocale").map(Locale.init(identifier:))
     }
-
     public func setAppleSpeechLocale(_ locale: Locale?) {
         Self.set(locale?.identifier(.bcp47), forKey: "appleSpeechLocale")
     }
 
-    /// Run the on-device speech detector before transcribing, on every
-    /// service. ON by default: a capture with no speech in it has nothing to
-    /// transcribe, and sending it only buys an invented sentence. Entirely
-    /// local, and it fails open — a detector that is missing or broken gates
-    /// nothing (`SileroSpeechDetector`).
-    public var speechGate: Bool {
-        Self.defaults.object(forKey: "speechGate") as? Bool ?? true
-    }
+    /// Run the on-device Silero VAD speech detector before transcribing (fails open).
+    public var speechGate: Bool { Self.bool("speechGate", default: true) }
+    public func setSpeechGate(_ enabled: Bool) { Self.set(enabled, forKey: "speechGate") }
 
-    public func setSpeechGate(_ enabled: Bool) {
-        Self.set(enabled, forKey: "speechGate")
-    }
+    /// Stream audio while speaking and fall back to the saved CAF on any unclean close.
+    public var liveTranscription: Bool { Self.bool("liveTranscription") }
+    public func setLiveTranscription(_ enabled: Bool) { Self.set(enabled, forKey: "liveTranscription") }
 
-    /// Stream audio as it is captured and show words as they are spoken,
-    /// instead of transcribing the clip at key-up.
-    ///
-    /// Experimental and off by default. It is a genuinely different transport
-    /// with a genuinely different failure surface — a socket can die
-    /// mid-sentence where an upload either succeeds or does not, and a local
-    /// decoder can fall behind the microphone — so it earns its way on by
-    /// dogfooding, not by being the new default.
-    ///
-    /// Turning this on never risks words. The CAF is written exactly as
-    /// before, and a live stream that ends any way other than cleanly is
-    /// discarded in favour of transcribing that file.
-    public var liveTranscription: Bool {
-        Self.defaults.bool(forKey: "liveTranscription")
-    }
+    /// Learn dictionary words locally from user edits (~10s after insertion).
+    public var learnFromEdits: Bool { Self.bool("learnFromEdits", default: true) }
+    public func setLearnFromEdits(_ enabled: Bool) { Self.set(enabled, forKey: "learnFromEdits") }
 
-    public func setLiveTranscription(_ enabled: Bool) {
-        Self.set(enabled, forKey: "liveTranscription")
-    }
-
-    /// Learn dictionary words from the user's own fixes (§4.3): ~10s after an
-    /// insertion, re-read only the inserted range ± 20 chars and diff it. ON by
-    /// default per spec — it is entirely local, and the only thing that ever
-    /// leaves the Mac is a learned term riding in future dictation vocabulary,
-    /// exactly as a typed dictionary entry does.
-    public var learnFromEdits: Bool {
-        Self.defaults.object(forKey: "learnFromEdits") as? Bool ?? true
-    }
-
-    public func setLearnFromEdits(_ enabled: Bool) {
-        Self.set(enabled, forKey: "learnFromEdits")
-    }
-
-    /// Names and terms from the window being dictated into, sent with that one
-    /// dictation as vocabulary hints. Off by default: unlike the Dictionary, it
-    /// reads text the user didn't write for this app, and the terms go to the
-    /// transcription service.
-    public var useScreenContext: Bool {
-        Self.defaults.bool(forKey: "useScreenContext")
-    }
-
-    public func setUseScreenContext(_ enabled: Bool) {
-        Self.set(enabled, forKey: "useScreenContext")
-    }
+    /// Opt-in vocabulary hints extracted from the focused window for the current dictation.
+    public var useScreenContext: Bool { Self.bool("useScreenContext") }
+    public func setUseScreenContext(_ enabled: Bool) { Self.set(enabled, forKey: "useScreenContext") }
 
     /// Live streams to the chosen service's own streaming API, so it runs only
     /// where that exists. On Gemini it also needs the interactions-era
@@ -512,127 +348,85 @@ public struct SettingsStore: Sendable {
         }
     }
 
-    /// An unknown stored value (a newer build's provider) reads as Gemini, so a
-    /// downgrade never leaves dictation pointed at nothing.
+    /// An unknown stored value (a newer build's provider) reads as Gemini.
     public var transcriptionProvider: TranscriptionProvider {
-        Self.defaults.string(forKey: "transcriptionProvider").flatMap(TranscriptionProvider.init(rawValue:)) ?? .gemini
+        Self.rawEnum("transcriptionProvider", default: .gemini)
     }
 
     public func setTranscriptionProvider(_ provider: TranscriptionProvider) {
         Self.set(provider.rawValue, forKey: "transcriptionProvider")
     }
 
-    /// Whether the service dictation will use is ready: its key is stored, or
-    /// for an on-device model, that model is here. Every "is this app set up?"
-    /// question asks this — the menu-bar nudge, whether onboarding reopens,
-    /// and whether the engine is activated when setup completes — so it has to
-    /// ask about the service that is actually selected.
-    ///
-    /// It used to answer `ParakeetModel.isInstalled` for every service with no
-    /// Keychain item, which told an Apple Speech user the app was not set up
-    /// because a model they had never chosen was not downloaded, and left the
-    /// dictation key inactive on the "I'll add it later" path.
-    public var hasTranscriptionKey: Bool {
-        switch transcriptionProvider {
-        case .parakeet:
-            return ParakeetModel.isInstalled
-        case .appleSpeech:
-            // Whether the language is installed is an async question, and this
-            // one is asked while activating the engine. The hardware check is
-            // the part that can be answered here; a language that is missing
-            // fails one dictation with the recording kept and a notice saying
-            // so, which is the same promise the other local engines make.
-            return AppleSpeech.isAvailable
-        case .gguf:
-            return ggufModel.map(GGUFCatalog.isInstalled) ?? false
-        // Listed rather than defaulted: a new service must decide what "ready"
-        // means here instead of inheriting a Keychain lookup it may not use.
-        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:
-            return transcriptionProvider.keychainAccount.map(KeychainStore.hasKey) ?? false
+    /// Whether `provider` is configured and ready to transcribe.
+    /// `appleSpeechReady` defaults to the synchronous hardware availability check;
+    /// callers that have already queried asset installation can pass that result.
+    public func isProviderReady(
+        _ provider: TranscriptionProvider,
+        appleSpeechReady: Bool = AppleSpeech.isAvailable
+    ) -> Bool {
+        switch provider {
+        case .parakeet: return ParakeetModel.isInstalled
+        case .appleSpeech: return appleSpeechReady
+        case .gguf: return ggufModel.map(GGUFCatalog.isInstalled) ?? false
+        case .microsoft:
+            return KeychainStore.hasKey(.microsoft) && Microsoft.resourceNameProblem(microsoftResource) == nil
+        case .gemini, .meta, .elevenLabs, .openAI, .xai, .openRouter:
+            return provider.keychainAccount.map(KeychainStore.hasKey) ?? false
         }
     }
 
-    /// Which Parakeet build runs on this Mac. An unknown stored value reads as
-    /// the original v3.
-    public var parakeetVariant: ParakeetVariant {
-        Self.defaults.string(forKey: "parakeetVariant").flatMap(ParakeetVariant.init(rawValue:)) ?? .v3
-    }
+    /// Whether the currently selected transcription service is ready to run.
+    public var hasTranscriptionKey: Bool { isProviderReady(transcriptionProvider) }
 
-    public func setParakeetVariant(_ variant: ParakeetVariant) {
-        Self.set(variant.rawValue, forKey: "parakeetVariant")
-    }
+    /// Which Parakeet build runs on this Mac.
+    public var parakeetVariant: ParakeetVariant { Self.rawEnum("parakeetVariant", default: .v3) }
+    public func setParakeetVariant(_ variant: ParakeetVariant) { Self.set(variant.rawValue, forKey: "parakeetVariant") }
 
-    /// The Azure resource that serves MAI-Transcribe — its name, which both
-    /// endpoints are built from. Not a secret; the key is in the Keychain.
-    public var microsoftResource: String {
-        Self.defaults.string(forKey: "microsoftResource") ?? ""
-    }
-
+    /// Azure resource name serving MAI-Transcribe (not a secret; key is in Keychain).
+    public var microsoftResource: String { Self.defaults.string(forKey: "microsoftResource") ?? "" }
     public func setMicrosoftResource(_ name: String) {
         Self.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "microsoftResource")
     }
 
-    /// The Foundry deployment name of MAI-Transcribe-2-Streaming, for Live.
+    /// Foundry deployment name of MAI-Transcribe-2-Streaming, for Live.
     public var microsoftStreamingDeployment: String {
-        let stored = Self.defaults.string(forKey: "microsoftStreamingDeployment")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return stored.flatMap { $0.isEmpty ? nil : $0 } ?? Microsoft.defaultStreamingDeployment
+        Self.trimmed(Self.defaults.string(forKey: "microsoftStreamingDeployment"))
+            ?? Microsoft.defaultStreamingDeployment
     }
-
     public func setMicrosoftStreamingDeployment(_ name: String) {
         Self.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "microsoftStreamingDeployment")
     }
 
-    // Raw override values for the Settings UI — panes must not duplicate the
-    // defaults keys (a rename would silently desync display from effect).
+    // Raw override values for the Settings UI — panes must not duplicate defaults keys.
     public var endpointOverride: String? { Self.defaults.string(forKey: "endpointOverride") }
     public var transcribeModelOverride: String? { Self.defaults.string(forKey: "transcribeModelOverride") }
     public var cleanupModelOverride: String? { Self.defaults.string(forKey: "cleanupModelOverride") }
 
-    public func setEndpointOverride(_ raw: String?) {
-        Self.set(raw, forKey: "endpointOverride")
-    }
+    public func setEndpointOverride(_ raw: String?) { Self.set(raw, forKey: "endpointOverride") }
+    public func setTranscribeModelOverride(_ raw: String?) { Self.set(raw, forKey: "transcribeModelOverride") }
+    public func setCleanupModelOverride(_ raw: String?) { Self.set(raw, forKey: "cleanupModelOverride") }
 
-    public func setTranscribeModelOverride(_ raw: String?) {
-        Self.set(raw, forKey: "transcribeModelOverride")
-    }
-
-    public func setCleanupModelOverride(_ raw: String?) {
-        Self.set(raw, forKey: "cleanupModelOverride")
-    }
-
-    /// The model a service transcribes with, when the user pinned one in
-    /// Advanced (a vendor renamed or shipped a model). Gemini's is the
-    /// existing transcription-model override; an on-device model has none,
-    /// since it is picked in Transcription and no name is sent anywhere. A
-    /// malformed stored value reads as no override.
+    /// The model a service transcribes with, when the user pinned one in Advanced.
     public func modelOverride(for provider: TranscriptionProvider) -> String? {
         switch provider {
         case .gemini:
             return transcribeModelOverride
         case let local where local.isOnDevice:
-            // Nothing is sent, so there is no model name to pin: Parakeet's
-            // variant, GGUF's catalog entry and Apple Speech's language are
-            // all picked in Transcription. Only the cloud engines read this,
-            // so storing one here would be a value nothing ever reads.
             return nil
         default:
-            let raw = Self.defaults.string(forKey: Self.modelOverrideKey(provider))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let raw, !raw.isEmpty, Self.modelOverrideProblem(raw, for: provider) == nil else { return nil }
+            guard let raw = Self.trimmed(Self.defaults.string(forKey: Self.modelOverrideKey(provider))),
+                  Self.modelOverrideProblem(raw, for: provider) == nil else { return nil }
             return raw
         }
     }
 
     /// Why a typed model can't be pinned for this service, or nil if it can.
-    /// OpenRouter's names carry a vendor (`openai/whisper-1`); every other
-    /// service's are a bare name that may be spliced into a request path.
     public static func modelOverrideProblem(_ raw: String, for provider: TranscriptionProvider) -> String? {
         provider == .openRouter ? OpenRouter.modelProblem(raw) : GeminiConfig.modelOverrideProblem(raw)
     }
 
     public func setModelOverride(_ raw: String?, for provider: TranscriptionProvider) {
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        let value = Self.trimmed(raw)
         switch provider {
         case .gemini: setTranscribeModelOverride(value)
         case let local where local.isOnDevice: return
@@ -645,13 +439,8 @@ public struct SettingsStore: Sendable {
     }
 
     /// Days to keep audio files (transcripts are kept until deleted). 0 = forever.
-    public var audioRetentionDays: Int {
-        Self.defaults.object(forKey: "audioRetentionDays") as? Int ?? 7
-    }
-
-    public func setAudioRetentionDays(_ days: Int) {
-        Self.set(days, forKey: "audioRetentionDays")
-    }
+    public var audioRetentionDays: Int { Self.defaults.object(forKey: "audioRetentionDays") as? Int ?? 7 }
+    public func setAudioRetentionDays(_ days: Int) { Self.set(days, forKey: "audioRetentionDays") }
 
     /// Auto-degrade bookkeeping (F11): ≥3 gate trips in 24h ⇒ verbatim by default.
     public func recordGateTrip(now: Date = Date()) -> Int {

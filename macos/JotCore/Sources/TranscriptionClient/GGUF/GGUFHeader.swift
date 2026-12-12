@@ -45,10 +45,6 @@ public struct GGUFHeader: Equatable, Sendable {
     /// whether a file can run at all.
     public var architecture: String?
     public var name: String?
-    public var author: String?
-    public var organization: String?
-    public var license: String?
-    public var repositoryURL: String?
     /// `general.languages`, when the publisher recorded it.
     public var languages: [String]
     /// The distinct ggml tensor types the file stores, named ("F32", "Q8_0").
@@ -105,14 +101,11 @@ public struct GGUFHeader: Equatable, Sendable {
         )
         for _ in 0..<kvCount {
             let key = try reader.string()
-            let value = try reader.value(type: try reader.u32())
+            let keepStrings = key == "general.languages"
+            let value = try reader.value(type: try reader.u32(), keepStrings: keepStrings)
             switch key {
             case "general.architecture": header.architecture = value.asString
             case "general.name": header.name = value.asString
-            case "general.author": header.author = value.asString
-            case "general.organization": header.organization = value.asString
-            case "general.license": header.license = value.asString
-            case "general.repo_url": header.repositoryURL = value.asString
             case "general.languages": header.languages = value.asStrings
             default: break
             }
@@ -204,28 +197,33 @@ public struct GGUFHeader: Equatable, Sendable {
             return String(decoding: data, as: UTF8.self)
         }
 
-        mutating func value(type: UInt32) throws -> Value {
+        mutating func value(type: UInt32, keepStrings: Bool) throws -> Value {
             switch type {
             case 0, 1: try skip(1); return .other          // u8 / i8
             case 2, 3: try skip(2); return .other          // u16 / i16
             case 4, 5, 6: try skip(4); return .other       // u32 / i32 / f32
             case 7: try skip(1); return .other             // bool
             case 8: return .string(try string())
-            case 9: return try array()
+            case 9: return try array(keepStrings: keepStrings)
             case 10, 11, 12: try skip(8); return .other    // u64 / i64 / f64
             default: throw Failure.implausible("metadata type \(type)")
             }
         }
 
-        private mutating func array() throws -> Value {
+        private mutating func array(keepStrings: Bool) throws -> Value {
             let elementType = try u32()
             let count = try count(limit: Limits.arrayCount, what: "array entries")
-            // Only arrays of text are kept (`general.languages`); the rest are
-            // stepped over by width so a vocabulary costs no memory.
+            // Only `general.languages` needs its text entries kept; skip large
+            // string arrays (e.g. Whisper's 50k-token vocab) without allocating.
             if elementType == 8 {
+                if !keepStrings {
+                    for _ in 0..<count {
+                        let length = try self.count(limit: Limits.stringBytes, what: "bytes of text")
+                        try skip(length)
+                    }
+                    return .other
+                }
                 var strings: [String] = []
-                // Reserve nothing up front: the count is the file's claim, and
-                // the strings themselves are still bounded by `headerBytes`.
                 for _ in 0..<count { strings.append(try string()) }
                 return .strings(strings)
             }

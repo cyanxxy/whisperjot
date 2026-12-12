@@ -27,7 +27,6 @@ enum JotUI {
         static let primary = dyn(light: 0x0B57D0, dark: 0xA8C7FA)
         static let onPrimary = dyn(light: 0xFFFFFF, dark: 0x062E6F)
         static let primaryContainer = dyn(light: 0xD3E3FD, dark: 0x0842A0)
-        static let onPrimaryContainer = dyn(light: 0x041E49, dark: 0xD3E3FD)
 
         // Surfaces (never pure black)
         static let surface = dyn(light: 0xFFFFFF, dark: 0x1E1F20)
@@ -43,6 +42,8 @@ enum JotUI {
         static let errorContainer = dyn(light: 0xF9DEDC, dark: 0x8C1D18)
         static let onErrorContainer = dyn(light: 0x410E0B, dark: 0xF9DEDC)
         static let success = dyn(light: 0x146C2E, dark: 0x6DD58C)
+        /// Strikethrough ink for words removed during live correction (`CorrectionView`).
+        static let cutInk = Color(hex: 0xC5221F)
 
         // Brand quad — waveform, processing sweep, and celebration ONLY.
         static let gBlue = Color(hex: 0x4285F4)
@@ -94,9 +95,6 @@ enum JotUI {
 
     enum StateLayer {
         static let hover: Double = 0.08
-        static let focus: Double = 0.10
-        static let pressed: Double = 0.10
-        static let dragged: Double = 0.16
         /// A row's icon toggle while it is off (the Dictionary's star and casing).
         static let inactiveIcon: Double = 0.5
     }
@@ -104,13 +102,9 @@ enum JotUI {
     // MARK: - Shape
 
     enum Radius {
-        static let xs: CGFloat = 4
         static let small: CGFloat = 8
         static let medium: CGFloat = 12
         static let large: CGFloat = 16
-        static let xl: CGFloat = 28
-        /// Stadium/pill — pass the view's height/2.
-        static func full(for height: CGFloat) -> CGFloat { height / 2 }
     }
 
     // MARK: - Spacing (4pt grid)
@@ -122,8 +116,6 @@ enum JotUI {
         static let m: CGFloat = 16
         static let l: CGFloat = 20
         static let xl: CGFloat = 24
-        static let xxl: CGFloat = 32
-        static let xxxl: CGFloat = 40
     }
 
     // MARK: - Pill HUD
@@ -233,6 +225,56 @@ extension ColorScheme {
     var typeGrade: CGFloat { self == .dark ? 25 : 0 }
 }
 
+/// Text styles backed by `JotUI.TypeScale`, automatically adapting `GRAD` to dark mode.
+enum JotTextStyle {
+    case display, headline, title, bodyLarge, body, label, labelSmall, numeric, code
+
+    func font(grade: CGFloat) -> Font {
+        switch self {
+        case .display: JotUI.TypeScale.display(grad: grade)
+        case .headline: JotUI.TypeScale.headline(grad: grade)
+        case .title: JotUI.TypeScale.title(grad: grade)
+        case .bodyLarge: JotUI.TypeScale.bodyLarge(grad: grade)
+        case .body: JotUI.TypeScale.body(grad: grade)
+        case .label: JotUI.TypeScale.label(grad: grade)
+        case .labelSmall: JotUI.TypeScale.labelSmall(grad: grade)
+        case .numeric: JotUI.TypeScale.numeric(grad: grade)
+        case .code: JotUI.TypeScale.code
+        }
+    }
+}
+
+private struct JotFontModifier: ViewModifier {
+    let style: JotTextStyle
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.font(style.font(grade: scheme.typeGrade))
+    }
+}
+
+extension View {
+    func jotFont(_ style: JotTextStyle) -> some View {
+        modifier(JotFontModifier(style: style))
+    }
+}
+
+/// Small tinted capsule badge shared by History status tags and Settings capability chips.
+struct PillChip: View {
+    let text: String
+    var color: Color = JotUI.Colors.onSurfaceVariant
+    var background: Color? = nil
+
+    var body: some View {
+        Text(text)
+            .jotFont(.labelSmall)
+            .foregroundStyle(color)
+            .padding(.horizontal, JotUI.Settings.chipHorizontalPadding)
+            .padding(.vertical, JotUI.Settings.chipVerticalPadding)
+            .background(Capsule().fill(background ?? color.opacity(0.12)))
+    }
+}
+
 // MARK: - Variable-font plumbing
 
 enum GTFont {
@@ -240,22 +282,17 @@ enum GTFont {
     private static let wght: UInt32 = 0x77676874
     private static let opsz: UInt32 = 0x6F70737A
     private static let GRAD: UInt32 = 0x47524144
-    private static let ROND: UInt32 = 0x524F4E44
 
     static let flexPostScriptName = "GoogleSansFlex-Regular"
     static let codePostScriptName = "GoogleSansCode-Regular"
 
-    /// Google Sans Flex with explicit axes. opsz is FLOORED at 17: the low-opsz
-    /// masters that size-tracking would select for 11–14pt UI text are deliberately
-    /// chunkier and rounder for small print — flooring keeps every UI size on the
-    /// straighter text master (dogfood + google-design.md "UI at opsz ~17").
-    /// Pass grad +25 in dark mode to thicken strokes without layout shift.
-    static func flex(_ size: CGFloat, weight: CGFloat, grad: CGFloat = 0, rond: CGFloat = 0) -> Font {
+    /// Google Sans Flex with explicit axes. opsz is floored at 17 to stay on the
+    /// straighter text master; pass grad +25 in dark mode to thicken strokes without shift.
+    static func flex(_ size: CGFloat, weight: CGFloat, grad: CGFloat = 0) -> Font {
         variable(flexPostScriptName, size: size, variations: [
             wght: weight,
             opsz: min(max(size, 17), 144),
             GRAD: grad,
-            ROND: rond,
         ])
     }
 

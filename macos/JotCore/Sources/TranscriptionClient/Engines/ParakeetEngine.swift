@@ -97,9 +97,6 @@ public enum ParakeetModel {
     /// Whether a load is under way right now.
     public static func isPreparing() async -> Bool { await ParakeetRuntime.shared.isLoading }
 
-    /// Whether the chosen variant is loaded and warm.
-    public static func isReady() async -> Bool { await ParakeetRuntime.shared.isReady(selected) }
-
     static func announce(_ readiness: Readiness) {
         NotificationCenter.default.post(name: .parakeetReadinessDidChange, object: readiness)
     }
@@ -108,7 +105,6 @@ public enum ParakeetModel {
     public static var selected: ParakeetVariant { SettingsStore().parakeetVariant }
 
     public static var modelID: String { selected.modelID }
-    public static var downloadSize: String { selected.downloadSize }
 
     static func directory(_ variant: ParakeetVariant) -> URL {
         AsrModels.defaultCacheDirectory(for: variant.version)
@@ -194,12 +190,6 @@ public enum ParakeetModel {
     }
 
     @MainActor
-    public static func stopIdleSweeper() {
-        sweeper?.cancel()
-        sweeper = nil
-    }
-
-    @MainActor
     private static var sweeper: Task<Void, Never>?
 
     /// Loads the chosen variant and runs one silent pass through it, off the
@@ -229,10 +219,9 @@ public enum ParakeetModel {
             // reported and the load goes ahead anyway: the receipt is
             // evidence, not a gate, and refusing to dictate over it would be
             // a worse failure than the one it warns about.
-            switch LocalModelReceipt.verify(variant: variant.rawValue, modelDirectory: directory(variant)) {
-            case .ok, .unrecorded, .absent:
-                break
-            case .changed(let paths):
+            let dir = directory(variant)
+            let verdict = LocalModelReceipt.verify(variant: variant.rawValue, modelDirectory: dir)
+            if case .changed(let paths) = verdict {
                 Log.transcription.error(
                     "Parakeet \(variant.rawValue, privacy: .public) has changed on disk since it last worked (\(paths.count, privacy: .public) files, first: \(paths.first ?? "?", privacy: .public)) — re-download it if transcription fails"
                 )
@@ -241,10 +230,8 @@ public enum ParakeetModel {
                 try await ParakeetRuntime.shared.prewarm(variant)
                 // It loaded and ran: this tree is known good, so record it if
                 // it has not been recorded yet.
-                if case .unrecorded = LocalModelReceipt.verify(
-                    variant: variant.rawValue, modelDirectory: directory(variant)
-                ) {
-                    LocalModelReceipt.record(variant: variant.rawValue, modelDirectory: directory(variant))
+                if case .unrecorded = verdict {
+                    LocalModelReceipt.record(variant: variant.rawValue, modelDirectory: dir)
                 }
             } catch {
                 Log.transcription.error("Parakeet prewarm failed: \(error.localizedDescription, privacy: .public)")
@@ -344,7 +331,7 @@ actor ParakeetRuntime {
             )
             lastRunAt = ContinuousClock.now
             Log.transcription.info(
-                "Parakeet \(variant.rawValue, privacy: .public) with \(keywords.count, privacy: .public) biased terms in \(Self.milliseconds(since: started), privacy: .public) ms"
+                "Parakeet \(variant.rawValue, privacy: .public) with \(keywords.count, privacy: .public) biased terms in \(started.elapsedMilliseconds, privacy: .public) ms"
             )
             // The boosted path decodes in sliding windows, a different
             // decoder from the one every other dictation gets. Nothing from
@@ -371,7 +358,7 @@ actor ParakeetRuntime {
         let result = try await manager.transcribe(cafURL, decoderState: &state)
         lastRunAt = ContinuousClock.now
         Log.transcription.info(
-            "Parakeet \(variant.rawValue, privacy: .public): \(result.duration, format: .fixed(precision: 1))s of audio in \(Self.milliseconds(since: started)) ms"
+            "Parakeet \(variant.rawValue, privacy: .public): \(result.duration, format: .fixed(precision: 1))s of audio in \(started.elapsedMilliseconds) ms"
         )
         return result.text
     }
@@ -391,7 +378,7 @@ actor ParakeetRuntime {
         let started = ContinuousClock.now
         _ = try await manager.transcribe([Float](repeating: 0, count: 16_000), decoderState: &state)
         lastRunAt = ContinuousClock.now
-        Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) warm-up pass in \(Self.milliseconds(since: started)) ms")
+        Log.transcription.info("Parakeet \(variant.rawValue, privacy: .public) warm-up pass in \(started.elapsedMilliseconds) ms")
     }
 
     /// Drops the model if nothing has run for `after`. Called from an idle
@@ -425,7 +412,7 @@ actor ParakeetRuntime {
             try await manager.loadModels(models)
             await self?.adopt(models: models)
             Log.transcription.info(
-                "Parakeet \(variant.rawValue, privacy: .public) loaded in \(Self.milliseconds(since: started)) ms"
+                "Parakeet \(variant.rawValue, privacy: .public) loaded in \(started.elapsedMilliseconds) ms"
             )
             return manager
         }
@@ -465,11 +452,6 @@ actor ParakeetRuntime {
         loadedVariant = nil
         loadedModels = nil
         lastRunAt = nil
-    }
-
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
-        let elapsed = ContinuousClock.now - start
-        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
     }
 }
 
@@ -539,33 +521,12 @@ public struct ParakeetEngine: TranscriptionEngine {
         if !(await ParakeetRuntime.shared.isReady(variant)) {
             ParakeetModel.announce(.preparing)
         }
-        do {
-            // The deadline is the caller's. A local model cannot hit a rate
-            // limit or a dead socket, but it can wedge on a Core ML load or a
-            // Neural Engine that never answers, and that has to surface as a
-            // timeout the user can retry rather than a pill that spins.
-            let raw = try await GeminiClient.withDeadline(seconds: deadline) {
-                try await ParakeetRuntime.shared.transcribe(
-                    cafURL, variant: variant, keywords: Self.biasTerms
-                )
-            }
-            // Nothing stands between this model and the user's cursor, so the
-            // artifacts a subtitle-trained model emits over near-silence are
-            // stripped here. An all-artifact answer reads as silence (F9b).
-            let text = LocalTranscriptHygiene.strip(raw)
-            if text.isEmpty, !raw.isEmpty {
-                Log.transcription.info("Parakeet produced only a model artifact — reading it as silence")
-                throw TranscriptionError.emptyTranscript
-            }
-            return text
-        } catch let error as TranscriptionError {
-            throw error
-        } catch is GeminiClient.DeadlineExceeded {
-            throw TranscriptionError.localModel("parakeet: no answer within the deadline")
-        } catch {
-            // Retryable once, then queued: a local failure says nothing
-            // permanent about this audio.
-            throw TranscriptionError.localModel("parakeet: \(error.localizedDescription)")
-        }
+        return try await LocalEngine.run(
+            errorPrefix: "parakeet", artifactLabel: "Parakeet", deadline: deadline
+        ) {
+            EngineTranscript(text: try await ParakeetRuntime.shared.transcribe(
+                cafURL, variant: variant, keywords: Self.biasTerms
+            ))
+        }.text
     }
 }

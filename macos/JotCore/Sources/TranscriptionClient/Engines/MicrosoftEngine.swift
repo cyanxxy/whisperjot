@@ -99,23 +99,16 @@ public enum Microsoft {
     static func httpError(status: Int, data: Data) -> TranscriptionError {
         let info = errorInfo(from: data)
         switch status {
-        case 401, 403:
-            return .auth
         case 400, 413, 415, 422:
             return .badRequest(info.message ?? info.inner ?? "http_\(status)")
         case 404:
-            // The resource exists but does not serve this — usually a region
-            // without MAI-Transcribe.
+            // The resource exists but does not serve this — usually a region without MAI-Transcribe.
             return .modelUnavailable(
                 model: model,
                 detail: (info.message.map { "\($0) " } ?? "") + "(MAI-Transcribe runs in \(batchRegions.joined(separator: ", ")))"
             )
-        case 429:
-            return .rateLimitedTransient
-        case 500...599:
-            return .network("http_\(status)")
         default:
-            return .network(info.message ?? "http_\(status)")
+            return EngineHTTP.standardError(status: status, message: info.message, model: model)
         }
     }
 }
@@ -165,14 +158,10 @@ public struct MicrosoftEngine: TranscriptionEngine {
     /// dictation does, as a model error naming the regions that do.
     public func validateKey() async -> GeminiClient.KeyCheck {
         if let problem = Microsoft.resourceNameProblem(resource()) { return .rejected(problem) }
-        guard let (data, status) = await http.get(Microsoft.localesURL(resource: resource())) else {
-            return .unreachable
-        }
-        switch status {
-        case 200: return .valid
-        case 408, 429, 500...599: return .unreachable
-        default: return .rejected(Microsoft.errorInfo(from: data).message)
-        }
+        return await http.validateKey(
+            Microsoft.localesURL(resource: resource()),
+            errorMessage: { Microsoft.errorInfo(from: $0).message }
+        )
     }
 }
 
@@ -195,9 +184,6 @@ public struct MicrosoftLiveDialect: LiveDialect {
         URL(string: "wss://\(resource).services.ai.azure.com/mai/v1/realtime?intent=transcription")!
     }
 
-    public func openingFrames() -> [LiveFrame] { [] }
-    public var waitsForSetupAck: Bool { true }
-
     func sessionUpdate() -> LiveFrame {
         .json([
             "type": "session.update",
@@ -218,8 +204,6 @@ public struct MicrosoftLiveDialect: LiveDialect {
     public func handshakeReply(to data: Data) -> [LiveFrame] {
         Self.type(of: data) == "session.created" ? [sessionUpdate()] : []
     }
-
-    public func turnStartFrames() -> [LiveFrame] { [] }
 
     public func audioFrame(_ pcm: Data) -> LiveFrame {
         .json(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()])

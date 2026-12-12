@@ -36,9 +36,6 @@ public protocol LiveDialect: Sendable {
     /// Sent right after the socket opens: configuration, and for services that
     /// authenticate in-band, the credential.
     func openingFrames() -> [LiveFrame]
-    /// Whether the server acknowledges the opening with something `decode`
-    /// turns into `.setupComplete`. False: streaming starts straight away.
-    var waitsForSetupAck: Bool { get }
     /// Frames to answer a server frame with while still setting up — for a
     /// service that speaks first and is configured in reply.
     func handshakeReply(to data: Data) -> [LiveFrame]
@@ -56,6 +53,8 @@ public protocol LiveDialect: Sendable {
 }
 
 public extension LiveDialect {
+    func openingFrames() -> [LiveFrame] { [] }
+    func turnStartFrames() -> [LiveFrame] { [] }
     func joinFinals(_ finals: [String]) -> String { LiveProtocol.joinFinals(finals) }
     func handshakeReply(to data: Data) -> [LiveFrame] { [] }
 }
@@ -70,7 +69,6 @@ public struct GeminiLiveDialect: LiveDialect {
     }
 
     public func openingFrames() -> [LiveFrame] { [.binary(LiveProtocol.setupFrame(setup))] }
-    public var waitsForSetupAck: Bool { true }
     public func turnStartFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityStartFrame())] }
     public func audioFrame(_ pcm: Data) -> LiveFrame { .binary(LiveProtocol.audioFrame(pcm)) }
     public func turnEndFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityEndFrame())] }

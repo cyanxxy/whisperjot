@@ -22,6 +22,7 @@ public enum AudioUpload {
     public static func flac(from cafURL: URL) throws -> Data {
         let flacURL = cafURL.deletingLastPathComponent().appendingPathComponent("audio.engine.flac")
         let encoded = try FLACEncoder.encode(cafURL: cafURL, flacURL: flacURL)
+        Log.transcription.info("FLAC \(encoded.byteCount) bytes in \(Int(encoded.encodeSeconds * 1000))ms")
         defer { try? FileManager.default.removeItem(at: encoded.url) }
         return try Data(contentsOf: encoded.url)
     }
@@ -30,10 +31,24 @@ public enum AudioUpload {
 /// A multipart/form-data body, built in field order — some APIs (xAI) ignore
 /// fields that follow the file.
 public struct Multipart: Sendable {
-    public let boundary = "jot-\(UUID().uuidString)"
+    public let boundary: String
     private(set) var body = Data()
 
-    public init() {}
+    public init(boundary: String = "jot-\(UUID().uuidString)") {
+        self.boundary = boundary
+    }
+
+    init(
+        fields: [(name: String, value: String)],
+        fileField: String = "file",
+        filename: String,
+        contentType: String,
+        data: Data
+    ) {
+        self.init()
+        for field in fields { self.field(field.name, field.value) }
+        self.file(fileField, filename: filename, contentType: contentType, data: data)
+    }
 
     public var contentType: String { "multipart/form-data; boundary=\(boundary)" }
 
@@ -93,7 +108,7 @@ public final class EngineHTTP: Sendable {
     init(auth: @escaping @Sendable () -> [String: String], protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false // fail fast into the retry/queue path
-        config.timeoutIntervalForResource = 600
+        config.timeoutIntervalForResource = TimeoutPolicy.resourceCeiling
         if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config)
         self.auth = auth
@@ -112,22 +127,25 @@ public final class EngineHTTP: Sendable {
     public func post(
         _ url: URL, multipart: Multipart, deadline: TimeInterval, label: String,
         waitsOnce: (Int, Data) -> Bool = { _, _ in false },
+        retryDelay: ((HTTPURLResponse, Data) -> TimeInterval?)? = nil,
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
         try await post(url, body: multipart.finished(), contentType: multipart.contentType,
-                       deadline: deadline, label: label, waitsOnce: waitsOnce, error: mapError)
+                       deadline: deadline, label: label, waitsOnce: waitsOnce, retryDelay: retryDelay, error: mapError)
     }
 
     public func post(
         _ url: URL, body: Data, contentType: String, deadline: TimeInterval, label: String,
         waitsOnce: (Int, Data) -> Bool = { _, _ in false },
+        retryDelay: ((HTTPURLResponse, Data) -> TimeInterval?)? = nil,
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
         let started = ContinuousClock.now
         let (data, http) = try await send(url, body: body, contentType: contentType, deadline: deadline)
         if http.statusCode == 200 { return data }
+        let hint = retryDelay?(http, data) ?? Self.retryAfter(http)
         if waitsOnce(http.statusCode, data),
-           let wait = Self.inlineWait(retryAfter: Self.retryAfter(http),
+           let wait = Self.inlineWait(retryAfter: hint,
                                       elapsed: (ContinuousClock.now - started) / .seconds(1), deadline: deadline) {
             Log.transcription.info("\(label, privacy: .public): HTTP \(http.statusCode), Retry-After \(wait, format: .fixed(precision: 1))s — waiting once")
             // `try?`, as the Gemini path waits: a cancelled wait goes on to a
@@ -179,12 +197,11 @@ public final class EngineHTTP: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            // URLRequest.timeoutInterval is an IDLE timer; the overall deadline
-            // is enforced the same way GeminiClient does it.
-            (data, response) = try await GeminiClient.withDeadline(seconds: deadline) { [session, request] in
+            // URLRequest.timeoutInterval is an IDLE timer; enforce the overall deadline.
+            (data, response) = try await TimeoutPolicy.withDeadline(seconds: deadline) { [session, request] in
                 try await session.data(for: request)
             }
-        } catch is GeminiClient.DeadlineExceeded {
+        } catch is TimeoutPolicy.DeadlineExceeded {
             throw TranscriptionError.timeout
         } catch let error as URLError {
             switch error.code {
@@ -202,13 +219,78 @@ public final class EngineHTTP: Sendable {
         return (data, http)
     }
 
-    /// For key checks: the body and status, or nil when no answer came back.
-    public func get(_ url: URL) async -> (Data, Int)? {
+    /// For key checks and probes: the body and status, or nil when no answer came back.
+    public func get(_ url: URL, timeout: TimeInterval = 10) async -> (Data, Int)? {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 10
+        request.timeoutInterval = timeout
         for (header, value) in auth() { request.setValue(value, forHTTPHeaderField: header) }
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
         return (data, http.statusCode)
+    }
+
+    /// Standard key check shared across cloud providers: 408/429/5xx are
+    /// `.unreachable` (never a verdict on the key), `acceptedStatuses` are
+    /// `.valid` (after optional `on200` inspection), everything else `.rejected`.
+    func validateKey(
+        _ url: URL,
+        acceptedStatuses: Set<Int> = [200],
+        on200: ((Data) -> GeminiClient.KeyCheck)? = nil,
+        on404: ((Data) -> String)? = nil,
+        errorMessage: (Data) -> String? = Multipart.errorMessage(from:)
+    ) async -> GeminiClient.KeyCheck {
+        guard let (data, status) = await get(url) else { return .unreachable }
+        if status == 200, let on200 { return on200(data) }
+        if acceptedStatuses.contains(status) { return .valid }
+        switch status {
+        case 408, 429, 500...599:
+            return .unreachable
+        case 404 where on404 != nil:
+            return .rejected(on404?(data))
+        default:
+            return .rejected(errorMessage(data))
+        }
+    }
+
+    static func extractString(from data: Data, key: String = "text") throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = json[key] as? String else {
+            throw TranscriptionError.network("unparseable transcribe response")
+        }
+        return value
+    }
+
+    /// Baseline HTTP status → `TranscriptionError` mapping shared by non-Gemini engines.
+    static func standardError(status: Int, message: String?, model: String) -> TranscriptionError {
+        switch status {
+        case 401, 403: return .auth
+        case 400, 413, 415, 422: return .badRequest(message ?? "http_\(status)")
+        case 404: return .modelUnavailable(model: model, detail: message)
+        case 429: return .rateLimitedTransient
+        case 500...599: return .network("http_\(status)")
+        default: return .network(message ?? "http_\(status)")
+        }
+    }
+
+    /// One silent retry after 500 ms for transient failure classes.
+    static func withTransientRetry<T>(
+        label: String,
+        retryLocalModel: Bool = false,
+        _ work: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await work()
+        } catch let error as TranscriptionError {
+            let shouldRetry: Bool
+            switch error {
+            case .network, .timeout: shouldRetry = true
+            case .localModel: shouldRetry = retryLocalModel
+            default: shouldRetry = false
+            }
+            guard shouldRetry else { throw error }
+            Log.transcription.info("\(label, privacy: .public) retrying after \(String(describing: error), privacy: .public)")
+            try await Task.sleep(nanoseconds: 500_000_000)
+            return try await work()
+        }
     }
 }

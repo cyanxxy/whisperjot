@@ -221,18 +221,16 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.error("HistoryStore: deleteAll failed: \(error)")
         }
         if removeFolders {
-            // Sweep the DIRECTORY, not the query — the visible-records filter hides
-            // cancelled sessions whose audio would otherwise survive (audit #5).
-            // The live session's folder is spared (audit L7).
-            let folders = (try? FileManager.default.contentsOfDirectory(
-                at: FileLayout.recordingsRoot, includingPropertiesForKeys: nil
-            )) ?? []
-            for folder in folders where folder.hasDirectoryPath {
-                if let activeFolder, folder.standardizedFileURL == activeFolder.standardizedFileURL {
-                    continue
-                }
-                try? FileManager.default.removeItem(at: folder)
-            }
+            Self.sweepRecordingFolders(sparing: activeFolder)
+        }
+    }
+
+    /// Sweeps every session folder on disk except `activeFolder`. Used both by
+    /// `deleteAll` and as the fallback when the SQLite handle is unavailable.
+    public static func sweepRecordingFolders(sparing activeFolder: URL? = nil) {
+        let active = activeFolder?.standardizedFileURL
+        for folder in FileLayout.sessionFolders() where folder.standardizedFileURL != active {
+            try? FileManager.default.removeItem(at: folder)
         }
     }
 
@@ -240,31 +238,39 @@ public final class HistoryStore: @unchecked Sendable {
     /// Folders are the source of truth: rows whose folders vanished (external
     /// cleanup, Finder deletion) are pruned, never shown as ghosts.
     public func reindex(recordingsRoot: URL = FileLayout.recordingsRoot) {
-        let folders = (try? FileManager.default.contentsOfDirectory(
-            at: recordingsRoot, includingPropertiesForKeys: nil
-        )) ?? []
-        for folder in folders where folder.hasDirectoryPath {
+        var records: [DictationRecord] = []
+        for folder in FileLayout.sessionFolders(in: recordingsRoot) {
             switch SessionMeta.readOrFail(from: folder) {
             case .success(let meta):
-                upsert(meta: meta, folder: folder)
+                records.append(DictationRecord(meta: meta, folder: folder))
             case .failure(let reason):
-                salvage(folder: folder, reason: reason)
+                if let salvaged = salvage(folder: folder, reason: reason) {
+                    records.append(salvaged)
+                }
             }
         }
-        // Prune orphaned rows — from the UNFILTERED table. records() hides
-        // silent/short-cancelled rows, and exactly those would otherwise linger
-        // forever as invisible ghosts after external folder cleanup.
-        let all = (try? queue.read { db in
-            try DictationRecord.fetchAll(db)
-        }) ?? []
-        let orphans = all.filter {
-            !FileManager.default.fileExists(atPath: $0.folder)
-        }
-        for orphan in orphans {
-            delete(id: orphan.id, removeFolder: false)
-        }
-        if !orphans.isEmpty {
-            Log.history.info("reindex pruned \(orphans.count) orphaned row(s)")
+        // Save all records and prune orphaned rows (from the UNFILTERED table)
+        // in one transaction so launch doesn't pay N commits and N UI reloads.
+        do {
+            let pruned = try queue.write { db -> Int in
+                for record in records {
+                    try record.save(db)
+                }
+                let all = try DictationRecord.fetchAll(db)
+                let orphans = all.filter { !FileManager.default.fileExists(atPath: $0.folder) }
+                for orphan in orphans {
+                    try DictationRecord.deleteOne(db, key: orphan.id)
+                }
+                return orphans.count
+            }
+            if pruned > 0 {
+                Log.history.info("reindex pruned \(pruned) orphaned row(s)")
+            }
+            if !records.isEmpty || pruned > 0 {
+                Self.notifyChanged()
+            }
+        } catch {
+            Log.history.error("HistoryStore: reindex failed: \(error)")
         }
     }
 
@@ -278,7 +284,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// transcribe, retry nor delete. The words are recoverable from the audio
     /// alone, so a minimal row is synthesized and written back; the user sees a
     /// failed dictation with a working Retry instead of nothing at all.
-    private func salvage(folder: URL, reason: SessionMeta.ReadFailure) {
+    private func salvage(folder: URL, reason: SessionMeta.ReadFailure) -> DictationRecord? {
         guard reason.mayReplaceFile else {
             // The bytes are still on disk and may be the user's transcript.
             // Replacing them would be the data loss this method exists to
@@ -288,7 +294,7 @@ public final class HistoryStore: @unchecked Sendable {
             // it entirely, and say so, because the session stays invisible
             // until a later reindex finds it readable.
             Log.history.error("reindex: \(folder.lastPathComponent, privacy: .public) has a meta.json that could not be read (\(String(describing: reason), privacy: .public)) — left untouched, skipped this pass")
-            return
+            return nil
         }
         let audio = FileLayout.audioCAF(in: folder)
         guard FileManager.default.fileExists(atPath: audio.path) else {
@@ -298,7 +304,7 @@ public final class HistoryStore: @unchecked Sendable {
             if case .corrupt = reason {
                 Log.history.error("reindex: \(folder.lastPathComponent, privacy: .public) has an undecodable meta.json and no audio — nothing to recover")
             }
-            return
+            return nil
         }
         let meta = SessionMeta.salvaged(fromFolder: folder, audio: audio)
         Log.history.error(
@@ -308,7 +314,7 @@ public final class HistoryStore: @unchecked Sendable {
         // salvaging again; the id is derived from the folder name, so even if
         // this write fails the row stays the same row.
         meta.write(to: folder)
-        upsert(meta: meta, folder: folder)
+        return DictationRecord(meta: meta, folder: folder)
     }
 
     // MARK: - Reads

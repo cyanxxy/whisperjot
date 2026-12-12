@@ -33,17 +33,13 @@ struct GeminiSweep: ViewModifier {
     /// Changing this value runs the sweep once.
     let trigger: String
 
-    /// The four stops from the site, in order, with blue repeated so the sweep
-    /// enters and leaves on the same colour and has no visible seam.
-    private static let stops: [Color] = [
-        Color(red: 0x42 / 255, green: 0x85 / 255, blue: 0xF4 / 255),  // #4285F4
-        Color(red: 0x9B / 255, green: 0x72 / 255, blue: 0xCB / 255),  // #9B72CB
-        Color(red: 0xD9 / 255, green: 0x65 / 255, blue: 0x70 / 255),  // #D96570
-        Color(red: 0x42 / 255, green: 0x85 / 255, blue: 0xF4 / 255),  // #4285F4
-    ]
+    /// The shimmer stops with blue repeated at the end so the sweep enters and
+    /// leaves cleanly with no seam.
+    private static let stops: [Color] = JotUI.Colors.aiShimmer + [JotUI.Colors.gBlue]
 
     private static let duration: TimeInterval = 1.5
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: CGFloat = 1.4      // background-position: 140%
     @State private var sweeping = false
 
@@ -77,10 +73,7 @@ struct GeminiSweep: ViewModifier {
     }
 
     private func run() {
-        // Respect the system setting, exactly as the site respects
-        // prefers-reduced-motion: the correction still lands, it just does not
-        // travel.
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard !reduceMotion else {
             sweeping = false
             return
         }

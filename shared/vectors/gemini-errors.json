@@ -175,7 +175,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -184,7 +184,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -193,7 +193,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -202,7 +202,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -211,7 +211,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 403
     },
     {
@@ -220,7 +220,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 403
     },
     {
@@ -229,7 +229,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 403
     },
     {
@@ -238,7 +238,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 403
     },
     {
@@ -248,7 +248,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -258,7 +258,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 400
     },
     {
@@ -266,10 +266,10 @@
       "error" : {
         "detail" : "models/x is not found",
         "kind" : "modelUnavailable",
-        "model" : "gemini-3.5-transcribe"
+        "model" : "gemini-transcribe-1"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 404
     },
     {
@@ -277,10 +277,10 @@
       "error" : {
         "detail" : "The caller does not have permission",
         "kind" : "modelUnavailable",
-        "model" : "gemini-3.5-transcribe"
+        "model" : "gemini-transcribe-1"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 403
     },
     {
@@ -288,10 +288,10 @@
       "error" : {
         "detail" : "Not found. (HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
         "kind" : "modelUnavailable",
-        "model" : "gemini-3.5-transcribe"
+        "model" : "gemini-transcribe-1"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 404
     },
     {
@@ -299,10 +299,10 @@
       "error" : {
         "detail" : "(HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
         "kind" : "modelUnavailable",
-        "model" : "gemini-3.5-transcribe"
+        "model" : "gemini-transcribe-1"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 404
     },
     {
@@ -311,7 +311,7 @@
         "kind" : "auth"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 401
     },
     {
@@ -321,7 +321,7 @@
         "kind" : "network"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 503
     },
     {
@@ -331,7 +331,7 @@
         "kind" : "network"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 500
     },
     {
@@ -340,7 +340,7 @@
         "kind" : "rateLimitedDaily"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -349,7 +349,7 @@
         "kind" : "rateLimitedTransient"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -358,7 +358,7 @@
         "kind" : "rateLimitedTransient"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -368,7 +368,7 @@
         "kind" : "network"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 418
     },
     {
@@ -378,7 +378,7 @@
         "kind" : "network"
       },
       "modelIsInPath" : true,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 418
     },
     {
@@ -387,7 +387,7 @@
         "kind" : "rateLimitedDaily"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 402
     },
     {
@@ -396,7 +396,7 @@
         "kind" : "rateLimitedDaily"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 402
     },
     {
@@ -406,7 +406,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 413
     },
     {
@@ -416,7 +416,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 415
     },
     {
@@ -426,7 +426,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 422
     },
     {
@@ -436,7 +436,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 416
     },
     {
@@ -445,7 +445,7 @@
         "kind" : "rateLimitedDaily"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -454,7 +454,7 @@
         "kind" : "rateLimitedTransient"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -463,7 +463,7 @@
         "kind" : "rateLimitedDaily"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 429
     },
     {
@@ -473,7 +473,7 @@
         "kind" : "network"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 451
     },
     {
@@ -483,7 +483,7 @@
         "kind" : "badRequest"
       },
       "modelIsInPath" : false,
-      "modelLabel" : "gemini-3.5-transcribe",
+      "modelLabel" : "gemini-transcribe-1",
       "status" : 451
     }
   ],
@@ -707,7 +707,7 @@
       "error" : {
         "detail" : "No such model.",
         "kind" : "modelUnavailable",
-        "model" : "gemini-3.5-transcribe"
+        "model" : "gemini-transcribe-1"
       },
       "status" : "failed"
     },

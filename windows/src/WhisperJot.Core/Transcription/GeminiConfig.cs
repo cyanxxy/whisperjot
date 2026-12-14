@@ -46,10 +46,13 @@ public sealed record GeminiConfig(Uri Endpoint, string TranscribeModel, string C
 
     /// <summary>
     /// PRODUCT DECISION, not a tunable default: the app ships on
-    /// gemini-3.5-transcribe. Do not swap it and do not add automatic
-    /// substitution. A user can still pin another model in Settings → Advanced.
+    /// gemini-transcribe-1 (Stable, released 2026-12-10), Google's named
+    /// successor to gemini-3.5-transcribe with the same request schema
+    /// (aistudio.google.com/docs/models/gemini-transcribe-1, checked 2026-12-14).
+    /// Do not add automatic substitution. A user can still pin another model in
+    /// Settings → Advanced.
     /// </summary>
-    public const string DefaultTranscribeModel = "gemini-3.5-transcribe";
+    public const string DefaultTranscribeModel = "gemini-transcribe-1";
 
     /// <summary>The default tone-pass model.</summary>
     public const string DefaultCleanupModel = "gemini-3.5-flash-lite";

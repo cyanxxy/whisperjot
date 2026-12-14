@@ -10,7 +10,7 @@ below for the required GitHub secrets.
 
 ## Gates before anyone else gets a build
 
-1. **Model availability** — the default service, Gemini, ships on `gemini-3.5-transcribe`. This is the
+1. **Model availability** — the default service, Gemini, ships on `gemini-transcribe-1`. This is the
    product's model, not a default to tune: there is no automatic substitution
    anywhere in the pipeline. Before a release, dictate once and confirm a
    transcript lands. Preview model names get retired without warning (the

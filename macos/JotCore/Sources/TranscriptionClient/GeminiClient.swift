@@ -24,11 +24,11 @@ public struct GeminiConfig: Sendable, Equatable {
     public init(
         endpoint: URL = URL(string: "https://generativelanguage.googleapis.com")!,
         // PRODUCT DECISION, not a tunable default: Jot ships on
-        // gemini-3.5-transcribe. Do not swap it, and do not add automatic
-        // substitution — no other model is this product. (The name that 404'd
-        // on 2026-08-18 was the -preview suffix; the graduated name is this
-        // one.) A user can still pin something else in Settings → Advanced.
-        transcribeModel: String = "gemini-3.5-transcribe",
+        // gemini-transcribe-1 (Stable, released 2026-12-10), Google's named
+        // successor to gemini-3.5-transcribe with the same request schema.
+        // Do not add automatic substitution — no other model is this product.
+        // A user can still pin something else (3.5 included) in Settings → Advanced.
+        transcribeModel: String = "gemini-transcribe-1",
         cleanupModel: String = "gemini-3.5-flash-lite"
     ) {
         self.endpoint = endpoint
@@ -96,8 +96,10 @@ public extension GeminiClient {
 ///  - aistudio.google.com/docs/api-errors — the `snake_case` error-code
 ///    vocabulary and its per-code retry guidance, which `DocumentedCode`
 ///    mirrors.
-///  - aistudio.google.com/docs/models + .../models/gemini-3.5-transcribe —
-///    both model ids this client ships with are listed Stable.
+///  - aistudio.google.com/docs/models + .../models/gemini-transcribe-1 (checked
+///    2026-12-14) — both model ids this client ships with are listed Stable;
+///    .../docs/transcribe and the model page say Transcribe 1 takes the same
+///    request schema as gemini-3.5-transcribe, so only the model id changed.
 ///  - aistudio.google.com/docs/audio — the 20 MB request ceiling enforced in
 ///    `AudioLimits`.
 /// The Live/WebSocket dialect cites its own pages in `LiveDialect`.

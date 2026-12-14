@@ -221,7 +221,7 @@ public struct SettingsStore: Sendable {
 
     /// Which service turns the recording into text.
     public enum TranscriptionProvider: String, Sendable, CaseIterable {
-        /// Gemini 3.5 Transcribe — the product, and the default.
+        /// Gemini Transcribe 1 — the product, and the default.
         case gemini
         /// Meta's Muse Voice Transcribe on the Meta Model API.
         case meta
@@ -305,7 +305,7 @@ public struct SettingsStore: Sendable {
         /// The model, for the picker.
         public var modelName: String {
             switch self {
-            case .gemini: return "Gemini 3.5 Transcribe"
+            case .gemini: return "Gemini Transcribe 1"
             case .meta: return "Meta Muse Voice Transcribe"
             case .microsoft: return "Microsoft MAI-Transcribe-2.5"
             case .elevenLabs: return "ElevenLabs Scribe v3"

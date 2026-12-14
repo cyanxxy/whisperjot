@@ -20,7 +20,7 @@ namespace WhisperJot.Core.Settings;
 /// <summary>Which service turns the recording into text.</summary>
 public enum TranscriptionProvider
 {
-    /// <summary>Gemini 3.5 Transcribe: the product, and the default.</summary>
+    /// <summary>Gemini Transcribe 1: the product, and the default.</summary>
     Gemini,
     /// <summary>Meta's Muse Voice Transcribe on the Meta Model API.</summary>
     Meta,
@@ -116,7 +116,7 @@ public static class TranscriptionProviderInfo
     /// <summary>The model, for the picker.</summary>
     public static string ModelName(this TranscriptionProvider provider) => provider switch
     {
-        TranscriptionProvider.Gemini => "Gemini 3.5 Transcribe",
+        TranscriptionProvider.Gemini => "Gemini Transcribe 1",
         TranscriptionProvider.Meta => "Meta Muse Voice Transcribe",
         TranscriptionProvider.Microsoft => "Microsoft MAI-Transcribe-2.5",
         TranscriptionProvider.ElevenLabs => "ElevenLabs Scribe v3",

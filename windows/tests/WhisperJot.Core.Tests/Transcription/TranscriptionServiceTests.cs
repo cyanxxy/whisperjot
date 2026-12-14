@@ -155,7 +155,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
 
         var result = await Transcribe();
 
-        Assert.Equal(new TranscriptionResult("cooper netties rocks", "Kubernetes rocks", "gemini-3.5-transcribe/smart"), result);
+        Assert.Equal(new TranscriptionResult("cooper netties rocks", "Kubernetes rocks", "gemini-transcribe-1/smart"), result);
     }
 
     [Fact]
@@ -264,8 +264,8 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
 
         var result = await Transcribe();
 
-        Assert.Equal("gemini-3.5-transcribe/verbatim", result.ModelId);
-        Assert.EndsWith("/v1beta/models/gemini-3.5-transcribe:generateContent", _handler.Requests[0].Uri.AbsolutePath, StringComparison.Ordinal);
+        Assert.Equal("gemini-transcribe-1/verbatim", result.ModelId);
+        Assert.EndsWith("/v1beta/models/gemini-transcribe-1:generateContent", _handler.Requests[0].Uri.AbsolutePath, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -280,7 +280,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
         var result = await Transcribe(new DictationContext(TargetProcessName: "outlook"));
 
         Assert.Equal("Kubernetes rocks.", result.CleanedTranscript);
-        Assert.Equal("gemini-3.5-transcribe/smart+gemini-3.5-flash-lite", result.ModelId);
+        Assert.Equal("gemini-transcribe-1/smart+gemini-3.5-flash-lite", result.ModelId);
         Assert.Contains("Tone: professional email.", CleanupText(_handler.Requests[1]), StringComparison.Ordinal);
     }
 

@@ -138,7 +138,7 @@ public enum ProviderServices {
                 let transport = WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" })
                 return (transport, GeminiLiveDialect(setup: LiveSetup(smart: smart, customVocabulary: vocab)))
             })
-            return (session, "gemini-3.5-transcribe-live")
+            return (session, LiveSetup.defaultModel)
         case .microsoft:
             let resource = settings.microsoftResource
             guard Microsoft.resourceNameProblem(resource) == nil, KeychainStore.hasKey(.microsoft) else { return nil }

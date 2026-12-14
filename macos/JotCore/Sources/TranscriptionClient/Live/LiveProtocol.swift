@@ -47,11 +47,16 @@ public enum LiveEvent: Equatable, Sendable {
 
 /// Everything that varies per session.
 public struct LiveSetup: Equatable, Sendable {
+    /// Stable since 2026-12-10 and the named successor to
+    /// gemini-3.5-transcribe-live; aistudio.google.com/docs/models/gemini-transcribe-live-1
+    /// (checked 2026-12-14) says the Live API setup schema is unchanged.
+    public static let defaultModel = "gemini-transcribe-live-1"
+
     public var model: String
     public var smart: Bool
     public var customVocabulary: [String]
 
-    public init(model: String = "gemini-3.5-transcribe-live",
+    public init(model: String = LiveSetup.defaultModel,
                 smart: Bool = true,
                 customVocabulary: [String] = []) {
         self.model = model

@@ -84,15 +84,16 @@ jobs:
         id: signing
         env:
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
           NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
         run: |
-          if [ -n "$SIGNING_CERT_P12" ] && [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ]; then
+          if [ -n "$SIGNING_CERT_P12" ] && [ -n "$SIGNING_CERT_PASSWORD" ] && [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=No macOS DMG from this run::SIGNING_CERT_P12 and the NOTARY_API_* secrets are not all set, so no DMG was built. Build it with macos/scripts/release.sh and attach it with gh release upload. See docs/RELEASING.md."
+            echo "::warning title=No macOS DMG from this run::SIGNING_CERT_P12, SIGNING_CERT_PASSWORD, and the NOTARY_API_* secrets are not all set, so no DMG was built. Build it with macos/scripts/release.sh and attach it with gh release upload. See docs/RELEASING.md."
           fi
 
       - uses: actions/checkout@v4
@@ -290,9 +291,14 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [macos, windows]
+    # Run when macOS built or when the Windows matrix ran (even if only one of
+    # x64 / arm64 succeeded: `needs.windows.result` is `failure` whenever any
+    # matrix leg fails, so requiring `success` would drop the surviving leg).
     if: >-
       always() &&
-      ((needs.macos.result == 'success' && needs.macos.outputs.built == 'true') || needs.windows.result == 'success') &&
+      ((needs.macos.result == 'success' && needs.macos.outputs.built == 'true') ||
+       needs.windows.result == 'success' ||
+       needs.windows.result == 'failure') &&
       (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != ''))
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -304,6 +310,19 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Verify at least one installer was built
+        env:
+          MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          if [ ! -d dist ] || [ -z "$(find dist -mindepth 1 -maxdepth 1 -type f -print -quit)" ]; then
+            echo "::error::No installers were built — skipping GitHub Release creation."
+            exit 1
+          fi
+          if [ "$MACOS_RESULT" = "failure" ] || [ "$WINDOWS_RESULT" = "failure" ]; then
+            echo "::warning title=Partial release::One or more build jobs failed; publishing the installers that succeeded."
+          fi
 
       - name: Generate SHA-256 checksums
         working-directory: dist

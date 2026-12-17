@@ -130,7 +130,7 @@ Add these repository secrets for CI signing:
 | `WIN_SIGNING_CERT_PFX` | Windows (optional) | base64 of an Authenticode `.pfx` |
 | `WIN_SIGNING_CERT_PASSWORD` | Windows (optional) | password for the `.pfx` |
 
-Without all four required macOS secrets the macOS job builds nothing: its
+Without all five required macOS secrets the macOS job builds nothing: its
 first step says so in a warning on the run and the rest are skipped, in under
 a minute, rather than emitting an unsigned/unnotarized DMG that hits a
 Gatekeeper wall. The Windows job still finishes and publishes its `.exe`

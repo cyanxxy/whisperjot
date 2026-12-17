@@ -17,8 +17,8 @@ import AVFoundation
 import JotCore
 import SwiftUI
 
-/// First-launch onboarding: welcome → service → mic → accessibility → Globe key →
-/// how to → try it → done.
+/// First-launch onboarding: welcome → service → mic → accessibility → how to →
+/// Globe key → try it → done.
 @MainActor
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var onClosed: (() -> Void)?
@@ -45,9 +45,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.contentView = NSHostingView(
             rootView: OnboardingFlow(
-                start: resuming ? OnboardingFlow.savedScreen : .welcome,
+                start: resuming ? OnboardingPolicy.savedStep() : .welcome,
                 onFinished: {
-                    OnboardingFlow.forgetSavedScreen()
+                    OnboardingPolicy.forgetSavedStep()
                     onFinished()
                 },
                 onMakeRoom: { [weak window] in Self.moveAside(window) },
@@ -87,22 +87,8 @@ private struct OnboardingFlow: View {
     let onMakeRoom: () -> Void
     var latestRecord: () -> DictationRecord? = { nil }
 
-    enum Screen: Int, CaseIterable {
-        case welcome, apiKey, microphone, accessibility, globeKey, howTo, tryIt, done
-    }
-
-    private static let savedScreenKey = "onboarding.screen"
-
-    static var savedScreen: Screen {
-        Screen(rawValue: UserDefaults.standard.integer(forKey: savedScreenKey)) ?? .welcome
-    }
-
-    static func forgetSavedScreen() {
-        UserDefaults.standard.removeObject(forKey: savedScreenKey)
-    }
-
     init(
-        start: Screen,
+        start: OnboardingStep,
         onFinished: @escaping () -> Void,
         onMakeRoom: @escaping () -> Void,
         latestRecord: @escaping () -> DictationRecord?
@@ -111,10 +97,15 @@ private struct OnboardingFlow: View {
         self.onMakeRoom = onMakeRoom
         self.latestRecord = latestRecord
         _screen = State(initialValue: start)
+        _backStack = State(initialValue: OnboardingPolicy.initialBackStack(
+            before: start,
+            hotkeyKey: SettingsStore().hotkeyKey,
+            globeKeyConflicts: FnUsageAdvisor.globeKeyConflictsWithFn
+        ))
     }
 
-    @State private var screen: Screen
-    @State private var backStack: [Screen] = []
+    @State private var screen: OnboardingStep
+    @State private var backStack: [OnboardingStep]
     @State private var forward = true
 
     var body: some View {
@@ -152,11 +143,15 @@ private struct OnboardingFlow: View {
         }
         .animation(JotMotion.expressiveDefaultSpatial, value: screen)
         .onChange(of: screen) { _, shown in
-            UserDefaults.standard.set(shown.rawValue, forKey: Self.savedScreenKey)
+            OnboardingPolicy.saveStep(shown)
         }
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
-            if let index = note.object as? Int, let target = Screen(rawValue: index) {
-                backStack.append(screen)
+            if let index = note.object as? Int, let target = OnboardingStep.at(index: index) {
+                backStack = OnboardingPolicy.initialBackStack(
+                    before: target,
+                    hotkeyKey: SettingsStore().hotkeyKey,
+                    globeKeyConflicts: FnUsageAdvisor.globeKeyConflictsWithFn
+                )
                 show(target, forward: true)
             }
         }
@@ -168,20 +163,20 @@ private struct OnboardingFlow: View {
         case .welcome: WelcomeScreen(onNext: advance)
         case .apiKey: ServiceSetupScreen(onNext: advance)
         case .microphone: MicScreen(onNext: advance, onMakeRoom: onMakeRoom)
-        case .accessibility: AccessibilityScreen(onNext: advance, onLater: onFinished, onMakeRoom: onMakeRoom)
-        case .globeKey: GlobeKeyScreen(onNext: advance, onMakeRoom: onMakeRoom)
+        case .accessibility: AccessibilityScreen(onNext: advance, onMakeRoom: onMakeRoom)
         case .howTo: HowToScreen(onNext: advance)
+        case .globeKey: GlobeKeyScreen(onNext: advance, onMakeRoom: onMakeRoom)
         case .tryIt: TryItScreen(onNext: advance, latestRecord: latestRecord)
         case .done: DoneScreen(onFinish: onFinished)
         }
     }
 
     private func advance() {
-        var next = Screen(rawValue: screen.rawValue + 1) ?? .done
-        if next == .globeKey,
-           SettingsStore().hotkeyKey != .fn || !FnUsageAdvisor.globeKeyConflictsWithFn {
-            next = .howTo
-        }
+        let next = OnboardingPolicy.nextStep(
+            after: screen,
+            hotkeyKey: SettingsStore().hotkeyKey,
+            globeKeyConflicts: FnUsageAdvisor.globeKeyConflictsWithFn
+        )
         backStack.append(screen)
         show(next, forward: true)
     }
@@ -193,7 +188,7 @@ private struct OnboardingFlow: View {
 
     /// Flip `forward` a tick before changing `screen` so the leaving screen adopts
     /// the new slide direction.
-    private func show(_ target: Screen, forward: Bool) {
+    private func show(_ target: OnboardingStep, forward: Bool) {
         guard forward != self.forward else {
             screen = target
             return
@@ -204,7 +199,7 @@ private struct OnboardingFlow: View {
 
     private var progressDots: some View {
         HStack(spacing: JotUI.Spacing.xs) {
-            ForEach(Screen.allCases, id: \.rawValue) { s in
+            ForEach(OnboardingStep.allCases, id: \.rawValue) { s in
                 Capsule()
                     .fill(s == screen ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
                     .frame(
@@ -214,7 +209,7 @@ private struct OnboardingFlow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(screen.rawValue + 1) of \(Screen.allCases.count)")
+        .accessibilityLabel("Step \(screen.index + 1) of \(OnboardingStep.allCases.count)")
     }
 }
 
@@ -926,7 +921,6 @@ private struct MicScreen: View {
 
 private struct AccessibilityScreen: View {
     let onNext: () -> Void
-    let onLater: () -> Void
     let onMakeRoom: () -> Void
     @State private var granted = AccessibilityTrust.isTrusted
     @State private var grantRequested = false
@@ -957,8 +951,8 @@ private struct AccessibilityScreen: View {
                 }
                 PrimaryButton(title: "Continue", disabled: !granted, action: onNext)
                 if !granted {
-                    SecondaryButton(title: "Set up later", action: onLater)
-                        .help("The dictation key stays off until this is granted. The menu bar icon takes you back here.")
+                    SecondaryButton(title: "Set up later", action: onNext)
+                        .help("The dictation key stays off until this is granted. You can grant it any time from the menu bar.")
                 }
             }
             .animation(JotMotion.defaultEffects, value: slowGrant && !granted)
@@ -1104,30 +1098,39 @@ private struct HowToScreen: View {
 private struct TryItScreen: View {
     let onNext: () -> Void
     var latestRecord: () -> DictationRecord? = { nil }
+    private let settings = ObservableSettings.shared
+    private let downloads = ModelDownloads.shared
     @State private var text = ""
     @State private var celebrated = false
     @State private var revealRaw: String?
     @State private var revealClean: String?
-    @State private var fetchTask: Task<Void, Never>?
     @State private var appearedAt = Date()
+    @State private var statusRefresh = 0
     @FocusState private var fieldFocused: Bool
 
     private var blocker: String? {
-        if !AccessibilityTrust.isTrusted {
-            return "The dictation key is off until \(AccessibilityTrust.paneName) is granted. Go back a few steps, or finish and use the menu bar icon."
+        _ = settings.revision
+        _ = statusRefresh
+        let micAccess: OnboardingPolicy.MicrophoneAccess = switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: .authorized
+        case .restricted: .restricted
+        default: .notGranted
         }
-        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-            return "The microphone isn't allowed yet, so nothing can be heard. Go back to the mic step to turn it on."
-        }
-        if !SettingsStore().hasTranscriptionKey {
-            return "No transcription service is set up yet, so a dictation is saved to History instead of typed. Go back to choose one, or add it later in Settings."
-        }
-        return nil
+        let store = SettingsStore()
+        let downloading = store.transcriptionProvider == .parakeet && downloads.isRunning(.parakeet)
+            ? store.parakeetVariant.displayName
+            : nil
+        return OnboardingPolicy.tryItBlocker(
+            accessibilityTrusted: AccessibilityTrust.isTrusted,
+            accessibilityPaneName: AccessibilityTrust.paneName,
+            microphoneAccess: micAccess,
+            hasTranscriptionService: store.hasTranscriptionKey,
+            downloadingModelName: downloading
+        )
     }
 
-    private let keyName = SettingsStore().hotkeyKey.displayName
+    private var keyName: String { settings.hotkeyKey.displayName }
     private var hasWords: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private static let script = "Let's schedule the meeting for 1pm — actually, no, make it 2pm."
 
     var body: some View {
         ScreenScaffold("Try it.", "Hold \(keyName) and change your mind mid-sentence:") {
@@ -1137,7 +1140,7 @@ private struct TryItScreen: View {
                         .frame(maxWidth: 400)
                 }
                 if revealRaw == nil {
-                    Text("“\(Self.script)”")
+                    Text("“\(OnboardingPolicy.tryItScript)”")
                         .jotFont(.body)
                         .italic()
                         .foregroundStyle(JotUI.Colors.onSurface)
@@ -1173,8 +1176,9 @@ private struct TryItScreen: View {
                     .background(RoundedRectangle(cornerRadius: JotUI.Radius.medium).fill(JotUI.Colors.surfaceContainer))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if celebrated {
+                    let words = text.split(separator: " ").count
                     ConfettiBurst().frame(height: 40)
-                    Text("You just dictated \(text.split(separator: " ").count) words. That's the whole trick.")
+                    Text("You just dictated \(words) \(words == 1 ? "word" : "words"). That's the whole trick.")
                         .jotFont(.body)
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
@@ -1186,18 +1190,19 @@ private struct TryItScreen: View {
                 }
             }
             .animation(JotMotion.expressiveDefaultSpatial, value: revealRaw)
+            .animation(JotMotion.expressiveDefaultSpatial, value: celebrated)
         }
-        .onChange(of: text) { _, _ in
-            if hasWords, fetchTask == nil { fetchReveal() }
+        .onChange(of: text) { _, _ in checkLatestRecord() }
+        .onReceive(NotificationCenter.default.publisher(for: .gtHistoryDidChange).receive(on: RunLoop.main)) { _ in
+            checkLatestRecord()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            statusRefresh += 1
         }
         .onAppear {
             appearedAt = Date()
             fieldFocused = true
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "tryIt")
-        }
-        .onDisappear {
-            fetchTask?.cancel()
-            fetchTask = nil
         }
     }
 
@@ -1215,50 +1220,33 @@ private struct TryItScreen: View {
         }
     }
 
-    private func fetchReveal() {
-        fetchTask = Task { @MainActor in
-            for delay in [0.4, 1.0] {
-                try? await Task.sleep(for: .seconds(delay))
-                guard !Task.isCancelled else { return }
-                guard let record = latestRecord(), record.startedAt >= appearedAt,
-                      let clean = record.cleanedTranscript, !clean.isEmpty else { continue }
-                celebrated = true
-
-                if let raw = record.rawTranscript, Self.normalized(raw) != Self.normalized(clean) {
-                    revealRaw = raw
-                    revealClean = clean
-                    return
-                }
-                if Self.readTheScript(clean), clean.count < Self.script.count {
-                    revealRaw = Self.script
-                    revealClean = clean
-                    return
-                }
-            }
-            if !Task.isCancelled { fetchTask = nil }
+    private func checkLatestRecord() {
+        guard hasWords, revealRaw == nil, let record = latestRecord() else { return }
+        switch OnboardingPolicy.tryItOutcome(
+            rawTranscript: record.rawTranscript,
+            cleanedTranscript: record.cleanedTranscript,
+            startedAt: record.startedAt,
+            appearedAt: appearedAt
+        ) {
+        case .none:
+            break
+        case .celebrated:
+            celebrated = true
+        case .reveal(let raw, let clean):
+            celebrated = true
+            revealRaw = raw
+            revealClean = clean
         }
-    }
-
-    private static func readTheScript(_ cleaned: String) -> Bool {
-        let norm = normalized(cleaned)
-        guard norm.split(separator: " ").count >= 3 else { return false }
-        return norm.contains("2pm") || norm.contains("2 pm")
-    }
-
-    private static func normalized(_ s: String) -> String {
-        s.lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
     }
 }
 
 private struct DoneScreen: View {
     let onFinish: () -> Void
+    private let settings = ObservableSettings.shared
     @State private var launchAtLogin = SettingsStore().hasCompletedOnboarding ? LoginItem.isEnabled : true
 
     var body: some View {
-        ScreenScaffold("You're set.", "\(AppIdentity.displayName) lives in your menu bar now. Hold \(SettingsStore().hotkeyKey.displayName) anywhere and start talking.") {
+        ScreenScaffold("You're set.", "\(AppIdentity.displayName) lives in your menu bar now. Hold \(settings.hotkeyKey.displayName) anywhere and start talking.") {
             VStack(spacing: JotUI.Spacing.m) {
                 Text("It removes filler words like \"umm\" and \"uhh\", follows your change of mind, and takes \"new paragraph\" literally. Teach it your jargon in Settings → Dictionary.")
                     .jotFont(.body)

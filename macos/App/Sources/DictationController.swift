@@ -103,6 +103,7 @@ final class DictationController {
         let settings = SettingsStore()
         return OnboardingPolicy.presentsAtLaunch(
             completed: settings.hasCompletedOnboarding,
+            savedStep: OnboardingPolicy.savedStep(),
             hasTranscriptionKey: settings.hasTranscriptionKey,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             accessibilityTrusted: AccessibilityTrust.isTrusted

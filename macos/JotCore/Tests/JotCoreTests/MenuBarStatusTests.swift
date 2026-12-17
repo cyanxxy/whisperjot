@@ -101,24 +101,34 @@ final class MenuBarStatusTests: XCTestCase {
     // MARK: - Which gap comes first
 
     func testGapOrder() {
-        XCTAssertEqual(SetupGap.first(accessibilityTrusted: false, engineActive: false,
+        XCTAssertEqual(SetupGap.first(accessibility: .none, engineActive: false,
                                       microphoneAuthorized: false, hasAPIKey: false), .accessibility)
-        XCTAssertEqual(SetupGap.first(accessibilityTrusted: true, engineActive: true,
+        XCTAssertEqual(SetupGap.first(accessibility: .allApps, engineActive: true,
                                       microphoneAuthorized: false, hasAPIKey: false), .microphone)
-        XCTAssertEqual(SetupGap.first(accessibilityTrusted: true, engineActive: true,
+        XCTAssertEqual(SetupGap.first(accessibility: .allApps, engineActive: true,
                                       microphoneAuthorized: true, hasAPIKey: false), .apiKey)
-        XCTAssertEqual(SetupGap.first(accessibilityTrusted: true, engineActive: false,
+        XCTAssertEqual(SetupGap.first(accessibility: .allApps, engineActive: false,
                                       microphoneAuthorized: true, hasAPIKey: true), .keyInactive)
-        XCTAssertNil(SetupGap.first(accessibilityTrusted: true, engineActive: true,
+        XCTAssertNil(SetupGap.first(accessibility: .allApps, engineActive: true,
                                     microphoneAuthorized: true, hasAPIKey: true))
+    }
+
+    /// A 27.3 "Choose Apps" grant is not a finished grant: the key starts, but
+    /// a dictation anywhere outside the chosen apps cannot type, so the menu
+    /// keeps pointing at the list until it covers every app.
+    func testAGrantForSomeAppsIsStillAGap() {
+        let gap = SetupGap.first(accessibility: .someApps, engineActive: true,
+                                 microphoneAuthorized: true, hasAPIKey: true)
+        XCTAssertEqual(gap, .accessibilitySomeApps)
+        XCTAssertEqual(gap?.isPermission, true, "granted in System Settings, so it must be polled")
     }
 
     func testKeychainIsNotReadWhileAPermissionIsMissing() {
         var reads = 0
         func hasKey() -> Bool { reads += 1; return true }
-        _ = SetupGap.first(accessibilityTrusted: false, engineActive: false,
+        _ = SetupGap.first(accessibility: .none, engineActive: false,
                            microphoneAuthorized: true, hasAPIKey: hasKey())
-        _ = SetupGap.first(accessibilityTrusted: true, engineActive: true,
+        _ = SetupGap.first(accessibility: .allApps, engineActive: true,
                            microphoneAuthorized: false, hasAPIKey: hasKey())
         XCTAssertEqual(reads, 0)
     }

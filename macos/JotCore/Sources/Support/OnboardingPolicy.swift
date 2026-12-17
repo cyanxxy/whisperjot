@@ -28,7 +28,7 @@ public enum OnboardingStep: String, CaseIterable, Equatable, Sendable {
     case tryIt
     case done
 
-    /// Zero-based position in the wizard (progress dots and `jot://onboarding/<n>`).
+    /// Zero-based position in the wizard.
     public var index: Int {
         Self.allCases.firstIndex(of: self) ?? 0
     }
@@ -36,6 +36,18 @@ public enum OnboardingStep: String, CaseIterable, Equatable, Sendable {
     public static func at(index: Int) -> OnboardingStep? {
         guard allCases.indices.contains(index) else { return nil }
         return allCases[index]
+    }
+
+    /// The step a `whisperjot://onboarding/<step>` link names: its name
+    /// (`tryIt`), which survives a reorder, or its position.
+    public init?(deepLink: String) {
+        if let named = Self(rawValue: deepLink) {
+            self = named
+        } else if let index = Int(deepLink), let step = Self.at(index: index) {
+            self = step
+        } else {
+            return nil
+        }
     }
 }
 
@@ -84,6 +96,19 @@ public enum OnboardingPolicy {
             return .tryIt
         }
         return next
+    }
+
+    /// The steps this user's wizard goes through, for the progress dots: the
+    /// Globe key screen only when it applies, or while it is showing (fixing
+    /// the conflict there must not pull its own dot out from under it).
+    public static func visibleSteps(
+        current: OnboardingStep,
+        hotkeyKey: HotkeyKey,
+        globeKeyConflicts: Bool
+    ) -> [OnboardingStep] {
+        let includeGlobe = current == .globeKey
+            || needsGlobeKeyStep(hotkeyKey: hotkeyKey, globeKeyConflicts: globeKeyConflicts)
+        return OnboardingStep.allCases.filter { $0 != .globeKey || includeGlobe }
     }
 
     /// Steps preceding `step`, used to seed the Back stack when setup reopens
@@ -140,15 +165,28 @@ public enum OnboardingPolicy {
     }
 
     /// Why dictating on the Try It screen cannot work yet, or nil when ready.
+    ///
+    /// - Parameter dictationKeyLive: whether the key's event tap is running.
+    ///   Read from the tap, not inferred from `accessibility`: the tap needs
+    ///   a second permission that normally, but not always, comes with it.
     public static func tryItBlocker(
-        accessibilityTrusted: Bool,
+        accessibility: AccessibilityTrust.Grant,
         accessibilityPaneName: String,
+        dictationKeyLive: Bool,
         microphoneAccess: MicrophoneAccess,
         hasTranscriptionService: Bool,
         downloadingModelName: String? = nil
     ) -> String? {
-        if !accessibilityTrusted {
+        switch accessibility {
+        case .none:
             return "The dictation key is off until \(accessibilityPaneName) is granted. Go back to grant it, or finish and grant it from the menu bar."
+        case .someApps:
+            return "Typing works only in the apps you chose in \(accessibilityPaneName). Go back and allow every app — dictation types wherever your cursor is."
+        case .allApps:
+            break
+        }
+        if !dictationKeyLive {
+            return "\(accessibilityPaneName) is granted, but the dictation key hasn't started. Switch this app off and on again in \(accessibilityPaneName), or finish and fix it from the menu bar."
         }
         switch microphoneAccess {
         case .authorized:
@@ -177,12 +215,13 @@ public enum OnboardingPolicy {
 
     /// Decides whether the latest History entry qualifies as a Try It dictation,
     /// and whether to show the before/after cleanup card or the plain celebration.
+    /// The card's "You said" is only ever the raw transcript: with none, it
+    /// celebrates rather than put the script in the user's mouth.
     public static func tryItOutcome(
         rawTranscript: String?,
         cleanedTranscript: String?,
         startedAt: Date,
-        appearedAt: Date,
-        script: String = tryItScript
+        appearedAt: Date
     ) -> TryItOutcome {
         guard startedAt >= appearedAt,
               let clean = cleanedTranscript,
@@ -195,16 +234,7 @@ public enum OnboardingPolicy {
                 return .reveal(raw: raw, clean: clean)
             }
         }
-        if matchedTryItScript(clean), clean.count < script.count {
-            return .reveal(raw: script, clean: clean)
-        }
         return .celebrated
-    }
-
-    private static func matchedTryItScript(_ cleaned: String) -> Bool {
-        let norm = normalizedForComparison(cleaned)
-        guard norm.split(separator: " ").count >= 3 else { return false }
-        return norm.contains("2pm") || norm.contains("2 pm")
     }
 
     private static func normalizedForComparison(_ text: String) -> String {

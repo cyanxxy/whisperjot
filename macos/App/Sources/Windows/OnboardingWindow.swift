@@ -27,7 +27,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         resuming: Bool = true,
         onFinished: @escaping () -> Void,
         onClosed: @escaping () -> Void,
-        latestRecord: @escaping () -> DictationRecord? = { nil }
+        latestRecord: @escaping () -> DictationRecord? = { nil },
+        dictationKeyLive: @escaping () -> Bool = { false }
     ) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
@@ -51,7 +52,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
                     onFinished()
                 },
                 onMakeRoom: { [weak window] in Self.moveAside(window) },
-                latestRecord: latestRecord
+                latestRecord: latestRecord,
+                dictationKeyLive: dictationKeyLive
             )
             .frame(width: 640, height: 560)
         )
@@ -85,17 +87,21 @@ extension Notification.Name {
 private struct OnboardingFlow: View {
     let onFinished: () -> Void
     let onMakeRoom: () -> Void
-    var latestRecord: () -> DictationRecord? = { nil }
+    let latestRecord: () -> DictationRecord?
+    let dictationKeyLive: () -> Bool
+    private let settings = ObservableSettings.shared
 
     init(
         start: OnboardingStep,
         onFinished: @escaping () -> Void,
         onMakeRoom: @escaping () -> Void,
-        latestRecord: @escaping () -> DictationRecord?
+        latestRecord: @escaping () -> DictationRecord?,
+        dictationKeyLive: @escaping () -> Bool
     ) {
         self.onFinished = onFinished
         self.onMakeRoom = onMakeRoom
         self.latestRecord = latestRecord
+        self.dictationKeyLive = dictationKeyLive
         _screen = State(initialValue: start)
         _backStack = State(initialValue: OnboardingPolicy.initialBackStack(
             before: start,
@@ -146,7 +152,7 @@ private struct OnboardingFlow: View {
             OnboardingPolicy.saveStep(shown)
         }
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
-            if let index = note.object as? Int, let target = OnboardingStep.at(index: index) {
+            if let target = note.object as? OnboardingStep {
                 backStack = OnboardingPolicy.initialBackStack(
                     before: target,
                     hotkeyKey: SettingsStore().hotkeyKey,
@@ -166,7 +172,7 @@ private struct OnboardingFlow: View {
         case .accessibility: AccessibilityScreen(onNext: advance, onMakeRoom: onMakeRoom)
         case .howTo: HowToScreen(onNext: advance)
         case .globeKey: GlobeKeyScreen(onNext: advance, onMakeRoom: onMakeRoom)
-        case .tryIt: TryItScreen(onNext: advance, latestRecord: latestRecord)
+        case .tryIt: TryItScreen(onNext: advance, latestRecord: latestRecord, dictationKeyLive: dictationKeyLive)
         case .done: DoneScreen(onFinish: onFinished)
         }
     }
@@ -197,9 +203,16 @@ private struct OnboardingFlow: View {
         Task { @MainActor in screen = target }
     }
 
+    /// Only the steps this user goes through, so the count never jumps.
     private var progressDots: some View {
-        HStack(spacing: JotUI.Spacing.xs) {
-            ForEach(OnboardingStep.allCases, id: \.rawValue) { s in
+        let steps = OnboardingPolicy.visibleSteps(
+            current: screen,
+            hotkeyKey: settings.hotkeyKey,
+            globeKeyConflicts: FnUsageAdvisor.globeKeyConflictsWithFn
+        )
+        let position = (steps.firstIndex(of: screen) ?? 0) + 1
+        return HStack(spacing: JotUI.Spacing.xs) {
+            ForEach(steps, id: \.rawValue) { s in
                 Capsule()
                     .fill(s == screen ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
                     .frame(
@@ -209,7 +222,7 @@ private struct OnboardingFlow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(screen.index + 1) of \(OnboardingStep.allCases.count)")
+        .accessibilityLabel("Step \(position) of \(steps.count)")
     }
 }
 
@@ -408,6 +421,9 @@ private struct ServiceSetupScreen: View {
     @State private var replacing = false
     @State private var variant = SettingsStore().parakeetVariant
     @State private var preparing = false
+    /// Cancelled when the screen goes (Back stays usable while a key is
+    /// checked), so a check that finishes later saves nothing and moves no one.
+    @State private var saveTask: Task<Void, Never>?
 
     private var stored: Bool {
         _ = settings.revision
@@ -442,6 +458,7 @@ private struct ServiceSetupScreen: View {
             }
         }
         .onAppear { Task { preparing = await ParakeetModel.isPreparing() } }
+        .onDisappear { saveTask?.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: .parakeetReadinessDidChange).receive(on: RunLoop.main)) { note in
             preparing = note.object as? ParakeetModel.Readiness == .preparing
         }
@@ -561,8 +578,9 @@ private struct ServiceSetupScreen: View {
         }
         saveState = .validating
         let azureResource = resource
-        Task {
+        saveTask = Task {
             let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: azureResource)
+            guard !Task.isCancelled else { return }
             if case .rejected(let detail) = check {
                 saveState = .invalid(detail)
                 return
@@ -574,6 +592,7 @@ private struct ServiceSetupScreen: View {
                     from: [config.transcribeModel], endpoint: config.endpoint
                 ) == nil
             }
+            guard !Task.isCancelled else { return }
             guard KeychainStore.saveAPIKey(candidate, account: account) else {
                 saveState = .saveFailed
                 return
@@ -840,7 +859,7 @@ private struct MicScreen: View {
     private func checkGrant(bringForward: Bool) {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, !granted else { return }
         micGranted()
-        if bringForward { NSApp.activate(ignoringOtherApps: true) }
+        if bringForward { NSApp.activate() }
         granted = true
         denied = false
     }
@@ -922,23 +941,46 @@ private struct MicScreen: View {
 private struct AccessibilityScreen: View {
     let onNext: () -> Void
     let onMakeRoom: () -> Void
-    @State private var granted = AccessibilityTrust.isTrusted
+    @State private var grant = AccessibilityTrust.grant
     @State private var grantRequested = false
     @State private var slowGrant = false
+
+    /// Dictation types wherever the cursor is, so a grant for some apps
+    /// (27.3's "Choose Apps") is not one.
+    private var granted: Bool { grant == .allApps }
 
     var body: some View {
         ScreenScaffold("Let it type for you.", "macOS needs your OK before \(AppIdentity.displayName) can place text at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
-                PermissionCard(icon: "keyboard", title: AccessibilityTrust.paneName, granted: granted) {
+                PermissionCard(
+                    icon: "keyboard",
+                    title: AccessibilityTrust.paneName,
+                    granted: granted,
+                    actionTitle: grant == .someApps ? "Allow All Apps" : "Grant"
+                ) {
                     onMakeRoom()
                     grantRequested = true
                     Task { await AccessibilityTrust.request() }
                 }
-                if !granted, let steps = AccessibilityTrust.grantSteps(appName: AppIdentity.displayName) {
+                if grant == .someApps {
+                    CaptionText(AccessibilityTrust.allAppsSteps(appName: AppIdentity.displayName), alignment: .center)
+                        .transition(.opacity)
+                } else if !granted, let steps = AccessibilityTrust.grantSteps(appName: AppIdentity.displayName) {
                     CaptionText(steps, alignment: .center)
                         .transition(.opacity)
                 }
-                if slowGrant && !granted {
+                // Where macOS prompts, the app leaves System Settings closed; a
+                // dismissed prompt must not leave the user with no way there.
+                if grantRequested, !granted, AccessibilityTrust.promptAppears {
+                    Button("Open System Settings") {
+                        onMakeRoom()
+                        AccessibilityTrust.openSettings()
+                    }
+                    .buttonStyle(.link)
+                    .jotFont(.labelSmall)
+                    .transition(.opacity)
+                }
+                if slowGrant, grant == .none {
                     VStack(spacing: JotUI.Spacing.xxs) {
                         CaptionText("Already switched on? That switch is from an earlier copy of \(AppIdentity.displayName).", alignment: .center)
                         Button("Clear it and grant again") {
@@ -955,7 +997,9 @@ private struct AccessibilityScreen: View {
                         .help("The dictation key stays off until this is granted. You can grant it any time from the menu bar.")
                 }
             }
-            .animation(JotMotion.defaultEffects, value: slowGrant && !granted)
+            .animation(JotMotion.defaultEffects, value: grant)
+            .animation(JotMotion.defaultEffects, value: grantRequested)
+            .animation(JotMotion.defaultEffects, value: slowGrant)
         }
         .task {
             while !Task.isCancelled {
@@ -976,12 +1020,15 @@ private struct AccessibilityScreen: View {
     }
 
     private func recheck(bringForward: Bool) {
-        let trusted = AccessibilityTrust.isTrusted
-        if trusted, !granted {
-            NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
-            if bringForward { NSApp.activate(ignoringOtherApps: true) }
-        }
-        granted = trusted
+        let now = AccessibilityTrust.grant
+        guard now != grant else { return }
+        // Any grant lets the key start; the controller decides.
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
+        // A request since macOS 14 (cooperative activation), which the system
+        // may refuse while System Settings is in front; the window floats, so
+        // it stays in sight either way.
+        if now == .allApps, bringForward { NSApp.activate() }
+        grant = now
     }
 }
 
@@ -1097,7 +1144,8 @@ private struct HowToScreen: View {
 
 private struct TryItScreen: View {
     let onNext: () -> Void
-    var latestRecord: () -> DictationRecord? = { nil }
+    let latestRecord: () -> DictationRecord?
+    let dictationKeyLive: () -> Bool
     private let settings = ObservableSettings.shared
     private let downloads = ModelDownloads.shared
     @State private var text = ""
@@ -1106,6 +1154,9 @@ private struct TryItScreen: View {
     @State private var revealClean: String?
     @State private var appearedAt = Date()
     @State private var statusRefresh = 0
+    /// The key is started when this screen appears; it gets a moment before a
+    /// key that is still off counts as one that cannot start.
+    @State private var keyStartSettled = false
     @FocusState private var fieldFocused: Bool
 
     private var blocker: String? {
@@ -1121,8 +1172,9 @@ private struct TryItScreen: View {
             ? store.parakeetVariant.displayName
             : nil
         return OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: AccessibilityTrust.isTrusted,
+            accessibility: AccessibilityTrust.grant,
             accessibilityPaneName: AccessibilityTrust.paneName,
+            dictationKeyLive: dictationKeyLive() || !keyStartSettled,
             microphoneAccess: micAccess,
             hasTranscriptionService: store.hasTranscriptionKey,
             downloadingModelName: downloading
@@ -1203,6 +1255,16 @@ private struct TryItScreen: View {
             appearedAt = Date()
             fieldFocused = true
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "tryIt")
+        }
+        // The key and the grants change with no notice to this screen: look
+        // again while something is still in the way.
+        .task {
+            try? await Task.sleep(for: .seconds(2))
+            keyStartSettled = true
+            while !Task.isCancelled, blocker != nil {
+                try? await Task.sleep(for: .seconds(1))
+                statusRefresh += 1
+            }
         }
     }
 

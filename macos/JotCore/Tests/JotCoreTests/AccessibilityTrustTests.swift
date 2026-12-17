@@ -19,43 +19,68 @@ import XCTest
 final class AccessibilityTrustTests: XCTestCase {
 
     /// The reset must name this app's bundle id. Without it tccutil resets
-    /// Accessibility for EVERY app on the Mac.
-    func testResetIsScopedToOneApp() {
-        let arguments = AccessibilityTrust.resetArguments(bundleID: "com.ammaar.jot")
-        XCTAssertEqual(arguments, ["reset", "Accessibility", "com.ammaar.jot"])
+    /// the service for EVERY app on the Mac. It clears the event-posting
+    /// record too: the dictation key's tap needs it, and an ad-hoc rebuild
+    /// leaves it as stale as the list's own.
+    func testResetIsScopedToOneAppAndCoversTheKeysService() {
+        let commands = AccessibilityTrust.resetServices.map {
+            AccessibilityTrust.resetArguments(service: $0, bundleID: "com.ammaar.jot")
+        }
+        XCTAssertEqual(commands, [
+            ["reset", "Accessibility", "com.ammaar.jot"],
+            ["reset", "PostEvent", "com.ammaar.jot"],
+        ])
     }
 
-    /// The pane name, the prompt and the written steps change together, so
-    /// they must agree: telling a macOS 26 user to look for "Device Control
-    /// and Data Access", or leaving a 27 user waiting for a dialog that no
-    /// longer exists with no steps on screen, is the failure this pairing
-    /// exists to prevent.
-    func testPaneNamePromptAndStepsAgreeOnTheRelease() {
+    /// 27.3's `AXIsProcessTrusted()` is true for a grant that covers a single
+    /// app. Only a grant for every app is a grant; before 27.3 there is no
+    /// way to ask, and every grant covered every app.
+    func testOnlyAGrantForEveryAppCountsAsGranted() {
+        XCTAssertEqual(AccessibilityTrust.grant(anyApp: false, allApps: nil), .none)
+        XCTAssertEqual(AccessibilityTrust.grant(anyApp: false, allApps: false), .none)
+        XCTAssertEqual(AccessibilityTrust.grant(anyApp: true, allApps: false), .someApps)
+        XCTAssertEqual(AccessibilityTrust.grant(anyApp: true, allApps: true), .allApps)
+        XCTAssertEqual(AccessibilityTrust.grant(anyApp: true, allApps: nil), .allApps)
+    }
+
+    /// The pane name and the written steps change together, so they must
+    /// agree: telling a macOS 26 user to look for "Device Control and Data
+    /// Access", or leaving a 27 user with no steps on screen, is the failure
+    /// this pairing exists to prevent.
+    func testPaneNameAndStepsAgreeOnTheRelease() {
         let steps = AccessibilityTrust.grantSteps(appName: "WhisperJot")
-        if AccessibilityTrust.promptAppears {
-            XCTAssertEqual(AccessibilityTrust.paneName, "Accessibility",
-                           "macOS 26 and earlier: the list is still called Accessibility")
+        if AccessibilityTrust.paneName == "Accessibility" {
             XCTAssertNil(steps, "macOS 26's own dialog carries the steps")
+            XCTAssertTrue(AccessibilityTrust.promptAppears)
         } else {
             let renamed = ["Device Control and Data Access", "System & App Protection Override"]
             XCTAssertTrue(renamed.contains(AccessibilityTrust.paneName),
                           "macOS 27 renamed the list, and 27.3 split it")
             XCTAssertEqual(steps?.contains("WhisperJot"), true,
-                           "with no system dialog, the steps have to be on screen and name the app")
+                           "the steps have to be on screen and name the app")
         }
     }
 
     /// The deep links use the pane id Apple documents for macOS 13 and later
     /// (ESClient.h: the older `com.apple.preference.security` "may stop
-    /// working"), and each names an anchor the privacy pane accepts.
-    func testSettingsURLsUseTheDocumentedPaneAndAnchors() {
+    /// working"). 27.3 has no documented anchor for its new list, and the
+    /// old one names the assistive-technology list the app cannot join.
+    func testSettingsURLsUseTheDocumentedPane() {
         XCTAssertEqual(
-            AccessibilityTrust.settingsURL.absoluteString,
+            AccessibilityTrust.accessibilityListURL.absoluteString,
             "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+        )
+        XCTAssertEqual(
+            AccessibilityTrust.privacySecurityURL.absoluteString,
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
         )
         XCTAssertEqual(
             AccessibilityTrust.microphoneSettingsURL.absoluteString,
             "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
         )
+        let expected = AccessibilityTrust.paneName == "System & App Protection Override"
+            ? AccessibilityTrust.privacySecurityURL
+            : AccessibilityTrust.accessibilityListURL
+        XCTAssertEqual(AccessibilityTrust.settingsURL, expected)
     }
 }

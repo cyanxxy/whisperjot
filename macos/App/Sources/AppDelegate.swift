@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// URL scheme — Raycast/Shortcuts automation + headless UI checks:
     /// settings[/general|dictation|transcription|privacy|advanced|about] | history | dictionary
-    ///   | onboarding | start-hands-free | stop | toggle | cancel
+    ///   | onboarding[/<step name, e.g. tryIt, or position>] | start-hands-free | stop | toggle | cancel
     /// Registered via NSAppleEventManager in willFinishLaunching — the
     /// NSApplicationDelegate application(_:open:) path is not delivered under SwiftUI App.
     func registerURLHandler() {
@@ -198,11 +198,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "dictionary": self?.dictationController?.openDictionary()
             case "onboarding":
                 self?.dictationController?.presentOnboarding(resuming: false)
-                if let section, let index = Int(section) {
+                if let section, let step = OnboardingStep(deepLink: section) {
                     // A freshly created window hasn't subscribed yet — give the
                     // flow view one beat before the jump (automation hook).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        NotificationCenter.default.post(name: .onboardingJumpToScreen, object: index)
+                        NotificationCenter.default.post(name: .onboardingJumpToScreen, object: step)
                     }
                 }
             case "start-hands-free": self?.dictationController?.startHandsFree()

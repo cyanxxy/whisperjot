@@ -19,6 +19,9 @@ import Foundation
 public enum SetupGap: Equatable, Sendable {
     /// Accessibility is not granted — the event tap cannot exist.
     case accessibility
+    /// Granted for only the apps the user chose (macOS 27.3's "Choose Apps"):
+    /// the key works, but dictating anywhere else cannot type.
+    case accessibilitySomeApps
     /// Accessibility is granted but the tap is not running yet (mid-onboarding,
     /// or a start that failed and is being retried).
     case keyInactive
@@ -32,6 +35,7 @@ public enum SetupGap: Equatable, Sendable {
         // renamed in macOS 27, and the point of the line is that the user can
         // find the row it is talking about.
         case .accessibility: return "Grant \(AccessibilityTrust.paneName) to enable the dictation key"
+        case .accessibilitySomeApps: return "Allow every app in \(AccessibilityTrust.paneName) so dictation can type anywhere"
         case .keyInactive: return "Finish setup to enable the dictation key"
         case .microphone: return "Allow microphone access in System Settings to dictate"
         case .apiKey:
@@ -57,7 +61,7 @@ public enum SetupGap: Equatable, Sendable {
     /// The menu item that takes the user straight to the fix.
     public var fixTitle: String {
         switch self {
-        case .accessibility: return "Open \(AccessibilityTrust.paneName)…"
+        case .accessibility, .accessibilitySomeApps: return "Open \(AccessibilityTrust.paneName)…"
         case .keyInactive: return "Continue Setup…"
         case .microphone: return "Open Microphone Settings…"
         case .apiKey:
@@ -76,12 +80,16 @@ public enum SetupGap: Equatable, Sendable {
     /// `hasAPIKey` is an autoclosure because it is a Keychain read: it is only
     /// paid when every permission is already in place.
     public static func first(
-        accessibilityTrusted: Bool,
+        accessibility: AccessibilityTrust.Grant,
         engineActive: Bool,
         microphoneAuthorized: Bool,
         hasAPIKey: @autoclosure () -> Bool
     ) -> SetupGap? {
-        if !accessibilityTrusted { return .accessibility }
+        switch accessibility {
+        case .none: return .accessibility
+        case .someApps: return .accessibilitySomeApps
+        case .allApps: break
+        }
         if !microphoneAuthorized { return .microphone }
         if !hasAPIKey() { return .apiKey }
         if !engineActive { return .keyInactive }

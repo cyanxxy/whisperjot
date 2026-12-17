@@ -69,7 +69,7 @@ final class AppUpdater: NSObject, @preconcurrency SPUStandardUserDriverDelegate 
 
     /// Also how an update that is waiting is brought to the front.
     func checkNow() {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         controller.updater.checkForUpdates()
     }
 

@@ -177,8 +177,9 @@ final class OnboardingPolicyTests: XCTestCase {
 
     func testTryItBlockerReturnsNilWhenEverythingIsReady() {
         XCTAssertNil(OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: true,
+            accessibility: .allApps,
             accessibilityPaneName: "Accessibility",
+            dictationKeyLive: true,
             microphoneAccess: .authorized,
             hasTranscriptionService: true
         ))
@@ -186,8 +187,9 @@ final class OnboardingPolicyTests: XCTestCase {
 
     func testTryItBlockerDistinguishesRestrictedFromNotGrantedMicrophone() {
         let restricted = OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: true,
+            accessibility: .allApps,
             accessibilityPaneName: "Accessibility",
+            dictationKeyLive: true,
             microphoneAccess: .restricted,
             hasTranscriptionService: true
         )
@@ -196,8 +198,9 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertFalse(restricted?.contains("Go back to the mic step") == true)
 
         let denied = OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: true,
+            accessibility: .allApps,
             accessibilityPaneName: "Accessibility",
+            dictationKeyLive: true,
             microphoneAccess: .notGranted,
             hasTranscriptionService: true
         )
@@ -206,8 +209,9 @@ final class OnboardingPolicyTests: XCTestCase {
 
     func testTryItBlockerReportsActiveDownloadInsteadOfMissingService() {
         let downloading = OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: true,
+            accessibility: .allApps,
             accessibilityPaneName: "Accessibility",
+            dictationKeyLive: true,
             microphoneAccess: .authorized,
             hasTranscriptionService: false,
             downloadingModelName: "Parakeet v3"
@@ -215,8 +219,9 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertTrue(downloading?.contains("Still downloading Parakeet v3") == true)
 
         let unconfigured = OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: true,
+            accessibility: .allApps,
             accessibilityPaneName: "Accessibility",
+            dictationKeyLive: true,
             microphoneAccess: .authorized,
             hasTranscriptionService: false
         )
@@ -225,13 +230,67 @@ final class OnboardingPolicyTests: XCTestCase {
 
     func testTryItBlockerNamesAccessibilityPaneFirst() {
         let blocker = OnboardingPolicy.tryItBlocker(
-            accessibilityTrusted: false,
+            accessibility: .none,
             accessibilityPaneName: "Device Control and Data Access",
+            dictationKeyLive: false,
             microphoneAccess: .notGranted,
             hasTranscriptionService: false
         )
         XCTAssertTrue(blocker?.contains("Device Control and Data Access") == true)
         XCTAssertTrue(blocker?.contains("menu bar") == true)
+    }
+
+    /// A 27.3 "Choose Apps" grant passes `AXIsProcessTrusted()`, and Try It
+    /// types into this app's own window, so without this the test dictation
+    /// succeeds while every other app refuses the text.
+    func testTryItBlockerCatchesAGrantForSomeApps() {
+        let blocker = OnboardingPolicy.tryItBlocker(
+            accessibility: .someApps,
+            accessibilityPaneName: "System & App Protection Override",
+            dictationKeyLive: true,
+            microphoneAccess: .authorized,
+            hasTranscriptionService: true
+        )
+        XCTAssertTrue(blocker?.contains("only in the apps you chose") == true)
+        XCTAssertTrue(blocker?.contains("System & App Protection Override") == true)
+    }
+
+    /// Granted, but the tap did not start: the key is dead, and the screen
+    /// must say so rather than invite a dictation that cannot begin.
+    func testTryItBlockerReportsADeadKeyDespiteTheGrant() {
+        let blocker = OnboardingPolicy.tryItBlocker(
+            accessibility: .allApps,
+            accessibilityPaneName: "Accessibility",
+            dictationKeyLive: false,
+            microphoneAccess: .authorized,
+            hasTranscriptionService: true
+        )
+        XCTAssertTrue(blocker?.contains("dictation key hasn't started") == true)
+    }
+
+    // MARK: - Progress dots & deep links
+
+    func testProgressDotsSkipTheGlobeKeyScreenWhenItDoesNotApply() {
+        let skipped = OnboardingPolicy.visibleSteps(current: .howTo, hotkeyKey: .fn, globeKeyConflicts: false)
+        XCTAssertFalse(skipped.contains(.globeKey))
+        XCTAssertEqual(skipped.count, OnboardingStep.allCases.count - 1)
+
+        let needed = OnboardingPolicy.visibleSteps(current: .howTo, hotkeyKey: .fn, globeKeyConflicts: true)
+        XCTAssertEqual(needed, OnboardingStep.allCases)
+    }
+
+    /// Fixing the conflict on the Globe key screen clears the condition, but
+    /// the screen is still showing and its dot must stay.
+    func testProgressDotsKeepTheGlobeKeyScreenWhileItIsShowing() {
+        let steps = OnboardingPolicy.visibleSteps(current: .globeKey, hotkeyKey: .fn, globeKeyConflicts: false)
+        XCTAssertTrue(steps.contains(.globeKey))
+    }
+
+    func testDeepLinksNameAStepOrAPosition() {
+        XCTAssertEqual(OnboardingStep(deepLink: "tryIt"), .tryIt)
+        XCTAssertEqual(OnboardingStep(deepLink: "4"), .howTo)
+        XCTAssertNil(OnboardingStep(deepLink: "nope"))
+        XCTAssertNil(OnboardingStep(deepLink: "42"))
     }
 
     // MARK: - Try It celebration & reveal
@@ -266,7 +325,9 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertEqual(outcome, .reveal(raw: "um let's meet at 1pm actually no 2pm", clean: "Let's meet at 2pm."))
     }
 
-    func testTryItOutcomeRevealsCollapsedScriptWhenRawAbsent() {
+    /// "You said" must be what the user said. With no raw transcript there is
+    /// nothing to show there, however close the text is to the script.
+    func testTryItOutcomeNeverInventsWhatWasSaid() {
         let now = Date(timeIntervalSince1970: 1_000)
         let outcome = OnboardingPolicy.tryItOutcome(
             rawTranscript: nil,
@@ -274,7 +335,7 @@ final class OnboardingPolicyTests: XCTestCase {
             startedAt: now,
             appearedAt: now
         )
-        XCTAssertEqual(outcome, .reveal(raw: OnboardingPolicy.tryItScript, clean: "Let's schedule the meeting for 2pm."))
+        XCTAssertEqual(outcome, .celebrated)
     }
 
     func testTryItOutcomeCelebratesPlainDictation() {

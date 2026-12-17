@@ -301,7 +301,7 @@ final class DictationController {
 
     private func currentSetupGap() -> SetupGap? {
         SetupGap.first(
-            accessibilityTrusted: AccessibilityTrust.isTrusted,
+            accessibility: AccessibilityTrust.grant,
             engineActive: engineActive,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             hasAPIKey: SettingsStore().hasTranscriptionKey
@@ -353,7 +353,9 @@ final class DictationController {
         // Mid-onboarding the wizard paces activation itself (Accessibility
         // screen, mic grant, Try It) — the key should not go live under the
         // welcome screen just because a poll happened to tick.
-        if !engineActive, onboardingWindow == nil, AccessibilityTrust.isTrusted {
+        // Any grant, not only one for every app: a 27.3 "Choose Apps" grant
+        // still runs the key, and the menu says what is missing.
+        if !engineActive, onboardingWindow == nil, AccessibilityTrust.grant != .none {
             Log.hotkey.info("Accessibility granted — starting the dictation key")
             activateEngine()
         } else {
@@ -366,6 +368,9 @@ final class DictationController {
         switch currentSetupGap() {
         case .accessibility:
             Task { await AccessibilityTrust.clearStaleRecordAndRequest() }
+        case .accessibilitySomeApps:
+            // Not a reset: that would throw away the apps the user chose.
+            AccessibilityTrust.openSettings()
         case .microphone:
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
@@ -379,7 +384,14 @@ final class DictationController {
             openSettings(section: "transcription")
         case .keyInactive:
             if onboardingWindow == nil { activateEngine() }
-            if !engineActive { presentOnboarding() }
+            guard !engineActive else { break }
+            // Trusted, yet the tap cannot start: the event-posting service it
+            // needs is missing, and setup has no screen that could fix that.
+            if AccessibilityTrust.canPostEvents {
+                presentOnboarding()
+            } else {
+                AccessibilityTrust.requestEventAccess()
+            }
         case nil:
             refreshStatus()
         }
@@ -390,7 +402,7 @@ final class DictationController {
     func presentOnboarding(resuming: Bool = true) {
         guard onboardingWindow == nil else {
             onboardingWindow?.showWindow(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         let window = OnboardingWindowController(
@@ -408,11 +420,12 @@ final class DictationController {
                     self.refreshStatus()
                 }
             },
-            latestRecord: { [historyStore] in historyStore?.records(limit: 1).first }
+            latestRecord: { [historyStore] in historyStore?.records(limit: 1).first },
+            dictationKeyLive: { [weak self] in self?.engineActive ?? false }
         )
         onboardingWindow = window
         window.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func applyHotkeySettings() {

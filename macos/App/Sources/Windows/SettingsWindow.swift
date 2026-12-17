@@ -60,7 +60,7 @@ final class MainWindowController: NSWindowController {
     func show(section: MainSection) {
         model.selection = section
         showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 }
 

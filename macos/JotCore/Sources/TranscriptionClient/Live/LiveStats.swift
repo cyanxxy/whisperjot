@@ -145,8 +145,6 @@ public struct LiveStats: Sendable {
         return trippedAt.addingTimeInterval(Self.cooldown)
     }
 
-    public var shouldStopTrying: Bool { pausedUntil != nil }
-
     /// Clears the streak without clearing the history — used when the user turns
     /// live mode on again, which is an explicit "try once more".
     public func clearStreak() {

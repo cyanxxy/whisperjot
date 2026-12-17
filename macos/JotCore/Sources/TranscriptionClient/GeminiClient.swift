@@ -56,8 +56,8 @@ public struct GeminiConfig: Sendable, Equatable {
     }
 
     /// Why a typed model override can't be committed, or nil if it can.
-    /// The name is spliced into the request path on the legacy endpoint, so
-    /// whitespace and URL syntax are never part of a real model id.
+    /// The tone-matching model is spliced into a request path, so whitespace
+    /// and URL syntax are never part of a real model id.
     public static func modelOverrideProblem(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -84,9 +84,8 @@ public extension GeminiClient {
     }
 }
 
-/// Low-level Gemini API client. Uses non-streaming `generateContent`: the probe
-/// showed the transcribe model delivers its entire result in one SSE lump anyway,
-/// so streaming buys nothing but parsing complexity today. The bidi live model is the future streaming path.
+/// Low-level Gemini API client: transcription on `POST /v1beta/interactions`,
+/// the tone pass on the cleanup model's `generateContent`.
 ///
 /// Checked against the docs on 2026-11-05 (the pages have moved host —
 /// `ai.google.dev/gemini-api/docs/*` now redirects to `aistudio.google.com`):
@@ -112,35 +111,6 @@ public final class GeminiClient: Sendable {
     }
 
     // MARK: - Calls
-
-    /// Audio-only request. The transcribe models ignore prompts, and
-    /// audioTranscriptionConfig.wordTimestamp MUST be true or the transcript
-    /// comes back empty.
-    public func transcribe(
-        flacData: Data, model: String, endpoint: URL, deadline: TimeInterval,
-        customVocabulary: [String] = []
-    ) async throws -> String {
-        // Same inline-payload ceiling as the interactions path: the audio is
-        // base64 in the body either way.
-        try AudioLimits.checkInlineRequest(audioBytes: flacData.count, provider: .gemini)
-        let parts: [[String: Any]] = [
-            ["inline_data": ["mime_type": "audio/flac", "data": flacData.base64EncodedString()]],
-        ]
-        // NB: `mode` is NOT available here — it parses but returns an empty text
-        // part on this endpoint. wordTimestamp remains mandatory, and the two are
-        // mutually exclusive (400 together). customVocabulary does work, so the
-        // Dictionary keeps biasing the recogniser even on the legacy transport.
-        var audioConfig: [String: Any] = ["wordTimestamp": true, "diarization": false]
-        if !customVocabulary.isEmpty { audioConfig["customVocabulary"] = customVocabulary }
-        let body: [String: Any] = [
-            "contents": [["role": "user", "parts": parts]],
-            "generationConfig": [
-                "temperature": 0,
-                "audioTranscriptionConfig": audioConfig,
-            ],
-        ]
-        return try await generateContent(body: body, model: model, endpoint: endpoint, deadline: deadline)
-    }
 
     /// Text-only cleanup call (flash-lite class, thinking minimized).
     /// The thinking knob differs by model generation (probed live):
@@ -316,13 +286,13 @@ public final class GeminiClient: Sendable {
                 // model name, an endpoint override that doesn't serve this
                 // surface, or the surface itself being unavailable to the key.
                 // All permanent until the user changes something in Advanced —
-                // the copy points at that escape hatch, and a model/endpoint
-                // change re-drains these rows. (It used to be `.network`, which
+                // the copy points there, and a model/endpoint change re-drains
+                // these rows. (It used to be `.network`, which
                 // kept the row spinning in the retry queue forever.)
                 let detail = info.message.map { "\($0) " } ?? ""
                 return .modelUnavailable(
                     model: modelLabel,
-                    detail: "\(detail)(HTTP \(status) from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)"
+                    detail: "\(detail)(HTTP \(status) from the transcription endpoint — check the model and endpoint in Settings → Advanced)"
                 )
             }
             return .modelUnavailable(model: modelLabel, detail: info.message)
@@ -685,12 +655,6 @@ public final class GeminiClient: Sendable {
         /// The server stopped before the end of the audio and offered no way
         /// to resume, so words may be missing.
         var cutShort = false
-    }
-
-    /// Text-only entry point, kept for the callers and vectors that only ever
-    /// cared about a finished interaction.
-    static func extractInteractionText(from data: Data, modelLabel: String = "") throws -> String {
-        try parseInteraction(from: data, modelLabel: modelLabel).text
     }
 
     /// Parses an interaction, keeping any transcript it carries.

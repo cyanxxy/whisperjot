@@ -24,12 +24,10 @@ namespace WhisperJot.Core.Transcription;
 /// <param name="Gemini">Endpoint and models.</param>
 /// <param name="Mode">Native verbatim or smart transcription.</param>
 /// <param name="CleanupPass">Whether the Gemini tone pass runs over the transcript.</param>
-/// <param name="UsesLegacyTranscribeEndpoint">The generateContent escape hatch (verbatim only).</param>
 public sealed record TranscriptionPolicy(
     GeminiConfig Gemini,
     TranscriptionMode Mode,
-    bool CleanupPass,
-    bool UsesLegacyTranscribeEndpoint);
+    bool CleanupPass);
 
 /// <summary>Where the transcription services read their settings. Implemented by the settings store.</summary>
 public interface ITranscriptionPolicySource

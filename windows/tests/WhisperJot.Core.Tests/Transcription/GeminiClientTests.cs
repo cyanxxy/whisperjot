@@ -41,10 +41,10 @@ public sealed class GeminiClientTests : IDisposable
     [Fact]
     public void Interactions_body_has_the_documented_shape()
     {
-        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "gemini-3.5-transcribe", TranscriptionMode.Smart, ["Kubernetes"]));
+        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "gemini-transcribe-1", TranscriptionMode.Smart, ["Kubernetes"]));
 
         var expected = JsonNode.Parse("""
-            {"model":"gemini-3.5-transcribe",
+            {"model":"gemini-transcribe-1",
              "input":[{"type":"audio","mime_type":"audio/wav","data":"AQIDBA=="}],
              "generation_config":{"transcription_config":{"mode":"smart","custom_vocabulary":["Kubernetes"]}}}
             """);
@@ -58,18 +58,6 @@ public sealed class GeminiClientTests : IDisposable
 
         Assert.NotNull(body);
         Assert.False(body.ContainsKey("generation_config"));
-    }
-
-    [Fact]
-    public void Legacy_body_always_asks_for_word_timestamps()
-    {
-        var body = JsonNode.Parse(GeminiClient.BuildLegacyTranscribeBody(FakeEncoder.Upload, []));
-
-        var expected = JsonNode.Parse("""
-            {"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"audio/wav","data":"AQIDBA=="}}]}],
-             "generationConfig":{"temperature":0,"audioTranscriptionConfig":{"wordTimestamp":true,"diarization":false}}}
-            """);
-        Assert.True(JsonNode.DeepEquals(expected, body), body?.ToJsonString());
     }
 
     [Theory]
@@ -94,7 +82,7 @@ public sealed class GeminiClientTests : IDisposable
         _handler.Respond(HttpStatusCode.OK, Completed);
 
         var text = await Client().TranscribeInteractionAsync(
-            FakeEncoder.Upload, "gemini-3.5-transcribe", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+            FakeEncoder.Upload, "gemini-transcribe-1", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
         var request = Assert.Single(_handler.Requests);
         Assert.Equal("Hello.", text);
@@ -296,16 +284,5 @@ public sealed class GeminiClientTests : IDisposable
         _handler.Throw(new HttpRequestException(HttpRequestError.NameResolutionError));
 
         Assert.IsType<KeyCheck.Unreachable>(await Client().ValidateKeyAsync(Endpoint, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task Resolve_returns_the_first_reachable_model()
-    {
-        _handler.Respond(HttpStatusCode.NotFound).Respond(HttpStatusCode.OK);
-
-        var model = await Client().ResolveAvailableModelAsync(["gemini-x", "gemini-y", "gemini-z"], Endpoint, CancellationToken.None);
-
-        Assert.Equal("gemini-y", model);
-        Assert.Equal(2, _handler.Requests.Count);
     }
 }

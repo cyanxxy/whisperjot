@@ -111,8 +111,7 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     /// retry with the Dictionary alone first so one strange window token never
     /// drops or suppresses the user's Dictionary; only suppress the Dictionary
     /// snapshot when it was in the failing request and the vocabulary-free retry
-    /// succeeded. Covers both transports, because the legacy endpoint carries
-    /// vocabulary too.
+    /// succeeded.
     /// </summary>
     private async Task<string> SendAsync(
         AudioUpload upload, TranscriptionPolicy policy, VocabularyPlan vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
@@ -149,15 +148,11 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         }
     }
 
-    /// <summary>The transport decision lives in one place, so a recovery cannot switch endpoints half way.</summary>
     private Task<string> TransportAsync(
         AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var config = policy.Gemini;
-        return policy.UsesLegacyTranscribeEndpoint
-            // Verbatim only there; the tone pass, if enabled, still runs on top.
-            ? _client.TranscribeLegacyAsync(upload, config.TranscribeModel, config.Endpoint, vocabulary, deadline, cancellationToken)
-            : _client.TranscribeInteractionAsync(upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, deadline, cancellationToken);
+        return _client.TranscribeInteractionAsync(upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, deadline, cancellationToken);
     }
 
     /// <summary>

@@ -110,7 +110,7 @@ final class ParakeetLiveTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is ParakeetLive.LiveError)
             XCTAssertEqual(stats.attempts, 0, "cold-start .notReady must not count against the live breaker")
-            XCTAssertFalse(stats.shouldStopTrying)
+            XCTAssertNil(stats.pausedUntil)
         }
     }
 

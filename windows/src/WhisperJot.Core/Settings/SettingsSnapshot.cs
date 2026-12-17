@@ -64,20 +64,6 @@ public sealed record SettingsSnapshot
     public bool SmartCleanupPass { get; init; }
 
     /// <summary>
-    /// Escape hatch back to the pre-interactions Gemini transport: verbatim
-    /// plus the optional tone pass, since smart mode returns an empty
-    /// transcript there.
-    /// </summary>
-    public bool UseLegacyTranscribeEndpoint { get; init; }
-
-    /// <summary>
-    /// Experimental live streaming. Never risks words: the recording is written
-    /// exactly as before, and a stream that ends any way but cleanly is
-    /// discarded in favour of the batch upload.
-    /// </summary>
-    public bool LiveTranscription { get; init; }
-
-    /// <summary>
     /// Experimental: judge speech relative to the room instead of fixed
     /// thresholds. One key gates every noise behaviour; the measurements are
     /// recorded either way.
@@ -105,12 +91,6 @@ public sealed record SettingsSnapshot
     public bool LearnFromEdits { get; init; } = true;
 
     /// <summary>
-    /// Send names and terms from the target window as vocabulary hints. Off by
-    /// default: it reads text the user didn't write for this app.
-    /// </summary>
-    public bool UseScreenContext { get; init; }
-
-    /// <summary>
     /// Days to keep audio (transcripts are kept until deleted).
     /// <see cref="History.RetentionPolicy.KeepForever"/> is 0,
     /// <see cref="History.RetentionPolicy.NeverKeep"/> is -1.
@@ -132,8 +112,6 @@ public sealed record SettingsSnapshot
     /// <summary>The Azure resource that serves MAI-Transcribe: its name, which both endpoints are built from. Not a secret.</summary>
     public string MicrosoftResource { get; init; } = "";
 
-    /// <summary>The Foundry deployment name for live; null means the engine's default.</summary>
-    public string? MicrosoftStreamingDeployment { get; init; }
 
     /// <summary>Which Parakeet transcribes, by its id; null is the first one.</summary>
     public string? ParakeetVariant { get; init; }
@@ -163,16 +141,6 @@ public sealed record SettingsSnapshot
     /// <summary>The formatting flags together.</summary>
     [JsonIgnore]
     public FormattingPolicy FormattingPolicy => new(SmartTranscription, SmartCleanupPass);
-
-    /// <summary>
-    /// Live streams only where the chosen service has a streaming API. On Gemini
-    /// it also needs the interactions-era transport: rather than let the legacy
-    /// hatch and live contradict each other silently, the hatch wins.
-    /// </summary>
-    [JsonIgnore]
-    public bool LiveTranscriptionActive =>
-        LiveTranscription && TranscriptionProvider.SupportsLive()
-        && (TranscriptionProvider != TranscriptionProvider.Gemini || !UseLegacyTranscribeEndpoint);
 
     /// <summary>
     /// The endpoint override when it is usable, else null. The single predicate
@@ -224,8 +192,7 @@ public sealed record SettingsSnapshot
             ValidModel(TranscribeModelOverride) ?? GeminiConfig.DefaultTranscribeModel,
             ValidModel(CleanupModelOverride) ?? GeminiConfig.DefaultCleanupModel),
         SmartTranscription ? TranscriptionMode.Smart : TranscriptionMode.Verbatim,
-        SmartCleanupPass,
-        UseLegacyTranscribeEndpoint);
+        SmartCleanupPass);
 
     private static string? ValidModel(string? raw) =>
         NonEmpty(raw) is { } model && GeminiConfig.ModelOverrideProblem(model) is null ? model : null;

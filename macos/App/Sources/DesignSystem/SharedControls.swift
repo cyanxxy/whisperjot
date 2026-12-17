@@ -117,11 +117,6 @@ final class ObservableSettings {
         }
     }
 
-    var usesLegacyTranscribeEndpoint: Bool {
-        get { read(\.usesLegacyTranscribeEndpoint) }
-        set { if newValue != store.usesLegacyTranscribeEndpoint { store.setLegacyTranscribeEndpoint(newValue) } }
-    }
-
     var audioRetentionDays: Int {
         get { read(\.audioRetentionDays) }
         set {

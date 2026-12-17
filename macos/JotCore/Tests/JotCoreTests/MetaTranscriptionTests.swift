@@ -22,7 +22,7 @@ import XCTest
 final class MetaTranscriptionTests: XCTestCase {
 
     override func tearDown() {
-        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint"] {
+        for key in ["transcriptionProvider", "liveTranscription"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         KeychainStore.resetMemory()

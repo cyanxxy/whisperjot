@@ -65,12 +65,12 @@ final class InteractionsEnvelopeTests: XCTestCase {
     /// A real captured response, trimmed.
     func testParsesRealEnvelope() throws {
         let body = data("""
-        {"id":"interaction-1","object":"interaction","model":"gemini-3.5-transcribe",
+        {"id":"interaction-1","object":"interaction","model":"gemini-transcribe-1",
          "status":"completed","created":"2026-08-20T12:00:00Z",
          "steps":[{"type":"model_output","content":[{"type":"text","text":"Let's meet at 2pm."}]}],
          "usage":{"total_input_tokens":268,"total_output_tokens":0}}
         """)
-        XCTAssertEqual(try GeminiClient.extractInteractionText(from: body), "Let's meet at 2pm.")
+        XCTAssertEqual(try GeminiClient.parseInteraction(from: body).text, "Let's meet at 2pm.")
     }
 
     func testJoinsMultipleStepsAndTextItems() throws {
@@ -79,7 +79,7 @@ final class InteractionsEnvelopeTests: XCTestCase {
           {"type":"model_output","content":[{"type":"text","text":"one "},{"type":"text","text":"two "}]},
           {"type":"model_output","content":[{"type":"text","text":"three"}]}]}
         """)
-        XCTAssertEqual(try GeminiClient.extractInteractionText(from: body), "one two three")
+        XCTAssertEqual(try GeminiClient.parseInteraction(from: body).text, "one two three")
     }
 
     /// Non-model_output steps (tool calls, reasoning) must not leak into the
@@ -90,7 +90,7 @@ final class InteractionsEnvelopeTests: XCTestCase {
           {"type":"tool_use","content":[{"type":"text","text":"SHOULD NOT APPEAR"}]},
           {"type":"model_output","content":[{"type":"text","text":"kept"}]}]}
         """)
-        XCTAssertEqual(try GeminiClient.extractInteractionText(from: body), "kept")
+        XCTAssertEqual(try GeminiClient.parseInteraction(from: body).text, "kept")
     }
 
     /// Empty must come back as "" and NOT throw: the service owns the
@@ -101,7 +101,7 @@ final class InteractionsEnvelopeTests: XCTestCase {
         let body = data("""
         {"status":"completed","steps":[{"type":"model_output","content":[]}]}
         """)
-        XCTAssertEqual(try GeminiClient.extractInteractionText(from: body), "")
+        XCTAssertEqual(try GeminiClient.parseInteraction(from: body).text, "")
     }
 
     /// An unknown status is RETRYABLE on purpose. Under never-lose-words the safe
@@ -109,7 +109,7 @@ final class InteractionsEnvelopeTests: XCTestCase {
     /// marking the dictation permanently failed.
     func testUnknownStatusIsRetryable() {
         let body = data(#"{"status":"queued","steps":[]}"#)
-        XCTAssertThrowsError(try GeminiClient.extractInteractionText(from: body)) { error in
+        XCTAssertThrowsError(try GeminiClient.parseInteraction(from: body)) { error in
             guard case TranscriptionError.network = error as? TranscriptionError ?? .timeout else {
                 return XCTFail("unknown status must map to .network (retryable), got \(error)")
             }
@@ -161,7 +161,7 @@ final class GeminiErrorMappingTests: XCTestCase {
 
     private func map(_ status: Int, _ body: String, modelIsInPath: Bool = true) -> TranscriptionError {
         GeminiClient.httpError(status: status, data: data(body),
-                               modelLabel: "gemini-3.5-transcribe", modelIsInPath: modelIsInPath)
+                               modelLabel: "gemini-transcribe-1", modelIsInPath: modelIsInPath)
     }
 
     /// The real generateContent body for a bad key.
@@ -223,9 +223,9 @@ final class GeminiErrorMappingTests: XCTestCase {
     /// A model the key can't reach is not a key problem — even on 403.
     func testGatedModelIsModelUnavailable() {
         let notFound = #"{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}"#
-        XCTAssertEqual(map(404, notFound), .modelUnavailable(model: "gemini-3.5-transcribe", detail: "models/x is not found"))
+        XCTAssertEqual(map(404, notFound), .modelUnavailable(model: "gemini-transcribe-1", detail: "models/x is not found"))
         let denied = #"{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED"}}"#
-        XCTAssertEqual(map(403, denied), .modelUnavailable(model: "gemini-3.5-transcribe", detail: "The caller does not have permission"))
+        XCTAssertEqual(map(403, denied), .modelUnavailable(model: "gemini-transcribe-1", detail: "The caller does not have permission"))
     }
 
     /// A 403/404 on interactions is a configuration problem (bad model in the
@@ -283,7 +283,7 @@ final class GeminiErrorMappingTests: XCTestCase {
     func testPluralErrorsArrayIsClassified() throws {
         let body = #"{"status":"failed","errors":[{"code":"https://ai.google.dev/errors/invalid_request","message":"Audio could not be decoded."}]}"#
         XCTAssertEqual(
-            try? GeminiClient.extractInteractionText(from: Data(body.utf8)),
+            try? GeminiClient.parseInteraction(from: Data(body.utf8)).text,
             nil,
             "a failed interaction still throws"
         )
@@ -386,9 +386,9 @@ final class GeminiOverrideValidationTests: XCTestCase {
 
     func testModelOverride() {
         XCTAssertNil(GeminiConfig.modelOverrideProblem(""))
-        XCTAssertNil(GeminiConfig.modelOverrideProblem("gemini-3.5-transcribe"))
+        XCTAssertNil(GeminiConfig.modelOverrideProblem("gemini-transcribe-1"))
         XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini 3.5"))
-        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("models/gemini-3.5"))
+        XCTAssertNotNil(GeminiConfig.modelOverrideProblem("models/gemini-transcribe-1"))
         XCTAssertNotNil(GeminiConfig.modelOverrideProblem("gemini?x=1"))
     }
 }

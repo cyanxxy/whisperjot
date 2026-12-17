@@ -102,7 +102,7 @@ final class LiveInteractionsProbeTests: XCTestCase {
             "generation_config": ["transcription_config": config],
         ])
         let (data, _) = try await URLSession.shared.data(for: request)
-        return try GeminiClient.extractInteractionText(from: data)
+        return try GeminiClient.parseInteraction(from: data).text
     }
 
     /// The bug this fixes: onboarding let a REJECTED key through.

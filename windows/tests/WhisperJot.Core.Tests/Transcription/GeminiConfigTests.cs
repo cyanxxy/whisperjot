@@ -34,10 +34,10 @@ public sealed class GeminiConfigTests
 
     [Theory]
     [InlineData("", true)]
-    [InlineData("gemini-3.5-transcribe", true)]
+    [InlineData("gemini-transcribe-1", true)]
     [InlineData("my_model.v2", true)]
     [InlineData("gemini 3.5", false)]
-    [InlineData("models/gemini-3.5", false)]
+    [InlineData("models/gemini-transcribe-1", false)]
     [InlineData("gemini?x=1", false)]
     public void Model_override_is_letters_digits_dots_and_dashes(string raw, bool usable)
     {

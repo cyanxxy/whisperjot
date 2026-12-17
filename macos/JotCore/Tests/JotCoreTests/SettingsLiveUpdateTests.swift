@@ -23,8 +23,7 @@ final class SettingsLiveUpdateTests: XCTestCase {
 
     override func tearDown() {
         for key in ["showIdleIndicator", "soundsEnabled", "doubleTapLock", "gateTrips",
-                    "experimentalNoiseHandling", "smartTranscription", "smartCleanupPass",
-                    "legacyTranscribeEndpoint"] {
+                    "experimentalNoiseHandling", "smartTranscription", "smartCleanupPass"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -48,7 +47,6 @@ final class SettingsLiveUpdateTests: XCTestCase {
         expectChange(forKey: "soundsEnabled") { settings.setSoundsEnabled(false) }
         expectChange(forKey: "smartTranscription") { settings.setSmartTranscription(false) }
         expectChange(forKey: "smartCleanupPass") { settings.setSmartCleanupPass(false) }
-        expectChange(forKey: "legacyTranscribeEndpoint") { settings.setLegacyTranscribeEndpoint(true) }
         expectChange(forKey: "doubleTapLock") { settings.setDoubleTapLock(true) }
         expectChange(forKey: "hotkeyKey") { settings.setHotkeyKey(.fn) }
         expectChange(forKey: "audioRetentionDays") { settings.setAudioRetentionDays(7) }

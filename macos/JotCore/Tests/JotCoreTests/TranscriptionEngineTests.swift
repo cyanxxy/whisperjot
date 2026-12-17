@@ -22,7 +22,7 @@ import XCTest
 final class TranscriptionEngineTests: XCTestCase {
 
     override func tearDown() {
-        for key in ["transcriptionProvider", "liveTranscription", "legacyTranscribeEndpoint", "parakeetVariant",
+        for key in ["transcriptionProvider", "liveTranscription", "parakeetVariant",
                     "transcribeModelOverride", "ggufModel"]
             + SettingsStore.TranscriptionProvider.allCases.map(SettingsStore.modelOverrideKey) {
             UserDefaults.standard.removeObject(forKey: key)
@@ -514,11 +514,8 @@ final class TranscriptionEngineTests: XCTestCase {
         settings.setLiveTranscription(true)
         settings.setTranscriptionProvider(.microsoft)
         XCTAssertTrue(settings.liveTranscriptionActive)
-        // The legacy hatch is a Gemini transport; it does not stop others.
-        settings.setLegacyTranscribeEndpoint(true)
-        XCTAssertTrue(settings.liveTranscriptionActive)
         settings.setTranscriptionProvider(.gemini)
-        XCTAssertFalse(settings.liveTranscriptionActive)
+        XCTAssertTrue(settings.liveTranscriptionActive)
         settings.setTranscriptionProvider(.openAI)
         XCTAssertFalse(settings.liveTranscriptionActive)
     }

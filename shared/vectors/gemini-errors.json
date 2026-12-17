@@ -24,7 +24,7 @@
   ],
   "extractInteractionText" : [
     {
-      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-3.5-transcribe\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
+      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-transcribe-1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
       "text" : "Let's meet at 2pm."
     },
     {
@@ -286,7 +286,7 @@
     {
       "body" : "{\"error\":{\"code\":\"not_found\",\"message\":\"Not found.\"}}",
       "error" : {
-        "detail" : "Not found. (HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
+        "detail" : "Not found. (HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced)",
         "kind" : "modelUnavailable",
         "model" : "gemini-transcribe-1"
       },
@@ -297,7 +297,7 @@
     {
       "body" : "{\"code\":404,\"status\":\"NOT_FOUND\"}",
       "error" : {
-        "detail" : "(HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
+        "detail" : "(HTTP 404 from the transcription endpoint — check the model and endpoint in Settings → Advanced)",
         "kind" : "modelUnavailable",
         "model" : "gemini-transcribe-1"
       },
@@ -489,7 +489,7 @@
   ],
   "interactionResponses" : [
     {
-      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-3.5-transcribe\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
+      "body" : "{\"id\":\"interaction-1\",\"model\":\"gemini-transcribe-1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Let's meet at 2pm.\"}]}],\"usage\":{\"total_input_tokens\":268}}",
       "text" : "Let's meet at 2pm."
     },
     {

@@ -257,18 +257,6 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task The_legacy_endpoint_is_verbatim_generateContent()
-    {
-        _policy.Current = _policy.Current with { UsesLegacyTranscribeEndpoint = true, Mode = TranscriptionMode.Verbatim };
-        _handler.Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}""");
-
-        var result = await Transcribe();
-
-        Assert.Equal("gemini-transcribe-1/verbatim", result.ModelId);
-        Assert.EndsWith("/v1beta/models/gemini-transcribe-1:generateContent", _handler.Requests[0].Uri.AbsolutePath, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task An_accepted_cleanup_is_inserted_with_the_dictionary_on_top()
     {
         _policy.Current = _policy.Current with { CleanupPass = true };

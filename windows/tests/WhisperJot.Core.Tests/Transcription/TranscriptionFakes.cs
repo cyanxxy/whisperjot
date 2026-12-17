@@ -84,7 +84,7 @@ internal sealed class FakePolicySource : ITranscriptionPolicySource
 {
     private readonly List<DateTimeOffset> _trips = [];
 
-    public TranscriptionPolicy Current { get; set; } = new(GeminiConfig.Default, TranscriptionMode.Smart, CleanupPass: false, UsesLegacyTranscribeEndpoint: false);
+    public TranscriptionPolicy Current { get; set; } = new(GeminiConfig.Default, TranscriptionMode.Smart, CleanupPass: false);
 
     public int DisableCount { get; private set; }
 

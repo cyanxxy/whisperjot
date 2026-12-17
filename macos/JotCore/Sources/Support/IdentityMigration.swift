@@ -53,7 +53,7 @@ public enum IdentityMigration {
                 "hotkeyKey", "endpointOverride", "transcribeModelOverride", "cleanupModelOverride",
                 "audioRetentionDays", "gateTrips", "dictionaryEntries", "hasCompletedOnboarding",
                 "experimentalNoiseHandling", "smartTranscription", "smartCleanupPass",
-                "legacyTranscribeEndpoint", "shouldAnnounceSmartRestored",
+                "shouldAnnounceSmartRestored",
             ],
             dropOldDomain: true,
             legacyKeychainService: "com.google.transcribe"

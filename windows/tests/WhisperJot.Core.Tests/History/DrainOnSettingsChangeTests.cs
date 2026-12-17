@@ -90,11 +90,10 @@ public sealed class DrainOnSettingsChangeTests : IDisposable
         DrainTriggerRules.ForConfigChange(before, after);
 
     [Fact]
-    public void A_new_model_endpoint_or_transport_re_sends_rows_that_failed_on_the_old_one()
+    public void A_new_model_or_endpoint_re_sends_rows_that_failed_on_the_old_one()
     {
         Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(Gemini, Gemini with { TranscribeModelOverride = "gemini-4" }));
         Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(Gemini, Gemini with { EndpointOverride = "https://example.com" }));
-        Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(Gemini, Gemini with { UseLegacyTranscribeEndpoint = true }));
         var azure = Gemini with { TranscriptionProvider = TranscriptionProvider.Microsoft };
         Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(azure, azure with { MicrosoftResource = "mine" }));
     }

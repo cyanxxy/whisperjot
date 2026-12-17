@@ -30,9 +30,11 @@ import Foundation
 /// at all, which the user could only learn by a failed dictation.
 public enum OpenRouter {
     public static let host = URL(string: "https://openrouter.ai")!
-    /// Google's own model, as the Gemini path ships. It is billed per token,
-    /// not per second, which is what OpenRouter's in-flight budget holds
-    /// against a small balance (see `httpError`).
+    /// Google's own model. It stays on 3.5 while the Gemini path ships
+    /// `gemini-transcribe-1` because OpenRouter does not list Transcribe 1
+    /// (https://openrouter.ai/google as of 2026-12-16): move it when it does.
+    /// It is billed per token, not per second, which is what OpenRouter's
+    /// in-flight budget holds against a small balance (see `httpError`).
     public static let defaultModel = "google/gemini-3.5-transcribe"
     /// The default, or the model picked in Settings → Transcription (or typed
     /// in Advanced); read per request.

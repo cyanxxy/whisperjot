@@ -66,9 +66,7 @@ public sealed partial class DictationPage : UserControl, IWindowPage
     {
         var settings = _services.Settings.Current;
         var service = settings.TranscriptionProvider;
-        // The previous endpoint is word for word, so on it the switch would do nothing.
-        var legacy = service == TranscriptionProvider.Gemini && settings.UseLegacyTranscribeEndpoint;
-        var smartAvailable = service.SupportsSmart() && !legacy;
+        var smartAvailable = service.SupportsSmart();
         // The tone pass needs a Gemini key, whichever service transcribes.
         var toneAvailable = _services.HasKeyOrUnknown(SecretAccount.Gemini);
         _loading = true;
@@ -91,12 +89,9 @@ public sealed partial class DictationPage : UserControl, IWindowPage
             (_, false) => "Listens on this PC for whether anyone spoke, so no service invents words for silence. Needs a small download from huggingface.co, once. When it is here the switch is on, and you can turn it off.",
             _ => "Listens on this PC, and drops a recording with nobody in it: every model invents words for silence. Turn it off if a dictation of yours is ever dropped.",
         };
-        SmartCard.Description = (smartAvailable, legacy) switch
-        {
-            (true, _) => "Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken.",
-            (_, true) => "Off while the previous transcription endpoint is on in Advanced: it transcribes word for word.",
-            _ => $"{service.DisplayName()} transcribes word for word: it has no Smart transcription.",
-        };
+        SmartCard.Description = smartAvailable
+            ? "Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken."
+            : $"{service.DisplayName()} transcribes word for word: it has no Smart transcription.";
         ToneCard.Description = toneAvailable
             ? "A second pass with Gemini, so email reads like email and chat like chat. Adds about half a second and sends the transcript text once more."
             : "Needs a Gemini key: add one in Transcription. It works with every service.";

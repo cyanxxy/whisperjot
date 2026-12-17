@@ -223,7 +223,7 @@ public sealed class TranscriptionVectorTests
         var v = SharedVectors.Load<GeminiErrorsVector>("gemini-errors.json");
         Assert.All(v.ExtractText, c => c.AssertParses(body => GeminiResponses.ExtractText(body)));
         Assert.All(v.ExtractInteractionText,
-            c => c.AssertParses(body => GeminiResponses.ExtractInteractionText(body, GeminiConfig.DefaultTranscribeModel)));
+            c => c.AssertParses(body => GeminiResponses.ParseInteraction(body, GeminiConfig.DefaultTranscribeModel).Text));
         Assert.All(v.ErrorMessage, c => Assert.Equal(c.Message, GeminiResponses.ErrorMessage(Utf8(c.Body))));
     }
 

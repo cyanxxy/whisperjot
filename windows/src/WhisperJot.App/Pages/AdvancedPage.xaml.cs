@@ -29,7 +29,6 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
     /// <summary>The service the last field names, and the model it was filled with.</summary>
     private TranscriptionProvider? _shown;
     private string? _shownModel;
-    private bool _loading;
 
     public AdvancedPage(WhisperJotServices services, string logFile)
     {
@@ -56,10 +55,6 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
     private void Show()
     {
         var settings = _settings.Current;
-        _loading = true;
-        LegacyToggle.IsOn = settings.UseLegacyTranscribeEndpoint;
-        _loading = false;
-
         var service = settings.TranscriptionProvider;
         var model = settings.ModelOverride(service);
         if (service == _shown && model == _shownModel)
@@ -77,14 +72,6 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
 
     private static bool Pins(TranscriptionProvider service) =>
         service != TranscriptionProvider.Gemini && !service.RunsOnThisPc();
-
-    private void OnLegacyToggled(object sender, RoutedEventArgs e)
-    {
-        if (!_loading)
-        {
-            _settings.Update(s => s with { UseLegacyTranscribeEndpoint = LegacyToggle.IsOn });
-        }
-    }
 
     /// <summary>
     /// The endpoint and model fields are applied together, and only when every

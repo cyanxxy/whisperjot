@@ -7,7 +7,7 @@
   ],
   "id" : "6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60",
   "lastRetryAt" : "2026-09-21T14:15:20Z",
-  "modelID" : "gemini-3.5-transcribe\/smart",
+  "modelID" : "gemini-transcribe-1\/smart",
   "noiseFloorDBFS" : -52.5,
   "pipelineSeconds" : 0.75,
   "rawTranscript" : "um so let's meet at 2 actually 3",

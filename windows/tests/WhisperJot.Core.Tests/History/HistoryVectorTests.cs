@@ -214,7 +214,7 @@ public sealed class HistoryVectorTests
         Assert.Equal([1.5], meta.GapMarkers);
         Assert.Equal("um so let's meet at 2 actually 3", meta.RawTranscript);
         Assert.Equal("Let's meet at 3.", meta.CleanedTranscript);
-        Assert.Equal("gemini-3.5-transcribe/smart", meta.ModelId);
+        Assert.Equal("gemini-transcribe-1/smart", meta.ModelId);
         Assert.Equal(0.75, meta.PipelineSeconds);
         Assert.Equal(-52.5, meta.NoiseFloorDbfs);
         Assert.Equal(-18, meta.SpeechPeakDbfs);

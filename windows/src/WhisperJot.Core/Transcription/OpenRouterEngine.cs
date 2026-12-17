@@ -34,9 +34,12 @@ public static class OpenRouterApi
     public static readonly Uri Host = new("https://openrouter.ai");
 
     /// <summary>
-    /// The model used unless one is pinned in Settings → Advanced. Billed per
-    /// token, which is what OpenRouter's in-flight budget holds against a
-    /// small balance (see <see cref="HttpError"/>).
+    /// The model used unless one is pinned in Settings → Advanced. It stays on
+    /// 3.5 while the Gemini path ships <c>gemini-transcribe-1</c> because
+    /// OpenRouter does not list Transcribe 1 (https://openrouter.ai/google as
+    /// of 2026-12-16): move it when it does. Billed per token, which is what
+    /// OpenRouter's in-flight budget holds against a small balance (see
+    /// <see cref="HttpError"/>).
     /// </summary>
     public const string DefaultModel = "google/gemini-3.5-transcribe";
 

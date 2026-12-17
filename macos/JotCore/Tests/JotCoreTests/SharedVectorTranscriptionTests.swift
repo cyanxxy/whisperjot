@@ -320,7 +320,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     ]
 
     static let interactionBodies = [
-        #"{"id":"interaction-1","model":"gemini-3.5-transcribe","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Let's meet at 2pm."}]}],"usage":{"total_input_tokens":268}}"#,
+        #"{"id":"interaction-1","model":"gemini-transcribe-1","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Let's meet at 2pm."}]}],"usage":{"total_input_tokens":268}}"#,
         #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"one "},{"type":"text","text":"two "}]},{"type":"model_output","content":[{"type":"text","text":"three"}]}]}"#,
         #"{"status":"completed","steps":[{"type":"tool_use","content":[{"type":"text","text":"SHOULD NOT APPEAR"}]},{"type":"model_output","content":[{"type":"text","text":"kept"}]}]}"#,
         #"{"status":"completed","steps":[{"type":"model_output","content":[]}]}"#,
@@ -375,7 +375,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             },
             extractText: Self.textBodies.map { ParseVector(body: $0, GeminiClient.extractText(from:)) },
             extractInteractionText: Self.interactionBodies.map { body in
-                ParseVector(body: body) { try GeminiClient.extractInteractionText(from: $0) }
+                ParseVector(body: body) { try GeminiClient.parseInteraction(from: $0).text }
             },
             interactionResponses: Self.interactionBodies.map { .init(body: $0, modelLabel: label) },
             errorMessage: Self.messageBodies.map { .init(body: $0, message: GeminiClient.errorMessage(from: Data($0.utf8))) },

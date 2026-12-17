@@ -45,8 +45,6 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.True(s.ShowIdleIndicator);
         Assert.True(s.SoundsEnabled);
         Assert.True(s.LearnFromEdits);
-        Assert.False(s.UseScreenContext);
-        Assert.False(s.LiveTranscriptionActive);
         Assert.False(File.Exists(SettingsPath), "reading defaults must not write a file");
     }
 
@@ -227,17 +225,6 @@ public sealed class SettingsStoreTests : IDisposable
     public void The_endpoint_override_is_used_only_when_it_is_https_to_a_real_host(string? raw, bool usable)
     {
         Assert.Equal(usable, new SettingsSnapshot { EndpointOverride = raw }.UsableEndpoint is not null);
-    }
-
-    [Theory]
-    [InlineData(TranscriptionProvider.Gemini, false, true)]
-    [InlineData(TranscriptionProvider.Gemini, true, false)]
-    [InlineData(TranscriptionProvider.Microsoft, true, true)]
-    [InlineData(TranscriptionProvider.OpenAI, false, false)]
-    public void Live_runs_only_where_it_can(TranscriptionProvider provider, bool legacy, bool active)
-    {
-        var settings = new SettingsSnapshot { LiveTranscription = true, TranscriptionProvider = provider, UseLegacyTranscribeEndpoint = legacy };
-        Assert.Equal(active, settings.LiveTranscriptionActive);
     }
 
     [Fact]

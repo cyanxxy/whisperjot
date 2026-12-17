@@ -348,9 +348,6 @@ struct DictationPane: View {
     private var toneOnThisMac: Bool { provider != .gemini && settings.toneModel == .onDevice }
     private var toneAvailable: Bool { toneOnThisMac ? onDeviceToneReady : settings.hasGeminiKey }
     private var toneChoiceOffered: Bool { provider != .gemini && (onDeviceToneReady || settings.toneModel == .onDevice) }
-    private var usesPreviousEndpoint: Bool { provider == .gemini && settings.usesLegacyTranscribeEndpoint }
-    private var smartAvailable: Bool { provider.supportsSmart && !usesPreviousEndpoint }
-    private var liveAvailable: Bool { provider.supportsLive && !usesPreviousEndpoint }
 
     var body: some View {
         Form {
@@ -384,13 +381,11 @@ struct DictationPane: View {
             }
 
             Section {
-                Toggle("Smart transcription", isOn: smartAvailable ? $settings.smartTranscriptionEnabled : .constant(false))
-                    .disabled(!smartAvailable)
+                Toggle("Smart transcription", isOn: provider.supportsSmart ? $settings.smartTranscriptionEnabled : .constant(false))
+                    .disabled(!provider.supportsSmart)
             } footer: {
                 if !provider.supportsSmart {
                     Text("\(provider.displayName) transcribes word for word: it has no Smart transcription. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
-                } else if usesPreviousEndpoint {
-                    Text("Smart transcription is unavailable while the previous transcription endpoint is on in Advanced.")
                 } else {
                     Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken, unless tone matching below is on, which rewrites either way.")
                 }
@@ -449,24 +444,22 @@ struct DictationPane: View {
                     Text("Press Return after inserting")
                     Text("Sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too.")
                 }
-                Toggle(isOn: liveAvailable ? $settings.liveTranscription : .constant(false)) {
+                Toggle(isOn: provider.supportsLive ? $settings.liveTranscription : .constant(false)) {
                     Text("Live transcription")
                     Text(provider.isOnDevice
                          ? "Transcribes as you speak instead of once you finish. If it stumbles, the finished recording is transcribed as usual, so nothing is lost."
                          : "Streams your voice as you speak instead of uploading at the end. If the connection stumbles, it falls back to the normal upload, so nothing is lost.")
                 }
-                .disabled(!liveAvailable)
+                .disabled(!provider.supportsLive)
             } header: {
                 Text("Experimental")
             } footer: {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
                     if !provider.supportsLive {
                         Text("\(provider.displayName) has no streaming here, so Live transcription is off while it transcribes.")
-                    } else if usesPreviousEndpoint {
-                        Text("Live transcription is unavailable while the previous transcription endpoint is on in Advanced.")
                     }
                     Text("All off by default.")
-                    if liveAvailable {
+                    if provider.supportsLive {
                         let liveStats = LiveStats(provider: provider)
                         if let summary = liveStats.summary { Text(summary) }
                         if settings.liveTranscription, let paused = liveStats.pauseNotice { Text(paused) }
@@ -824,14 +817,6 @@ struct AdvancedPane: View {
             }
             .onChange(of: focusedOverride) { previous, _ in
                 if previous != nil { applyOverrides() }
-            }
-
-            if provider == .gemini {
-                Section {
-                    Toggle("Use the previous transcription endpoint", isOn: $settings.usesLegacyTranscribeEndpoint)
-                } footer: {
-                    Text("Gemini normally transcribes over a newer connection, which is what makes Smart and Live transcription possible. If dictation starts failing, this switches back to the previous one: it still transcribes, but word for word and without Live.")
-                }
             }
 
             Section {

@@ -7,14 +7,7 @@
   <ScrollViewer>
     <StackPanel Style="{StaticResource JotPageStackStyle}">
       <controls:PageHeader Glyph="&#xE9E9;" Background="{StaticResource JotTileAdvanced}" Title="Advanced"
-                           Subtitle="Model overrides and fallbacks, for troubleshooting." />
-
-      <TextBlock Text="Gemini" Style="{StaticResource JotSectionStyle}" />
-      <controls:SettingCard Glyph="&#xE777;" Header="Use the previous transcription endpoint"
-                            Description="Gemini's previous connection, for when dictation starts failing. It still transcribes, but word for word, without Smart transcription.">
-        <ToggleSwitch x:Name="LegacyToggle" Style="{StaticResource JotCardToggleStyle}" Toggled="OnLegacyToggled"
-                      AutomationProperties.Name="Use the previous transcription endpoint" />
-      </controls:SettingCard>
+                           Subtitle="Model overrides, for troubleshooting." />
 
       <TextBlock Text="Overrides" Style="{StaticResource JotSectionStyle}" />
       <Border Style="{StaticResource JotCardStyle}">

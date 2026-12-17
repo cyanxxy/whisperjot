@@ -24,8 +24,8 @@ using WhisperJot.Core.Settings;
 namespace WhisperJot.Core.Transcription;
 
 /// <summary>
-/// The Gemini API: transcription (interactions, or the legacy generateContent
-/// surface), the text cleanup call and key checks. Every call goes through one
+/// The Gemini API: transcription (interactions), the text cleanup call
+/// (generateContent) and key checks. Every call goes through one
 /// POST path with the true deadline and one status → failure mapping; that
 /// mapping must never fork per endpoint, because the retry queue branches on
 /// daily versus transient quota to decide between "keep queued" and "failed",
@@ -34,7 +34,6 @@ namespace WhisperJot.Core.Transcription;
 public sealed class GeminiClient
 {
     private static readonly TimeSpan ValidateKeyTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan ResolveModelTimeout = TimeSpan.FromSeconds(8);
 
     private readonly HttpClient _http;
     private readonly Func<string?> _apiKey;
@@ -141,29 +140,6 @@ public sealed class GeminiClient
     /// <summary>Too little time left to be worth another round trip.</summary>
     private static readonly TimeSpan MinContinuationDeadline = TimeSpan.FromSeconds(2);
 
-    /// <summary>
-    /// Audio-only request on generateContent (the "previous endpoint" escape
-    /// hatch). Verbatim only: <c>mode</c> parses here but returns an empty text
-    /// part. Custom vocabulary does work, so the Dictionary keeps biasing the
-    /// recogniser on this transport too.
-    /// </summary>
-    public async Task<string> TranscribeLegacyAsync(
-        AudioUpload audio,
-        string model,
-        Uri endpoint,
-        IReadOnlyList<string> customVocabulary,
-        TimeSpan deadline,
-        CancellationToken cancellationToken)
-    {
-        // Same inline-payload ceiling as the interactions path: the audio is
-        // base64 in the body either way.
-        AudioLimits.CheckInlineRequest(audio.Data.Length, TranscriptionProvider.Gemini);
-        var body = BuildLegacyTranscribeBody(audio, customVocabulary);
-        var reply = await PostAsync($"v1beta/models/{model}:generateContent", body, endpoint, deadline, model, modelIsInPath: true, cancellationToken)
-            .ConfigureAwait(false);
-        return GeminiResponses.ExtractText(reply);
-    }
-
     /// <summary>The text-only tone pass (a flash-lite class model, thinking minimised).</summary>
     public async Task<string> CleanupAsync(string prompt, string model, Uri endpoint, TimeSpan deadline, CancellationToken cancellationToken)
     {
@@ -188,26 +164,6 @@ public sealed class GeminiClient
             { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
             _ => new KeyCheck.Rejected(GeminiResponses.ErrorMessage(reply.Body)),
         };
-    }
-
-    /// <summary>
-    /// The first of <paramref name="candidates"/> this key can reach, or null.
-    /// Onboarding runs it so "your key works" means the whole pipeline works,
-    /// not only that the key authenticates.
-    /// </summary>
-    public async Task<string?> ResolveAvailableModelAsync(IReadOnlyList<string> candidates, Uri endpoint, CancellationToken cancellationToken)
-    {
-        foreach (var model in candidates)
-        {
-            var url = GeminiConfig.Combine(endpoint, $"v1beta/models/{model}");
-            var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ResolveModelTimeout, _time, cancellationToken, _network)
-                .ConfigureAwait(false);
-            if (reply?.Status == 200)
-            {
-                return model;
-            }
-        }
-        return null;
     }
 
     internal static byte[] BuildInteractionsBody(
@@ -242,26 +198,13 @@ public sealed class GeminiClient
         };
     }
 
-    internal static byte[] BuildLegacyTranscribeBody(AudioUpload audio, IReadOnlyList<string> customVocabulary)
-    {
-        var request = new GenerateContentRequest(
-            [new GeminiContent("user", [new GeminiPart(InlineData: new GeminiInlineData(audio.MimeType, Convert.ToBase64String(audio.Data.Span)))])],
-            new GeminiGenerationConfig(
-                Temperature: 0,
-                AudioTranscriptionConfig: new AudioTranscriptionConfig(
-                    WordTimestamp: true,
-                    Diarization: false,
-                    CustomVocabulary: customVocabulary.Count == 0 ? null : customVocabulary)));
-        return JsonSerializer.SerializeToUtf8Bytes(request, GeminiJsonContext.Default.GenerateContentRequest);
-    }
-
     internal static byte[] BuildCleanupBody(string prompt, string model)
     {
         var thinking = model.StartsWith("gemini-2", StringComparison.Ordinal)
             ? new ThinkingConfig(ThinkingBudget: 0)
             : new ThinkingConfig(ThinkingLevel: "low");
         var request = new GenerateContentRequest(
-            [new GeminiContent("user", [new GeminiPart(Text: prompt)])],
+            [new GeminiContent("user", [new GeminiPart(prompt)])],
             new GeminiGenerationConfig(Temperature: 0, ThinkingConfig: thinking));
         return JsonSerializer.SerializeToUtf8Bytes(request, GeminiJsonContext.Default.GenerateContentRequest);
     }

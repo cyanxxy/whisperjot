@@ -366,7 +366,7 @@ final class SharedVectorHistoryTests: XCTestCase {
         full.gapMarkers = [1.5]
         full.rawTranscript = "um so let's meet at 2 actually 3"
         full.cleanedTranscript = "Let's meet at 3."
-        full.modelID = "gemini-3.5-transcribe/smart"
+        full.modelID = "gemini-transcribe-1/smart"
         full.pipelineSeconds = 0.75
         full.noiseFloorDBFS = -52.5
         full.speechPeakDBFS = -18

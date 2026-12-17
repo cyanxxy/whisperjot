@@ -113,8 +113,7 @@ public static class DrainTriggerRules
         var changed = !string.Equals(before.ModelOverride(provider), after.ModelOverride(provider), StringComparison.Ordinal)
             || provider switch
             {
-                TranscriptionProvider.Gemini => before.UsableEndpoint != after.UsableEndpoint
-                    || before.UseLegacyTranscribeEndpoint != after.UseLegacyTranscribeEndpoint,
+                TranscriptionProvider.Gemini => before.UsableEndpoint != after.UsableEndpoint,
                 TranscriptionProvider.Microsoft =>
                     !string.Equals(before.MicrosoftResource, after.MicrosoftResource, StringComparison.Ordinal),
                 _ => false,

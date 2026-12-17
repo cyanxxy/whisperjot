@@ -197,18 +197,8 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
         vocabulary: VocabularyPlan, deadline: TimeInterval
     ) async throws -> EngineTranscript {
-        // The transport decision lives in ONE place so the fail-open retry below
-        // cannot silently switch endpoints half way through a recovery.
         try await Self.sendWithVocabularyFallback(plan: vocabulary) { terms in
-            if settings.usesLegacyTranscribeEndpoint {
-                // Verbatim only — `mode` returns an empty transcript on this
-                // endpoint. The tone pass, if enabled, still runs on top.
-                return EngineTranscript(text: try await client.transcribe(
-                    flacData: flacData, model: config.transcribeModel,
-                    endpoint: config.endpoint, deadline: deadline, customVocabulary: terms
-                ))
-            }
-            return try await client.transcribeInteraction(
+            try await client.transcribeInteraction(
                 audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
                 mode: policy.mode, customVocabulary: terms, deadline: deadline
             )

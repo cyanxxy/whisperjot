@@ -174,7 +174,7 @@ final class LiveFallbackTests: XCTestCase {
             _ = try? await began.value
         }
         XCTAssertEqual(stats.attempts, 0, "a session we ended is not a live attempt")
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
     }
 
     /// finish() before setup, then the handshake throwing because finish closed

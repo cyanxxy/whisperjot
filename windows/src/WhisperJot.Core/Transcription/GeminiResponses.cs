@@ -222,7 +222,7 @@ internal static partial class GeminiResponses
                 var prefix = info.Message is null ? string.Empty : info.Message + " ";
                 return new TranscriptionException(
                     TranscriptionErrorKind.ModelUnavailable,
-                    $"{prefix}(HTTP {status} from the transcription endpoint — check the model and endpoint in Settings → Advanced, or turn on “Use the previous transcription endpoint”)",
+                    $"{prefix}(HTTP {status} from the transcription endpoint — check the model and endpoint in Settings → Advanced)",
                     modelLabel);
             case 403 or 404:
                 // The key authenticated but cannot use this model: gated, renamed or
@@ -476,14 +476,6 @@ internal static partial class GeminiResponses
     }
 
     /// <summary>
-    /// The interactions envelope: <c>{"status","steps":[{"type","content":[{"type","text"}]}]}</c>.
-    /// Only <c>model_output</c> steps count, so tool calls or reasoning never reach
-    /// the cursor. Empty text is "" for the same reason as <see cref="ExtractText"/>.
-    /// </summary>
-    public static string ExtractInteractionText(ReadOnlySpan<byte> body, string modelLabel = "") =>
-        ParseInteraction(body, modelLabel).Text;
-
-    /// <summary>
     /// One interaction response: the text it carried, and whether the server is
     /// waiting to be asked for the rest.
     /// </summary>
@@ -492,7 +484,11 @@ internal static partial class GeminiResponses
     public sealed record InteractionResponse(string Text, string? ContinuationToken);
 
     /// <summary>
-    /// Parses an interaction, keeping any transcript it carries. The rule
+    /// Parses the interactions envelope,
+    /// <c>{"status","steps":[{"type","content":[{"type","text"}]}]}</c>. Only
+    /// <c>model_output</c> steps count, so tool calls or reasoning never reach the
+    /// cursor. Empty text is "" for the same reason as <see cref="ExtractText"/>.
+    /// It keeps any transcript the response carries. The rule
     /// throughout: text the server actually produced is never discarded because of
     /// the status beside it. A partial transcript is worth more to the user than a
     /// retry of a request that will be cut off at the same place.

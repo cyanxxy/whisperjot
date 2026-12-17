@@ -146,8 +146,7 @@ public struct MenuBarStatus: Equatable, Sendable {
             case .modelAccess:
                 // Not "your key": the 403/404 behind this is as often the
                 // model name, an endpoint override or the interactions surface
-                // itself — all of which live in Advanced, next to the escape
-                // hatch (the previous transcription endpoint).
+                // itself — all of which live in Advanced.
                 return MenuBarStatus(
                     icon: .attention, line: Self.modelRefusedLine,
                     canStop: false, gap: nil

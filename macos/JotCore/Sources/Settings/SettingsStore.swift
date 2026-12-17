@@ -148,10 +148,6 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "smartCleanupPass")
     }
 
-    /// Escape hatch back to the pre-native-smart `/v1beta/models/...:generateContent` transport.
-    public var usesLegacyTranscribeEndpoint: Bool { Self.bool("legacyTranscribeEndpoint") }
-    public func setLegacyTranscribeEndpoint(_ enabled: Bool) { Self.set(enabled, forKey: "legacyTranscribeEndpoint") }
-
     /// Experimental: judge speech relative to the room instead of fixed thresholds.
     public var experimentalNoiseHandling: Bool { Self.bool("experimentalNoiseHandling") }
     public func setExperimentalNoiseHandling(_ enabled: Bool) { Self.set(enabled, forKey: "experimentalNoiseHandling") }
@@ -211,12 +207,9 @@ public struct SettingsStore: Sendable {
     public func setUseScreenContext(_ enabled: Bool) { Self.set(enabled, forKey: "useScreenContext") }
 
     /// Live streams to the chosen service's own streaming API, so it runs only
-    /// where that exists. On Gemini it also needs the interactions-era
-    /// transport: the legacy escape hatch is a different endpoint entirely, and
-    /// rather than let the two contradict each other silently, the hatch wins.
+    /// where that exists.
     public var liveTranscriptionActive: Bool {
-        guard liveTranscription, transcriptionProvider.supportsLive else { return false }
-        return transcriptionProvider != .gemini || !usesLegacyTranscribeEndpoint
+        liveTranscription && transcriptionProvider.supportsLive
     }
 
     /// Which service turns the recording into text.

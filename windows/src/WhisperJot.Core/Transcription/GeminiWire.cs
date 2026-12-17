@@ -19,8 +19,8 @@ namespace WhisperJot.Core.Transcription;
 
 // Request bodies for the Gemini API, from the API reference and the shapes the
 // macOS client was probed with (2026-08-20). Every name is explicit because the
-// two surfaces mix conventions: generateContent is camelCase except for
-// inline_data/mime_type, while interactions is snake_case throughout.
+// two surfaces mix conventions: generateContent is camelCase, while
+// interactions is snake_case throughout.
 // shared/vectors/gemini-requests.json pins the serialized bodies.
 
 /// <summary>POST v1beta/interactions: audio in, transcript out.</summary>
@@ -64,27 +64,11 @@ internal sealed record GeminiContent(
     [property: JsonPropertyName("parts")] IReadOnlyList<GeminiPart> Parts);
 
 internal sealed record GeminiPart(
-    [property: JsonPropertyName("inline_data")] GeminiInlineData? InlineData = null,
-    [property: JsonPropertyName("text")] string? Text = null);
-
-internal sealed record GeminiInlineData(
-    [property: JsonPropertyName("mime_type")] string MimeType,
-    [property: JsonPropertyName("data")] string Data);
+    [property: JsonPropertyName("text")] string Text);
 
 internal sealed record GeminiGenerationConfig(
     [property: JsonPropertyName("temperature")] int Temperature,
-    [property: JsonPropertyName("audioTranscriptionConfig")] AudioTranscriptionConfig? AudioTranscriptionConfig = null,
     [property: JsonPropertyName("thinkingConfig")] ThinkingConfig? ThinkingConfig = null);
-
-/// <summary>
-/// For the legacy transcribe call. <c>wordTimestamp</c> MUST be true or the
-/// transcript comes back empty; it is mutually exclusive with <c>mode</c>
-/// (400 together), which this endpoint ignores anyway.
-/// </summary>
-internal sealed record AudioTranscriptionConfig(
-    [property: JsonPropertyName("wordTimestamp")] bool WordTimestamp,
-    [property: JsonPropertyName("diarization")] bool Diarization,
-    [property: JsonPropertyName("customVocabulary")] IReadOnlyList<string>? CustomVocabulary);
 
 /// <summary>
 /// The thinking knob differs by model generation (probed live): gemini-2.x takes

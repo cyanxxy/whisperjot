@@ -181,10 +181,8 @@ final class DictationController {
                 // Deferred: this fires MID-SESSION (inside the cleanup call) and a
                 // direct notice would be stomped by the session's own transitions.
                 // Don't assert what we haven't read: with Smart transcription off,
-                // or on the legacy endpoint, "still on" would be a lie.
-                let settings = SettingsStore()
-                let stillSmart = settings.smartTranscriptionEnabled && !settings.usesLegacyTranscribeEndpoint
-                let tail = stillSmart
+                // "still on" would be a lie.
+                let tail = SettingsStore().smartTranscriptionEnabled
                     ? "Smart transcription is still on."
                     : "Re-enable it in Settings → Dictation."
                 self?.showBackgroundNotice("Turned off tone matching — the second model kept misfiring. \(tail)", for: 5.0, sound: nil)
@@ -487,7 +485,7 @@ final class DictationController {
                 refreshStatus()
             }
             Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
-        case "endpointOverride", "transcribeModelOverride", "legacyTranscribeEndpoint", "microsoftResource",
+        case "endpointOverride", "transcribeModelOverride", "microsoftResource",
              _ where key?.hasPrefix("modelOverride.") == true:
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these

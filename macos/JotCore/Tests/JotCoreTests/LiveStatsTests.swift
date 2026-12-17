@@ -40,20 +40,20 @@ final class LiveStatsTests: XCTestCase {
     /// The guard: three failures in a row stops it, because by then every
     /// dictation is paying for a handshake and then uploading anyway.
     func testStopsTryingAfterThreeConsecutiveFailures() {
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
         stats.recordFallback(.neverOpened)
         stats.recordFallback(.neverOpened)
-        XCTAssertFalse(stats.shouldStopTrying, "two is a bad moment, not a broken feature")
+        XCTAssertNil(stats.pausedUntil, "two is a bad moment, not a broken feature")
         stats.recordFallback(.neverOpened)
-        XCTAssertTrue(stats.shouldStopTrying)
+        XCTAssertNotNil(stats.pausedUntil)
     }
 
     /// A flaky network must heal itself — one good dictation is enough.
     func testOneSuccessClearsTheStreak() {
         for _ in 0..<5 { stats.recordFallback(.droppedMidSession) }
-        XCTAssertTrue(stats.shouldStopTrying)
+        XCTAssertNotNil(stats.pausedUntil)
         stats.recordSuccess()
-        XCTAssertFalse(stats.shouldStopTrying, "live must recover without the user touching a setting")
+        XCTAssertNil(stats.pausedUntil, "live must recover without the user touching a setting")
         XCTAssertEqual(stats.consecutiveFailures, 0)
     }
 
@@ -74,13 +74,13 @@ final class LiveStatsTests: XCTestCase {
     func testTrippedBreakerAllowsAProbeAfterTheCooldown() {
         let (stats, clock) = clockedStats()
         for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
-        XCTAssertTrue(stats.shouldStopTrying)
+        XCTAssertNotNil(stats.pausedUntil)
 
         clock.now += LiveStats.cooldown - 1
-        XCTAssertTrue(stats.shouldStopTrying, "still inside the pause")
+        XCTAssertNotNil(stats.pausedUntil, "still inside the pause")
 
         clock.now += 2
-        XCTAssertFalse(stats.shouldStopTrying, "the pause must end on its own")
+        XCTAssertNil(stats.pausedUntil, "the pause must end on its own")
     }
 
     func testSuccessfulProbeClearsTheBreaker() {
@@ -89,7 +89,7 @@ final class LiveStatsTests: XCTestCase {
         clock.now += LiveStats.cooldown + 1
         stats.recordSuccess()
         XCTAssertEqual(stats.consecutiveFailures, 0)
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
         XCTAssertNil(stats.pausedUntil)
     }
 
@@ -99,10 +99,10 @@ final class LiveStatsTests: XCTestCase {
         let (stats, clock) = clockedStats()
         for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
         clock.now += LiveStats.cooldown + 1
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
 
         stats.recordFallback(.neverOpened)
-        XCTAssertTrue(stats.shouldStopTrying, "a failed probe pauses live again")
+        XCTAssertNotNil(stats.pausedUntil, "a failed probe pauses live again")
         XCTAssertEqual(stats.pausedUntil, clock.now.addingTimeInterval(LiveStats.cooldown))
     }
 
@@ -111,14 +111,14 @@ final class LiveStatsTests: XCTestCase {
     func testLegacyStreakWithoutATripTimeIsAllowedToProbe() {
         defaults.set(5, forKey: "liveConsecutiveFailures")
         let (stats, _) = clockedStats()
-        XCTAssertFalse(stats.shouldStopTrying, "an old latched streak must not keep live off forever")
+        XCTAssertNil(stats.pausedUntil, "an old latched streak must not keep live off forever")
     }
 
     func testClockMovingBackwardsDoesNotExtendThePause() {
         let (stats, clock) = clockedStats()
         for _ in 0..<LiveStats.failureLimit { stats.recordFallback(.neverOpened) }
         clock.now -= 24 * 60 * 60
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
     }
 
     func testPauseNoticeOnlyWhilePaused() throws {
@@ -137,7 +137,7 @@ final class LiveStatsTests: XCTestCase {
     func testClearStreakKeepsHistory() {
         for _ in 0..<4 { stats.recordFallback(.truncated) }
         stats.clearStreak()
-        XCTAssertFalse(stats.shouldStopTrying)
+        XCTAssertNil(stats.pausedUntil)
         XCTAssertEqual(stats.attempts, 4, "history survives")
         XCTAssertEqual(stats.count(of: .truncated), 4)
     }
@@ -209,8 +209,8 @@ final class LiveStatsTests: XCTestCase {
         let gemini = LiveStats(provider: .gemini, defaults: defaults)
         let parakeet = LiveStats(provider: .parakeet, defaults: defaults)
         for _ in 0..<LiveStats.failureLimit { gemini.recordFallback(.neverOpened) }
-        XCTAssertTrue(gemini.shouldStopTrying)
-        XCTAssertFalse(parakeet.shouldStopTrying, "Gemini failures must not pause Parakeet live")
+        XCTAssertNotNil(gemini.pausedUntil)
+        XCTAssertNil(parakeet.pausedUntil, "Gemini failures must not pause Parakeet live")
 
         for _ in 0..<LiveStats.failureLimit { parakeet.recordFallback(.neverOpened) }
         let summary = try XCTUnwrap(parakeet.summary)

@@ -109,6 +109,13 @@ The app does not check for updates unless you turn that on. See
   kept until you retry or delete it, because it holds the only copy of the words
   it is missing), plus one-click **Delete all history** (which also
   clears auto-learn memory).
+- Delete moves each session out of `recordings` into the adjacent local
+  `removed` folder before dropping its History row. The app erases the moved
+  files immediately and retries any interrupted cleanup at the next launch.
+  Delete all history spares the active recording.
+- Esc marks the recording as cancelled before showing feedback. If the app
+  closes before it can measure the final duration, the recording stays in
+  History for manual Retry. Recovery never sends it automatically.
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).
 

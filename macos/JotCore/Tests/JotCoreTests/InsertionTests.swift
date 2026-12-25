@@ -453,6 +453,8 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// The app in front by the time a Return would be pressed, if it changed.
     private var frontmostAfterInsert: pid_t?
     private var frontmostChecks = 0
+    /// The focused field at each look, the last one repeating.
+    private var fields: [AXUIElement] = []
 
     override func setUp() async throws {
         board = FakePasteboard()
@@ -469,6 +471,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         returns = 0
         frontmostAfterInsert = nil
         frontmostChecks = 0
+        fields = []
     }
 
     private func makeCoordinator() -> InsertionCoordinator {
@@ -498,6 +501,11 @@ final class InsertionCoordinatorTests: XCTestCase {
                 return pid.map { DictationContext(targetAppBundleID: "com.example.app\($0)", targetAppName: "App \($0)", targetPID: $0) }
             },
             canPostKeystrokes: { [weak self] in self?.canPost ?? false },
+            focusedField: { [weak self] in
+                guard let self, let field = self.fields.first else { return nil }
+                if self.fields.count > 1 { self.fields.removeFirst() }
+                return field
+            },
             submits: { [weak self] in self?.submits ?? false },
             submitDelay: .zero,
             postReturn: { [weak self] in
@@ -516,7 +524,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testReturnFollowsAnInsertReadBackThroughAX() async {
         submits = true
         axResult = .landed
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(returns, 1)
     }
@@ -524,7 +532,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testReturnFollowsAPasteThatWasRead() async {
         submits = true
         waitsForRead = true
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(keystrokes, 1)
         XCTAssertEqual(returns, 1)
@@ -532,7 +540,7 @@ final class InsertionCoordinatorTests: XCTestCase {
 
     func testNoReturnUnlessTheUserAskedForIt() async {
         axResult = .landed
-        _ = await makeCoordinator().insert("hi", context: context)
+        _ = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(returns, 0)
     }
 
@@ -557,7 +565,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// the words in it.
     func testNoReturnAfterAPasteNobodyCanVouchFor() async {
         submits = true
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(returns, 0)
     }
@@ -566,7 +574,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         submits = true
         waitsForRead = true
         appReadsOnPaste = false
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .fellBackToClipboard)
         XCTAssertEqual(returns, 0)
     }
@@ -577,7 +585,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         submits = true
         axResult = .landed
         frontmost = 999
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(returns, 0)
     }
@@ -587,7 +595,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         submits = true
         waitsForRead = true
         axResult = .focusElsewhere
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(returns, 0)
     }
@@ -596,15 +604,31 @@ final class InsertionCoordinatorTests: XCTestCase {
         submits = true
         axResult = .landed
         frontmostAfterInsert = 999
-        _ = await makeCoordinator().insert("hi", context: context)
+        _ = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(returns, 0)
+    }
+
+    func testNoReturnWhenTheCursorMovesToAnotherFieldOfTheSameApp() async {
+        submits = true
+        axResult = .landed
+        fields = [AXUIElementCreateApplication(100), AXUIElementCreateApplication(101)]
+        _ = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testReturnWhenTheSameFieldIsReadAgain() async {
+        submits = true
+        axResult = .landed
+        fields = [AXUIElementCreateApplication(100), AXUIElementCreateApplication(100)]
+        _ = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
+        XCTAssertEqual(returns, 1)
     }
 
     func testNoReturnWhenSecureInputComesOnBeforeItIsPressed() async {
         submits = true
         axResult = .landed
         duringAX = { [weak self] in self?.secureInput = true }
-        _ = await makeCoordinator().insert("hi", context: context)
+        _ = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(returns, 0)
     }
 
@@ -612,7 +636,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         submits = true
         axResult = .landed
         frontmost = nil
-        _ = await makeCoordinator().insert("hi", context: DictationContext())
+        _ = await makeCoordinator().insert("hi", context: DictationContext(), allowSubmit: true)
         XCTAssertEqual(returns, 0)
     }
 
@@ -621,7 +645,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testACheckedPasteTheAppTookIsInserted() async {
         waitsForRead = true
         board.userCopy("X")
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         await paster.restoreTask?.value
         XCTAssertEqual(board.string, "X")
@@ -633,7 +657,7 @@ final class InsertionCoordinatorTests: XCTestCase {
         waitsForRead = true
         appReadsOnPaste = false
         board.userCopy("X")
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .fellBackToClipboard)
         XCTAssertEqual(keystrokes, 1)
         XCTAssertNil(paster.restoreTask)
@@ -645,7 +669,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     }
 
     func testNotPossibleFallsToPaste() async {
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(keystrokes, 1)
     }
@@ -653,7 +677,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// A launcher panel holding the keys is where the user's cursor is.
     func testFocusElsewherePastesWhereTheKeysAre() async {
         axResult = .focusElsewhere
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(keystrokes, 1)
     }
@@ -662,7 +686,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// the app in front now.
     func testSwitchingAppsInsertsIntoTheAppInFrontNow() async {
         frontmost = 99
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(axTargets, [99])
         XCTAssertEqual(keystrokes, 1)
@@ -674,7 +698,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testNoPermissionToPostKeystrokesGoesToClipboard() async {
         canPost = false
         board.userCopy("X")
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .fellBackToClipboard)
         XCTAssertEqual(keystrokes, 0)
         XCTAssertEqual(board.string, "hi")
@@ -682,7 +706,7 @@ final class InsertionCoordinatorTests: XCTestCase {
 
     func testUnknownFocusOwnerStillPastes() async {
         axResult = .focusUnknown
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(keystrokes, 1)
     }
@@ -691,7 +715,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testSecureFieldIsBlockedWithoutTouchingClipboard() async {
         axResult = .secureField
         board.userCopy("X")
-        let outcome = await makeCoordinator().insert("secret?", context: context)
+        let outcome = await makeCoordinator().insert("secret?", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .blockedSecureField)
         XCTAssertEqual(keystrokes, 0)
         XCTAssertEqual(board.string, "X")
@@ -700,7 +724,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     func testSecureInputTurningOnDuringAXBlocksThePaste() async {
         duringAX = { [weak self] in self?.secureInput = true }
         board.userCopy("X")
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .blockedSecureField)
         XCTAssertEqual(keystrokes, 0)
         XCTAssertEqual(board.string, "X")
@@ -710,7 +734,7 @@ final class InsertionCoordinatorTests: XCTestCase {
     /// is where the keys are.
     func testFrontmostChangeDuringAXStillPastesWhereTheKeysAre() async {
         duringAX = { [weak self] in self?.frontmost = 99 }
-        let outcome = await makeCoordinator().insert("hi", context: context)
+        let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
         XCTAssertEqual(outcome, .inserted)
         XCTAssertEqual(keystrokes, 1)
     }
@@ -773,6 +797,15 @@ final class AXInserterDecisionTests: XCTestCase {
 
     func testFastUnchangedValueIsTheElectronLieAndFallsToPaste() {
         XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a"), .notPossible)
+    }
+
+    /// "hello" dictated over a selected "hello": the value is the same, and a
+    /// ⌘V on top would type it twice.
+    func testReplacingASelectionWithTheSameWordsIsNotTheElectronLie() {
+        let selected = CFRange(location: 4, length: 5)
+        XCTAssertTrue(AXInserter.replacedItselfWithTheSameText(selected, by: "hello", selectedNow: CFRange(location: 9, length: 0)))
+        XCTAssertFalse(AXInserter.replacedItselfWithTheSameText(selected, by: "hello", selectedNow: selected), "nothing moved: the insert never happened")
+        XCTAssertFalse(AXInserter.replacedItselfWithTheSameText(CFRange(location: 4, length: 0), by: "hello", selectedNow: CFRange(location: 9, length: 0)))
     }
 
     /// Every dictation asks macOS for the focused field afresh, so a field has to

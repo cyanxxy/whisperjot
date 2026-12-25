@@ -107,13 +107,17 @@ public enum TranscriptionError: Error, Equatable, Sendable {
 
 extension TranscriptionServicing {
     /// Transcribes a persisted CAF for retry or crash recovery, estimating duration if missing.
-    func transcribeSaved(_ meta: SessionMeta, cafURL: URL) async throws -> TranscriptionResult {
-        try await transcribe(
+    func transcribeSaved(
+        _ meta: SessionMeta, cafURL: URL, askedForAgain: Bool = false
+    ) async throws -> TranscriptionResult {
+        var context = meta.dictationContext
+        context.wasAskedForAgain = askedForAgain
+        return try await transcribe(
             audioURL: cafURL,
             durationSeconds: meta.audioDurationSeconds
                 ?? FileLayout.estimatedDuration(ofCAF: cafURL)
                 ?? 60,
-            context: meta.dictationContext
+            context: context
         )
     }
 }
@@ -127,6 +131,9 @@ public struct DictationContext: Equatable, Sendable {
     /// opted in. Gathered while they speak; never persisted, so a retry or a
     /// recovery transcribes without them.
     public var screenTerms: [String]
+    /// The user pressed Retry on this recording: they say there is speech in
+    /// it, so the speech detector does not get to refuse it again.
+    public var wasAskedForAgain = false
 
     public init(
         targetAppBundleID: String? = nil,
@@ -143,7 +150,8 @@ public struct DictationContext: Equatable, Sendable {
 
 /// Insertion seam. M4 provides the AX/paste ladder; tests use fakes.
 public protocol TextInserting {
-    @MainActor func insert(_ text: String, context: DictationContext) async -> InsertionOutcome
+    /// `allowSubmit: false` for text the user has to read before it is sent.
+    @MainActor func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome
 }
 
 public enum InsertionOutcome: Equatable, Sendable {

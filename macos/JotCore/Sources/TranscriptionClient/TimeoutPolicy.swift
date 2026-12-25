@@ -50,19 +50,31 @@ public enum TimeoutPolicy {
     struct DeadlineExceeded: Error {}
 
     /// Races an operation against a hard wall-clock deadline.
+    ///
+    /// Returns at the deadline even when the work ignores cancellation, as a
+    /// Core ML load does: a task group would wait for it, and a 0.2 s deadline
+    /// took as long as the load. The abandoned work's answer is dropped.
     static func withDeadline<T: Sendable>(
         seconds: TimeInterval,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
-                throw DeadlineExceeded()
-            }
-            let result = try await group.next()!
-            group.cancelAll()
-            return result
+        let first = BoundedResult<Result<T, any Error>>()
+        let work = Task {
+            do { await first.resolve(.success(try await operation())) } catch { await first.resolve(.failure(error)) }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(max(0, seconds)))
+            await first.resolve(.failure(DeadlineExceeded()))
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await first.wait().get()
+        } onCancel: {
+            work.cancel()
+            Task { await first.resolve(.failure(CancellationError())) }
         }
     }
 }

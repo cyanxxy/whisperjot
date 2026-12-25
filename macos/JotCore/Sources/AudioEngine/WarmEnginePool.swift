@@ -30,9 +30,11 @@ public final class WarmEnginePool {
 
     public init() {}
 
-    /// The engine for a session starting now; immediately starts preparing the next spare.
+    /// The engine for a session starting now. The next spare is the caller's to
+    /// ask for, once this one has let go of the microphone: preparing a second
+    /// graph on the same device while the first is starting is work the audio
+    /// system does not need in the moment the first words are spoken.
     public func take() -> AudioCaptureEngine {
-        defer { prewarmNext() }
         if let spare {
             self.spare = nil
             return spare

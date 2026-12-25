@@ -158,6 +158,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private var startGeneration: UInt64 = 0
     private var deliveredGeneration: UInt64 = 0
     private var watchdogRestarts = 0
+    /// Under stateLock: buffers delivered since the session began, and how often
+    /// a graph that stopped delivering was rebuilt (`watchForStall`).
+    private var buffersDelivered: UInt64 = 0
+    private var stallRestarts = 0
     /// Write queue only: the hardware rate the current graph's tap was installed
     /// at — what a warm start must still match (`WarmGraphCheck`).
     private var builtSampleRate: Double?
@@ -165,6 +169,8 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private var stuckInput = StuckInputDetector()
 
     private let makeGraph: @Sendable () -> any CaptureGraph
+    /// How long a running microphone may deliver nothing before it is rebuilt.
+    private let stallAfter: TimeInterval
 
     public convenience init() {
         self.init(makeGraph: { MicrophoneGraph() })
@@ -172,8 +178,9 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
     /// Test seam: the end-to-end tests script the microphone and run everything
     /// above it for real.
-    init(makeGraph: @escaping @Sendable () -> any CaptureGraph) {
+    init(makeGraph: @escaping @Sendable () -> any CaptureGraph, stallAfter: TimeInterval = 2) {
         self.makeGraph = makeGraph
+        self.stallAfter = stallAfter
     }
 
     deinit {
@@ -246,6 +253,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             firstBufferLogged = false
             startedClock = startClock
             watchdogRestarts = 0
+            stallRestarts = 0
         }
 
         // The queue is idle at key-down (no observer exists yet, so no rebuild
@@ -561,7 +569,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         }
         switch decision {
         case .fine:
-            return
+            watchForStall(armed: armed)
         case .restart:
             // Nothing reached the tap: the engine is "running" on a dead route.
             // Rebuild in place; any audio already on disk stays, and the seam is
@@ -581,6 +589,46 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             // not at key-up.
             Log.audio.error("no audio after \(FirstBufferWatchdog.maxRestarts) mic restarts on \(transport, privacy: .public) — giving up")
             onEngineDied?("Mic didn't start")
+        }
+    }
+
+    /// The first buffer proves the mic started, not that it keeps going: a
+    /// route can die mid-sentence with the engine still "running" and nothing
+    /// posted. Buffers come every 100–400 ms, so `stallAfter` without one is
+    /// a dead mic.
+    private func watchForStall(armed: UInt64) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let seen = withStateLock { buffersDelivered }
+        queue.asyncAfter(deadline: .now() + stallAfter) { [weak self] in
+            self?.checkForStall(armed: armed, seen: seen)
+        }
+    }
+
+    private func checkForStall(armed: UInt64, seen: UInt64) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let (watching, stalled, restarts, seam) = withStateLock { () -> (Bool, Bool, Int, Double) in
+            let watching = !stopping && armed == startGeneration
+            let stalled = watching && buffersDelivered == seen
+            let seam = Double(framesWritten) / targetFormat.sampleRate
+            if stalled {
+                stallRestarts += 1
+                if gapMarkers.last != seam { gapMarkers.append(seam) }
+            }
+            return (watching, stalled, stallRestarts, seam)
+        }
+        guard watching else { return }
+        guard stalled else { return watchForStall(armed: armed) }
+        guard restarts <= FirstBufferWatchdog.maxRestarts else {
+            Log.audio.error("the mic keeps going silent — giving up")
+            onEngineDied?("Mic stopped sending sound")
+            return
+        }
+        Log.audio.warning("no audio for \(self.stallAfter, format: .fixed(precision: 1))s at \(seam, format: .fixed(precision: 2))s on \(AudioInputDevices.transportDescription(), privacy: .public) — restarting the mic")
+        do {
+            try buildEngine(reason: "stall watchdog", start: true, standDownIfStopping: true)
+        } catch {
+            Log.audio.error("AudioCaptureEngine: stall restart failed: \(error)")
+            onEngineDied?("Mic stopped working")
         }
     }
 
@@ -674,6 +722,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 deliveredGeneration = startGeneration
                 watchdogRestarts = 0
             }
+            buffersDelivered += 1
             return tail.deliver()
         }
         queue.async { [weak self] in

@@ -26,4 +26,21 @@ final class TimeoutPolicyTests: XCTestCase {
     func testSlowStateFiresWellBeforeFirstByteDeadline() {
         XCTAssertLessThan(TimeoutPolicy.slowStateUI, TimeoutPolicy.timeToFirstByte)
     }
+
+    /// Work that ignores cancellation, as a stuck model call does, must not hold
+    /// the dictation past its deadline.
+    func testTheDeadlineHoldsEvenWhenTheWorkIgnoresCancellation() async {
+        let started = ContinuousClock.now
+        do {
+            try await TimeoutPolicy.withDeadline(seconds: 0.05) {
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) { done.resume() }
+                }
+            }
+            XCTFail("the deadline was missed")
+        } catch {
+            XCTAssertTrue(error is TimeoutPolicy.DeadlineExceeded)
+        }
+        XCTAssertLessThan(started.elapsedMilliseconds, 1_000)
+    }
 }

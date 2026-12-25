@@ -52,6 +52,8 @@ public struct InsertionCoordinator: TextInserting {
     private let isSecureInputActive: @MainActor () -> Bool
     private let frontmostApp: @MainActor () -> DictationContext?
     private let canPostKeystrokes: @MainActor () -> Bool
+    /// The field that has the keys, or nil when the app will not say.
+    private let focusedField: @MainActor () -> AXUIElement?
     private let submits: @MainActor () -> Bool
     private let submitDelay: Duration
     private let pasteSubmitDelay: Duration
@@ -73,6 +75,11 @@ public struct InsertionCoordinator: TextInserting {
                 }
             },
             canPostKeystrokes: { CGPreflightPostEventAccess() },
+            focusedField: {
+                let system = AXUIElementCreateSystemWide()
+                AXUIElementSetMessagingTimeout(system, 0.25)
+                return AXElement.elementAttribute(kAXFocusedUIElementAttribute, of: system)
+            },
             submits: { SettingsStore().submitsAfterInsert },
             submitDelay: InsertionCoordinator.submitDelay,
             pasteSubmitDelay: InsertionCoordinator.pasteSubmitDelay,
@@ -86,6 +93,7 @@ public struct InsertionCoordinator: TextInserting {
         isSecureInputActive: @escaping @MainActor () -> Bool,
         frontmostApp: @escaping @MainActor () -> DictationContext?,
         canPostKeystrokes: @escaping @MainActor () -> Bool,
+        focusedField: @escaping @MainActor () -> AXUIElement? = { nil },
         submits: @escaping @MainActor () -> Bool = { false },
         submitDelay: Duration = InsertionCoordinator.submitDelay,
         pasteSubmitDelay: Duration? = nil,
@@ -96,20 +104,17 @@ public struct InsertionCoordinator: TextInserting {
         self.isSecureInputActive = isSecureInputActive
         self.frontmostApp = frontmostApp
         self.canPostKeystrokes = canPostKeystrokes
+        self.focusedField = focusedField
         self.submits = submits
         self.submitDelay = submitDelay
         self.pasteSubmitDelay = pasteSubmitDelay ?? submitDelay
         self.postReturn = postReturn
     }
 
-    @MainActor
-    public func insert(_ text: String, context: DictationContext) async -> InsertionOutcome {
-        await insert(text, context: context, allowSubmit: true)
-    }
-
     /// Inserts `text` at the cursor. Pass `allowSubmit: false` for manual
-    /// re-pastes ("Paste Last Transcript") so `submitsAfterInsert` never sends
-    /// an unexpected Return into whatever app happens to be frontmost.
+    /// re-pastes ("Paste Last Transcript"), which go to whatever app happens to
+    /// be in front, and for text with words missing, which the user has to read
+    /// before it is sent.
     @MainActor
     public func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
         // Secure input — the transcript stays in History only.
@@ -205,7 +210,14 @@ public struct InsertionCoordinator: TextInserting {
     @MainActor
     private func submit(in target: DictationContext, after delay: Duration) async {
         guard submits() else { return }
+        let field = focusedField()
         try? await Task.sleep(for: delay)
+        // Same app, another field: a click into a second conversation, or a
+        // dialog that opened. Only a field known to differ counts.
+        if let field, let current = focusedField(), !CFEqual(field, current) {
+            Log.insertion.info("the cursor moved to another field after the insert — not pressing Return")
+            return
+        }
         guard frontmostApp()?.targetPID == target.targetPID, !isSecureInputActive() else {
             Log.insertion.info("the app in front, or secure input, changed after the insert — not pressing Return")
             return

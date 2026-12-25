@@ -24,6 +24,7 @@ final class DictationController {
     let coordinator: DictationCoordinator
     /// Idle-time capture-graph prewarming — the key press pays only start().
     private let warmEngines = WarmEnginePool()
+    private let speechDetector = SileroSpeechDetector()
     private let engine = EventTapEngine(key: .fn)
     /// The newest hotkey press whose intent has reached the coordinator; the
     /// grammar ignores a session-ended notice about any earlier one.
@@ -74,7 +75,7 @@ final class DictationController {
         let gemini = GeminiTranscriptionService(client: client)
         // One Silero speech detector shared by batch and live paths so silent
         // holds over background noise never hallucinate text in either mode.
-        let speechDetector = SileroSpeechDetector()
+        let speechDetector = speechDetector
         let service = SpeechGatedTranscriptionService(
             wrapping: RoutingTranscriptionService(
                 gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
@@ -114,6 +115,7 @@ final class DictationController {
 
     func start() {
         applyHotkeySettings()
+        if SettingsStore().speechGate { Task { [speechDetector] in await speechDetector.prepare() } }
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
         let (intentStream, continuation) = AsyncStream.makeStream(of: (HotkeyIntent, Int).self)
@@ -534,11 +536,15 @@ final class DictationController {
             // Same helper the retry drain and crash recovery use.
             RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder)
         }
-        coordinator.onPartialTranscript = { [weak self] in
+        coordinator.onWordsMissing = { [weak self] why in
             // Queued, never shown now: the state is already terminal but the
             // pill has yet to hear of it, and its result would paint over this.
             // That same transition flushes the queue, after the result's moment.
-            self?.pendingNotice = ("Some words may be missing — the recording is in History", 5.0, nil)
+            let message = switch why {
+            case .modelStoppedEarly: "Some words may be missing — the recording is in History"
+            case .microphoneDroppedOut: "The mic dropped out for a moment — check the text"
+            }
+            self?.pendingNotice = (message, 5.0, nil)
         }
 
         let scanner = RecoveryScanner(store: historyStore, transcription: transcriptionService)
@@ -849,6 +855,7 @@ final class DictationController {
             break
         }
         refreshStatus(for: state)
+        if state.isTerminal { warmEngines.prewarmNext() }
 
         // The stop chime waits for the mic to close. Played at key-up it was
         // recorded over the last word, and through speakers it read as the user
@@ -897,6 +904,8 @@ final class DictationController {
             armSlowTimer()
 
         case .transcribing, .inserting:
+            // The microphone is free again, so the next press can find one ready.
+            warmEngines.prewarmNext()
             setPill(.processing)
 
         case .done(let outcome):

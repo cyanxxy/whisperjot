@@ -129,7 +129,7 @@ public actor SileroSpeechDetector: SpeechDetecting {
     }
 
     public func containsSpeech(cafURL: URL) async -> Bool? {
-        guard let manager = ready() else { return nil }
+        guard let manager = await ready() else { return nil }
         do {
             let samples = try AudioConverter().resampleAudioFile(cafURL)
             guard !samples.isEmpty else { return nil }
@@ -179,12 +179,27 @@ public actor SileroSpeechDetector: SpeechDetecting {
         return scan
     }
 
-    /// The loaded model, or nil while it is not here yet — starting the local
-    /// disk load without waiting for it, and never initiating a download.
-    private func ready() -> VadManager? {
-        if let manager { return manager }
-        guard Self.isInstalled(at: modelDirectory) else { return nil }
-        guard !unavailable, loading == nil else { return nil }
+    /// How long the first clip after launch waits for the model. Not waiting
+    /// let that clip through unchecked, every launch.
+    private static let loadGrace: TimeInterval = 1.5
+
+    /// Loads the model ahead of the first dictation. Never downloads one.
+    public func prepare() {
+        startLoading()
+    }
+
+    /// The loaded model, or nil when there is none or it is not here in time.
+    private func ready() async -> VadManager? {
+        startLoading()
+        if manager == nil, let loading {
+            _ = try? await TimeoutPolicy.withDeadline(seconds: Self.loadGrace) { try await loading.value }
+            await adopt()
+        }
+        return manager
+    }
+
+    private func startLoading() {
+        guard manager == nil, !unavailable, loading == nil, Self.isInstalled(at: modelDirectory) else { return }
         let bundleURL = modelDirectory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
         loading = Task { [config = Self.config] in
             let started = ContinuousClock.now
@@ -196,7 +211,6 @@ public actor SileroSpeechDetector: SpeechDetecting {
             return manager
         }
         Task { await adopt() }
-        return nil
     }
 
     private func adopt() async {
@@ -248,7 +262,7 @@ public struct SpeechGatedTranscriptionService: TranscriptionServicing {
     public func transcribe(
         audioURL: URL, durationSeconds: Double, context: DictationContext
     ) async throws -> TranscriptionResult {
-        if enabled(), await detector.containsSpeech(cafURL: audioURL) == false {
+        if enabled(), !context.wasAskedForAgain, await detector.containsSpeech(cafURL: audioURL) == false {
             throw TranscriptionError.noSpeech
         }
         return try await wrapped.transcribe(

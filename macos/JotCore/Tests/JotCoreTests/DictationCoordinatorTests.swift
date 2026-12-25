@@ -128,8 +128,10 @@ final class DictationCoordinatorTests: XCTestCase {
     final class FakeInserter: TextInserting {
         var outcome: InsertionOutcome = .inserted
         private(set) var insertedText: String?
-        func insert(_ text: String, context: DictationContext) async -> InsertionOutcome {
+        private(set) var allowedSubmit: Bool?
+        func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
             insertedText = text
+            allowedSubmit = allowSubmit
             return outcome
         }
     }
@@ -311,8 +313,8 @@ final class DictationCoordinatorTests: XCTestCase {
         let c = makeCoordinator(transcription: transcription)
         var last: SessionMeta?
         c.onSessionUpdate = { meta, _ in last = meta }
-        var told = 0
-        c.onPartialTranscript = { told += 1 }
+        var told: [DictationCoordinator.MissingWords] = []
+        c.onWordsMissing = { told.append($0) }
         c.handle(.begin)
         await pump()
         c.handle(.finalize)
@@ -322,7 +324,8 @@ final class DictationCoordinatorTests: XCTestCase {
         let meta = try XCTUnwrap(last)
         XCTAssertEqual(meta.status, .inserted)
         XCTAssertTrue(meta.isPartial)
-        XCTAssertEqual(told, 1)
+        XCTAssertEqual(told, [.modelStoppedEarly])
+        XCTAssertEqual(inserter.allowedSubmit, false, "half a message is not sent with Return")
     }
 
     /// Words on screen gathered while the user speaks ride with the request.

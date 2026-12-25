@@ -34,6 +34,7 @@ final class EndToEndDictationTests: XCTestCase {
     private var coordinator: DictationCoordinator!
     private var service: GeminiTranscriptionService!
     private var heldFor: TimeInterval = 0
+    private var wordsMissing: [DictationCoordinator.MissingWords] = []
     private let pressedAt = Date()
     private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries"]
     private var defaultsBefore: [String: Any] = [:]
@@ -71,6 +72,8 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(row.status, "inserted")
         XCTAssertEqual(row.displayText, "Let's meet on Monday.")
         XCTAssertEqual(try meta().gapMarkers, [])
+        XCTAssertEqual(wordsMissing, [])
+        XCTAssertEqual(inserter.allowedSubmit, true)
     }
 
     func testA48kStereoMicrophoneArrivesAtTheServiceAtTheRightSpeed() async throws {
@@ -97,6 +100,30 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(try uploadedSamples(), before + after)
         XCTAssertEqual(inserter.insertedText, "the rest")
         XCTAssertEqual(try meta().gapMarkers, [0.5], "the hole must be on record")
+        XCTAssertEqual(wordsMissing, [.microphoneDroppedOut])
+        XCTAssertEqual(inserter.allowedSubmit, false, "a message with a hole in it is not sent with Return")
+    }
+
+    /// The other way a route dies: the first buffers came, so nothing looked
+    /// wrong, and then no more did.
+    func testAMicrophoneThatGoesQuietMidSentenceIsRestartedAndTheUserIsTold() async throws {
+        let before = Speech.samples(seconds: 0.5, cutOff: true)
+        let after = Speech.samples(seconds: 1, seed: 7)
+        answer(with: [Reply.transcript("the rest")])
+        let microphones = try await dictate(on: [.speaking(before), .speaking(after)], stallAfter: 0.2)
+
+        XCTAssertEqual(microphones.started, 2, "the dead mic was never restarted")
+        XCTAssertEqual(try uploadedSamples(), before + after)
+        XCTAssertEqual(wordsMissing, [.microphoneDroppedOut])
+    }
+
+    /// Steady noise with nobody talking over it, loud enough to pass for speech
+    /// by level alone: every model writes something for it.
+    func testSteadyRoomNoiseIsNotSentToBeTurnedIntoWords() async throws {
+        try await dictate(on: [.speaking(Speech.hum(seconds: 2))])
+
+        XCTAssertEqual(coordinator.state, .done(.silent))
+        XCTAssertEqual(ScriptedReplies.served, 0)
     }
 
     func testAMicrophoneThatStaysStuckIsReportedAsTheMicrophoneAndNothingIsSent() async throws {
@@ -285,7 +312,7 @@ final class EndToEndDictationTests: XCTestCase {
     @discardableResult
     private func dictate(
         on scripts: [ScriptedMicrophone.Script], heldFor seconds: TimeInterval = 2,
-        through real: (any TranscriptionServicing)? = nil,
+        through real: (any TranscriptionServicing)? = nil, stallAfter: TimeInterval = 2,
         prepare: (ScriptedMicrophones) -> Void = { _ in }
     ) async throws -> ScriptedMicrophones {
         let microphones = ScriptedMicrophones(scripts)
@@ -295,15 +322,17 @@ final class EndToEndDictationTests: XCTestCase {
             client: GeminiClient(apiKey: { "test-key" }, protocolClasses: [ScriptedReplies.self])
         )
         coordinator = DictationCoordinator(
-            audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+            audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }, stallAfter: stallAfter) },
             transcription: real ?? RoutingTranscriptionService(gemini: service, others: [:]),
             insertion: inserter,
             now: { [unowned self] in self.pressedAt.addingTimeInterval(self.heldFor) },
-            noiseHandlingEnabled: { false },
+            noiseHandlingEnabled: { true },
             secureInputActive: { false }
         )
         coordinator.onSessionUpdate = { [store] meta, folder in store?.upsert(meta: meta, folder: folder) }
 
+        wordsMissing = []
+        coordinator.onWordsMissing = { [unowned self] in self.wordsMissing.append($0) }
         prepare(microphones)
         XCTAssertTrue(coordinator.handle(.begin))
         heldFor = seconds
@@ -360,8 +389,9 @@ final class EndToEndDictationTests: XCTestCase {
 
 /// Sound with speech's level and none of its repetition: no two buffers match.
 enum Speech {
-    /// The last 100 ms are silent, as they are when someone finishes and then
-    /// lets go of the key; `cutOff` ends mid-word instead.
+    /// Every fourth 100 ms is a breath, so there is a room to rise above. The
+    /// last is silent, as it is when someone finishes and then lets go of the
+    /// key; `cutOff` ends mid-word instead.
     static func samples(seconds: Double, seed: UInt64 = 1, cutOff: Bool = false) -> [Int16] {
         var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
         let count = Int(seconds * 16_000)
@@ -370,8 +400,13 @@ enum Speech {
             state ^= state << 13
             state ^= state >> 7
             state ^= state << 17
-            return Int16(truncatingIfNeeded: state) / 8
+            return Int16(truncatingIfNeeded: state) / (index / 1_600 % 4 == 3 ? 512 : 8)
         }
+    }
+
+    /// An air conditioner: about -45 dBFS, every buffer different, all as loud.
+    static func hum(seconds: Double) -> [Int16] {
+        (0..<Int(seconds * 16_000)).map { _ in Int16.random(in: -315...315) }
     }
 
     static func tone(hertz: Double, seconds: Double, rate: Double) -> [Int16] {
@@ -386,8 +421,12 @@ final class ScriptedMicrophones: Sendable {
         var made: [ScriptedMicrophone] = []
     }
     private let state: Mutex<State>
+    private let expected: Int
 
-    init(_ scripts: [ScriptedMicrophone.Script]) { state = Mutex(State(scripts: scripts)) }
+    init(_ scripts: [ScriptedMicrophone.Script]) {
+        state = Mutex(State(scripts: scripts))
+        expected = scripts.count
+    }
 
     func next() -> ScriptedMicrophone {
         state.withLock {
@@ -399,7 +438,7 @@ final class ScriptedMicrophones: Sendable {
 
     var started: Int { state.withLock { $0.made.filter(\.didStart).count } }
     /// The last scripted microphone has nothing more to say.
-    var finished: Bool { state.withLock { $0.scripts.count == 1 && $0.made.last?.finished == true } }
+    var finished: Bool { state.withLock { $0.made.count >= expected && $0.made.last?.finished == true } }
 }
 
 /// A `CaptureGraph` that plays a script in 100 ms buffers, faster than life.

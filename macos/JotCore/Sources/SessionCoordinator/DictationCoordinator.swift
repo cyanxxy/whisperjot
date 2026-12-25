@@ -77,7 +77,9 @@ public final class DictationCoordinator: ObservableObject {
     static let levelGoesStaleAfter: TimeInterval = 0.5
     /// How far above the measured room a level must sit to still read as speech.
     /// Only ever raises the bar from `trailingSpeechThreshold`, never lowers it.
-    static let trailingFloorMarginDB: Double = 3
+    /// A room wanders a few dB either side of its floor; speech in the 11 real
+    /// dictations of 2026-12-25 sat 15 dB and more above it.
+    static let trailingFloorMarginDB: Double = 6
     /// The session must have shown at least this much separation between speech
     /// and room before we trust its energy readings enough to stop early. Below
     /// it we keep today's behaviour: run to the cap and never clip a word.
@@ -90,6 +92,11 @@ public final class DictationCoordinator: ObservableObject {
     /// A discard needs BOTH a quiet absolute peak and no separation from the
     /// room. This clause can only ever prevent a discard, never cause one.
     static let discardSNRThreshold: Double = 6
+    /// Sound this quiet that never varies by this much is a room, or a mic
+    /// sending its own hiss, over the absolute peak gate or not: speech moves
+    /// by tens of dB. Loud steady sound is still sent, in case we are wrong.
+    static let flatSeparationDB: Double = 3
+    static let flatPeakDBFS: Double = -40
 
     /// What to tell someone who pressed the key while the previous dictation
     /// was still finishing. Named by what the app is doing, because "busy" on
@@ -197,9 +204,15 @@ public final class DictationCoordinator: ObservableObject {
 
     /// Fired after every meta.json write — the app mirrors sessions into HistoryStore.
     public var onSessionUpdate: ((SessionMeta, URL) -> Void)?
-    /// Fired once a dictation's text is delivered but may be missing words: the
-    /// model stopped before the end of the audio, which the text cannot show.
-    public var onPartialTranscript: (() -> Void)?
+    /// Why delivered text may be missing words, which the text cannot show.
+    public enum MissingWords: Sendable {
+        /// The model stopped before the end of the audio. A Retry may hear it.
+        case modelStoppedEarly
+        /// The recording itself has a hole, or ended before the user did.
+        case microphoneDroppedOut
+    }
+    /// Fired once such a dictation's text is delivered.
+    public var onWordsMissing: ((MissingWords) -> Void)?
     /// The microphone delivered its first sound of this dictation. `.recording`
     /// only means the engine was started: a Bluetooth headset took another
     /// 0.7 s after that (2026-12-25), and words spoken meanwhile are lost.
@@ -624,7 +637,7 @@ public final class DictationCoordinator: ObservableObject {
     /// starves in exactly the window that needs it most — the moment after key-up
     /// when we are deciding whether the user is still talking.
     private func ingestLevel(_ level: Float, updatingMeter: Bool) {
-        if updatingMeter { micLevel = level }
+        if updatingMeter { micLevel = AudioLevelCurve.meter(level) }
         latestLevel = level
         latestLevelAt = DispatchTime.now()
         noiseFloor.ingest(level: level)
@@ -814,6 +827,11 @@ public final class DictationCoordinator: ObservableObject {
         } else if result.peakLevel < Self.silencePeakThreshold, separation != nil, !session.roseAboveRoom {
             discardAsSilence()
             return
+        } else if let separation, separation < Self.flatSeparationDB,
+                  AudioLevelCurve.dBFS(fromLevel: result.peakLevel) < Self.flatPeakDBFS {
+            Log.audio.info("nothing rose above the room — not sending it")
+            discardAsSilence()
+            return
         }
         // Quitting: meta already says .recorded and the CAF is closed, which is
         // everything RecoveryScanner needs. An upload now would race the process
@@ -904,7 +922,16 @@ public final class DictationCoordinator: ObservableObject {
         }
         apply(.transcriptReady)
 
-        let insertionOutcome = await insertion.insert(outcome.cleanedTranscript, context: session?.context ?? DictationContext())
+        // A gap at 0 s is the mic coming up, before the user was told to speak.
+        let droppedOut = session.map { session in
+            session.meta.gapMarkers.contains { $0 > 0 }
+                || ["engine_died", "disk_write"].contains(session.meta.errorCode)
+        } ?? false
+        let missing: MissingWords? = outcome.isPartial ? .modelStoppedEarly : droppedOut ? .microphoneDroppedOut : nil
+        // Text with a hole in it is never sent on: the user reads it first.
+        let insertionOutcome = await insertion.insert(
+            outcome.cleanedTranscript, context: session?.context ?? DictationContext(), allowSubmit: missing == nil
+        )
         let pipelineSeconds = Date().timeIntervalSince(startedAt)
         switch insertionOutcome {
         case .inserted:
@@ -922,7 +949,7 @@ public final class DictationCoordinator: ObservableObject {
         }
         lastResult = outcome.cleanedTranscript
         session = nil
-        if outcome.isPartial { onPartialTranscript?() }
+        if let missing { onWordsMissing?(missing) }
     }
 
     private func failTranscription(sessionID: UUID, error: Error) async {
@@ -1116,22 +1143,5 @@ public final class DictationCoordinator: ObservableObject {
         timer.cancel()
         waiter.cancel()
         return result
-    }
-}
-
-private actor BoundedResult<T: Sendable> {
-    private var continuation: CheckedContinuation<T, Never>?
-    private var value: T?
-
-    func wait() async -> T {
-        if let value { return value }
-        return await withCheckedContinuation { continuation = $0 }
-    }
-
-    func resolve(_ result: T) {
-        guard value == nil else { return }
-        value = result
-        continuation?.resume(returning: result)
-        continuation = nil
     }
 }

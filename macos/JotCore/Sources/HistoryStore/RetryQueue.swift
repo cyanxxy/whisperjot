@@ -433,7 +433,7 @@ public final class RetryQueue {
         }
         var attempt = meta
         do {
-            try await transcribe(&attempt, cafURL: cafURL)
+            try await transcribe(&attempt, cafURL: cafURL, askedForAgain: true)
             // `attempt` was built from meta read before the upload. Writing it
             // now would put back the text the user just corrected, and nothing
             // would say so.
@@ -509,8 +509,8 @@ public final class RetryQueue {
         return Self.inFlightStatuses.contains(meta.status)
     }
 
-    private func transcribe(_ meta: inout SessionMeta, cafURL: URL) async throws {
-        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL)
+    private func transcribe(_ meta: inout SessionMeta, cafURL: URL, askedForAgain: Bool = false) async throws {
+        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, askedForAgain: askedForAgain)
         onTranscriptionSucceeded?()
         meta.applyRecovered(result)
     }

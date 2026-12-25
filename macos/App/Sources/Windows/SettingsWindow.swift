@@ -434,15 +434,20 @@ struct DictationPane: View {
             Section {
                 Toggle(isOn: $settings.experimentalNoiseHandling) {
                     Text("Better hearing in loud rooms")
-                    Text("Judges your voice against the actual room noise instead of a fixed level.")
+                    Text("Judges your voice against the actual room noise instead of a fixed level, and doesn't send a recording that is only room noise.")
                 }
                 Toggle(isOn: $settings.pasteWaitsForRead) {
                     Text("Check that pasted text was taken")
                     Text("When your words have to be pasted and no app takes them within a second, they stay on the clipboard with a note to press ⌘V.")
                 }
+            } footer: {
+                Text("Both on by default.")
+            }
+
+            Section {
                 Toggle(isOn: $settings.submitsAfterInsert) {
                     Text("Press Return after inserting")
-                    Text("Sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen the words arrive, so it checks pastes too.")
+                    Text("Sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen all the words arrive, so it checks pastes too.")
                 }
                 Toggle(isOn: provider.supportsLive ? $settings.liveTranscription : .constant(false)) {
                     Text("Live transcription")
@@ -458,7 +463,7 @@ struct DictationPane: View {
                     if !provider.supportsLive {
                         Text("\(provider.displayName) has no streaming here, so Live transcription is off while it transcribes.")
                     }
-                    Text("All off by default.")
+                    Text("Both off by default.")
                     if provider.supportsLive {
                         let liveStats = LiveStats(provider: provider)
                         if let summary = liveStats.summary { Text(summary) }

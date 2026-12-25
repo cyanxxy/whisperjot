@@ -119,6 +119,17 @@ public enum AXInserter {
         var settable = DarwinBoolean(false)
         AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable)
         guard settable.boolValue else { return .notPossible }
+        let selectedBefore = AXElement.rangeAttribute(kAXSelectedTextRangeAttribute, of: element)
+        func verdictNow() -> Result {
+            let verdict = readBackVerdict(before: before, after: AXElement.stringAttribute(kAXValueAttribute, of: element))
+            guard verdict == .notPossible,
+                  replacedItselfWithTheSameText(
+                      selectedBefore, by: text,
+                      selectedNow: AXElement.rangeAttribute(kAXSelectedTextRangeAttribute, of: element)
+                  )
+            else { return verdict }
+            return .landed
+        }
         let setStarted = Date()
         let setResult = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
         let setSeconds = Date().timeIntervalSince(setStarted)
@@ -133,13 +144,11 @@ public enum AXInserter {
         // sleep the full budget: most apps answer on the first step.
         let patient = setResult == .cannotComplete || setSeconds >= slowSetThreshold
         let (checks, step): (Int, UInt64) = patient ? (patientChecks, 100_000_000) : (quickChecks, 40_000_000)
-        var after = AXElement.stringAttribute(kAXValueAttribute, of: element)
-        var verdict = readBackVerdict(before: before, after: after)
+        var verdict = verdictNow()
         var check = 0
         while verdict == .notPossible && check < checks {
             try? await Task.sleep(nanoseconds: step)
-            after = AXElement.stringAttribute(kAXValueAttribute, of: element)
-            verdict = readBackVerdict(before: before, after: after)
+            verdict = verdictNow()
             check += 1
         }
         if verdict == .notPossible {
@@ -207,6 +216,14 @@ public enum AXInserter {
     static func readBackVerdict(before: String, after: String?) -> Result {
         guard let after else { return .landed }
         return after != before ? .landed : .notPossible
+    }
+
+    /// Dictating "hello" over a selected "hello" changes nothing in the value,
+    /// which read as a field that lied, and the paste then typed it twice. The
+    /// selection tells: it was the text, and the cursor now stands after it.
+    static func replacedItselfWithTheSameText(_ selected: CFRange?, by text: String, selectedNow: CFRange?) -> Bool {
+        guard let selected, let selectedNow, selected.length > 0 else { return false }
+        return selectedNow.length == 0 && selectedNow.location == selected.location + text.utf16.count
     }
 
     // MARK: - Plumbing

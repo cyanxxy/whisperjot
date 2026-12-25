@@ -148,12 +148,16 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "smartCleanupPass")
     }
 
-    /// Experimental: judge speech relative to the room instead of fixed thresholds.
-    public var experimentalNoiseHandling: Bool { Self.bool("experimentalNoiseHandling") }
+    /// Judge speech relative to the room instead of by fixed thresholds, which
+    /// any occupied room clears: the mic then stayed open 1.5 s past key-up.
+    /// (The key keeps its first name so a choice already made still counts.)
+    public var experimentalNoiseHandling: Bool { Self.bool("experimentalNoiseHandling", default: true) }
     public func setExperimentalNoiseHandling(_ enabled: Bool) { Self.set(enabled, forKey: "experimentalNoiseHandling") }
 
-    /// Experimental: put pasted words on the clipboard as a promise and wait to see it read.
-    public var pasteWaitsForRead: Bool { Self.bool("pasteWaitsForRead") }
+    /// Put pasted words on the clipboard as a promise and see it read. Without
+    /// it a paste no app took is reported as inserted, and the clipboard
+    /// restore then takes the words away too.
+    public var pasteWaitsForRead: Bool { Self.bool("pasteWaitsForRead", default: true) }
     public func setPasteWaitsForRead(_ enabled: Bool) { Self.set(enabled, forKey: "pasteWaitsForRead") }
 
     /// Press Return once the words are inserted (checks every paste like `pasteWaitsForRead`).

@@ -20,21 +20,18 @@ import XCTest
 /// deserved them, which is why the curve was extracted into a pure type.
 final class AudioLevelCurveTests: XCTestCase {
 
-    /// Above this the curve stops distinguishing louder from loudest, so any SNR
-    /// built on it understates itself. Documented as a lower bound, asserted here.
-    func testCurveSaturatesAtMinus21dB() {
+    /// Six dictations of one afternoon recorded the same peak to the last
+    /// digit, because the curve stopped where the meter does.
+    func testLoudSpeechKeepsItsOwnLoudnessAndOnlyTheMeterStops() {
         XCTAssertEqual(AudioLevelCurve.dBFS(fromLevel: 1.0), -20.8, accuracy: 0.1)
-        XCTAssertEqual(AudioLevelCurve.saturationDBFS, -20.8, accuracy: 0.1)
-        // Everything at or above saturation reports the same dB — by design.
-        XCTAssertEqual(
-            AudioLevelCurve.dBFS(fromLevel: 1.0),
-            AudioLevelCurve.dBFS(fromLevel: 2.0),
-            accuracy: 0.0001
-        )
+        let loud = AudioLevelCurve.level(fromRMS: 0.316) // −10 dBFS
+        XCTAssertEqual(AudioLevelCurve.dBFS(fromLevel: loud), -10, accuracy: 0.1)
+        XCTAssertEqual(AudioLevelCurve.meter(loud), 1)
+        XCTAssertEqual(AudioLevelCurve.meter(0.4), 0.4)
     }
 
     func testLevelAndRMSRoundTrip() {
-        for level in [Float(0.01), 0.06, 0.08, 0.25, 0.5, 0.99] {
+        for level in [Float(0.01), 0.06, 0.08, 0.25, 0.5, 0.99, 2.5] {
             let back = AudioLevelCurve.level(fromRMS: AudioLevelCurve.rms(fromLevel: level))
             XCTAssertEqual(back, level, accuracy: 0.0005, "round trip failed at \(level)")
         }

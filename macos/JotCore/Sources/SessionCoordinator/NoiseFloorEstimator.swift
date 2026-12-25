@@ -24,9 +24,7 @@ import Foundation
 ///
 /// **This type always runs, and it decides nothing.** It observes the level
 /// stream and records numbers into `SessionMeta`; whether anything acts on them
-/// is the caller's business, gated behind `experimentalNoiseHandling`. Ships
-/// unflagged precisely so the calibration data accumulates before the behaviour
-/// that depends on it does.
+/// is the caller's business.
 public struct NoiseFloorEstimator: Sendable {
     /// Below this many samples the percentile is meaningless — with tap buffers
     /// arriving at ~10 Hz this is ~0.8s of audio.
@@ -70,10 +68,7 @@ public struct NoiseFloorEstimator: Sendable {
         return sorted[index]
     }
 
-    /// Peak minus floor. A **lower bound** on the true SNR: the level curve
-    /// saturates at −20.8 dBFS, so loud speech understates its own peak. Biasing
-    /// low means we conclude "noisy" more readily than "clean", and every
-    /// consequence of "noisy" in this codebase keeps audio rather than dropping it.
+    /// Peak minus floor.
     public var measuredSNR: Double? {
         guard let floorDB else { return nil }
         return peakDB - floorDB

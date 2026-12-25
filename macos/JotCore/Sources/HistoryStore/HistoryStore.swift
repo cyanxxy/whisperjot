@@ -179,8 +179,12 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.error("HistoryStore: no meta for \(record.id, privacy: .public) — correction not saved")
             return false
         }
+        // The first transcript may have made it only to SQLite.
+        meta.rawTranscript = meta.rawTranscript ?? record.rawTranscript
         meta.cleanedTranscript = text
-        return persist(meta: meta, folder: record.folderURL)
+        guard meta.write(to: record.folderURL) else { return false }
+        upsert(meta: meta, folder: record.folderURL)
+        return true
     }
 
     public func upsert(meta: SessionMeta, folder: URL) {

@@ -1200,14 +1200,26 @@ public sealed partial class DictationCoordinator : IDisposable
         // so nothing may stand between the outcome and its transition.
         try
         {
-            UpdateMeta(meta => meta with { Status = status, PipelineSeconds = pipelineSeconds });
+            _lastResult = HistoryStore.WithCurrentMeta(session.Folder, saved =>
+            {
+                if (!Directory.Exists(session.Folder))
+                {
+                    return null;
+                }
+                // An edit wins. If the first write failed, keep the words in memory.
+                UpdateMeta(meta => (saved?.RawTranscript is null ? meta : saved) with
+                {
+                    Status = status,
+                    PipelineSeconds = pipelineSeconds,
+                });
+                return _session?.Meta.CleanedTranscript;
+            });
         }
         catch (Exception e)
         {
             Log.OutcomeWriteFailed(_log, e);
         }
         Apply(@event);
-        _lastResult = result.CleanedTranscript;
         _session = null;
         RaiseChanged();
         if (missing is { } why)

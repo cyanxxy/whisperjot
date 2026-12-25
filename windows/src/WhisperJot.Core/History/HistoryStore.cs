@@ -107,7 +107,7 @@ public sealed class HistoryStore
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
-    private readonly Lock _correctionLock = new();
+    private static readonly Lock CorrectionLock = new();
 
     /// <summary>
     /// Opens (creating if needed) the index at <see cref="FileLayout.HistoryDatabase"/>.
@@ -146,7 +146,9 @@ public sealed class HistoryStore
     /// it as a ghost row with no audio and no meta behind it.
     /// </summary>
     /// <returns>False when the folder no longer exists.</returns>
-    public bool Persist(SessionMeta meta, string folder)
+    public bool Persist(SessionMeta meta, string folder) => Persist(meta, folder, requireFile: false);
+
+    private bool Persist(SessionMeta meta, string folder, bool requireFile)
     {
         ArgumentNullException.ThrowIfNull(meta);
         if (!Directory.Exists(folder))
@@ -165,12 +167,15 @@ public sealed class HistoryStore
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The index still gets the update: it is the only copy of the words
-            // left if the disk refused the file.
+            // A first transcript may have no other copy. A correction must
+            // survive reindex before we tell the editor it was saved.
             _logger.MetaWriteFailed(meta.Id, e);
+            if (requireFile)
+            {
+                return false;
+            }
         }
-        Upsert(meta, folder);
-        return true;
+        return IndexIfPresent(meta, folder);
     }
 
     /// <summary>
@@ -181,15 +186,26 @@ public sealed class HistoryStore
     public bool UpdateTranscript(DictationRecord record, string text)
     {
         ArgumentNullException.ThrowIfNull(record);
-        lock (_correctionLock)
+        return WithCurrentMeta(record.Folder, meta =>
         {
-            var meta = SessionMetaFile.TryRead(record.Folder);
             if (meta is null)
             {
                 _logger.CorrectionWithoutMeta(record.Id);
                 return false;
             }
-            return Persist(meta with { CleanedTranscript = text }, record.Folder);
+            // The first transcript may have made it only to SQLite.
+            var corrected = meta with { RawTranscript = meta.RawTranscript ?? record.RawTranscript, CleanedTranscript = text };
+            return Persist(corrected, record.Folder, requireFile: true);
+        });
+    }
+
+    // Insertion, manual Retry and corrections all finish on different threads.
+    // Keep the read, file replacement and index notification together.
+    internal static T WithCurrentMeta<T>(string folder, Func<SessionMeta?, T> save)
+    {
+        lock (CorrectionLock)
+        {
+            return save(SessionMetaFile.TryRead(folder));
         }
     }
 
@@ -207,15 +223,37 @@ public sealed class HistoryStore
     public RetryWrite PersistUnlessCorrected(SessionMeta meta, string? cleanedBefore, string folder)
     {
         ArgumentNullException.ThrowIfNull(meta);
-        lock (_correctionLock)
+        return WithCurrentMeta(folder, current =>
         {
-            if (SessionMetaFile.TryRead(folder) is { } current
-                && !string.Equals(current.CleanedTranscript, cleanedBefore, StringComparison.Ordinal))
+            if (current is not null && !string.Equals(current.CleanedTranscript, cleanedBefore, StringComparison.Ordinal))
             {
                 return RetryWrite.Corrected;
             }
             return Persist(meta, folder) ? RetryWrite.Persisted : RetryWrite.Deleted;
+        });
+    }
+
+    /// <summary>Mirrors a file write unless deletion got there first.</summary>
+    public bool IndexIfPresent(SessionMeta meta, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(meta);
+        var deleted = false;
+        // A delete moves the folder first, then takes this same writer. It
+        // either wins before the check or drops our row after the commit.
+        if (Execute(nameof(IndexIfPresent), connection =>
+        {
+            using var transaction = BeginWrite(connection);
+            deleted = !Directory.Exists(folder);
+            if (!deleted)
+            {
+                UpsertRow(connection, transaction, DictationRecord.From(meta, folder));
+            }
+            transaction.Commit();
+        }) && !deleted)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
         }
+        return !deleted;
     }
 
     /// <summary>Indexes <paramref name="meta"/> without touching meta.json.</summary>

@@ -128,10 +128,12 @@ final class DictationCoordinatorTests: XCTestCase {
     final class FakeInserter: TextInserting {
         var outcome: InsertionOutcome = .inserted
         private(set) var insertedText: String?
+        var during: (@MainActor () -> Void)?
         private(set) var allowedSubmit: Bool?
         func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
             insertedText = text
             allowedSubmit = allowSubmit
+            during?()
             return outcome
         }
     }
@@ -1327,6 +1329,31 @@ extension DictationCoordinatorTests {
         XCTAssertNil(SessionMeta.read(from: folder)?.rawTranscript)
         XCTAssertNil(try db.record(id: XCTUnwrap(SessionMeta.read(from: folder)).id.uuidString)?.rawTranscript)
         XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+    }
+
+    func testInsertionKeepsACorrectionOrDeletion() async throws {
+        for delete in [false, true] {
+            let c = makeCoordinator()
+            let db = try HistoryStore(databaseURL: sandbox.appendingPathComponent(UUID().uuidString))
+            c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+            c.handle(.begin)
+            await pump()
+            let folder = try XCTUnwrap(c.activeSessionFolder)
+            inserter.during = {
+                guard let r = db.records().first else { return XCTFail() }
+                if delete {
+                    db.delete(id: r.id, removeFolder: true)
+                } else {
+                    XCTAssertTrue(db.updateTranscript(of: r, to: "fix"))
+                }
+            }
+            c.handle(.finalize)
+            await settle()
+            XCTAssertEqual(c.lastResult, delete ? nil : "fix")
+            if !delete { XCTAssertEqual(SessionMeta.read(from: folder)?.status, .inserted) }
+            XCTAssertEqual(db.records().first?.displayText, delete ? nil : "fix")
+            XCTAssertEqual(SessionMeta.read(from: folder)?.cleanedTranscript, delete ? nil : "fix")
+        }
     }
 
     func testCancellationIsManualOnlyEvenBeforeStopCompletes() async throws {

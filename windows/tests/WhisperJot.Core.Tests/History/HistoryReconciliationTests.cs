@@ -23,6 +23,17 @@ namespace WhisperJot.Core.Tests.History;
 public sealed class HistoryReconciliationTests : RetryFixture
 {
     [Fact]
+    public void A_refused_correction_never_reaches_the_index()
+    {
+        var folder = MakeRow(SessionStatus.Inserted, transcript: "old");
+        Directory.CreateDirectory(FileLayout.MetaJson(folder) + ".tmp");
+        Assert.False(Store.UpdateTranscript(Record(folder), "fix"));
+        Assert.Equal("old", Assert.Single(Store.Records()).DisplayText);
+        Store.Reindex();
+        Assert.Equal("old", Assert.Single(Store.Records()).DisplayText);
+    }
+
+    [Fact]
     public async Task Clock_rollback_does_not_hide_an_interruption()
     {
         MakeRow(SessionStatus.Recorded, ageSeconds: -1);
@@ -67,5 +78,52 @@ public sealed class HistoryReconciliationTests : RetryFixture
         Assert.Equal(0, Stub.CallCount);
         Assert.Equal(SessionStatus.Cancelled, Assert.Single(Store.Records()).Status);
         Assert.Empty(Store.RetryableRecords());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Insertion_keeps_a_correction_or_deletion(bool delete)
+    {
+        using var h = new CoordinatorHarness();
+        h.Coordinator.SessionUpdated += (_, e) => Store.IndexIfPresent(e.Meta, e.Folder);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        var folder = h.Coordinator.ActiveSessionFolder!;
+        var changed = false;
+        h.Inserter.During = () =>
+        {
+            var record = Assert.Single(Store.Records());
+            changed = delete ? Store.Delete(record.Id, true) == HistoryDeletion.Deleted : Store.UpdateTranscript(record, "fix");
+        };
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.True(changed);
+        Assert.Equal(delete ? null : "fix", h.Coordinator.LastResult);
+        Assert.Equal(delete ? null : "fix", Store.Records().SingleOrDefault()?.DisplayText);
+        Assert.Equal(delete ? null : "fix", SessionMetaFile.TryRead(folder)?.CleanedTranscript);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_late_persist_cannot_index_a_deleted_folder(bool all)
+    {
+        var folder = MakeRow(SessionStatus.QueuedForRetry);
+        var record = Record(folder);
+        var result = Meta(folder) with { Status = SessionStatus.Recovered, RawTranscript = "old" };
+        SessionMetaFile.Write(result, folder);
+        // Delete between Persist's file write and its final index step.
+        if (all)
+        {
+            Assert.Equal(0, Store.DeleteAll(true));
+        }
+        else
+        {
+            Assert.Equal(HistoryDeletion.Deleted, Store.Delete(record.Id, true));
+        }
+        Assert.False(Store.IndexIfPresent(result, folder));
+        Assert.False(Directory.Exists(folder));
+        Assert.Empty(Store.Records());
     }
 }

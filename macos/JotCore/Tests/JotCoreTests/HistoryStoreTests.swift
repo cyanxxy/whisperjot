@@ -341,6 +341,17 @@ final class HistoryReconciliationTests: RetryFixture {
         XCTAssertEqual(store.retryableRecords().map(\.id), [record(second).id])
     }
 
+    func testRefusedCorrectionNeverReachesTheIndex() throws {
+        let folder = try makeRow(.inserted, transcript: "original")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        XCTAssertFalse(store.updateTranscript(of: record(folder), to: "fix"))
+        XCTAssertEqual(store.records().first?.displayText, "original")
+        store.reindex()
+        XCTAssertEqual(store.records().first?.displayText, "original")
+    }
+
     func testDeleteAndDeleteAllKeepTheRowWhenTheFolderCannotMove() throws {
         let folder = try makeRow(.inserted, transcript: "keep me")
         let id = record(folder).id

@@ -942,6 +942,13 @@ public final class DictationCoordinator: ObservableObject {
         let insertionOutcome = await insertion.insert(
             outcome.cleanedTranscript, context: session?.context ?? DictationContext(), allowSubmit: missing == nil
         )
+        // History was editable during insertion. Keep its latest words, or
+        // our first copy if the transcript write failed. Deletion wins.
+        guard var current = session, current.id == sessionID else { return }
+        if let saved = SessionMeta.read(from: current.folder), saved.rawTranscript != nil {
+            current.meta = saved
+        }
+        session = FileManager.default.fileExists(atPath: current.folder.path) ? current : nil
         let pipelineSeconds = Date().timeIntervalSince(startedAt)
         switch insertionOutcome {
         case .inserted:
@@ -957,7 +964,7 @@ public final class DictationCoordinator: ObservableObject {
             updateMeta { $0.status = .heldSecure; $0.pipelineSeconds = pipelineSeconds }
             apply(.insertionBlockedSecure)
         }
-        lastResult = outcome.cleanedTranscript
+        lastResult = session?.meta.cleanedTranscript
         session = nil
         if let missing { onWordsMissing?(missing) }
     }

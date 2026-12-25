@@ -21,9 +21,9 @@ import SwiftUI
 /// sweep is what says "that just changed, and something did it on purpose"
 /// without a spinner or a label.
 ///
-/// Ported from the landing page, deliberately to the same numbers so the site and
-/// the app describe the same product: a 100° four-stop gradient at 260% width,
-/// swept from 140% to -20% over 1.5s on cubic-bezier(.3,.5,.2,1), then cleared.
+/// Ported from the landing page's four-stop gradient: 260% of the text's width,
+/// over 1.5s on cubic-bezier(.3,.5,.2,1). It starts and ends clear of the text, so
+/// the ink takes on color and gives it back with no jump at either end.
 ///
 /// **This is the only place the Gemini gradient appears** — in the app as on the
 /// site. It reads as a signal precisely because nothing else uses it; spend it
@@ -33,60 +33,57 @@ struct GeminiSweep: ViewModifier {
     /// Changing this value runs the sweep once.
     let trigger: String
 
-    /// The shimmer stops with blue repeated at the end so the sweep enters and
-    /// leaves cleanly with no seam.
-    private static let stops: [Color] = JotUI.Colors.aiShimmer + [JotUI.Colors.gBlue]
-
-    private static let duration: TimeInterval = 1.5
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase: CGFloat = 1.4      // background-position: 140%
-    @State private var sweeping = false
+    /// The trigger whose sweep has run. Naming it, rather than a "sweeping" flag,
+    /// means a sweep that ends late cannot take down the one that replaced it.
+    @State private var finished: String?
 
     func body(content: Content) -> some View {
         content
             .overlay {
-                if sweeping {
-                    GeometryReader { proxy in
-                        LinearGradient(
-                            colors: Self.stops,
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        // 260% of the text's width, so only part of the gradient
-                        // is over the glyphs at any instant — that is what makes
-                        // it read as a sweep rather than a colour change.
-                        .frame(width: proxy.size.width * 2.6)
-                        .offset(x: phase * proxy.size.width)
+                if !reduceMotion, !trigger.isEmpty, trigger != finished {
+                    SweepBand { finished = trigger }
+                        .id(trigger)
                         .mask(content)
-                    }
-                    .allowsHitTesting(false)
+                        .allowsHitTesting(false)
                 }
             }
             .onChange(of: trigger) { _, newValue in
-                guard !newValue.isEmpty else { return }
-                run()
-            }
-            .onAppear {
-                if !trigger.isEmpty { run() }
+                // The next dictation may say the same words again.
+                if newValue.isEmpty { finished = nil }
             }
     }
+}
 
-    private func run() {
-        guard !reduceMotion else {
-            sweeping = false
-            return
+/// The moving gradient. Its own view so it is on screen at the start of the
+/// sweep before the animation moves it: animating in the same update that
+/// inserts it would insert it already at the end.
+private struct SweepBand: View {
+    let onFinished: () -> Void
+
+    /// The shimmer stops with blue repeated at the end so the sweep enters and
+    /// leaves on the same color.
+    private static let stops: [Color] = JotUI.Colors.aiShimmer + [JotUI.Colors.gBlue]
+    private static let duration: TimeInterval = 1.5
+    /// 260% of the text's width, so only part of the gradient is over the glyphs
+    /// at any instant — that is what makes it read as a sweep rather than a
+    /// color change.
+    private static let widthRatio: CGFloat = 2.6
+
+    @State private var swept = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            LinearGradient(colors: Self.stops, startPoint: .leading, endPoint: .trailing)
+                .frame(width: proxy.size.width * Self.widthRatio)
+                .offset(x: proxy.size.width * (swept ? 1 : -Self.widthRatio))
         }
-        phase = 1.4
-        sweeping = true
-        // Then it settles into ink — the site removes the class rather than
-        // leaving the gradient parked over the text. The animation's own
-        // completion ends it: the old fixed timer from a first sweep tore down
-        // a second one started before it fired (two dictations back to back).
-        withAnimation(.timingCurve(0.3, 0.5, 0.2, 1.0, duration: Self.duration)) {
-            phase = -0.2                          // background-position: -20%
-        } completion: {
-            sweeping = false
+        .onAppear {
+            withAnimation(.timingCurve(0.3, 0.5, 0.2, 1.0, duration: Self.duration)) {
+                swept = true
+            } completion: {
+                onFinished()
+            }
         }
     }
 }

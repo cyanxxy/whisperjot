@@ -732,6 +732,7 @@ final class DictationController {
     private static let correctionHold: TimeInterval = 1.5
     private var correctionHoldUntil = Date.distantPast
     private var correctionDeferral: Task<Void, Never>?
+    private var correctionClear: Task<Void, Never>?
 
     private func bind() {
         coordinator.$state
@@ -781,21 +782,32 @@ final class DictationController {
                 self.hud.model.corrected = text
                 self.hud.model.correction = self.coordinator.correctionSegments
                 // An edit needs longer on screen than a plain swap: the marked
-                // words have to be readable before they collapse.
-                let hold = self.coordinator.correctionSegments.isEmpty
-                    ? Self.correctionHold
-                    : CorrectionView.total + 0.35
+                // words have to be readable before they collapse. Under Reduce
+                // Motion nothing plays, so there is nothing to wait for.
+                let hold = if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    0.0
+                } else if self.coordinator.correctionSegments.isEmpty {
+                    Self.correctionHold
+                } else {
+                    CorrectionView.total + 0.35
+                }
                 self.correctionHoldUntil = Date().addingTimeInterval(hold)
                 // Clear it ourselves once the sweep has run, so the pill does not
                 // carry the last dictation's words into the next one.
-                DispatchQueue.main.asyncAfter(deadline: .now() + hold) { [weak self] in
-                    guard let self, self.coordinator.partialTranscript.isEmpty else { return }
-                    self.hud.model.partial = ""
-                    self.hud.model.corrected = ""
-                    self.hud.model.correction = []
+                self.correctionClear?.cancel()
+                self.correctionClear = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(hold))
+                    guard !Task.isCancelled, let self, self.coordinator.partialTranscript.isEmpty else { return }
+                    self.clearCorrection()
                 }
             }
             .store(in: &cancellables)
+    }
+
+    private func clearCorrection() {
+        hud.model.partial = ""
+        hud.model.corrected = ""
+        hud.model.correction = []
     }
 
     private func transition(to state: DictationState) {
@@ -857,6 +869,10 @@ final class DictationController {
             correctionDeferral?.cancel()
             correctionDeferral = nil
             correctionHoldUntil = .distantPast
+            // The last dictation's words must not wait out their hold in this one.
+            correctionClear?.cancel()
+            correctionClear = nil
+            clearCorrection()
             sessionStartedAt = Date()
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()

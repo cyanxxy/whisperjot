@@ -76,7 +76,37 @@ public enum TranscriptDiff {
         return segments
     }
 
+    /// The runs to animate when the cleaned text is what was said with words
+    /// taken out, and empty otherwise.
+    ///
+    /// The animation can only remove words. When the model also replaced or added
+    /// one ("call john" → "Call Joan"), it would strike out the old word, never
+    /// show the new one, and close up on a sentence that is not the one inserted.
+    public static func removals(verbatim: String, cleaned: String) -> [Segment] {
+        let segments = segments(verbatim: verbatim, cleaned: cleaned)
+        let kept = segments.filter { !$0.isCut }.map(\.text).joined()
+        guard segments.contains(where: \.isCut), words(kept) == words(cleaned) else { return [] }
+        return segments
+    }
+
     // MARK: - Internals
+
+    private static func words(_ text: String) -> [String] {
+        tokenize(text).filter { !$0.key.isEmpty }.map { token in
+            // Inside a number the punctuation is the value: "150" is not "1.50",
+            // "$150" or "15%". Only what ends or wraps a sentence is dressing.
+            guard token.key.contains(where: \.isNumber) else { return token.key }
+            var word = Substring(token.raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines))
+            while let last = word.last, Self.sentenceEnders.contains(last) { word.removeLast() }
+            while let first = word.first, Self.openers.contains(first) { word.removeFirst() }
+            return String(word)
+        }
+    }
+
+    private static let openers: Set<Character> = ["(", "\"", "'", "\u{2018}", "\u{201C}"]
+    private static let sentenceEnders: Set<Character> = [
+        ".", ",", "!", "?", ";", ":", ")", "\"", "'", "\u{2019}", "\u{201D}", "\u{2026}",
+    ]
 
     struct Token {
         /// The word plus whatever whitespace followed it, so joining the raws

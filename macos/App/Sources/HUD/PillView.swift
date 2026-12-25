@@ -195,6 +195,9 @@ struct PillView: View {
             .frame(maxWidth: width == nil ? JotUI.Pill.maxWidth : nil)
             .clipShape(Capsule())
             .gtGlassCapsule(morphingIn: glass)
+            // A pill that changes width in place would still slide its edges
+            // under Reduce Motion, however short the curve.
+            .transaction { if reduceMotion { $0.animation = nil } }
     }
 
     /// Notices and error chips: hug short text, wrap long text to two lines
@@ -254,7 +257,7 @@ struct PillView: View {
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
             }
         }
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
+        .transition(reduceMotion ? AnyTransition.opacity : .scale(scale: 0.6).combined(with: .opacity))
     }
 
     /// Same surface as a notice, plus the one control that makes it safe to
@@ -267,7 +270,7 @@ struct PillView: View {
                     .foregroundStyle(JotUI.Colors.primary)
                     // Bounces as the toast lands, and again if another word is
                     // learned while it is still up.
-                    .symbolEffect(.bounce, options: .nonRepeating, value: term)
+                    .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? "" : term)
                     .fixedSize()
                     .accessibilityHidden(true)
                 Text(more > 0 ? "Learned \u{2018}\(term)\u{2019} and \(more) more" : "Learned \u{2018}\(term)\u{2019}")
@@ -360,7 +363,7 @@ private struct IdleDotView: View {
                     .fixedSize()
             }
             .opacity(hovering ? 1 : 0)
-            .scaleEffect(hovering ? 1 : 0.4)
+            .scaleEffect(hovering || reduceMotion ? 1 : 0.4)
             .blur(radius: hovering || reduceMotion ? 0 : 4)
             .animation(reduceMotion ? JotMotion.reducedMotion : (hovering ? Self.contentBloom : Self.settle), value: hovering)
             // One frame, continuously morphed — never two views.
@@ -371,7 +374,9 @@ private struct IdleDotView: View {
             )
             .gtGlassCapsule(morphingIn: glass)
             .contentShape(Capsule().scale(hovering ? 1.2 : 2.4)) // generous hit + hover target
-            .animation(reduceMotion ? JotMotion.reducedMotion : (hovering ? Self.bloom : Self.settle), value: hovering)
+            // Under Reduce Motion the capsule changes size at once and only the
+            // label above fades.
+            .animation(reduceMotion ? nil : (hovering ? Self.bloom : Self.settle), value: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -385,6 +390,19 @@ private struct IdleDotView: View {
 /// The one glass ID every pill state shares, so the container morphs between them.
 private let pillGlassID = "pill"
 
+/// Joins a surface to the shared glass. Under Reduce Motion one state's glass
+/// fades into the next instead of changing shape.
+private struct PillGlassMorph: ViewModifier {
+    let namespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .glassEffectID(pillGlassID, in: namespace)
+            .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+    }
+}
+
 extension View {
     /// Borderless Liquid Glass capsule — the glass edge is the only edge.
     func gtGlassCapsule(tint: Color? = nil) -> some View {
@@ -393,11 +411,11 @@ extension View {
 
     /// A pill surface: the same glass, matched across states in `namespace`.
     fileprivate func gtGlassCapsule(tint: Color? = nil, morphingIn namespace: Namespace.ID) -> some View {
-        gtGlassCapsule(tint: tint).glassEffectID(pillGlassID, in: namespace)
+        gtGlassCapsule(tint: tint).modifier(PillGlassMorph(namespace: namespace))
     }
 
     fileprivate func gtGlassCircle(morphingIn namespace: Namespace.ID) -> some View {
-        glassEffect(.regular, in: .circle).glassEffectID(pillGlassID, in: namespace)
+        glassEffect(.regular, in: .circle).modifier(PillGlassMorph(namespace: namespace))
     }
 }
 

@@ -124,4 +124,21 @@ final class TranscriptDiffTests: XCTestCase {
         let segments = TranscriptDiff.segments(verbatim: said, cleaned: "Hello world again.")
         assertLossless(segments, said)
     }
+
+    /// The animation only takes words away, so what it closes up on must be the
+    /// sentence that was inserted.
+    func testRemovalsAreOnlyShownWhenTheyAreTheWholeEdit() {
+        let shown = TranscriptDiff.removals(
+            verbatim: "umm, so let's meet at 1pm — actually, no, make it 2pm",
+            cleaned: "Let's meet at 2pm."
+        )
+        XCTAssertTrue(cutText(shown).contains("1pm"))
+
+        XCTAssertEqual(TranscriptDiff.removals(verbatim: "please call john", cleaned: "Please call Joan."), [],
+                       "a replaced word would be struck out and its replacement never shown")
+        XCTAssertEqual(TranscriptDiff.removals(verbatim: "um send it today", cleaned: "Send it to Ana today."), [],
+                       "an added word would be missing from the sentence shown")
+        XCTAssertEqual(TranscriptDiff.removals(verbatim: "um pay 150 today", cleaned: "Pay 1.50 today."), [],
+                       "a different amount would be shown than the one inserted")
+    }
 }

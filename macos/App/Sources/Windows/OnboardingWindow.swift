@@ -110,6 +110,7 @@ private struct OnboardingFlow: View {
         ))
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var screen: OnboardingStep
     @State private var backStack: [OnboardingStep]
     @State private var forward = true
@@ -119,7 +120,7 @@ private struct OnboardingFlow: View {
             Spacer(minLength: JotUI.Spacing.l)
             currentScreen
                 .frame(maxWidth: 480)
-                .transition(.asymmetric(
+                .transition(reduceMotion ? .opacity : .asymmetric(
                     insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
                     removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)
                 ))
@@ -147,7 +148,7 @@ private struct OnboardingFlow: View {
                 .transition(.opacity)
             }
         }
-        .animation(JotMotion.expressiveDefaultSpatial, value: screen)
+        .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveDefaultSpatial, value: screen)
         .onChange(of: screen) { _, shown in
             OnboardingPolicy.saveStep(shown)
         }
@@ -310,6 +311,7 @@ private struct PermissionCard: View {
     let granted: Bool
     var actionTitle = "Grant"
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: JotUI.Spacing.s) {
@@ -324,7 +326,7 @@ private struct PermissionCard: View {
             if granted {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(JotUI.Colors.success)
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(reduceMotion ? AnyTransition.opacity : .scale.combined(with: .opacity))
             } else {
                 Button(actionTitle, action: action)
                     .buttonStyle(.bordered)
@@ -333,7 +335,7 @@ private struct PermissionCard: View {
         .padding(JotUI.Spacing.m)
         .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface))
         .overlay(RoundedRectangle(cornerRadius: JotUI.Radius.large).strokeBorder(JotUI.Colors.outlineVariant.opacity(0.3), lineWidth: 1))
-        .animation(JotMotion.expressiveFastSpatial, value: granted)
+        .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveFastSpatial, value: granted)
     }
 }
 
@@ -706,6 +708,7 @@ private struct ServiceChoice: View {
 private struct MicScreen: View {
     let onNext: () -> Void
     let onMakeRoom: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     @State private var level: Float = 0
     @State private var meter: AudioCaptureEngine?
@@ -750,12 +753,12 @@ private struct MicScreen: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 26))
                                 .foregroundStyle(JotUI.Colors.success)
-                                .transition(.scale.combined(with: .opacity))
+                                .transition(reduceMotion ? AnyTransition.opacity : .scale.combined(with: .opacity))
                         }
                     }
                     .frame(width: 200, height: JotUI.Pill.height)
                     .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
-                    .animation(JotMotion.expressiveDefaultSpatial, value: heard)
+                    .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveDefaultSpatial, value: heard)
                     .onAppear(perform: startMeter)
                     .onDisappear(perform: stopMeter)
                     .task(id: meterGeneration) {
@@ -1148,6 +1151,7 @@ private struct TryItScreen: View {
     let dictationKeyLive: () -> Bool
     private let settings = ObservableSettings.shared
     private let downloads = ModelDownloads.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var text = ""
     @State private var celebrated = false
     @State private var revealRaw: String?
@@ -1226,7 +1230,7 @@ private struct TryItScreen: View {
                     .padding(JotUI.Spacing.s)
                     .frame(width: 400, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: JotUI.Radius.medium).fill(JotUI.Colors.surfaceContainer))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity))
                 } else if celebrated {
                     let words = text.split(separator: " ").count
                     ConfettiBurst().frame(height: 40)
@@ -1241,8 +1245,8 @@ private struct TryItScreen: View {
                         .padding(.vertical, JotUI.Spacing.s)
                 }
             }
-            .animation(JotMotion.expressiveDefaultSpatial, value: revealRaw)
-            .animation(JotMotion.expressiveDefaultSpatial, value: celebrated)
+            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveDefaultSpatial, value: revealRaw)
+            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveDefaultSpatial, value: celebrated)
         }
         .onChange(of: text) { _, _ in checkLatestRecord() }
         .onReceive(NotificationCenter.default.publisher(for: .gtHistoryDidChange).receive(on: RunLoop.main)) { _ in

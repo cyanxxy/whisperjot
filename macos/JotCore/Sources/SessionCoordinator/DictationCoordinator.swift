@@ -828,14 +828,13 @@ public final class DictationCoordinator: ObservableObject {
                         // pill moves on. This is the beat the landing page sells:
                         // the sentence visibly becomes the polished one.
                         // Show what the model took out, not just what it kept.
-                        // Only when there is a real edit to show: an empty result
-                        // means nothing was removed, or the texts could not be
-                        // aligned, and either way the HUD just shows the sentence.
-                        let diff = TranscriptDiff.segments(
+                        // Only when removing words is the whole edit: an empty
+                        // result means nothing was removed, or words were also
+                        // changed, and either way the HUD just shows the sentence.
+                        self.correctionSegments = TranscriptDiff.removals(
                             verbatim: self.lastInterim,
                             cleaned: finalResult.cleanedTranscript
                         )
-                        self.correctionSegments = diff.contains(where: \.isCut) ? diff : []
                         self.partialTranscript = finalResult.cleanedTranscript
                         self.correctedTranscript = finalResult.cleanedTranscript
                         await self.completeTranscription(

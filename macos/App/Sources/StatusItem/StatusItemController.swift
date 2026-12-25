@@ -56,22 +56,34 @@ final class StatusItemController: NSObject {
         statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
         statusItem.button?.toolTip = AppIdentity.displayName
         statusItem.menu = makeMenu()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.drawIcon() }
+        }
     }
 
     private func setIcon(_ newState: MenuBarStatus.Icon) {
         guard newState != iconState else { return }
         iconState = newState
+        drawIcon()
+    }
+
+    private func drawIcon() {
         animationTimer?.invalidate()
         animationTimer = nil
         frameIndex = 0
 
-        switch newState {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        switch iconState {
         case .idle:
             statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
         case .attention:
             statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: true)
+        case .listening where reduceMotion, .processing where reduceMotion:
+            statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false, filled: true)
         case .listening, .processing:
-            let interval = newState == .listening ? 0.12 : 0.25
+            let interval = iconState == .listening ? 0.12 : 0.25
             let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 guard Thread.isMainThread else {
                     Task { @MainActor in self?.tickAnimation() }
@@ -110,7 +122,9 @@ final class StatusItemController: NSObject {
         [6, 4, 4], [4, 6, 4], [4, 4, 6], [4, 6, 4],
     ]
 
-    private static func glyph(barHeights: [CGFloat], dimmed: Bool) -> NSImage {
+    /// `filled` is the still "at work" mark for Reduce Motion: a solid pill with
+    /// the bars cut out of it.
+    private static func glyph(barHeights: [CGFloat], dimmed: Bool, filled: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             let alpha: CGFloat = dimmed ? 0.4 : 1.0
@@ -121,6 +135,11 @@ final class StatusItemController: NSObject {
             pill.lineWidth = 1.5
             NSColor.black.withAlphaComponent(alpha).setStroke()
             pill.stroke()
+            if filled {
+                NSColor.black.setFill()
+                pill.fill()
+                NSGraphicsContext.current?.compositingOperation = .destinationOut
+            }
 
             let barWidth: CGFloat = 1.8
             let xs: [CGFloat] = [5.1, 8.1, 11.1]

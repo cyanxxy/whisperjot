@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import JotCore
 import SwiftUI
 
 /// The 5-bar amplitude-reactive waveform (Gemini Live "condensed into a tiny pill").
@@ -32,21 +33,13 @@ struct WaveformView: View {
     private static let weights: [CGFloat] = [0.6, 0.88, 1.0, 0.8, 0.55]
     private static let phases: [Double] = [0.0, 0.9, 1.7, 2.6, 3.4]
 
-    /// Fast-attack / slow-release smoothing (spec §1.4) — reference type so the
-    /// Canvas render loop can mutate it without touching SwiftUI state.
-    private final class Smoother {
-        var values: [CGFloat] = [0, 0, 0, 0, 0]
-
-        func step(bar: Int, toward target: CGFloat) -> CGFloat {
-            let current = values[bar]
-            let coefficient: CGFloat = target > current ? 0.38 : 0.09
-            let next = current + (target - current) * coefficient
-            values[bar] = next
-            return next
-        }
+    /// Fast-attack / slow-release smoothing (spec §1.4), boxed in a reference
+    /// type so the Canvas render loop can mutate it without touching SwiftUI state.
+    private final class Meter {
+        var smoother = LevelSmoother(count: 5)
     }
 
-    @State private var smoother = Smoother()
+    @State private var meter = Meter()
 
     var body: some View {
         if reduceMotion {
@@ -72,6 +65,9 @@ struct WaveformView: View {
 
     private func drawBars(context: inout GraphicsContext, size: CGSize, time: Double) {
         let sweep = (time.truncatingRemainder(dividingBy: 1.2)) / 1.2
+        if !processing {
+            meter.smoother.step(toward: (0..<5).map { barTarget(index: $0, time: time) }, at: time)
+        }
         for index in 0..<5 {
             let height = barHeight(index: index, time: time)
             let x = CGFloat(index) * (Self.barWidth + Self.gap)
@@ -83,8 +79,9 @@ struct WaveformView: View {
             )
             let path = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
             if processing {
-                // Four-color traveling gradient across the frozen silhouette.
-                let hue = (Double(index) / 5.0 + sweep).truncatingRemainder(dividingBy: 1.0)
+                // Four-color gradient traveling left to right across the frozen
+                // silhouette: each bar takes the color its left neighbor had.
+                let hue = (Double(index) / 5.0 - sweep + 1).truncatingRemainder(dividingBy: 1.0)
                 context.fill(path, with: .color(quadColor(at: hue)))
             } else {
                 context.fill(path, with: .color(JotUI.Colors.gBlue))
@@ -98,16 +95,19 @@ struct WaveformView: View {
             let phase = sin(time * 2 * .pi / 1.4 + Self.phases[index])
             return 16 + phase * 6
         }
-        // Target = level-reactive rise with strong per-bar speech shimmer; the
-        // smoother gives it fast attack (bars leap with your voice) and slow
-        // release (they fall like a VU meter, not a strobe).
-        let shimmer = sin(time * 2 * .pi * (2.4 + Double(index) * 0.55) + Self.phases[index] * 2)
-        let target = CGFloat(level) * Self.weights[index] * (1 + CGFloat(shimmer) * 0.35)
-        let smoothed = smoother.step(bar: index, toward: min(1, max(0, target)))
+        let smoothed = CGFloat(meter.smoother.values[index])
         // Idle breathing keeps the pill alive between phrases.
         let idle = sin(time * 2 * .pi * 0.8 + Self.phases[index]) * 2
         let height = Self.minHeight + idle + smoothed * (Self.maxHeight - Self.minHeight)
         return min(Self.maxHeight, max(Self.minHeight, height))
+    }
+
+    /// Level-reactive rise with strong per-bar speech shimmer; the smoother gives
+    /// it fast attack (bars leap with your voice) and slow release (they fall like
+    /// a VU meter, not a strobe).
+    private func barTarget(index: Int, time: Double) -> Double {
+        let shimmer = sin(time * 2 * .pi * (2.4 + Double(index) * 0.55) + Self.phases[index] * 2)
+        return min(1, max(0, Double(level) * Double(Self.weights[index]) * (1 + shimmer * 0.35)))
     }
 
     private func quadColor(at position: Double) -> Color {

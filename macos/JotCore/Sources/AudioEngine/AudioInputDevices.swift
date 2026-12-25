@@ -42,17 +42,29 @@ public enum AudioInputDevices {
             return []
         }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &ids) == noErr else {
+        guard !ids.isEmpty,
+              AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &ids) == noErr else {
             return []
         }
-        return ids.compactMap { id in
+        let count = min(ids.count, Int(size) / MemoryLayout<AudioDeviceID>.size)
+        return ids.prefix(count).compactMap { id in
             guard hasInputStreams(id), let name = name(of: id) else { return nil }
             return Device(id: id, name: name)
         }
     }
 
+    private static let monitorLock = NSLock()
+    private nonisolated(unsafe) static var monitoringStarted = false
+
     /// Signal, never poll: CoreAudio tells us when the default input moves.
+    /// Idempotent so duplicate listeners are never registered.
     public static func startMonitoringDefaultChanges() {
+        let shouldStart = monitorLock.withLock { () -> Bool in
+            guard !monitoringStarted else { return false }
+            monitoringStarted = true
+            return true
+        }
+        guard shouldStart else { return }
         var address = address(kAudioHardwarePropertyDefaultInputDevice)
         AudioObjectAddPropertyListenerBlock(systemObject, &address, DispatchQueue.main) { _, _ in
             NotificationCenter.default.post(name: .jotDefaultInputChanged, object: nil)
@@ -131,10 +143,13 @@ public enum AudioInputDevices {
         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) -> T? {
         var address = address(selector, scope: scope)
-        var size = UInt32(MemoryLayout<T>.size)
+        let expectedSize = UInt32(MemoryLayout<T>.size)
+        var size = expectedSize
         return withUnsafeTemporaryAllocation(byteCount: MemoryLayout<T>.size, alignment: MemoryLayout<T>.alignment) { buffer in
-            guard let base = buffer.baseAddress,
-                  AudioObjectGetPropertyData(object, &address, 0, nil, &size, base) == noErr else {
+            guard let base = buffer.baseAddress else { return nil }
+            buffer.initializeMemory(as: UInt8.self, repeating: 0)
+            guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, base) == noErr,
+                  size == expectedSize else {
                 return nil
             }
             return base.load(as: T.self)
@@ -148,9 +163,16 @@ public enum AudioInputDevices {
     }
 
     private static func name(of id: AudioDeviceID) -> String? {
-        guard let name: Unmanaged<CFString> = property(of: id, selector: kAudioObjectPropertyName) else {
+        var address = address(kAudioObjectPropertyName)
+        var cfName: Unmanaged<CFString>?
+        let expectedSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var size = expectedSize
+        let status = withUnsafeMutablePointer(to: &cfName) { ptr in
+            AudioObjectGetPropertyData(id, &address, 0, nil, &size, ptr)
+        }
+        guard status == noErr, size == expectedSize, let retained = cfName else {
             return nil
         }
-        return name.takeRetainedValue() as String
+        return retained.takeRetainedValue() as String
     }
 }

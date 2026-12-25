@@ -48,7 +48,7 @@ public final class WarmEnginePool {
         let builtFor = generation
         Task.detached(priority: .utility) {
             let engine = AudioCaptureEngine()
-            engine.prewarm()
+            let warmed = engine.prewarm()
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.buildingSpare = false
@@ -57,7 +57,9 @@ public final class WarmEnginePool {
                     self.prewarmNext()
                     return
                 }
-                self.spare = engine
+                if warmed {
+                    self.spare = engine
+                }
             }
         }
     }

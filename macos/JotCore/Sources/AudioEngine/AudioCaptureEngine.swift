@@ -103,6 +103,9 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.ammaar.jot.audio.write", qos: .userInitiated)
     private let stateLock = NSLock()
     private var framesWritten: Int64 = 0
+    /// Coalesces concurrent `stop()` calls so every caller awaits the same
+    /// finished teardown and receives the complete `AudioCaptureResult`.
+    private var stopTask: Task<AudioCaptureResult, Never>?
     /// Raised by stop() before it awaits anything; a rebuild that sees it stands
     /// down. Distinct from `stopped`, which must stay false until every queued
     /// buffer has been written — that is what the tail drain is for.
@@ -161,15 +164,26 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
     public init() {}
 
+    deinit {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+        }
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+    }
+
     // MARK: - Lifecycle
 
     /// Build + prepare the capture graph during idle so the key press only pays
-    /// engine.start(). Safe to call repeatedly; cheap when already warm.
-    public func prewarm() {
+    /// engine.start(). Returns true when the graph is warm and ready to reuse.
+    @discardableResult
+    public func prewarm() -> Bool {
         // Called off-main (WarmEnginePool's utility task), so waiting on the
         // queue here costs nothing anyone can see.
         queue.sync {
-            guard !isPrewarmed else { return }
+            if isPrewarmed { return true }
             // Read BEFORE building. The graph binds to whatever was default when
             // inputNode was touched; reading afterwards could stamp an old-route
             // graph with the new route's id, pass start()'s match check, and
@@ -182,15 +196,17 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 guard AudioInputDevices.currentDefaultID() == device else {
                     Log.audio.info("prewarm discarded: the default input changed while the graph was being built")
                     tearDownEngine()
-                    return
+                    return false
                 }
                 isPrewarmed = true
                 prewarmedDevice = device
+                return true
             } catch {
                 // Prewarm is an optimization, never a failure mode — the session's
                 // own start() will build fresh and report any real problem.
                 Log.audio.info("prewarm skipped: \(String(describing: error), privacy: .public)")
                 tearDownEngine()
+                return false
             }
         }
     }
@@ -206,12 +222,17 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         withStateLock {
             pcmSink = pcmSink0
             framesWritten = 0
+            stopTask = nil
             stopping = false
             stopped = false
+            tail = TailDrainTracker()
             gapMarkers = []
+            consecutiveWriteFailures = 0
+            writeFailureReported = false
             peakLevel = 0
             writtenPeakLevel = 0
             meteringDidRun = false
+            meteringBlindReported = false
             writtenPeakDidRun = false
             firstBufferLogged = false
             startedClock = startClock
@@ -258,67 +279,81 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 }
             }
             isPrewarmed = false
-            try buildEngine(reason: "start", start: true)
+            do {
+                try buildEngine(reason: "start", start: true)
+            } catch {
+                outputFile = nil
+                throw error
+            }
         }
     }
 
     public func stop() async -> AudioCaptureResult {
         // Raised before the first await: from here on, a config-change rebuild
         // that reaches the write queue stands down instead of opening an engine
-        // nobody will ever stop. The mark is the newest buffer the tap has
-        // already handed over — the in-flight one is whatever comes after it.
-        let (alreadyStopping, tailMark) = withStateLock { () -> (Bool, UInt64) in
-            let was = stopping
+        // nobody will ever stop. Concurrent callers coalesce onto the same task.
+        let task = withStateLock { () -> Task<AudioCaptureResult, Never> in
+            if let existing = stopTask { return existing }
             stopping = true
-            return (was, tail.mark)
+            let tailMark = tail.mark
+            let created = Task { [self] in
+                await self.performStop(tailMark: tailMark)
+            }
+            stopTask = created
+            return created
         }
+        return await task.value
+    }
 
-        if !alreadyStopping {
-            // Read on the queue: a rebuild in flight finishes (or stands down)
-            // first, so this sees the engine that is really there.
-            let running = await onWriteQueue { self.engine?.isRunning == true }
-            // The tap only ever delivers WHOLE buffers (~104ms on this hardware),
-            // so tearing the engine down here discarded everything the HAL had
-            // accumulated since the last callback — measurably the tail of the
-            // user's last word, on every single recording (never-lose-words).
-            // Wait for the in-flight buffer to LAND: a signal, not a sleep,
-            // capped so a dead engine can never stall finalize.
-            if running {
-                let before = withStateLock { framesWritten }
-                await awaitTailBuffer(after: tailMark, timeoutSeconds: 0.16)
-                let recovered = withStateLock { framesWritten } - before
-                if recovered > 0 {
-                    Log.audio.info("tail drained: +\(Double(recovered) / self.targetFormat.sampleRate * 1000, format: .fixed(precision: 0))ms of speech that used to be discarded")
-                }
+    private func performStop(tailMark: UInt64) async -> AudioCaptureResult {
+        // Read on the queue: a rebuild in flight finishes (or stands down)
+        // first, so this sees the engine that is really there.
+        let running = await onWriteQueue { self.engine?.isRunning == true }
+        // The tap only ever delivers WHOLE buffers (~104ms on this hardware),
+        // so tearing the engine down here discarded everything the HAL had
+        // accumulated since the last callback — measurably the tail of the
+        // user's last word, on every single recording (never-lose-words).
+        // Wait for the in-flight buffer to LAND: a signal, not a sleep,
+        // capped so a dead engine can never stall finalize.
+        if running {
+            let before = withStateLock { framesWritten }
+            await awaitTailBuffer(after: tailMark, timeoutSeconds: 0.16)
+            let recovered = withStateLock { framesWritten } - before
+            if recovered > 0 {
+                Log.audio.info("tail drained: +\(Double(recovered) / self.targetFormat.sampleRate * 1000, format: .fixed(precision: 0))ms of speech that used to be discarded")
             }
-            // The order is the fix. (1) Stop the flow: tap and observer removed,
-            // engine stopped, so no NEW buffer is delivered after this block.
-            await onWriteQueue { self.stopEngine() }
-            // (2) Separate block, on purpose: anything the tap enqueued before or
-            // during (1) is ahead of it on the serial queue, and converts and
-            // writes with its own converter. Only then refuse further buffers,
-            // let the engine go and close the file. Refusing first is what once
-            // made this barrier a no-op for the tail it was meant to save.
-            await onWriteQueue {
-                self.withStateLock { self.stopped = true; self.pcmSink = nil }
-                self.releaseEngine()
-                self.outputFile = nil
-            }
+        }
+        // The order is the fix. (1) Stop the flow: tap and observer removed,
+        // engine stopped, so no NEW buffer is delivered after this block.
+        await onWriteQueue { self.stopEngine() }
+        // (2) Separate block, on purpose: anything the tap enqueued before or
+        // during (1) is ahead of it on the serial queue, and converts and
+        // writes with its own converter. Only then refuse further buffers,
+        // let the engine go and close the file. Refusing first is what once
+        // made this barrier a no-op for the tail it was meant to save.
+        await onWriteQueue {
+            self.withStateLock { self.stopped = true; self.pcmSink = nil }
+            self.releaseEngine()
+            self.outputFile = nil
         }
 
         let (frames, gaps, peak, writtenPeak, metered, written) = withStateLock {
             (framesWritten, gapMarkers, peakLevel, writtenPeakLevel, meteringDidRun, writtenPeakDidRun)
         }
-        // Migration evidence: gate on the tap peak, log both, flip only when real
-        // sessions say they agree. The 16kHz resample drops everything above 8kHz
-        // so they should track closely — but "should" is not how you move a
-        // threshold that discards recordings.
         if metered, written {
             Log.audio.info("peak tap=\(peak, format: .fixed(precision: 3)) written=\(writtenPeak, format: .fixed(precision: 3)) delta=\(writtenPeak - peak, format: .fixed(precision: 3))")
         }
-        // Tap metering blind (a format we could not read) but audio on disk: the
-        // written peak IS the measurement. Only with neither is loudness unknown.
-        let effectivePeak = metered ? peak : writtenPeak
+        // Take the louder of tap peak (now all-channel) and the converted mono
+        // CAF peak so a quiet channel or format quirk can never discard real
+        // recorded speech as silence.
+        let effectivePeak: Float
+        if metered, written {
+            effectivePeak = max(peak, writtenPeak)
+        } else if written {
+            effectivePeak = writtenPeak
+        } else {
+            effectivePeak = peak
+        }
         return AudioCaptureResult(
             framesWritten: frames,
             durationSeconds: Double(frames) / targetFormat.sampleRate,
@@ -409,7 +444,8 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
             throw CaptureError.noInputDevice
         }
-        let converter = AVAudioConverter(from: hwFormat, to: targetFormat)
+        let mixFormat = ChannelMixer.monoFormat(for: hwFormat)
+        let converter = AVAudioConverter(from: mixFormat ?? hwFormat, to: targetFormat)
         guard let converter else { throw CaptureError.converterUnavailable }
         builtSampleRate = hwFormat.sampleRate
 
@@ -426,14 +462,14 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             do {
                 try input.installAudioTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] readOnlyBuffer, _ in
                     let buffer = AVAudioPCMBuffer(copying: readOnlyBuffer)
-                    self?.ingest(buffer, converter: converter, hwRate: hwRate)
+                    self?.ingest(buffer, mixFormat: mixFormat, converter: converter, hwRate: hwRate)
                 }
             } catch {
                 throw CaptureError.engineStart(String(describing: error))
             }
         } else {
             input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
-                self?.ingest(buffer, converter: converter, hwRate: hwRate)
+                self?.ingest(buffer, mixFormat: mixFormat, converter: converter, hwRate: hwRate)
             }
         }
         self.engine = engine
@@ -454,6 +490,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         do {
             try engine.start()
         } catch {
+            tearDownEngine()
             throw CaptureError.engineStart(String(describing: error))
         }
 
@@ -636,11 +673,14 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         return Data(bytes: channel[0], count: Int(buffer.frameLength) * 2)
     }
 
-    private func ingest(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, hwRate: Double) {
+    private func ingest(_ buffer: AVAudioPCMBuffer, mixFormat: AVAudioFormat?, converter: AVAudioConverter, hwRate: Double) {
         logFirstBufferIfNeeded(buffer)
         meterLevel(of: buffer)
         let stamp = withStateLock { () -> UInt64 in
-            deliveredGeneration = startGeneration
+            if deliveredGeneration != startGeneration {
+                deliveredGeneration = startGeneration
+                watchdogRestarts = 0
+            }
             return tail.deliver()
         }
         queue.async { [weak self] in
@@ -653,6 +693,18 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 return
             }
 
+            let input: AVAudioPCMBuffer
+            if let mixFormat {
+                guard let mixed = ChannelMixer.mix(buffer, to: mixFormat) else {
+                    Log.audio.error("AudioCaptureEngine: could not mix \(buffer.format.channelCount) channels")
+                    self.landTailBuffer(stamp)
+                    return
+                }
+                input = mixed
+            } else {
+                input = buffer
+            }
+
             var fed = false
             var error: NSError?
             converter.convert(to: out, error: &error) { _, status in
@@ -662,7 +714,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 }
                 fed = true
                 status.pointee = .haveData
-                return buffer
+                return input
             }
             if let error {
                 Log.audio.error("AudioCaptureEngine: convert failed: \(error)")
@@ -703,7 +755,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                     // short burst of failures left a transcript quietly missing a
                     // chunk with nothing in meta.json saying so — the opposite of
                     // what gap markers exist for.
-                    self.gapMarkers.append(Double(self.framesWritten) / self.targetFormat.sampleRate)
+                    let seam = Double(self.framesWritten) / self.targetFormat.sampleRate
+                    if self.gapMarkers.last != seam {
+                        self.gapMarkers.append(seam)
+                    }
                     let failing = self.consecutiveWriteFailures
                     let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
                     if shouldReport { self.writeFailureReported = true }
@@ -726,7 +781,8 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// it genuinely cannot read a buffer, says so exactly once instead of
     /// pretending the room was quiet.
     private func meterLevel(of buffer: AVAudioPCMBuffer) {
-        guard buffer.frameLength > 0, let rms = Self.meanSquareRoot(of: buffer) else {
+        guard buffer.frameLength > 0 else { return }
+        guard let rms = Self.meanSquareRoot(of: buffer) else {
             reportMeteringBlind(buffer)
             return
         }
@@ -741,22 +797,61 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         callback?(level)
     }
 
-    /// RMS of channel 0, whatever the sample format. Returns nil only when the
-    /// buffer exposes neither Float32 nor Int16 channel data.
+    /// Max RMS across all input channels (Float32, Int16, or Int32; interleaved
+    /// or non-interleaved), with zero heap allocations on the audio thread.
+    /// Checking every channel ensures a mic plugged into Input 2+ of a
+    /// multi-channel USB interface is never misread as silence.
     static func meanSquareRoot(of buffer: AVAudioPCMBuffer) -> Float? {
-        let count = vDSP_Length(buffer.frameLength)
-        var rms: Float = 0
-        if let floats = buffer.floatChannelData?[0] {
-            vDSP_rmsqv(floats, 1, &rms, count)
-            return rms
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return nil }
+        let channels = max(1, Int(buffer.format.channelCount))
+        let isInterleaved = buffer.format.isInterleaved
+        let stride = isInterleaved ? channels : 1
+        let count = vDSP_Length(frameCount)
+
+        if let floatData = buffer.floatChannelData {
+            var maxRMS: Float = 0
+            for ch in 0..<channels {
+                var rms: Float = 0
+                let ptr = isInterleaved ? floatData[0].advanced(by: ch) : floatData[ch]
+                vDSP_rmsqv(ptr, vDSP_Stride(stride), &rms, count)
+                if rms > maxRMS { maxRMS = rms }
+            }
+            return maxRMS
         }
-        if let ints = buffer.int16ChannelData?[0] {
-            var scratch = [Float](repeating: 0, count: Int(buffer.frameLength))
-            vDSP_vflt16(ints, 1, &scratch, 1, count)
-            var scale = Float(1.0 / 32_768.0)
-            vDSP_vsmul(scratch, 1, &scale, &scratch, 1, count)
-            vDSP_rmsqv(scratch, 1, &rms, count)
-            return rms
+        if let int16Data = buffer.int16ChannelData {
+            let scale = 1.0 / 32_768.0
+            var maxRMS: Float = 0
+            for ch in 0..<channels {
+                let ptr = isInterleaved ? int16Data[0].advanced(by: ch) : int16Data[ch]
+                var sumSq = 0.0
+                var idx = 0
+                for _ in 0..<frameCount {
+                    let v = Double(ptr[idx]) * scale
+                    sumSq += v * v
+                    idx += stride
+                }
+                let rms = Float((sumSq / Double(frameCount)).squareRoot())
+                if rms > maxRMS { maxRMS = rms }
+            }
+            return maxRMS
+        }
+        if let int32Data = buffer.int32ChannelData {
+            let scale = 1.0 / 2_147_483_648.0
+            var maxRMS: Float = 0
+            for ch in 0..<channels {
+                let ptr = isInterleaved ? int32Data[0].advanced(by: ch) : int32Data[ch]
+                var sumSq = 0.0
+                var idx = 0
+                for _ in 0..<frameCount {
+                    let v = Double(ptr[idx]) * scale
+                    sumSq += v * v
+                    idx += stride
+                }
+                let rms = Float((sumSq / Double(frameCount)).squareRoot())
+                if rms > maxRMS { maxRMS = rms }
+            }
+            return maxRMS
         }
         return nil
     }
@@ -791,8 +886,15 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         }
         guard let startedClock else { return }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - startedClock.uptimeNanoseconds) / 1_000_000
-        let format = buffer.format
-        Log.audio.info("first buffer: \(ms, format: .fixed(precision: 1))ms after start on \(AudioInputDevices.currentDefaultName() ?? "unknown", privacy: .public) [\(AudioInputDevices.transportDescription(), privacy: .public)] — tap \(Int(format.sampleRate))Hz/\(format.channelCount)ch/\(format.commonFormat.rawValue)\(format.isInterleaved ? "/interleaved" : ""), \(buffer.frameLength) frames")
+        let sampleRate = Int(buffer.format.sampleRate)
+        let channelCount = buffer.format.channelCount
+        let commonFormatRaw = buffer.format.commonFormat.rawValue
+        let isInterleaved = buffer.format.isInterleaved
+        let frameLength = buffer.frameLength
+        // Keep CoreAudio HAL IPC off the realtime audio tap thread.
+        queue.async {
+            Log.audio.info("first buffer: \(ms, format: .fixed(precision: 1))ms after start on \(AudioInputDevices.currentDefaultName() ?? "unknown", privacy: .public) [\(AudioInputDevices.transportDescription(), privacy: .public)] — tap \(sampleRate)Hz/\(channelCount)ch/\(commonFormatRaw)\(isInterleaved ? "/interleaved" : ""), \(frameLength) frames")
+        }
     }
 
     public enum CaptureError: Error, Equatable {

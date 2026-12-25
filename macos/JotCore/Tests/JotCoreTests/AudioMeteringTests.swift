@@ -106,4 +106,59 @@ final class AudioMeteringTests: XCTestCase {
         }
         XCTAssertEqual(try! XCTUnwrap(AudioCaptureEngine.meanSquareRoot(of: multi)), 0.25, accuracy: 0.01)
     }
+
+    // MARK: - Mixing to mono
+
+    /// A constant per channel, so a channel's level is its value.
+    private func input(_ levels: [Float], interleaved: Bool = false) -> AVAudioPCMBuffer {
+        buffer(format: .pcmFormatFloat32, channels: AVAudioChannelCount(levels.count), interleaved: interleaved) { buf in
+            for (channel, level) in levels.enumerated() {
+                for frame in 0..<Int(buf.frameLength) {
+                    if interleaved {
+                        buf.floatChannelData![0][frame * levels.count + channel] = level
+                    } else {
+                        buf.floatChannelData![channel][frame] = level
+                    }
+                }
+            }
+        }
+    }
+
+    private func mixedLevel(_ buffer: AVAudioPCMBuffer) throws -> Float {
+        let format = try XCTUnwrap(ChannelMixer.monoFormat(for: buffer.format))
+        let mixed = try XCTUnwrap(ChannelMixer.mix(buffer, to: format))
+        XCTAssertEqual(mixed.frameLength, buffer.frameLength)
+        return try XCTUnwrap(AudioCaptureEngine.meanSquareRoot(of: mixed))
+    }
+
+    /// The converter alone recorded every one of these but the first as silence.
+    func testAVoiceOnAnyInputKeepsItsLevel() throws {
+        for levels: [Float] in [[0.5, 0], [0, 0.5], [0, 0, 0.5, 0], [0.01, 0, 0, 0, 0, 0, 0, 0.5]] {
+            XCTAssertEqual(try mixedLevel(input(levels)), 0.5, accuracy: 0.001, "\(levels)")
+        }
+        XCTAssertEqual(try mixedLevel(input([0, 0.5], interleaved: true)), 0.5, accuracy: 0.001)
+    }
+
+    func testTheSameVoiceOnBothInputsIsNotLouder() throws {
+        XCTAssertEqual(try mixedLevel(input([0.8, 0.8])), 0.8, accuracy: 0.001)
+    }
+
+    /// One microphone wired with its poles swapped: a plain average is silence.
+    func testOppositePolarityDoesNotCancelTheVoice() throws {
+        XCTAssertEqual(try mixedLevel(input([0.5, -0.5])), 0.5, accuracy: 0.001)
+        XCTAssertEqual(try mixedLevel(input([0.5, -0.4])), 0.5, accuracy: 0.001)
+    }
+
+    func testIntegerSamplesAreMixedToo() throws {
+        let stereo = buffer(format: .pcmFormatInt16, channels: 2, interleaved: true) { buf in
+            for frame in 0..<Int(buf.frameLength) { buf.int16ChannelData![0][frame * 2 + 1] = 16_384 }
+        }
+        // Channel 1 was never written; a fresh buffer is not promised to be zero.
+        for frame in 0..<Int(stereo.frameLength) { stereo.int16ChannelData![0][frame * 2] = 0 }
+        XCTAssertEqual(try mixedLevel(stereo), 0.5, accuracy: 0.001)
+    }
+
+    func testAMonoMicrophoneIsNotMixed() {
+        XCTAssertNil(ChannelMixer.monoFormat(for: input([0.5]).format))
+    }
 }

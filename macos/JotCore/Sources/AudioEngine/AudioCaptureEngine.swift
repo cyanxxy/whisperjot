@@ -168,6 +168,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// Write queue only: spots a route replaying one buffer (`StuckInputDetector`).
     private var stuckInput = StuckInputDetector()
 
+    private let convert: @Sendable (AVAudioConverter, AVAudioPCMBuffer, AVAudioPCMBuffer) throws -> Void
     private let makeGraph: @Sendable () -> any CaptureGraph
     /// How long a running microphone may deliver nothing before it is rebuilt.
     private let stallAfter: TimeInterval
@@ -178,7 +179,11 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
     /// Test seam: the end-to-end tests script the microphone and run everything
     /// above it for real.
-    init(makeGraph: @escaping @Sendable () -> any CaptureGraph, stallAfter: TimeInterval = 2) {
+    init(
+        makeGraph: @escaping @Sendable () -> any CaptureGraph, stallAfter: TimeInterval = 2,
+        convert: @escaping @Sendable (AVAudioConverter, AVAudioPCMBuffer, AVAudioPCMBuffer) throws -> Void = AudioCaptureEngine.convertBuffer
+    ) {
+        self.convert = convert
         self.makeGraph = makeGraph
         self.stallAfter = stallAfter
     }
@@ -714,6 +719,32 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         return Data(bytes: channel[0], count: Int(buffer.frameLength) * 2)
     }
 
+    // AVAudioConverterOutputStatus (Apple, 2026-12-25). An empty output
+    // while priming is normal. Only an actual conversion error loses input.
+    static func convertBuffer(_ converter: AVAudioConverter, _ input: AVAudioPCMBuffer, _ out: AVAudioPCMBuffer) throws {
+        var fed = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, status in
+            if fed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            status.pointee = .haveData
+            return input
+        }
+        if let error { throw error }
+        if status == .error { throw CaptureError.converterUnavailable }
+    }
+
+    private func markGapAndLand(_ stamp: UInt64) {
+        withStateLock {
+            let seam = Double(framesWritten) / targetFormat.sampleRate
+            if gapMarkers.last != seam { gapMarkers.append(seam) }
+        }
+        landTailBuffer(stamp)
+    }
+
     private func ingest(_ buffer: AVAudioPCMBuffer, mixFormat: AVAudioFormat?, converter: AVAudioConverter, hwRate: Double) {
         logFirstBufferIfNeeded(buffer)
         meterLevel(of: buffer)
@@ -737,7 +768,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             let ratio = self.targetFormat.sampleRate / hwRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
             guard let out = AVAudioPCMBuffer(pcmFormat: self.targetFormat, frameCapacity: capacity) else {
-                self.landTailBuffer(stamp)
+                self.markGapAndLand(stamp)
                 return
             }
 
@@ -745,7 +776,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             if let mixFormat {
                 guard let mixed = ChannelMixer.mix(buffer, to: mixFormat) else {
                     Log.audio.error("AudioCaptureEngine: could not mix \(buffer.format.channelCount) channels")
-                    self.landTailBuffer(stamp)
+                    self.markGapAndLand(stamp)
                     return
                 }
                 input = mixed
@@ -753,20 +784,11 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 input = buffer
             }
 
-            var fed = false
-            var error: NSError?
-            converter.convert(to: out, error: &error) { _, status in
-                if fed {
-                    status.pointee = .noDataNow
-                    return nil
-                }
-                fed = true
-                status.pointee = .haveData
-                return input
-            }
-            if let error {
+            do {
+                try self.convert(converter, input, out)
+            } catch {
                 Log.audio.error("AudioCaptureEngine: convert failed: \(error)")
-                self.landTailBuffer(stamp)
+                self.markGapAndLand(stamp)
                 return
             }
             guard out.frameLength > 0 else {
@@ -795,18 +817,9 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 }
             } catch {
                 Log.audio.error("AudioCaptureEngine: CAF write failed: \(error)")
-                self.landTailBuffer(stamp)
+                self.markGapAndLand(stamp)
                 let (failing, shouldReport) = self.withStateLock { () -> (Int, Bool) in
                     self.consecutiveWriteFailures += 1
-                    // Every failed write is a hole in the recording, whether or not
-                    // the run is long enough to end the session. Without this, a
-                    // short burst of failures left a transcript quietly missing a
-                    // chunk with nothing in meta.json saying so — the opposite of
-                    // what gap markers exist for.
-                    let seam = Double(self.framesWritten) / self.targetFormat.sampleRate
-                    if self.gapMarkers.last != seam {
-                        self.gapMarkers.append(seam)
-                    }
                     let failing = self.consecutiveWriteFailures
                     let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
                     if shouldReport { self.writeFailureReported = true }

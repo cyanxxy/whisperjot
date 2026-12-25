@@ -129,6 +129,6 @@ public interface IClipboard
     /// </summary>
     Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default);
 
-    /// <summary>Puts <paramref name="contents"/> back.</summary>
-    Task<bool> RestoreAsync(ClipboardContents contents, CancellationToken cancellationToken = default);
+    /// <summary>Restores only if the sequence and marker still match, checked within the same open.</summary>
+    Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default);
 }

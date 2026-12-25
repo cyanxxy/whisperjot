@@ -284,10 +284,12 @@ public actor LiveTranscriptionSession {
                     for frame in dialect.turnEndFrames() {
                         try await transport.send(frame)
                     }
+                    activityEndFlushed = true
                 } catch {
-                    recordFailure("activityEnd failed: \(error)")
+                    // A reply may beat the send continuation. Only late receive
+                    // errors are harmless once the server has ended its turn.
+                    if failure == nil { failure = "activityEnd failed: \(error)" }
                 }
-                activityEndFlushed = true
                 return
             }
         }
@@ -362,7 +364,9 @@ public actor LiveTranscriptionSession {
     /// makes `Task.sleep` return immediately, so a loop that only watched the
     /// clock would spin flat out until its deadline — and then report the
     /// user's own Esc as live mode failing.
-    public func finish(deadline: TimeInterval = 6.0) async -> LiveOutcome {
+    public func finish(deadline: TimeInterval = TimeoutPolicy.liveFinal) async -> LiveOutcome {
+        // Swift ContinuousClock (2026-12-25) includes sleep and ignores wall-clock changes.
+        let expiry = ContinuousClock.now + .seconds(deadline)
         if abandoned { return .cancelled }
         guard didSetup else {
             // Let go while still connecting: nothing went wrong with live mode,
@@ -377,31 +381,21 @@ public actor LiveTranscriptionSession {
         commandSink.yield(.endActivity)
         commandSink.finish()
 
-        // Wait for the send loop to actually flush activityEnd before starting
-        // the clock on the final transcript.
-        let flushDeadline = Date().addingTimeInterval(2.0)
-        while !activityEndFlushed, failure == nil, !closed, !Task.isCancelled, Date() < flushDeadline {
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        if abandoned || Task.isCancelled { close(); return .cancelled }
-        if let failure { close(); return .unusable(failure) }
-        guard activityEndFlushed else { close(); return .unusable("activityEnd never flushed") }
-
-        // Wait for the server to say the turn is over — NOT for the first final.
-        // A turn can carry several finals, and the first one is a fluent prefix
-        // of the sentence: returning on it would put the opening clause on the
-        // cursor and silently drop the rest. No end-of-turn by the deadline means
-        // we cannot know the transcript is whole, so the upload decides.
-        let turnDeadline = Date().addingTimeInterval(deadline)
-        while !turnEnded, failure == nil, !closed, !Task.isCancelled, Date() < turnDeadline {
-            try? await Task.sleep(nanoseconds: 30_000_000)
+        // The end send and the final reply can land in either order. A turn
+        // can contain several finals, so the first final alone is only a prefix.
+        while !(activityEndFlushed && turnEnded), failure == nil, !closed, !Task.isCancelled {
+            let now = ContinuousClock.now
+            guard now < expiry else { break }
+            let poll = now + .milliseconds(activityEndFlushed ? 30 : 20)
+            try? await Task.sleep(until: min(poll, expiry), clock: .continuous)
         }
         let cancelled = abandoned || Task.isCancelled
         close()
 
         if cancelled { return .cancelled }
         if let failure { return .unusable(failure) }
-        guard turnEnded else { return .unusable("no final transcript before deadline: turn never completed") }
+        guard activityEndFlushed else { return .unusable("activityEnd never flushed") }
+        guard turnEnded, ContinuousClock.now < expiry else { return .unusable("no final transcript before deadline: turn never completed") }
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
 
         let joined = dialect?.joinFinals(finals) ?? LiveProtocol.joinFinals(finals)

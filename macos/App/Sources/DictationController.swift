@@ -26,9 +26,6 @@ final class DictationController {
     private let warmEngines = WarmEnginePool()
     private let speechDetector = SileroSpeechDetector()
     private let engine = EventTapEngine(key: .fn)
-    /// The newest hotkey press whose intent has reached the coordinator; the
-    /// grammar ignores a session-ended notice about any earlier one.
-    private var latestPress = 0
     private let hud = PillHUDController()
     private let earcons = EarconPlayer()
     /// Auto-learn from the user's fixes (§4.3) — re-reads only what was just
@@ -119,31 +116,22 @@ final class DictationController {
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
         let (intentStream, continuation) = AsyncStream.makeStream(of: (HotkeyIntent, Int).self)
+        coordinator.onHotkeyState = { [engine] cancelPress, endedPress in
+            engine.updateSession(cancelPress: cancelPress, endedPress: endedPress)
+        }
         engine.onIntent = { intent, press in
             continuation.yield((intent, press))
         }
         Task { @MainActor [weak self] in
             for await (intent, press) in intentStream {
                 guard let self else { break }
-                // The newest press heard of: what a session-ended notice names.
-                self.latestPress = max(self.latestPress, press)
-                let accepted = self.coordinator.handle(intent)
+                let accepted = self.coordinator.handle(intent, press: press)
                 if !accepted, intent == .begin {
                     // A refused begin is a dictation that did not happen, so it
                     // gets the same error earcon any other failure would: the
                     // coordinator's hint explains it, but the user is usually
                     // looking at the app they are dictating into, not the pill.
                     self.earcons.play(.error)
-                }
-                if !accepted, intent == .begin,
-                   HotkeySessionSync.shouldResetGrammar(
-                       afterRefusedBeginIn: self.coordinator.state,
-                       handsFreePending: self.coordinator.isHandsFreePending
-                   ) {
-                    // Refused begin (secure field / busy): the grammar armed a
-                    // phantom session — snap it back or a Space-lock on it
-                    // strands .locked and eats the next dictation. (Not during
-                    // UI-started hands-free: there the press is the stop.)
                     self.engine.resetGrammar(press: press)
                 }
             }
@@ -822,27 +810,6 @@ final class DictationController {
     private func transition(to state: DictationState) {
         defer { previousState = state }
         dismissTask?.cancel()
-
-        // Esc must reach us even when the grammar is idle: in-flight transcription
-        // and UI-started hands-free are "externally active" (audit L8/L13).
-        // NOT .inserting: cancel is rejected there by design (the text exists),
-        // so consuming Esc would just eat the user's keystroke for ~1s.
-        // .warming too: a UI-started hands-free session sits there until the
-        // engine is up, with no grammar session to own Esc. The router only
-        // falls back to this when the grammar is idle, so a held-key session's
-        // warming Esc still goes through the grammar exactly as before.
-        switch state {
-        case .warming, .finalizing, .transcribing, .recording:
-            engine.setExternalSessionActive(true)
-        default:
-            engine.setExternalSessionActive(false)
-        }
-        // Capture ended without the grammar's say-so (pill stop, cap, engine
-        // death, disk, sleep): a grammar still .locked would eat every Esc and
-        // turn the next press into a stop that records nothing.
-        if HotkeySessionSync.shouldEndGrammarSession(from: previousState, to: state, live: coordinator.state) {
-            engine.sessionEnded(press: latestPress)
-        }
 
         // Key/permission problems persist beyond the toast — the menu bar icon
         // carries the attention state until resolved (audit L12).

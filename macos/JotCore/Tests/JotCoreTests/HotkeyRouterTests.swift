@@ -183,7 +183,7 @@ final class HotkeyRouterTests: XCTestCase {
     }
 
     func testExternalEscAutorepeatIsSwallowed() {
-        router.externalSessionActive = true
+        router.externalPress = -1
         XCTAssertTrue(keyDown(esc, at: 0).consume)
         XCTAssertTrue(keyDown(esc, repeat: true, at: 0.5).consume)
         XCTAssertTrue(router.keyUp(keyCode: esc).consume)
@@ -241,7 +241,7 @@ final class HotkeyRouterTests: XCTestCase {
     }
 
     func testEscDuringExternalSessionCancels() {
-        router.externalSessionActive = true
+        router.externalPress = -1
         let d = keyDown(esc, at: 0)
         XCTAssertTrue(d.consume)
         XCTAssertEqual(d.effects.intents, [.cancel])

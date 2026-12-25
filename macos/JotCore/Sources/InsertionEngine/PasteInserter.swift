@@ -25,13 +25,19 @@ protocol PasteboardStore: AnyObject {
     /// Every item, every type, as raw data.
     func readItems() -> [PasteInserter.ItemData]
     /// clearContents + write; an empty array leaves the pasteboard empty.
-    func replaceContents(with items: [PasteInserter.ItemData])
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?)
     /// clearContents + one item whose `.string` is a promise: `text` is handed
     /// over only when some process asks for it, and `onRead` fires then. Once,
     /// at most — the pasteboard keeps the answer, so later readers are silent.
     /// False when the text had to be written outright instead: it is on the
     /// pasteboard all the same, and `onRead` will never fire.
     func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool
+}
+
+extension PasteboardStore {
+    func replaceContents(with items: [PasteInserter.ItemData]) {
+        replaceContents(with: items, ifUnchangedSince: nil)
+    }
 }
 
 @MainActor
@@ -68,7 +74,10 @@ final class SystemPasteboard: PasteboardStore {
         }
     }
 
-    func replaceContents(with items: [PasteInserter.ItemData]) {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
+        // AppKit NSPasteboard.changeCount / clearContents (2026-12-25)
+        // are separate operations. Another process can still copy between them.
+        if let expected, pasteboard.changeCount != expected { return }
         pasteboard.clearContents()
         promise = nil
         guard !items.isEmpty else { return }
@@ -278,19 +287,12 @@ public final class PasteInserter {
         // already advanced above) and ⌘V is posted only after, so no reader can
         // observe the old pasteboard. The 100ms here was pure latency between
         // the transcript existing and the user seeing it.
-        guard await postKeystroke() else {
-            // Leave the text on the clipboard — it IS the fallback content, and
-            // the chip is about to tell the user to press ⌘V themselves. But
-            // keep the snapshot: dropping it lost the user's real clipboard for
-            // good, and worse, the next paste would then snapshot our own
-            // leftover transcript as if it were theirs and faithfully "restore"
-            // that. Recorded with no restore task, which is exactly the state
-            // the top of this method already knows how to pick up.
-            pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
-            return .notPosted
-        }
-
+        // Publish before posting suspends. A second paste or quit must be
+        // able to recover the original, even if this post returns last.
         pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
+        guard await postKeystroke() else { return .notPosted }
+        guard pending?.changeCount == ourChangeCount else { return .posted }
+
         // ~1s (critic reconciliation #4): slow apps read the pasteboard late;
         // a too-early restore pastes the user's OLD clipboard.
         scheduleRestore(after: delay, of: ourChangeCount)
@@ -308,12 +310,12 @@ public final class PasteInserter {
         // Nothing can have read it yet: a promise is kept on this actor, which
         // has not let go since the write. Whatever is read from here on came
         // after the key went down.
+        pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
         guard await postKeystroke() else {
             abandon(read)
-            pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
             return .notPosted
         }
-        pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
+        guard pending?.changeCount == ourChangeCount else { return .posted }
         guard promised else {
             // No promise, so no read to wait for: the fixed delay, as ever.
             abandon(read)
@@ -390,7 +392,7 @@ public final class PasteInserter {
     private func restoreIfStillOurs(_ pending: PendingRestore) {
         if pasteboard.changeCount == pending.changeCount,
            pasteboard.readItems().first?[Self.sessionMarker] != nil {
-            pasteboard.replaceContents(with: pending.snapshot)
+            pasteboard.replaceContents(with: pending.snapshot, ifUnchangedSince: pending.changeCount)
         }
     }
 

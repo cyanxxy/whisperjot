@@ -31,7 +31,29 @@ internal sealed class TestDispatcher : SynchronizationContext
 {
     private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _queue = new();
 
-    public override void Post(SendOrPostCallback d, object? state) => _queue.Enqueue((d, state));
+    // Pause publication before FIFO insertion, never move an enqueued callback.
+    public bool HoldPublications { get; set; }
+    private readonly Queue<(SendOrPostCallback Callback, object? State)> _paused = new();
+
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        if (HoldPublications)
+        {
+            _paused.Enqueue((d, state));
+            return;
+        }
+        _queue.Enqueue((d, state));
+    }
+
+    public int PublishPaused()
+    {
+        var count = _paused.Count;
+        while (_paused.TryDequeue(out var item))
+        {
+            _queue.Enqueue(item);
+        }
+        return count;
+    }
 
     public override void Send(SendOrPostCallback d, object? state) => Run(() => d(state));
 
@@ -227,10 +249,10 @@ internal sealed class CoordinatorHarness : IDisposable
     public DictationState State => Coordinator.State;
 
     /// <summary>Sends an intent as the owner. Deferred work (the engine start) waits for <see cref="Pump"/>.</summary>
-    public bool Handle(HotkeyIntent intent)
+    public bool Handle(HotkeyIntent intent, int? press = null)
     {
         var accepted = false;
-        Dispatcher.Run(() => accepted = Coordinator.Handle(intent));
+        Dispatcher.Run(() => accepted = Coordinator.Handle(intent, press));
         return accepted;
     }
 

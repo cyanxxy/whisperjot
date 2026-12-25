@@ -301,16 +301,47 @@ public final class DictationCoordinator: ObservableObject {
 
     // MARK: - Hotkey entry point
 
+    // Positive numbers belong to physical presses. UI starts need distinct
+    // identities too, so a queued external Esc cannot cancel a later session.
+    private var externalPress = 0
+    private var capturePress: Int?
+    public var onHotkeyState: ((_ cancelPress: Int?, _ endedPress: Int?) -> Void)?
+
     static let coachTip = "Hold to talk · tap Space while holding for hands-free"
 
     /// Returns whether the intent was ACCEPTED — a refused .begin (secure field,
     /// session already active) must reach the hotkey grammar, or a Space-lock on
     /// the refused session strands it in .locked and eats the next dictation.
     @discardableResult
-    public func handle(_ intent: HotkeyIntent) -> Bool {
+    public func handle(_ intent: HotkeyIntent, press: Int? = nil) -> Bool {
+        if let press {
+            if intent == .begin {
+                // A UI recording already owns the mic. Keep classifying the
+                // press so a chord, tap or hold retains its normal timing.
+                if !HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: state, handsFreePending: isHandsFreePending) {
+                    capturePress = press
+                    return true
+                }
+            } else if intent == .cancel && press == externalPress {
+                return handle(.cancel)
+            } else if press != capturePress {
+                if intent == .finalize {
+                    // A locked down-edge may already have been classified at
+                    // capture end. Starting here would have no matching up.
+                    switch state {
+                    case .warming, .recording: break
+                    case .finalizing, .transcribing, .inserting: coachingHint = Self.busyHint(for: state)
+                    default: coachingHint = "Recording already ended — press again to dictate"
+                    }
+                }
+                return false
+            } else if intent == .lockIn && (isHandsFreePending || state == .recording(locked: true)) {
+                return handle(.finalize)
+            }
+        }
         switch intent {
         case .begin:
-            return beginSession()
+            return beginSession(press: press)
         case .lockIn:
             // Engine start is deferred a tick (and Bluetooth mics take longer):
             // a lock arriving during warming must not be dropped — latch it and
@@ -361,11 +392,14 @@ public final class DictationCoordinator: ObservableObject {
         capture != nil || !pendingTeardowns.isEmpty
     }
 
+    /// Close admission before the app schedules its asynchronous teardown.
+    public func beginTermination() { isTerminating = true }
+
     /// Cmd-Q mid-dictation. Stops capture, closes the CAF and persists meta, then
     /// returns WITHOUT waiting on the network: RecoveryScanner transcribes the
     /// .recorded session at next launch (F14). The caller owns the hard timeout.
     public func prepareForTermination() async {
-        isTerminating = true
+        beginTermination()
         switch state {
         case .warming, .recording:
             Log.session.info("terminating — finalizing active dictation")
@@ -381,7 +415,11 @@ public final class DictationCoordinator: ObservableObject {
     // MARK: - Session lifecycle
 
     @discardableResult
-    private func beginSession() -> Bool {
+    private func beginSession(press: Int?) -> Bool {
+        guard !isTerminating else {
+            coachingHint = "Can’t start dictation while quitting"
+            return false
+        }
         guard state.isAtRest else {
             Log.session.info("begin ignored: session already active (\(String(describing: self.state), privacy: .public))")
             // Say so. This used to return silently: no earcon, no notice, no
@@ -406,6 +444,8 @@ public final class DictationCoordinator: ObservableObject {
             }
             return false
         }
+        capturePress = press
+        externalPress -= 1
         coachingHint = nil
         pendingLockIn = false // never inherit a stale latch from a dead session
         // The machine takes a terminal state straight to `.warming`, so there
@@ -466,8 +506,8 @@ public final class DictationCoordinator: ObservableObject {
                 // Mid-recording mic switch must be VISIBLE — an AirPods
                 // auto-connect changes what's being recorded (production pass 2).
                 Task { @MainActor [weak self] in
-                    if case .recording = self?.state {
-                        self?.coachingHint = message
+                    if let self, self.session?.id == id, case .recording = self.state {
+                        self.coachingHint = message
                     }
                 }
             }
@@ -1119,6 +1159,11 @@ public final class DictationCoordinator: ObservableObject {
             Log.session.debug("ignored event \(String(describing: event), privacy: .public) in \(String(describing: self.state), privacy: .public)")
             return false
         }
+        // Publish to the tap synchronously, before delayed HUD observers.
+        let ended = HotkeySessionSync.shouldEndGrammarSession(from: state, to: next, live: next)
+        let cancel = DictationStateMachine.transition(next, on: .cancel) != nil
+        onHotkeyState?(cancel ? externalPress : nil, ended ? capturePress : nil)
+        if ended { capturePress = nil }
         state = next
         Log.session.info("state → \(String(describing: next), privacy: .public)")
         return true

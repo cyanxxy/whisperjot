@@ -158,12 +158,7 @@ public sealed partial class ClipboardPaster : IDisposable
                 return;
             }
             _pending = null;
-            // Restore only if nothing touched the clipboard since our write: a copy
-            // the user made in the meantime wins.
-            if (_clipboard.SequenceNumber == ours && (await _clipboard.ReadAsync(token))?.SessionMarker == marker)
-            {
-                await _clipboard.RestoreAsync(pending.Snapshot, token);
-            }
+            await _clipboard.RestoreAsync(pending.Snapshot, ours, marker, token);
         }
         catch (OperationCanceledException)
         {

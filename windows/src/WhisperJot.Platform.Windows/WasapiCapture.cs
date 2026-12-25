@@ -208,10 +208,16 @@ public sealed partial class WasapiCapture : IAudioCapture
             // The data is in the page cache; only the final flush to the device failed.
             Log.CloseFailed(_log, e);
         }
+        // The device thread may still be unwinding after the stop deadline.
+        double[] gaps;
+        lock (_gapMarkers)
+        {
+            gaps = [.. _gapMarkers.Distinct().Order()];
+        }
         return new AudioCaptureResult(
             writer.FramesWritten,
             writer.Duration,
-            [.. _gapMarkers],
+            gaps,
             PeakLevel: _metered ? _peakLevel : 1.0f,
             PeakIsTrustworthy: _metered);
     }
@@ -409,23 +415,28 @@ public sealed partial class WasapiCapture : IAudioCapture
             try
             {
                 var samples = packet.Samples.AsSpan(0, packet.Count);
-                if (!writeFailedRaised)
+                if (writeFailedRaised)
                 {
-                    try
+                    continue;
+                }
+                try
+                {
+                    _writer!.Write(samples);
+                    consecutiveFailures = 0;
+                }
+                catch (IOException e)
+                {
+                    lock (_gapMarkers)
                     {
-                        _writer!.Write(samples);
-                        consecutiveFailures = 0;
+                        _gapMarkers.Add(CapturedSeconds);
                     }
-                    catch (IOException e)
+                    Log.WriteFailed(_log, e);
+                    if (++consecutiveFailures >= MaxConsecutiveWriteFailures)
                     {
-                        Log.WriteFailed(_log, e);
-                        if (++consecutiveFailures >= MaxConsecutiveWriteFailures)
-                        {
-                            writeFailedRaised = true;
-                            WriteFailed?.Invoke(this, EventArgs.Empty);
-                        }
-                        continue; // never send audio onward that is not on disk
+                        writeFailedRaised = true;
+                        WriteFailed?.Invoke(this, EventArgs.Empty);
                     }
+                    continue; // never send audio onward that is not on disk
                 }
                 Meter(samples);
                 if (_sink is { } sink)

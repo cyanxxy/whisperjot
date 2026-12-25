@@ -239,6 +239,13 @@ public sealed partial class DictationCoordinator : IDisposable
 
     /// <summary>Space-lock (or UI hands-free) that arrived while the engine was still coming up.</summary>
     private bool _pendingLockIn;
+    // Physical presses are positive. Each session also gets a distinct
+    // negative identity for Esc when the grammar is idle.
+    private int _externalPress;
+    private int? _capturePress;
+
+    /// <summary>Published synchronously for the hook, even when its command queue is behind.</summary>
+    public HotkeySession HotkeySession { get; private set; } = new(null, null);
 
     /// <summary>Whether speech is judged against the room, latched at key-down.</summary>
     private bool _noiseHandlingActive;
@@ -335,13 +342,41 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <see cref="HotkeyProcessor.Reset"/>), or a Space-lock on the refused
     /// session strands it locked and eats the next dictation.
     /// </summary>
-    public bool Handle(HotkeyIntent intent)
+    public bool Handle(HotkeyIntent intent, int? press = null)
     {
         AssertOnOwner();
+        if (press.HasValue)
+        {
+            if (intent == HotkeyIntent.Begin)
+            {
+                if (!HotkeySessionSync.ShouldResetGrammar(_state, IsHandsFreePending))
+                {
+                    _capturePress = press;
+                    return true;
+                }
+            }
+            else if (intent == HotkeyIntent.Cancel && press == _externalPress)
+            {
+                return Handle(HotkeyIntent.Cancel);
+            }
+            else if (press != _capturePress)
+            {
+                if (intent == HotkeyIntent.Finalize && _state is not (Warming or Recording))
+                {
+                    // A stale locked down-edge has no matching up to end a new capture.
+                    SetCoachingHint(_state.IsAtRest ? "Recording already ended — press again to dictate" : BusyHint(_state));
+                }
+                return false;
+            }
+            else if (intent == HotkeyIntent.LockIn && (IsHandsFreePending || _state is Recording { Locked: true }))
+            {
+                return Handle(HotkeyIntent.Finalize);
+            }
+        }
         switch (intent)
         {
             case HotkeyIntent.Begin:
-                return BeginSession();
+                return BeginSession(press);
             case HotkeyIntent.LockIn:
                 // A lock arriving while the engine is still coming up must not be
                 // dropped: latch it and apply it the moment the engine starts.
@@ -368,6 +403,13 @@ public sealed partial class DictationCoordinator : IDisposable
         }
     }
 
+    /// <summary>Close admission before the first asynchronous shutdown step.</summary>
+    public void BeginTermination()
+    {
+        AssertOnOwner();
+        _isTerminating = true;
+    }
+
     /// <summary>
     /// The app is quitting mid-dictation. Stops capture, closes the file and
     /// persists meta, then returns without waiting on the network: the recovery
@@ -376,8 +418,7 @@ public sealed partial class DictationCoordinator : IDisposable
     /// </summary>
     public async Task PrepareForTerminationAsync()
     {
-        AssertOnOwner();
-        _isTerminating = true;
+        BeginTermination();
         if (_state is Warming or Recording)
         {
             Log.TerminatingMidSession(_log);
@@ -463,8 +504,13 @@ public sealed partial class DictationCoordinator : IDisposable
         _ => "One moment — the last dictation hasn't finished",
     };
 
-    private bool BeginSession()
+    private bool BeginSession(int? press)
     {
+        if (_isTerminating)
+        {
+            SetCoachingHint("Can’t start dictation while quitting");
+            return false;
+        }
         if (!_state.IsAtRest)
         {
             Log.BeginIgnoredActive(_log, _state);
@@ -482,6 +528,8 @@ public sealed partial class DictationCoordinator : IDisposable
             Log.BeginRefused(_log);
             return false;
         }
+        _capturePress = press;
+        _externalPress--;
         _coachingHint = null;
         _pendingLockIn = false; // never inherit a stale latch from a dead session
         _startFailure = null;
@@ -521,6 +569,11 @@ public sealed partial class DictationCoordinator : IDisposable
         WriteMeta(_session);
         GatherScreenTerms(id, context);
         ProbeSecureField(id, context);
+        // A completed probe can cancel inline before there is an engine to stop.
+        if (_session?.Id != id || _state is not Warming)
+        {
+            return false;
+        }
 
         _noiseFloor = new NoiseFloorEstimator();
         // Reset with it. A stale level from the PREVIOUS dictation reads as "still
@@ -784,11 +837,13 @@ public sealed partial class DictationCoordinator : IDisposable
         try
         {
             await Task.Delay(RecordingWarn, _deps.Time, token);
+            token.ThrowIfCancellationRequested();
             if (_state is Recording)
             {
                 SetCoachingHint($"One minute left — {(int)RecordingCap.TotalMinutes}-minute limit");
             }
             await Task.Delay(RecordingCap - RecordingWarn, _deps.Time, token);
+            token.ThrowIfCancellationRequested();
             if (_state is Recording)
             {
                 Log.RecordingCapReached(_log);
@@ -1443,6 +1498,13 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Log.EventIgnored(_log, @event, _state);
             return false;
+        }
+        var ended = HotkeySessionSync.ShouldEndGrammarSession(_state, next, next);
+        HotkeySession = new HotkeySession(HotkeySessionSync.EscCancels(next) ? _externalPress : null,
+            ended && _capturePress.HasValue ? _capturePress : HotkeySession.EndedPress);
+        if (ended)
+        {
+            _capturePress = null;
         }
         _state = next;
         Log.StateChanged(_log, next);

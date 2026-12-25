@@ -1,7 +1,7 @@
 {
   "connect" : 5,
   "interChunkStall" : 10,
-  "liveFinal" : 6,
+  "liveFinal" : 8,
   "overallDeadline" : [
     {
       "audioSeconds" : 0,

@@ -18,12 +18,8 @@ namespace WhisperJot.Core.Transcription;
 /// <summary>Network budgets (F7). Pinned by shared/vectors/timeout-policy.json.</summary>
 public static class TimeoutPolicy
 {
-    /// <summary>
-    /// How long to wait after the end of a live turn for the server's final
-    /// transcript. Generous, because the alternative is re-uploading audio that
-    /// was already streamed, but bounded, because the user is watching the pill.
-    /// </summary>
-    public static readonly TimeSpan LiveFinal = TimeSpan.FromSeconds(6);
+    /// <summary>One budget for the end send and the server's final reply.</summary>
+    public static readonly TimeSpan LiveFinal = TimeSpan.FromSeconds(8);
 
     /// <summary>TCP and TLS connect budget before an attempt is abandoned.</summary>
     public static readonly TimeSpan Connect = TimeSpan.FromSeconds(5);

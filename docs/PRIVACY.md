@@ -44,12 +44,16 @@ The app does not check for updates unless you turn that on. See
    all; for live streaming, it runs when you finish speaking so background noise
    isn't typed as a hallucination.
 
-   A recording that is waiting for a retry goes, by itself, only to the service
-   it was made for. Switching services never hands the new one your older
-   recordings, and one made for a service on this Mac is never uploaded on its
-   own. **Retry** in History is you asking: it sends that one recording to the
-   service chosen now. (Recordings made before WhisperJot noted the service go
-   to whichever is chosen.)
+   The service you chose when you started dictating handles that recording,
+   including the live stream and any upload if the stream fails. Changing
+   services while you speak takes effect on the next dictation.
+
+   Automatic retries and crash recovery can send audio only to the original
+   service. A recording made for an on-device model never uploads on its own. Pressing
+   **Retry** in History sends that recording to the service selected when you
+   pressed the button. If that request fails, automatic retries still wait for
+   the original service. Older recordings without a saved service use the
+   service selected when the request starts.
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct

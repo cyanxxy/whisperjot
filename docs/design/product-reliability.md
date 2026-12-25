@@ -67,7 +67,7 @@ Legend: **Detect** = how the client knows; **Behavior** = immediate UX; **Recove
 
 | # | Failure | Detect | Behavior | Recovery | Copy |
 |---|---|---|---|---|---|
-| F1 | No network / offline | `NWPathMonitor` unsatisfied, or connect error | Record normally; on release, skip upload, save to History queue. HUD error morph + muted tap | Queue auto-retries on path-satisfied; per-item Retry | HUD: "You're offline — saved to History". History: "Waiting for network · Retry" |
+| F1 | No network / offline | Confirmed offline path or an offline transport error | Record normally. Skip cloud streaming and upload while known offline. Queue the audio on release. Local models and unknown or on-demand paths proceed | Retry on reconnect, including when the network returns just before History saves the row | HUD: "You're offline — saved to History". History: "Waiting for network · Retry" |
 | F2 | DNS/TLS/captive portal | Connect fails but path claims satisfied; probe `captive.apple.com` | Same as F1 | Same; if captive detected, notification deep-links nothing (user must log in) | "Can't reach Google right now — saved to History" |
 | F3 | HTTP 400 (bad request / audio too big / malformed) | Status + error JSON | Should never happen (client bug or >20 MB). Save to History; if size, offer split-retry (v1: retry as two halves is v1.x → v1 just surfaces) | Manual Retry; file a debug log locally | "Something went wrong with this request — saved to History" |
 | F4 | HTTP 401/403 — key invalid / revoked / restricted | Status | Stop pipeline, keep audio. Menu-bar icon gets error dot. All new dictations still record and queue | Settings sheet opens on click; key re-validated live; queue drains on success | Notification: "Your Gemini API key isn't working. Update it in Settings." History: "Needs a valid API key" |
@@ -95,9 +95,22 @@ Legend: **Detect** = how the client knows; **Behavior** = immediate UX; **Recove
 | F25 | On-device model stops before the end of the audio | The engine reports a truncated or looping decode | Split that stretch at a quiet point and run both halves; insert what was heard. If any of it still stops early, mark the row partial and keep the audio even under "never keep" | Retry from History, with another model if this one keeps stopping | HUD: "Some words may be missing — the recording is in History" |
 | F26 | Microphone opens slowly, stalls or drops out | macOS: no first buffer in 0.6–2 s (by connection), or one buffer replayed over and over. Windows: no packet for 2 s. Either: a gap marker after 0 s | Do not say "listening" before a slow mic is: a Bluetooth headset (macOS), no sound 0.3 s after key-down (Windows). Restart a stuck engine; if that fails, stop and transcribe what was captured | Insert what was heard, and say that words may be missing | HUD: "Starting your headset's mic…" / "Starting your microphone…"; "The mic dropped out for a moment — check the text" |
 | F27 | Answer in an alphabet none of the user's languages use | The languages chosen in Settings against the scripts of the letters in the answer; with none chosen, never | Ask once more, telling the service the languages. If it is still foreign, never insert it: treat as F9a | Manual Retry accepts whatever comes back | As F9a |
-| F28 | The service was switched while recordings waited | The service noted in `meta.json` is not the one chosen | Never sent automatically to the new service; waits, without spending attempts, for its own | Switch back, or manual Retry with the service chosen now | History: "Waiting for Parakeet — Retry to use OpenAI" |
+| F28 | The service was switched while recordings waited | The service noted in `meta.json` is not the one chosen | Live, fallback and batch use the service saved at key-down. Automatic retry and recovery require the original service | Switch back, or press Retry for one request to the selected service. A failed request keeps the original destination | History: "Waiting for Parakeet — Retry to use OpenAI" |
 
-**Timeout policy (single source of truth):** connect 5 s; time-to-first-SSE-chunk 10 s (slow-state UI at 3 s); inter-chunk stall 10 s; overall deadline max(30 s, 2× audio duration); retry backoff 0.5 s → 30 s → 2 m → 10 m jittered; retries stop after 24 h (item stays manually retryable).
+**Timeout policy** — Allow 5 seconds to connect, 10 seconds for the first SSE
+chunk (show the slow state at 3 seconds) and 10 seconds between chunks. The
+overall deadline is the greater of 30 seconds and twice the audio duration.
+The backoff schedule is 0.5 seconds, 30 seconds, 2 minutes and 10 minutes with jitter.
+
+**Retry budget** — Automatic retries stop after five counted failures or 24
+hours from the first counted attempt. Check the deadline before sending.
+Manual Retry stays available.
+
+A reconnect during a failed transport request allows another try on the new
+path. Launch covers a reconnect during startup. Local failures, empty replies
+and HTTP errors keep their place in the attempt budget without an immediate
+second try. A late offline recording gets its own catch-up pass. An offline
+second opinion keeps the existing text and requires another manual Retry.
 
 ---
 

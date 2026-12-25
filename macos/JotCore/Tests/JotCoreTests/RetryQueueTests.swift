@@ -527,6 +527,21 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertFalse(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
     }
 
+    /// The words reached memory but the disk refused them. The recording is
+    /// then the only copy that survives a relaunch.
+    func testNeverKeepAudioWaitsUntilTheWordsAreOnDisk() throws {
+        let row = try makeRow(.queuedForRetry)
+        var unsaved = try XCTUnwrap(SessionMeta.read(from: row))
+        unsaved.rawTranscript = "words"
+        unsaved.status = .inserted
+        RetentionPolicy.purgeAudioIfNeverKeep(meta: unsaved, folder: row, audioRetentionDays: -1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
+
+        unsaved.write(to: row)
+        RetentionPolicy.purgeAudioIfNeverKeep(meta: unsaved, folder: row, audioRetentionDays: -1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: row).path))
+    }
+
     func testRetentionKeepsAudioWhenNotNever() async throws {
         let row = try makeRow(.queuedForRetry)
         await makeQueue().drain()

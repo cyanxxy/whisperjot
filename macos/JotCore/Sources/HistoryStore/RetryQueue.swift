@@ -373,30 +373,44 @@ public final class RetryQueue {
             case .configWall(let message):
                 fail(&meta, folder: folder, code: "model", message: message)
                 return .blocked(error as? TranscriptionError ?? .modelUnavailable(model: "", detail: message))
+            case .permanent where error as? TranscriptionError == .emptyTranscript:
+                // The service answering now may not be the one this row was
+                // waiting for, and may not know its language: a switch to
+                // Parakeet ended the retries of everything Gemini still owed
+                // (2026-12-25). One silent model is an attempt, not a verdict,
+                // and the row keeps the code that says what it waits for.
+                return spendAttempt(&meta, folder: folder, code: "empty", keepingCode: true)
             case .permanent(let code, let message):
                 fail(&meta, folder: folder, code: code, message: message)
                 Log.history.warning("RetryQueue: permanent failure (\(code, privacy: .public)) for \(meta.id, privacy: .public)")
                 return .failed
             case .transient(let code):
-                let at = now()
-                let attempts = (meta.retryAttempts ?? 0) + 1
-                let first = meta.firstRetryAt ?? at
-                meta.retryAttempts = attempts
-                meta.firstRetryAt = first
-                meta.lastRetryAt = at
-                if attempts >= Self.maxAttempts || at.timeIntervalSince(first) >= Self.retryWindow {
-                    Log.history.warning("RetryQueue: giving up on \(meta.id, privacy: .public) after \(attempts) attempt(s) (\(code, privacy: .public))")
-                    fail(&meta, folder: folder, code: "retry_exhausted",
-                         message: "Stopped retrying automatically after \(attempts) attempts (last error: \(code)). Retry to try again.")
-                    return .failed
-                }
-                // Keep the promise: queued rows stay queued; failed rows keep a
-                // transient code so the next drain picks them up again.
-                if meta.status == .failed { meta.errorCode = code }
-                store.persist(meta: meta, folder: folder)
-                return .transient
+                return spendAttempt(&meta, folder: folder, code: code)
             }
         }
+    }
+
+    /// Counts one drain's failure against the row's budget. Queued rows stay
+    /// queued; failed rows carry a code that a later drain picks up again.
+    private func spendAttempt(
+        _ meta: inout SessionMeta, folder: URL, code: String, keepingCode: Bool = false
+    ) -> ProcessResult {
+        let at = now()
+        let attempts = (meta.retryAttempts ?? 0) + 1
+        let first = meta.firstRetryAt ?? at
+        meta.retryAttempts = attempts
+        meta.firstRetryAt = first
+        meta.lastRetryAt = at
+        if attempts >= Self.maxAttempts || at.timeIntervalSince(first) >= Self.retryWindow {
+            let id = meta.id
+            Log.history.warning("RetryQueue: giving up on \(id, privacy: .public) after \(attempts) attempt(s) (\(code, privacy: .public))")
+            fail(&meta, folder: folder, code: "retry_exhausted",
+                 message: "Stopped retrying automatically after \(attempts) attempts (last error: \(code)). Retry to try again.")
+            return .failed
+        }
+        if meta.status == .failed, !keepingCode { meta.errorCode = code }
+        store.persist(meta: meta, folder: folder)
+        return .transient
     }
 
     /// The user's manual Retry of one row: force a re-transcription from audio.

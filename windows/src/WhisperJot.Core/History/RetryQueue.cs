@@ -496,19 +496,29 @@ public sealed class RetryQueue : IDisposable
                     Fail(meta, folder, "model", config.Message);
                     return QueuedResult.Blocked(error as TranscriptionException
                         ?? new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, config.Message));
+                case RetryDisposition.Permanent when error is TranscriptionException { Kind: TranscriptionErrorKind.EmptyTranscript }:
+                    // The service answering now may not be the one this row was
+                    // waiting for, and may not know its language. One silent model
+                    // is an attempt, not a verdict, and the row keeps the code
+                    // that says what it waits for.
+                    return SpendAttempt(meta, folder, "empty", keepingCode: true);
                 case RetryDisposition.Permanent permanent:
                     Fail(meta, folder, permanent.Code, permanent.Message);
                     _logger.PermanentFailure(meta.Id, permanent.Code);
                     return QueuedResult.Failed;
                 case RetryDisposition.Transient transient:
-                    return RecordTransient(meta, folder, transient.Code);
+                    return SpendAttempt(meta, folder, transient.Code);
                 default:
                     throw new InvalidOperationException("Unknown retry disposition.");
             }
         }
     }
 
-    private QueuedResult RecordTransient(SessionMeta meta, string folder, string code)
+    /// <summary>
+    /// Counts one drain's failure against the row's budget. Queued rows stay
+    /// queued; failed rows carry a code that a later drain picks up again.
+    /// </summary>
+    private QueuedResult SpendAttempt(SessionMeta meta, string folder, string code, bool keepingCode = false)
     {
         var at = _time.GetUtcNow();
         var attempts = (meta.RetryAttempts ?? 0) + 1;
@@ -523,9 +533,7 @@ public sealed class RetryQueue : IDisposable
                 $"Stopped retrying automatically after {attempts} attempts (last error: {code}). Retry to try again.");
             return QueuedResult.Failed;
         }
-        // Keep the promise: queued rows stay queued; failed rows keep a
-        // transient code so the next drain picks them up again.
-        _store.Persist(counted.Status == SessionStatus.Failed ? counted with { ErrorCode = code } : counted, folder);
+        _store.Persist(counted.Status == SessionStatus.Failed && !keepingCode ? counted with { ErrorCode = code } : counted, folder);
         return QueuedResult.Transient;
     }
 

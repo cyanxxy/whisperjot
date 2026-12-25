@@ -205,7 +205,10 @@ public final class EngineHTTP: Sendable {
             throw TranscriptionError.timeout
         } catch let error as URLError {
             switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            // Not `.networkConnectionLost`: that is one dropped connection on a
+            // working network (a stale keep-alive socket), and as `.offline` the
+            // dictation was parked instead of sent again.
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
                 throw TranscriptionError.offline
             case .timedOut:
                 throw TranscriptionError.timeout

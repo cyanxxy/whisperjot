@@ -33,7 +33,12 @@ public struct RetentionPolicy: Sendable {
         meta: SessionMeta, folder: URL,
         audioRetentionDays: Int = SettingsStore().audioRetentionDays
     ) {
-        guard audioRetentionDays < 0, isPurgeEligible(meta, audioRetentionDays: audioRetentionDays) else { return }
+        // The meta on disk must hold the words too, not only the one in memory:
+        // if its write was refused (a full disk), the recording is the only
+        // copy of them that survives a relaunch.
+        guard audioRetentionDays < 0, isPurgeEligible(meta, audioRetentionDays: audioRetentionDays),
+              let onDisk = SessionMeta.read(from: folder),
+              isPurgeEligible(onDisk, audioRetentionDays: audioRetentionDays) else { return }
         _ = removeAudio(in: folder)
     }
 

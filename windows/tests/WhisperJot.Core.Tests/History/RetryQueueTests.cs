@@ -189,6 +189,24 @@ public sealed class RetryQueueTests : RetryFixture
         Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
     }
 
+    /// <summary>
+    /// The user switched to a service that knows fewer languages, which drains
+    /// the queue. Its silence must not cost the row the retry it was promised.
+    /// </summary>
+    [Fact]
+    public async Task An_empty_answer_spends_an_attempt_and_the_row_keeps_waiting()
+    {
+        var row = MakeRow(SessionStatus.Failed, "auth");
+        Stub.Answer(row, Throws(Error(TranscriptionErrorKind.EmptyTranscript)));
+        using var queue = MakeQueue();
+
+        await queue.DrainAsync(DrainTrigger.ApiKeyChanged, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionStatus.Failed, Meta(row).Status);
+        Assert.Equal("auth", Meta(row).ErrorCode);
+        Assert.Equal(1, Meta(row).RetryAttempts);
+    }
+
     [Fact]
     public async Task Auth_rows_are_retried_on_launch()
     {

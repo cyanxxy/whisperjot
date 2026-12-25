@@ -653,6 +653,7 @@ private final class ScriptedTransport: LiveTransport, @unchecked Sendable {
 /// Answers each request with the next scripted reply, in order. One test at a
 /// time loads it; XCTest runs a class's tests serially.
 final class ScriptedReplies: URLProtocol {
+    /// A negative status is a `URLError` code: no answer came back at all.
     typealias Reply = (status: Int, headers: [String: String], body: String)
     nonisolated(unsafe) private static var replies: [Reply] = []
     nonisolated(unsafe) private(set) static var served = 0
@@ -676,6 +677,10 @@ final class ScriptedReplies: URLProtocol {
         let reply = Self.replies[Self.served]
         Self.served += 1
         Self.bodies.append(Self.body(of: request))
+        guard reply.status >= 0 else {
+            client?.urlProtocol(self, didFailWithError: URLError(URLError.Code(rawValue: reply.status)))
+            return
+        }
         let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)
         if let response { client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
         client?.urlProtocol(self, didLoad: Data(reply.body.utf8))

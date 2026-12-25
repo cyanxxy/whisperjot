@@ -27,8 +27,10 @@ public sealed class EarconCuesTests
     {
         Assert.Equal(Earcon.Start, EarconCues.For(new Idle(), new Warming(), TimeSpan.Zero));
         Assert.Null(EarconCues.For(new Warming(), new Recording(false), Long));
-        Assert.Equal(Earcon.Stop, EarconCues.For(new Recording(false), new Finalizing(), Long));
-        Assert.Null(EarconCues.For(new Finalizing(), new Transcribing(), Long));
+        // The microphone is still open while finalizing: a sound there would be recorded.
+        Assert.Null(EarconCues.For(new Recording(false), new Finalizing(), Long));
+        Assert.Equal(Earcon.Stop, EarconCues.For(new Finalizing(), new Transcribing(), Long));
+        Assert.Equal(Earcon.Stop, EarconCues.For(new Finalizing(), new Done(DictationOutcome.Silent), Long));
         Assert.Equal(Earcon.Success, EarconCues.For(new Inserting(), new Done(DictationOutcome.Inserted), Long));
         Assert.Equal(Earcon.Success, EarconCues.For(new Inserting(), new Done(DictationOutcome.CopiedToClipboard), Long));
     }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import FluidAudio
 import XCTest
 @testable import JotCore
 
@@ -106,6 +107,28 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertEqual(result.cleanedTranscript, "hello")
         let calls = await counter.calls
         XCTAssertEqual(calls, 1)
+    }
+
+    // MARK: - Reading the clip
+
+    func testScanStopsAtTheFirstSpeech() async {
+        let samples = [Float](repeating: 0, count: VadManager.chunkSize * 10)
+        var heard: [Float] = [0.1, 0.2, 0.9]
+        let scan = await SileroSpeechDetector.scan(samples) { _ in heard.removeFirst() }
+        XCTAssertEqual(scan, .init(foundSpeech: true, chunksRead: 3, loudest: 0.9))
+    }
+
+    /// "No speech" discards the dictation, so it may only be said once every
+    /// sample was read, the short chunk at the end included.
+    func testScanReadsAQuietClipToTheEnd() async {
+        let samples = [Float](repeating: 0, count: VadManager.chunkSize * 3 + 10)
+        var read = 0
+        let scan = await SileroSpeechDetector.scan(samples) { chunk in
+            read += chunk.count
+            return 0.3
+        }
+        XCTAssertFalse(scan.foundSpeech)
+        XCTAssertEqual(read, samples.count)
     }
 
     // MARK: - Local model presence (no unsolicited downloads)

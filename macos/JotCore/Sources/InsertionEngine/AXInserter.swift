@@ -50,6 +50,9 @@ public enum AXInserter {
     static let quickChecks = 3
     static let patientChecks = 10
 
+    /// Fields that said "inserted" and changed nothing.
+    private static var falseReporters = FieldMemory()
+
     public static func insert(_ text: String, targetPID: pid_t?, bundleID: String?) async -> Result {
         let forcePaste = bundleID.map { AppQuirks.forcePaste.contains($0) } ?? false
         // The Chromium a11y wake now happens at session START (AccessibilityWaker),
@@ -101,6 +104,14 @@ public enum AXInserter {
         // (focus ownership was proven above).
         if forcePaste { return .notPossible }
 
+        // This field has lied before: paste now rather than spend the read-back
+        // finding out again. By field, not by app, because the next field over
+        // in the same browser may insert honestly.
+        if falseReporters.contains(element) {
+            Log.insertion.info("AXInserter: this field reported a false insert before — straight to paste")
+            return .notPossible
+        }
+
         // Readable value is the precondition for verification; without it we cannot
         // prove the insert landed, so we fall to paste rather than risk a double.
         guard let before = AXElement.stringAttribute(kAXValueAttribute, of: element) else { return .notPossible }
@@ -133,8 +144,27 @@ public enum AXInserter {
         }
         if verdict == .notPossible {
             Log.insertion.info("AXInserter: value unchanged after re-check — falling to paste")
+            // A slow answer says the app was busy, not that the field lies.
+            if !patient { falseReporters.remember(element) }
         }
         return verdict
+    }
+
+    /// The last few fields worth remembering. Two references to the same field
+    /// are equal however each was obtained; one the app rebuilds is simply new.
+    struct FieldMemory {
+        static let capacity = 16
+        private var fields: [AXUIElement] = []
+
+        func contains(_ field: AXUIElement) -> Bool {
+            fields.contains { CFEqual($0, field) }
+        }
+
+        mutating func remember(_ field: AXUIElement) {
+            guard !contains(field) else { return }
+            fields.append(field)
+            if fields.count > Self.capacity { fields.removeFirst() }
+        }
     }
 
     // MARK: - Decisions (pure, unit-tested)

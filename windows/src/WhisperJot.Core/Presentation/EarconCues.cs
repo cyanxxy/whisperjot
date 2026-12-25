@@ -22,7 +22,7 @@ public enum Earcon
 {
     /// <summary>Recording began.</summary>
     Start,
-    /// <summary>Recording stopped; transcribing.</summary>
+    /// <summary>The microphone closed.</summary>
     Stop,
     /// <summary>Hands-free locked in.</summary>
     Lock,
@@ -49,7 +49,9 @@ public static class EarconCues
         {
             (_, DictationState.Warming) => Earcon.Start,
             (DictationState.Recording { Locked: false } or DictationState.Warming, DictationState.Recording { Locked: true }) => Earcon.Lock,
-            (DictationState.Warming or DictationState.Recording, DictationState.Finalizing) => Earcon.Stop,
+            // Once the microphone is closed, not at key-up: there it was recorded over the last
+            // word and, through speakers, read as the user still talking.
+            (DictationState.Finalizing, DictationState.Transcribing or DictationState.Done { Outcome: DictationOutcome.Silent }) => Earcon.Stop,
             (_, DictationState.Done { Outcome: DictationOutcome.Inserted or DictationOutcome.CopiedToClipboard }) => Earcon.Success,
             (_, DictationState.Cancelled) when sessionAge > SilentCancelWindow => Earcon.Cancel,
             (_, DictationState.Failed) => Earcon.Error,

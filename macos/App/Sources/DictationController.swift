@@ -835,6 +835,16 @@ final class DictationController {
         }
         refreshStatus(for: state)
 
+        // The stop chime waits for the mic to close. Played at key-up it was
+        // recorded over the last word, and through speakers it read as the user
+        // still talking, which held the mic open longer.
+        if case .finalizing = previousState {
+            switch state {
+            case .transcribing, .done(.silent): earcons.play(.stop)
+            default: break
+            }
+        }
+
         switch state {
         case .idle:
             setPill(.idleDot)
@@ -862,7 +872,6 @@ final class DictationController {
             setPill(.listening(locked: locked))
 
         case .finalizing:
-            earcons.play(.stop)
             stopElapsedTimer()
             setPill(.processing)
             armSlowTimer()

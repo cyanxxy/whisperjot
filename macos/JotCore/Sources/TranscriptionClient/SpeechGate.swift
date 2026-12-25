@@ -131,22 +131,52 @@ public actor SileroSpeechDetector: SpeechDetecting {
     public func containsSpeech(cafURL: URL) async -> Bool? {
         guard let manager = ready() else { return nil }
         do {
-            // `process(_: URL)` resamples to 16 kHz mono itself, so the capture
-            // CAF goes in as it is.
-            let results = try await manager.process(cafURL)
-            guard !results.isEmpty else { return nil }
-            let speaking = results.filter { $0.probability >= Self.speechProbability }.count
-            let loudest = results.map(\.probability).max() ?? 0
-            let verdict = speaking >= 1
+            let samples = try AudioConverter().resampleAudioFile(cafURL)
+            guard !samples.isEmpty else { return nil }
+            let started = ContinuousClock.now
+            // The streaming call is the public way to run one chunk at a time; it
+            // carries the model's state exactly as `process(_: URL)` does.
+            var state = await manager.makeStreamState()
+            let scan = try await Self.scan(samples) { chunk in
+                let result = try await manager.processStreamingChunk(chunk, state: state)
+                state = result.state
+                return result.probability
+            }
             Log.transcription.info(
-                "speech detector: \(speaking, privacy: .public)/\(results.count, privacy: .public) chunks over \(Self.speechProbability, format: .fixed(precision: 2), privacy: .public), peak \(loudest, format: .fixed(precision: 2), privacy: .public) — \(verdict ? "speech" : "no speech", privacy: .public)"
+                "speech detector: \(scan.foundSpeech ? "speech" : "no speech", privacy: .public) after \(scan.chunksRead, privacy: .public) chunks in \(started.elapsedMilliseconds, privacy: .public) ms, peak \(scan.loudest, format: .fixed(precision: 2), privacy: .public)"
             )
-            return verdict
+            return scan.foundSpeech
         } catch {
             // A detector that failed decides nothing.
             Log.transcription.error("speech detector failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    struct Scan: Equatable {
+        var foundSpeech = false
+        var chunksRead = 0
+        var loudest: Float = 0
+    }
+
+    /// Reads until the first chunk with speech in it. One is enough for the
+    /// verdict, and the user is waiting for their words while this runs; only a
+    /// clip with nobody in it has to be read to the end.
+    static func scan(
+        _ samples: [Float], probability: ([Float]) async throws -> Float
+    ) async rethrows -> Scan {
+        var scan = Scan()
+        for start in stride(from: 0, to: samples.count, by: VadManager.chunkSize) {
+            let chunk = Array(samples[start..<min(start + VadManager.chunkSize, samples.count)])
+            let heard = try await probability(chunk)
+            scan.chunksRead += 1
+            scan.loudest = max(scan.loudest, heard)
+            if heard >= speechProbability {
+                scan.foundSpeech = true
+                break
+            }
+        }
+        return scan
     }
 
     /// The loaded model, or nil while it is not here yet — starting the local

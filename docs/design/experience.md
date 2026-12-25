@@ -95,7 +95,7 @@ Philosophy (Pixel sound team): simple, human, playful; short (<400ms), rounded a
 | Event | Musical spec | Envelope | Bootstrap file (CC-BY Material pack) |
 |---|---|---|---|
 | **start** (key down) | D5 grace → G5 rise (4th up, tonic landing — "Super G" lineage) | 160ms; attack 8ms, decay 220ms tail | `navigation_forward-selection-minimal` |
-| **stop** (release → processing) | G5 → D5 fall (mirror of start) | 140ms | `navigation_backward-selection-minimal` |
+| **stop** (mic closed after release → processing) | G5 → D5 fall (mirror of start) | 140ms | `navigation_backward-selection-minimal` |
 | **lock** (hands-free) | G4→B4→D5 ascending triad arpeggio | 240ms, 60ms note spacing | `state-change_confirm-down` |
 | **success** (text inserted) | Bright G5 tap over soft G4 octave undertone | 180ms | `state-change_confirm-up` |
 | **cancel** (Esc) | Single muted D4, felt-piano damp, −20¢ bend | 120ms | `navigation_cancel` / backward-selection |

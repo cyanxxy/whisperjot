@@ -775,6 +775,20 @@ final class AXInserterDecisionTests: XCTestCase {
         XCTAssertEqual(AXInserter.readBackVerdict(before: "a", after: "a"), .notPossible)
     }
 
+    /// Every dictation asks macOS for the focused field afresh, so a field has to
+    /// be recognised from a new reference, and only that field.
+    func testAFieldThatLiedIsRecognisedFromANewReference() {
+        var memory = AXInserter.FieldMemory()
+        memory.remember(AXUIElementCreateApplication(100))
+        XCTAssertTrue(memory.contains(AXUIElementCreateApplication(100)))
+        XCTAssertFalse(memory.contains(AXUIElementCreateApplication(101)))
+
+        for pid in 200..<(200 + pid_t(AXInserter.FieldMemory.capacity)) {
+            memory.remember(AXUIElementCreateApplication(pid))
+        }
+        XCTAssertFalse(memory.contains(AXUIElementCreateApplication(100)), "the oldest field is let go")
+    }
+
     func testASlowSetGetsTheLongerReadBack() {
         XCTAssertGreaterThan(AXInserter.patientChecks, AXInserter.quickChecks)
     }

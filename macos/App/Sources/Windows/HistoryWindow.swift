@@ -92,7 +92,7 @@ struct HistoryPane: View {
                 TextField("Search your dictations", text: $query)
                     .textFieldStyle(.plain)
                     .jotFont(.body)
-                    .onChange(of: query) { _, _ in reload() }
+                    .onChange(of: query) { _, _ in reloadRecords() }
             }
             .padding(.horizontal, JotUI.Spacing.s)
             .padding(.vertical, 7)
@@ -405,8 +405,14 @@ struct HistoryPane: View {
         pasteboard.setString(text, forType: .string)
     }
 
-    private func reload() {
+    /// The list alone. The totals above it read every transcript ever kept, and
+    /// a search does not change them.
+    private func reloadRecords() {
         records = store.records(matching: query.isEmpty ? nil : query)
+    }
+
+    private func reload() {
+        reloadRecords()
         stats = store.stats()
         // An open sheet follows the row. Left on the copy taken when it opened,
         // a retry that landed meanwhile stayed invisible, and Fix then edited

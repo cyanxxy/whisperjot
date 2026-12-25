@@ -83,7 +83,7 @@ public sealed partial class KeyboardHook : IDisposable
     /// <param name="onIntent">
     /// Receives each intent and the press it belongs to, on the hook thread. It
     /// must return at once: post the intent to the coordinator's thread and come
-    /// back. The press goes back with <see cref="ResetGrammar"/> and <see cref="SessionEnded"/>.
+    /// back. The press goes back with <see cref="ResetGrammar"/> and <see cref="UpdateSession"/>.
     /// </param>
     /// <param name="time">Monotonic time for the grammar and its timers.</param>
     /// <param name="logger">Diagnostics.</param>
@@ -116,17 +116,11 @@ public sealed partial class KeyboardHook : IDisposable
     /// <summary>Turns the opt-in double-tap lock on or off.</summary>
     public void SetDoubleTapLock(bool enabled) => Post(() => _keyboard.Router.DoubleTapLockEnabled = enabled);
 
-    /// <summary>Tells the hook a session it cannot see is in flight, so Esc still cancels it.</summary>
-    public void SetExternalSessionActive(bool active) => Post(() => _keyboard.Router.ExternalSessionActive = active);
+    /// <summary>Publishes Esc and lock ownership before the next key is classified.</summary>
+    public void UpdateSession(HotkeySession session) => _keyboard.Router.UpdateSession(session);
 
     /// <summary>The coordinator refused <paramref name="press"/>'s begin (see <see cref="HotkeySessionSync.ShouldResetGrammar"/>).</summary>
     public void ResetGrammar(int press) => Post(() => _keyboard.Router.ResetGrammar(press));
-
-    /// <summary>
-    /// The coordinator stopped capturing <paramref name="press"/>'s session by
-    /// other means (see <see cref="HotkeySessionSync.ShouldEndGrammarSession"/>).
-    /// </summary>
-    public void SessionEnded(int press) => Post(() => Emit(_keyboard.Router.SessionEnded(press)));
 
     /// <summary>
     /// Reinstalls the hook now: call on lock or sleep, and with

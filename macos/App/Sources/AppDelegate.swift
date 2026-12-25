@@ -93,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// before either ran. Wait for them (never for the network), capped so a
     /// wedged audio engine can never block quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        dictationController?.coordinator.beginTermination()
         guard let controller = dictationController, controller.needsTerminationGrace else {
             return .terminateNow
         }

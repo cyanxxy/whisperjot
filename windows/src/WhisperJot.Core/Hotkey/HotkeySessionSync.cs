@@ -21,12 +21,8 @@ namespace WhisperJot.Core.Hotkey;
 public static class HotkeySessionSync
 {
     /// <summary>
-    /// The coordinator refused the grammar's begin. Should the press be dropped?
-    /// Normally yes: the press armed a phantom session, and a Space-lock on it
-    /// would strand the grammar locked and eat the next dictation. The exception
-    /// is a UI-started hands-free recording (or one still warming with its lock
-    /// latched): the grammar never saw it begin, so this press is the user's stop
-    /// gesture, and its release must still be classified.
+    /// A busy begin normally arms a phantom session. For hands-free started
+    /// from the UI, keep it as a stop on a tap, hold or another lock gesture.
     /// </summary>
     public static bool ShouldResetGrammar(DictationState afterRefusedBeginIn, bool handsFreePending = false) =>
         afterRefusedBeginIn switch
@@ -56,3 +52,6 @@ public static class HotkeySessionSync
 
     private static bool IsCapturing(DictationState state) => state is DictationState.Warming or DictationState.Recording;
 }
+
+/// <summary>Esc ownership and the most recent retired press, read together by the hook.</summary>
+public sealed record HotkeySession(int? CancelPress, int? EndedPress);

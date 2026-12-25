@@ -1297,3 +1297,159 @@ extension DictationCoordinatorTests {
         XCTAssertEqual(inserter.insertedText, "Please review this.")
     }
 }
+
+extension DictationCoordinatorTests {
+    func testSessionReplayRekey() async {
+        let engine = EventTapEngine()
+        let (events, sink) = AsyncStream<HotkeyIntent>.makeStream()
+        engine.onIntent = { [weak engine] intent, _ in
+            if intent == .begin { engine?.setKey(.rightOption) }
+            sink.yield(intent)
+        }
+        _ = engine.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: ProcessInfo.processInfo.systemUptime)
+        sink.finish()
+        var delivered: [HotkeyIntent] = []
+        for await intent in events { delivered.append(intent) }
+        XCTAssertEqual(delivered, [.begin, .shortTapHint])
+    }
+
+    func testSessionReplayRelock() async {
+        for double in [false, true] {
+            let c = makeCoordinator()
+            var r = HotkeyRouter()
+            r.doubleTapLockEnabled = double
+            XCTAssertTrue(c.handle(.begin))
+            c.handle(.lockIn)
+            await pump()
+            let down = r.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 0).effects
+            XCTAssertTrue(c.handle(down.intents[0], press: down.press))
+            XCTAssertFalse(HotkeySessionSync.shouldResetGrammar(afterRefusedBeginIn: c.state))
+            if double {
+                XCTAssertNotNil(r.flagsChanged(keyCode: 63, flags: [], at: 0.09).effects.armTimer)
+                c.handle(r.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 0.21).effects.intents[0], press: r.processor.press)
+            } else {
+                c.handle(r.keyDown(keyCode: 49, flags: .maskSecondaryFn, isAutorepeat: false, at: 1).effects.intents[0], press: r.processor.press)
+            }
+            XCTAssertTrue(r.flagsChanged(keyCode: 63, flags: [], at: 2).effects.intents.isEmpty)
+            XCTAssertEqual(c.state, .finalizing)
+            c.handle(.cancel)
+            await c.prepareForTermination()
+        }
+    }
+
+    func testSessionReplayLateNotice() async {
+        let c = makeCoordinator()
+        let engine = EventTapEngine()
+        c.onHotkeyState = { engine.updateSession(cancelPress: $0, endedPress: $1) }
+        let down = engine.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 0).effects
+        c.handle(down.intents[0], press: down.press)
+        await pump()
+        let lock = engine.keyDown(keyCode: 49, flags: .maskSecondaryFn, isAutorepeat: false, at: 1).effects
+        c.handle(lock.intents[0], press: lock.press)
+        _ = engine.flagsChanged(keyCode: 63, flags: [], at: 2)
+        XCTAssertEqual(c.state, .recording(locked: true))
+        c.handle(.cancel)
+        XCTAssertTrue(c.state.isTerminal)
+        XCTAssertFalse(engine.keyDown(keyCode: 53, flags: [], isAutorepeat: false, at: 3).consume)
+        XCTAssertEqual(engine.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 3).effects.intents, [.begin])
+        await c.prepareForTermination()
+    }
+
+    func testSessionReplayAlreadyClassifiedStopExplainsWhyNoRecordingStarted() async {
+        let c = makeCoordinator()
+        c.handle(.begin, press: 1)
+        c.handle(.lockIn, press: 1)
+        c.handle(.cancel)
+        XCTAssertFalse(c.handle(.finalize, press: 1))
+        XCTAssertEqual(c.coachingHint, "Recording already ended — press again to dictate")
+        await c.prepareForTermination()
+    }
+
+    func testSessionReplayOldRelease() async {
+        let c = makeCoordinator()
+        var r = HotkeyRouter()
+        c.handle(r.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 0).effects.intents[0], press: r.processor.press)
+        await pump()
+        let previous = c.state
+        c.handle(.cancel)
+        capture = FakeCapture()
+        XCTAssertTrue(c.handle(.begin))
+        c.handle(.lockIn)
+        XCTAssertFalse(HotkeySessionSync.shouldEndGrammarSession(from: previous, to: .cancelled, live: c.state))
+        await pump()
+        XCTAssertEqual(c.state, .recording(locked: true))
+        c.handle(r.flagsChanged(keyCode: 63, flags: [], at: 2).effects.intents[0], press: r.processor.press)
+        XCTAssertEqual(c.state, .recording(locked: true))
+        await c.prepareForTermination()
+    }
+
+    func testSessionReplayOldDevice() async {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        let old = capture
+        c.handle(.cancel)
+        capture = FakeCapture()
+        c.handle(.begin)
+        await pump()
+        old?.onLevel?(1)
+        old?.onDeviceChange?("old input")
+        old?.onWriteFailure?()
+        old?.onEngineDied?("old engine")
+        await pump()
+        XCTAssertNotEqual(c.coachingHint, "old input")
+        XCTAssertEqual(c.micLevel, 0)
+        XCTAssertEqual(c.state, .recording(locked: false))
+        c.handle(.cancel)
+        await c.prepareForTermination()
+    }
+
+    func testSessionReplayQuit() async {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        await c.prepareForTermination()
+        XCTAssertEqual(c.state, .finalizing)
+        XCTAssertEqual(capture.stopCount, 1)
+    }
+
+    func testSessionReplayQuitDuringCancel() async {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        capture.stopDelayNanos = 100_000_000
+        c.handle(.cancel)
+        let quit = Task { await c.prepareForTermination() }
+        await pump()
+        capture = FakeCapture()
+        XCTAssertFalse(c.handle(.begin))
+        XCTAssertEqual(c.coachingHint, "Can’t start dictation while quitting")
+        await quit.value
+        XCTAssertFalse(capture.started)
+        XCTAssertEqual(capture.stopCount, 0)
+        XCTAssertFalse(c.needsTerminationGrace)
+        c.handle(.cancel)
+        await c.prepareForTermination()
+    }
+}
+
+extension DictationCoordinatorTests {
+    func testSessionReplayOldTimer() async {
+        let c = makeCoordinator()
+        var r = HotkeyRouter()
+        r.doubleTapLockEnabled = true
+        c.handle(r.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: 0).effects.intents[0], press: r.processor.press)
+        await pump()
+        XCTAssertNotNil(r.flagsChanged(keyCode: 63, flags: [], at: 0.09).effects.armTimer)
+        let previous = c.state
+        c.handle(.cancel)
+        capture = FakeCapture()
+        XCTAssertTrue(c.handle(.begin))
+        c.handle(.lockIn)
+        XCTAssertFalse(HotkeySessionSync.shouldEndGrammarSession(from: previous, to: .cancelled, live: c.state))
+        await pump()
+        c.handle(r.doubleTapTimeout(at: 0.59).intents[0], press: r.processor.press)
+        XCTAssertEqual(c.state, .recording(locked: true))
+        await c.prepareForTermination()
+    }
+}

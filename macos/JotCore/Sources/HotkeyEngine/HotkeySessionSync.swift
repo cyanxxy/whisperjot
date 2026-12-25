@@ -20,17 +20,9 @@ import Foundation
 /// app must correct the grammar's picture — pure, so they are tested here
 /// rather than buried in DictationController.
 public enum HotkeySessionSync {
-    /// The coordinator refused the grammar's `.begin`. Should the press be dropped?
-    ///
-    /// Normally yes: the press armed a phantom session (secure field, a session
-    /// already in flight) and a Space-lock on it would strand the grammar in
-    /// `.locked`, eating the next dictation. The exception is a UI-started
-    /// hands-free recording (pill dot, menu): the grammar never saw that session
-    /// begin, so this press IS the user's stop gesture. Keep it — its release
-    /// classifies as `.shortTapHint` (tap) or `.finalize` (hold), and the
-    /// coordinator turns both into a finalize for a locked recording. Resetting
-    /// it left the release with nothing to say, and fn could never stop the
-    /// session the README says it stops.
+    /// A busy begin normally arms a phantom session. The exception is
+    /// hands-free started from the UI. Keep that press as a stop, whether
+    /// the grammar reports a tap, a hold or another lock gesture.
     ///
     /// `handsFreePending` (`DictationCoordinator.isHandsFreePending`) covers
     /// the same session a beat earlier — still `.warming`, its lock-in latched

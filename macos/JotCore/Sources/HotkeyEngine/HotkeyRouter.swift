@@ -42,7 +42,7 @@ public struct HotkeyRouter {
     /// Set by the app while a session is in flight beyond the grammar's view
     /// (transcribing/inserting, or UI-started hands-free) so Esc still cancels
     /// (audit L8/L13 — the machine supported cancel, the tap never delivered it).
-    public var externalSessionActive = false
+    var externalPress: Int?
     /// Keys whose initial key-down we consumed (Esc, a locking Space): their
     /// autorepeats and key-up are ours too.
     private var swallowedKeyCodes: Set<Int64> = []
@@ -155,10 +155,10 @@ public struct HotkeyRouter {
         }
         // Esc cancels grammar sessions AND externally-tracked ones
         // (in-flight transcription, UI-started hands-free).
-        if keyCode == Self.escKeyCode, externalSessionActive, !processor.isSessionActive {
+        if keyCode == Self.escKeyCode, let externalPress, !processor.isSessionActive {
             var fx = HotkeyProcessor.Effects()
             fx.intents = [.cancel]
-            fx.press = processor.press
+            fx.press = externalPress
             return Decision(consume: true, effects: fx)
         }
         guard processor.isSessionActive else { return .pass }

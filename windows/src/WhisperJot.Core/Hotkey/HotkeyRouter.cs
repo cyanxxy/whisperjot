@@ -52,7 +52,7 @@ public readonly record struct RouteDecision(bool Consume, HotkeyEffects Effects)
 /// <summary>
 /// Decides, per key event, whether the hook swallows it and what it means to
 /// the grammar. Pure apart from its own state, so the hook stays a thin shell.
-/// Not thread-safe; owned by the hook's thread.
+/// The hook thread owns the grammar. Only UpdateSession runs on the owner thread.
 /// </summary>
 /// <remarks>
 /// Unlike the macOS router, the dictation key itself always passes through.
@@ -85,11 +85,10 @@ public sealed class HotkeyRouter
     /// <summary>Edge detector for the dictation key.</summary>
     public bool KeyIsDown { get; private set; }
 
-    /// <summary>
-    /// Set by the app while a session is in flight beyond the grammar's view
-    /// (transcribing, or UI-started hands-free) so Esc still cancels it.
-    /// </summary>
-    public bool ExternalSessionActive { get; set; }
+    private volatile HotkeySession _session = new(null, null);
+
+    /// <summary>Owner thread. Publish without waiting for the hook's message pump.</summary>
+    public void UpdateSession(HotkeySession session) => _session = session;
 
     /// <summary>The opt-in double-tap lock.</summary>
     public bool DoubleTapLockEnabled
@@ -172,6 +171,11 @@ public sealed class HotkeyRouter
     /// <summary>A key-down that did not come from this app's own synthetic input.</summary>
     public RouteDecision KeyDown(KeyStroke stroke, TimeSpan now)
     {
+        var session = _session;
+        if (session.EndedPress is int ended && Processor.IsSessionActive)
+        {
+            Processor.SessionEnded(ended);
+        }
         var isAutorepeat = !_down.Add(stroke.KeyId);
         if (stroke.Class == KeyClass.Hotkey)
         {
@@ -193,7 +197,7 @@ public sealed class HotkeyRouter
         // A fresh press starts over: a stale entry (its release lost while the
         // hook was off) must not outlive the next real press of that key.
         _swallowed.Remove(stroke.KeyId);
-        var decision = Classify(stroke, now);
+        var decision = Classify(stroke, now, session.CancelPress);
         if (decision.Consume)
         {
             _swallowed.Add(stroke.KeyId);
@@ -220,7 +224,7 @@ public sealed class HotkeyRouter
         return _swallowed.Remove(stroke.KeyId) ? new RouteDecision(true, HotkeyEffects.None) : RouteDecision.Pass;
     }
 
-    private RouteDecision Classify(KeyStroke stroke, TimeSpan now)
+    private RouteDecision Classify(KeyStroke stroke, TimeSpan now, int? cancelPress)
     {
         // Space while the dictation key is held is the hands-free lock, unless
         // another modifier is down (a chord) or the key went down only just now
@@ -232,9 +236,9 @@ public sealed class HotkeyRouter
             return new RouteDecision(effects.Intent == HotkeyIntent.LockIn, effects);
         }
         // Esc cancels grammar sessions and externally tracked ones alike.
-        if (stroke.Class == KeyClass.Escape && ExternalSessionActive && !Processor.IsSessionActive)
+        if (stroke.Class == KeyClass.Escape && cancelPress.HasValue && !Processor.IsSessionActive)
         {
-            return new RouteDecision(true, new HotkeyEffects(HotkeyIntent.Cancel) { Press = Processor.Press });
+            return new RouteDecision(true, new HotkeyEffects(HotkeyIntent.Cancel) { Press = cancelPress.Value });
         }
         if (!Processor.IsSessionActive || stroke.Class == KeyClass.Modifier)
         {

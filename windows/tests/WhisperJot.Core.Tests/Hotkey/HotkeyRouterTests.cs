@@ -171,7 +171,7 @@ public sealed class HotkeyRouterTests
     [Fact]
     public void Esc_cancels_an_external_session_and_its_repeats_are_swallowed()
     {
-        _router.ExternalSessionActive = true;
+        _router.UpdateSession(new HotkeySession(-1, null));
         var esc = Down(KeyClass.Escape, Esc, 0);
         Assert.True(esc.Consume);
         Assert.Equal(HotkeyIntent.Cancel, esc.Effects.Intent);

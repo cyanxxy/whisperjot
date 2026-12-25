@@ -60,11 +60,6 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<GgufModel>? _imported;
 
-    /// <summary>
-    /// The newest hotkey press whose intent has reached the coordinator; the
-    /// grammar ignores a session-ended notice about any earlier one. Owner thread.
-    /// </summary>
-    private int _latestPress;
     private ITimer? _retentionTimer;
     private int _retentionDays;
     /// <summary>The settings as last seen, to tell which change came in.</summary>
@@ -495,6 +490,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             return;
         }
+        Coordinator.BeginTermination();
         Settings.Changed -= OnSettingsChanged;
         ModelDownloads.CancelAll();
         await _lifetime.CancelAsync();
@@ -609,11 +605,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <summary>The hook thread's intents, delivered on the owner thread.</summary>
     private void OnHotkeyIntent(HotkeyIntent intent, int press) => _owner.Post(_ =>
     {
-        // The newest press heard of: what a session-ended notice names.
-        _latestPress = Math.Max(_latestPress, press);
-        var accepted = Coordinator.Handle(intent);
-        if (intent == HotkeyIntent.Begin && !accepted
-            && HotkeySessionSync.ShouldResetGrammar(Coordinator.State, Coordinator.IsHandsFreePending))
+        if (!Coordinator.Handle(intent, press) && intent == HotkeyIntent.Begin)
         {
             Hook.ResetGrammar(press);
         }
@@ -644,14 +636,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             return;
         }
-        // Changed is raised synchronously on the owner, so the state seen here is live.
-        if (HotkeySessionSync.ShouldEndGrammarSession(_lastState, state, live: state))
-        {
-            Hook.SessionEnded(_latestPress);
-        }
-        // Esc must still cancel work the grammar never saw (a recording started
-        // from the pill) or no longer sees (transcribing), and only that work.
-        Hook.SetExternalSessionActive(HotkeySessionSync.EscCancels(state));
+        Hook.UpdateSession(Coordinator.HotkeySession);
         _lastState = state;
     }
 

@@ -60,12 +60,8 @@ final class HotkeySessionSyncTests: XCTestCase {
     /// DictationController's intent loop, verbatim in shape.
     private func deliver(_ decision: HotkeyRouter.Decision) {
         for intent in decision.effects.intents {
-            let accepted = coordinator.handle(intent)
-            if !accepted, intent == .begin,
-               HotkeySessionSync.shouldResetGrammar(
-                   afterRefusedBeginIn: coordinator.state,
-                   handsFreePending: coordinator.isHandsFreePending
-               ) {
+            let accepted = coordinator.handle(intent, press: decision.effects.press)
+            if !accepted, intent == .begin {
                 router.resetGrammar(press: decision.effects.press)
             }
         }
@@ -146,7 +142,7 @@ final class HotkeySessionSyncTests: XCTestCase {
     /// must carry it, or the user cannot cancel a session they can see.
     func testEscCancelsUIStartedHandsFreeWhileWarming() {
         startHandsFreeFromUIStillWarming()
-        router.externalSessionActive = true // what DictationController sets for .warming
+        router.externalPress = -1 // what DictationController sets for .warming
         deliver(router.keyDown(keyCode: 53, flags: [], isAutorepeat: false, at: 10))
         XCTAssertEqual(coordinator.state, .cancelled)
     }

@@ -134,7 +134,9 @@ public final class RetryQueue {
     private let audioRetentionDays: () -> Int
     private let currentProvider: () -> SettingsStore.TranscriptionProvider
     private var draining = false
-    private var lastPathSatisfied = false
+    private(set) var connectionGeneration = 0
+    private var lateArrivals: Set<String> = []
+    private var lastPathStatus = NWPath.Status.unsatisfied
     /// The monitor has reported at least once. Before that, `currentPath` is a
     /// placeholder that reads unsatisfied whatever the network is doing.
     private var pathKnown = false
@@ -185,21 +187,30 @@ public final class RetryQueue {
         monitor.cancel()
     }
 
-    private var isOnline: Bool {
+    var isOnline: Bool {
         if let isOnlineOverride { return isOnlineOverride() }
         // Unknown is not offline. Guessing offline turns a row's real failure
         // into "waiting for network"; guessing online costs one attempt.
-        guard pathKnown else { return true }
-        return monitor.currentPath.status == .satisfied
+        return Self.isUsable(pathKnown ? monitor.currentPath.status : nil)
+    }
+
+    // Apple NWPath.Status (2026-12-25): a new connection can activate
+    // .requiresConnection. Only .unsatisfied confirms an outage.
+    static func isUsable(_ status: NWPath.Status?) -> Bool {
+        status != .unsatisfied
+    }
+
+    /// A way out appeared: a satisfied path, or any usable one after none.
+    static func isRestored(from was: NWPath.Status, to now: NWPath.Status) -> Bool {
+        now != was && isUsable(now) && (was == .unsatisfied || now == .satisfied)
     }
 
     private func startMonitoring() {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let satisfied = path.status == .satisfied
-                let cameOnline = satisfied && !self.lastPathSatisfied
-                self.lastPathSatisfied = satisfied
+                let cameOnline = Self.isRestored(from: self.lastPathStatus, to: path.status)
+                self.lastPathStatus = path.status
                 self.pathKnown = true
                 // Before start(), the launch drain is still to come and covers
                 // everything a network-restored drain would send.
@@ -218,16 +229,31 @@ public final class RetryQueue {
     }
 
     public func drain(trigger: DrainTrigger = .networkRestored) async {
+        // Launch covers path changes suppressed while recovery was running.
+        if trigger == .networkRestored || trigger == .launch { connectionGeneration += 1 }
         pendingTriggers.insert(trigger)
+        await runPending()
+    }
+
+    /// The reconnect may already have queried History before this row landed.
+    /// Catch up just this row, without retrying unrelated failures.
+    func didPark(_ id: UUID, since generation: Int) {
+        guard generation != connectionGeneration, isOnline else { return }
+        lateArrivals.insert(id.uuidString)
+        Task { await runPending() }
+    }
+
+    private func runPending() async {
         guard !draining else { return }
         draining = true
-        // Rows that already failed transiently in this cycle are not re-sent by
-        // a follow-up trigger — that would burn their attempt budget twice in a
-        // row for nothing. Walled rows are NOT recorded: the follow-up may be
-        // exactly the signal that lifts the wall.
-        var attempted: Set<String> = []
-        while let current = takeNextPendingTrigger() {
-            await runDrain(current, attempted: &attempted)
+        // Only a new path can retry a connection failure in the same cycle.
+        // Walled rows stay eligible for a trigger that can lift their wall.
+        var attempted: [String: Attempt] = [:]
+        while !pendingTriggers.isEmpty || !lateArrivals.isEmpty {
+            let trigger = takeNextPendingTrigger()
+            let only = trigger == nil ? lateArrivals : nil
+            lateArrivals.removeAll()
+            await runDrain(trigger ?? .networkRestored, only: only, attempted: &attempted)
         }
         draining = false
     }
@@ -238,24 +264,30 @@ public final class RetryQueue {
         return next
     }
 
-    private func runDrain(_ trigger: DrainTrigger, attempted: inout Set<String>) async {
+    private enum Attempt { case connection(Int), other }
+
+    private func runDrain(_ trigger: DrainTrigger, only: Set<String>?, attempted: inout [String: Attempt]) async {
         // "quota" rows are always fetched; process() decides whether this
         // trigger or a new quota day lets them go.
         let codes = trigger.failedCodes.union(["quota"])
         let retryable = store.retryableRecords(failedCodes: codes.sorted())
-            .filter { !attempted.contains($0.id) }
+            .filter { only?.contains($0.id) ?? true }
         guard !retryable.isEmpty else { return }
         var recoveredCount = 0
         defer { if recoveredCount > 0 { onDrained?(recoveredCount) } }
 
         for record in retryable {
+            if let prior = attempted[record.id] {
+                guard trigger == .launch || trigger == .networkRestored,
+                      case .connection(let generation) = prior, generation != connectionGeneration else { continue }
+            }
             switch await processQueued(record, trigger: trigger) {
             case .recovered:
                 recoveredCount += 1
             case .failed, .skipped:
                 continue
-            case .transient:
-                attempted.insert(record.id)
+            case .transient(let cause):
+                attempted[record.id] = cause
                 continue
             case .offline:
                 Log.history.info("RetryQueue: offline — pausing drain")
@@ -285,6 +317,8 @@ public final class RetryQueue {
         case recoveredPartly
         /// Offline: the row now waits for the network and drains automatically.
         case queuedForNetwork
+        /// A one-time request to another service went offline. The original still owns the queue entry.
+        case waitingForOriginalService
         /// Offline, and the row already has its words — nothing changed.
         case offline
         /// Account/config wall — `onDrainBlocked` has told the user which.
@@ -309,26 +343,26 @@ public final class RetryQueue {
     /// second opinion, not for the stored transcript back). Shares the
     /// draining guard so it can't double-process a record the drain is
     /// already sending (audit L20).
-    public func retrySingle(_ record: DictationRecord) async -> RetryOutcome {
+    public func retrySingle(_ record: DictationRecord, provider: SettingsStore.TranscriptionProvider? = nil) async -> RetryOutcome {
         guard !draining else { return .busy }
         // History shows a row as soon as it has a transcript — while the
         // coordinator is still inserting it. A re-upload then would race the
         // coordinator's own final meta write, and whichever landed last won.
         guard !isInFlight(record) else { return .inFlight }
         draining = true
-        let outcome = await processManual(record)
+        let outcome = await processManual(record, provider: provider ?? currentProvider())
         draining = false
         // Signals that arrived meanwhile still run — but the user's notice for
         // THIS row must not wait behind a whole drain.
-        if let next = DrainTrigger.next(from: pendingTriggers) {
-            Task { await self.drain(trigger: next) }
+        if !pendingTriggers.isEmpty || !lateArrivals.isEmpty {
+            Task { await self.runPending() }
         }
         return outcome
     }
 
     // MARK: - Processing
 
-    private enum ProcessResult { case recovered, failed, skipped, transient, offline, throttled, blocked(TranscriptionError) }
+    private enum ProcessResult { case recovered, failed, skipped, transient(Attempt), offline, throttled, blocked(TranscriptionError) }
 
     /// The automatic drain's handling of one row.
     private func processQueued(_ record: DictationRecord, trigger: DrainTrigger) async -> ProcessResult {
@@ -360,9 +394,16 @@ public final class RetryQueue {
         }
         // Waits, promise intact, for the service it was made for; Retry in
         // History sends it to the one chosen now.
-        guard meta.mayGo(to: currentProvider()) else { return .skipped }
+        let provider = currentProvider()
+        guard meta.mayGo(to: provider) else { return .skipped }
+        if let first = meta.firstRetryAt, now().timeIntervalSince(first) >= Self.retryWindow {
+            fail(&meta, folder: folder, code: "retry_exhausted",
+                 message: "Stopped retrying automatically after 24 hours. Retry to try again.")
+            return .failed
+        }
+        let generation = connectionGeneration
         do {
-            try await transcribe(&meta, cafURL: cafURL)
+            try await transcribe(&meta, cafURL: cafURL, provider: provider)
             return finish(meta, folder: folder) ? .recovered : .skipped
         } catch {
             switch RetryDisposition.classify(error, online: isOnline) {
@@ -390,7 +431,14 @@ public final class RetryQueue {
                 Log.history.warning("RetryQueue: permanent failure (\(code, privacy: .public)) for \(meta.id, privacy: .public)")
                 return .failed
             case .transient(let code):
-                return spendAttempt(&meta, folder: folder, code: code)
+                // EngineHTTP reports URL errors as numbers. HTTP responses and
+                // malformed replies share the network code but a new path cannot fix them.
+                let cause: Attempt = switch error as? TranscriptionError {
+                case .timeout: .connection(generation)
+                case .network(let detail) where Int(detail) != nil: .connection(generation)
+                default: .other
+                }
+                return spendAttempt(&meta, folder: folder, code: code, cause: cause)
             }
         }
     }
@@ -398,7 +446,7 @@ public final class RetryQueue {
     /// Counts one drain's failure against the row's budget. Queued rows stay
     /// queued; failed rows carry a code that a later drain picks up again.
     private func spendAttempt(
-        _ meta: inout SessionMeta, folder: URL, code: String, keepingCode: Bool = false
+        _ meta: inout SessionMeta, folder: URL, code: String, keepingCode: Bool = false, cause: Attempt = .other
     ) -> ProcessResult {
         let at = now()
         let attempts = (meta.retryAttempts ?? 0) + 1
@@ -415,11 +463,11 @@ public final class RetryQueue {
         }
         if meta.status == .failed, !keepingCode { meta.errorCode = code }
         store.persist(meta: meta, folder: folder)
-        return .transient
+        return .transient(cause)
     }
 
     /// The user's manual Retry of one row: force a re-transcription from audio.
-    private func processManual(_ record: DictationRecord) async -> RetryOutcome {
+    private func processManual(_ record: DictationRecord, provider: SettingsStore.TranscriptionProvider) async -> RetryOutcome {
         let folder = record.folderURL
         guard var meta = SessionMeta.read(from: folder) else {
             return FileManager.default.fileExists(atPath: folder.path)
@@ -436,10 +484,14 @@ public final class RetryQueue {
             }
             return .audioGone(hasText: hadText)
         }
-        meta.provider = currentProvider().rawValue
+        // Asking again starts a new budget, or a day-old row would be given up
+        // on at the very reconnect the notice promised to send it on.
+        meta.retryAttempts = nil
+        meta.firstRetryAt = nil
         var attempt = meta
+        attempt.provider = provider.rawValue
         do {
-            try await transcribe(&attempt, cafURL: cafURL, askedForAgain: true)
+            try await transcribe(&attempt, cafURL: cafURL, provider: provider, askedForAgain: true)
             // `attempt` was built from meta read before the upload. Writing it
             // now would put back the text the user just corrected, and nothing
             // would say so.
@@ -477,12 +529,14 @@ public final class RetryQueue {
                 meta.status = .queuedForRetry
                 meta.errorCode = "offline"
                 guard store.persist(meta: meta, folder: folder) else { return .deleted }
-                return .queuedForNetwork
+                return meta.mayGo(to: provider) ? .queuedForNetwork : .waitingForOriginalService
             case .accountWall(let wall, let code):
                 // A row already queued keeps its promise; anything else (incl.
                 // an older crash interruption, which no automatic drain picks
                 // up) becomes a failed row the lifting signal WILL re-send.
-                if !(meta.status == .queuedForRetry && meta.errorCode != "recovered") {
+                if meta.status == .queuedForRetry, meta.errorCode != "recovered" {
+                    store.persist(meta: meta, folder: folder)
+                } else {
                     fail(&meta, folder: folder, code: code, message: nil)
                 }
                 onDrainBlocked?(wall)
@@ -515,8 +569,12 @@ public final class RetryQueue {
         return Self.inFlightStatuses.contains(meta.status)
     }
 
-    private func transcribe(_ meta: inout SessionMeta, cafURL: URL, askedForAgain: Bool = false) async throws {
-        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, askedForAgain: askedForAgain)
+    private func transcribe(
+        _ meta: inout SessionMeta, cafURL: URL, provider: SettingsStore.TranscriptionProvider, askedForAgain: Bool = false
+    ) async throws {
+        let result = try await transcription.transcribeSaved(
+            meta, cafURL: cafURL, provider: provider, askedForAgain: askedForAgain
+        )
         onTranscriptionSucceeded?()
         meta.applyRecovered(result)
     }

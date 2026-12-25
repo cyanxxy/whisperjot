@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Session;
@@ -35,6 +36,9 @@ public sealed record DictationContext(
     int? TargetProcessId = null,
     IReadOnlyList<string>? ScreenTerms = null)
 {
+    /// <summary>The destination authorized before speech detection or file I/O.</summary>
+    public TranscriptionProvider? Provider { get; init; }
+
     /// <summary>No target known (recovery, retry from History).</summary>
     public static DictationContext Empty { get; } = new();
 

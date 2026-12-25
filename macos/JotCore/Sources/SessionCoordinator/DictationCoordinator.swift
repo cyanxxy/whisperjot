@@ -202,6 +202,9 @@ public final class DictationCoordinator: ObservableObject {
     /// app needs it to treat a dictation-key press then as the stop it is.
     public var isHandsFreePending: Bool { state == .warming && pendingLockIn }
 
+    /// Shares the path observation with the queue that takes over offline recordings.
+    public weak var retryQueue: RetryQueue?
+
     /// Fired after every meta.json write — the app mirrors sessions into HistoryStore.
     public var onSessionUpdate: ((SessionMeta, URL) -> Void)?
     /// Why delivered text may be missing words, which the text cannot show.
@@ -250,7 +253,7 @@ public final class DictationCoordinator: ObservableObject {
     /// Returns a live session, or nil when live mode is off or unavailable.
     /// Receives an async getter for the current session's screen vocabulary
     /// hints (bounded so a slow AX read never stalls a live handshake).
-    private let makeLiveSession: @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing?
+    private let makeLiveSession: @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing?
     /// Vocabulary hints from the target window, gathered off the main actor
     /// while the user speaks. Never awaited on the audio path: a hint that
     /// isn't ready when the recording ends is skipped rather than allowed to
@@ -279,7 +282,7 @@ public final class DictationCoordinator: ObservableObject {
         currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider },
         couldHaveBeenSaid: @escaping @MainActor (String) -> Bool = { SettingsStore().spokenLanguages.couldHaveWritten($0) },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
-        makeLiveSession: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _ in nil },
+        makeLiveSession: @escaping @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _, _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
         shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false },
         postProcessLive: @escaping @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult = { result, _ in result }
@@ -458,10 +461,11 @@ public final class DictationCoordinator: ObservableObject {
             let folder = try FileLayout.makeSessionFolder(id: id, now: startedAt)
             var meta = SessionMeta(id: id, startedAt: startedAt, status: .recording)
             meta.runID = SessionMeta.currentRunID
-            let context = contextProvider()
+            var context = contextProvider()
+            context.provider = currentProvider()
             meta.targetAppBundleID = context.targetAppBundleID
             meta.targetAppName = context.targetAppName
-            meta.provider = currentProvider().rawValue
+            meta.provider = context.provider?.rawValue
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
             screenTermsTask?.cancel()
@@ -561,7 +565,7 @@ public final class DictationCoordinator: ObservableObject {
     /// the time this runs (Esc during warming, a blip release) — starting the
     /// mic for a dead session would record with no session to own the audio.
     private func startCaptureIfStillWarming(_ capture: AudioCapturing, sessionID: UUID, folder: URL) {
-        guard session?.id == sessionID, self.capture === capture, state == .warming else {
+        guard session?.id == sessionID, let provider = session?.context.provider, self.capture === capture, state == .warming else {
             Log.audio.info("engine start skipped — session moved on before the mic came up")
             return
         }
@@ -569,7 +573,7 @@ public final class DictationCoordinator: ObservableObject {
             // Latched once, here: the user flipping the setting mid-dictation
             // must not produce a recording that is half streamed and half not.
             let termsTask = screenTermsTask
-            let live = makeLiveSession {
+            let live = !provider.isOnDevice && retryQueue?.isOnline == false ? nil : makeLiveSession(provider) {
                 guard let termsTask else { return [] }
                 return await Self.boundedScreenTerms(from: termsTask, timeout: Self.liveScreenTermsGrace)
             }
@@ -895,6 +899,7 @@ public final class DictationCoordinator: ObservableObject {
         let finalizeStartedAt = Date()
         inFlightTask = Task { [weak self] in
             guard let self else { return }
+            var generation: Int?
             do {
                 // Live first, when it is on. Inside this task on purpose: Esc
                 // cancels inFlightTask, so a live finish outside it would be
@@ -947,6 +952,10 @@ public final class DictationCoordinator: ObservableObject {
                 // copy captured before `live.finish()`, so screen hints that
                 // arrived during recording or live fallback still ride along.
                 let latestContext = self.session?.id == sessionID ? (self.session?.context ?? session.context) : session.context
+                generation = self.retryQueue?.connectionGeneration
+                if latestContext.provider?.isOnDevice == false, self.retryQueue?.isOnline == false {
+                    throw TranscriptionError.offline
+                }
                 let outcome = try await self.transcription.transcribe(
                     audioURL: FileLayout.audioCAF(in: session.folder),
                     durationSeconds: result.durationSeconds,
@@ -956,7 +965,7 @@ public final class DictationCoordinator: ObservableObject {
                 await self.completeTranscription(sessionID: sessionID, outcome: outcome, startedAt: finalizeStartedAt)
             } catch {
                 guard !Task.isCancelled else { return }
-                await self.failTranscription(sessionID: sessionID, error: error)
+                await self.failTranscription(sessionID: sessionID, error: error, generation: generation)
             }
         }
     }
@@ -1009,7 +1018,7 @@ public final class DictationCoordinator: ObservableObject {
         if let missing { onWordsMissing?(missing) }
     }
 
-    private func failTranscription(sessionID: UUID, error: Error) async {
+    private func failTranscription(sessionID: UUID, error: Error, generation: Int? = nil) async {
         guard session?.id == sessionID else { return }
         // The speech detector heard no speech, so nothing was sent. It is the
         // authority on that question — the energy heuristics below exist only
@@ -1070,6 +1079,7 @@ public final class DictationCoordinator: ObservableObject {
             updateMeta { $0.status = .queuedForRetry; $0.errorCode = "offline" }
             apply(.queuedForRetry)
             session = nil
+            if let generation { retryQueue?.didPark(sessionID, since: generation) }
             return
         }
         let transcriptionError = error as? TranscriptionError

@@ -36,6 +36,15 @@ public static class HistoryRowPresenter
     /// <summary>How long "Ready to paste" stays true: the clipboard moves on.</summary>
     public static readonly TimeSpan ReadyToPasteWindow = TimeSpan.FromMinutes(5);
 
+    /// <summary>Only a queued recording for the selected service will automatically retry on reconnect.</summary>
+    public static string OfflineNotice(RetryOutcome outcome) => outcome switch
+    {
+        RetryOutcome.QueuedForNetwork => "Offline. This recording will retry when you're back online.",
+        RetryOutcome.WaitingForOriginalService => "Offline. Switch back to the original service or press Retry when online.",
+        RetryOutcome.Offline => "Offline. Your text is unchanged. Press Retry when online.",
+        _ => throw new ArgumentOutOfRangeException(nameof(outcome)),
+    };
+
     /// <summary>The row for <paramref name="record"/>.</summary>
     /// <param name="record">The History row.</param>
     /// <param name="audioExists">Whether its recording is still on disk.</param>

@@ -220,8 +220,8 @@ public struct SettingsStore: Sendable {
 
     /// Live streams to the chosen service's own streaming API, so it runs only
     /// where that exists.
-    public var liveTranscriptionActive: Bool {
-        liveTranscription && transcriptionProvider.supportsLive
+    public func liveTranscriptionActive(for provider: TranscriptionProvider) -> Bool {
+        liveTranscription && provider.supportsLive
     }
 
     /// Which service turns the recording into text.

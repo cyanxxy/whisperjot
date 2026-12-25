@@ -108,9 +108,10 @@ public enum TranscriptionError: Error, Equatable, Sendable {
 extension TranscriptionServicing {
     /// Transcribes a persisted CAF for retry or crash recovery, estimating duration if missing.
     func transcribeSaved(
-        _ meta: SessionMeta, cafURL: URL, askedForAgain: Bool = false
+        _ meta: SessionMeta, cafURL: URL, provider: SettingsStore.TranscriptionProvider, askedForAgain: Bool = false
     ) async throws -> TranscriptionResult {
         var context = meta.dictationContext
+        context.provider = provider
         context.wasAskedForAgain = askedForAgain
         return try await transcribe(
             audioURL: cafURL,
@@ -124,6 +125,8 @@ extension TranscriptionServicing {
 
 /// Snapshot of where the user was dictating, captured at hotkey-down.
 public struct DictationContext: Equatable, Sendable {
+    /// Fixed before speech detection or live setup can suspend.
+    public var provider: SettingsStore.TranscriptionProvider?
     public var targetAppBundleID: String?
     public var targetAppName: String?
     public var targetPID: pid_t?

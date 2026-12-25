@@ -107,10 +107,11 @@ public sealed class RecoveryScanner
             // pins it against the macOS implementation: these rules decide
             // whether a user's words come back.
             var pcm = FileLayout.AudioPcm(folder);
+            var provider = _currentProvider();
             switch (RecoveryTriage.Decide(
                 hasTranscript: meta.RawTranscript is not null,
                 hasAudio: File.Exists(pcm),
-                isMostRecent: isMostRecent && meta.MayGoTo(_currentProvider())))
+                isMostRecent: isMostRecent && meta.MayGoTo(provider)))
             {
                 case RecoveryDisposition.SurfaceStoredTranscript:
                 {
@@ -135,7 +136,7 @@ public sealed class RecoveryScanner
                     continue;
 
                 case RecoveryDisposition.AutoTranscribe:
-                    await RecoverMostRecentAsync(record, meta, folder, pcm, cancellationToken).ConfigureAwait(false);
+                    await RecoverMostRecentAsync(record, meta, folder, pcm, provider, cancellationToken).ConfigureAwait(false);
                     continue;
 
                 default:
@@ -153,7 +154,7 @@ public sealed class RecoveryScanner
     }
 
     private async Task RecoverMostRecentAsync(
-        DictationRecord record, SessionMeta meta, string folder, string pcm, CancellationToken cancellationToken)
+        DictationRecord record, SessionMeta meta, string folder, string pcm, TranscriptionProvider provider, CancellationToken cancellationToken)
     {
         try
         {
@@ -162,7 +163,10 @@ public sealed class RecoveryScanner
             var duration = meta.AudioDurationSeconds is double seconds
                 ? TimeSpan.FromSeconds(seconds)
                 : FileLayout.EstimatedDuration(pcm) ?? FallbackDuration;
-            var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName);
+            var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName)
+            {
+                Provider = provider,
+            };
             var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
             // Text ready; the user decides in History. Never on the clipboard.
             var recovered = meta with

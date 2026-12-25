@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Network
 import XCTest
 @testable import JotCore
 
@@ -203,6 +204,7 @@ final class RetryQueueTests: RetryFixture {
         clock = clock.addingTimeInterval(RetryQueue.retryWindow + 60)
         await queue.drain()
 
+        XCTAssertEqual(stub.callCount, 1, "the deadline must be checked before sending")
         XCTAssertEqual(meta(stuck).errorCode, "retry_exhausted")
     }
 
@@ -737,5 +739,160 @@ final class RecoveryScannerTests: RetryFixture {
             XCTAssertNil(meta(row).rawTranscript)
         }
         XCTAssertEqual(stub.callCount, 2)
+    }
+}
+
+private struct SwitchDuringDetection: SpeechDetecting {
+    func containsSpeech(cafURL: URL) async -> Bool? {
+        SettingsStore().setTranscriptionProvider(.gemini)
+        return true
+    }
+}
+
+private struct SwitchBeforeRouting: TranscriptionServicing {
+    let router: RoutingTranscriptionService
+
+    func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+        await MainActor.run { SettingsStore().setTranscriptionProvider(.gemini) }
+        return try await router.transcribe(audioURL: audioURL, durationSeconds: durationSeconds, context: context)
+    }
+}
+
+struct InterruptedRequest: TranscriptionServicing {
+    let failure: @MainActor @Sendable () async -> TranscriptionError?
+
+    func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+        if let error = await failure() { throw error }
+        return TranscriptionResult(rawTranscript: "hello", cleanedTranscript: "Hello.", modelID: "stub")
+    }
+}
+
+@MainActor
+final class WaitingRecordingsTests: RetryFixture {
+    private var running: RetryQueue?
+    private var calls = 0
+
+    private func localRow(_ status: SessionMeta.Status) throws -> URL {
+        let folder = try makeRow(status, code: status == .queuedForRetry ? "offline" : nil)
+        var saved = meta(folder)
+        saved.provider = "parakeet"
+        store.persist(meta: saved, folder: folder)
+        return folder
+    }
+
+    func testDeadlineStopsEvenASuccessfulSendAtExactlyTwentyFourHours() async throws {
+        let folder = try makeRow(.queuedForRetry, code: "offline")
+        var saved = meta(folder)
+        saved.firstRetryAt = clock.addingTimeInterval(-RetryQueue.retryWindow)
+        saved.retryAttempts = 1
+        store.persist(meta: saved, folder: folder)
+        let queue = makeQueue()
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(folder).errorCode, "retry_exhausted")
+        let outcome = await queue.retrySingle(record(folder))
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(stub.callCount, 1)
+    }
+
+    func testOnlyAnUnsatisfiedPathIsKnownOffline() {
+        XCTAssertTrue(RetryQueue.isUsable(nil))
+        XCTAssertTrue(RetryQueue.isUsable(.requiresConnection))
+        XCTAssertTrue(RetryQueue.isUsable(.satisfied))
+        XCTAssertFalse(RetryQueue.isUsable(.unsatisfied))
+    }
+
+    func testAPathThatBecomesSatisfiedDrainsEvenFromOnDemand() {
+        XCTAssertTrue(RetryQueue.isRestored(from: .unsatisfied, to: .requiresConnection))
+        XCTAssertTrue(RetryQueue.isRestored(from: .requiresConnection, to: .satisfied))
+        XCTAssertFalse(RetryQueue.isRestored(from: .satisfied, to: .requiresConnection))
+        XCTAssertFalse(RetryQueue.isRestored(from: .satisfied, to: .satisfied))
+    }
+
+    func testRetryWhileOfflineOrWalledStartsANewDay() async throws {
+        for wall in [TranscriptionError.offline, .auth] {
+            let folder = try makeRow(.queuedForRetry, code: "offline")
+            var saved = meta(folder)
+            saved.firstRetryAt = clock.addingTimeInterval(-2 * RetryQueue.retryWindow)
+            saved.retryAttempts = 4
+            store.persist(meta: saved, folder: folder)
+            let queue = makeQueue()
+            stub.answerAll { _ in throw wall }
+            _ = await queue.retrySingle(record(folder))
+            stub.answerAll { _ in TranscriptionResult(rawTranscript: "a", cleanedTranscript: "a", modelID: "stub") }
+            await queue.drain(trigger: .apiKeyChanged)
+            XCTAssertEqual(meta(folder).status, .recovered, "\(wall)")
+        }
+    }
+
+    func testSwitchDuringDetectionCannotRedirectDrainOrRecovery() async throws {
+        let settings = SettingsStore()
+        let old = settings.transcriptionProvider
+        defer { settings.setTranscriptionProvider(old) }
+        let local = ScriptedTranscription()
+        let router = RoutingTranscriptionService(gemini: stub, others: [.parakeet: local])
+        let gate = SpeechGatedTranscriptionService(wrapping: router, detector: SwitchDuringDetection(), enabled: { true })
+        settings.setTranscriptionProvider(.parakeet)
+        _ = try localRow(.queuedForRetry)
+        await RetryQueue(store: store, transcription: gate, isOnline: { true }).drain()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(local.callCount, 1)
+
+        settings.setTranscriptionProvider(.parakeet)
+        _ = try localRow(.transcribing)
+        await RecoveryScanner(store: store, transcription: gate).scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(local.callCount, 2)
+    }
+
+    func testFailedManualRetryDoesNotAuthorizeAutomaticUpload() async throws {
+        let folder = try localRow(.queuedForRetry)
+        let queue = RetryQueue(store: store, transcription: stub, isOnline: { true }, currentProvider: { .gemini })
+        stub.answerAll { _ in throw TranscriptionError.offline }
+        let outcome = await queue.retrySingle(record(folder))
+        XCTAssertEqual(outcome, .waitingForOriginalService)
+        XCTAssertEqual(meta(folder).provider, "parakeet")
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(meta(folder).status, .queuedForRetry)
+    }
+
+    func testManualRetryUsesTheChoiceAtTheClick() async throws {
+        let settings = SettingsStore()
+        let old = settings.transcriptionProvider
+        defer { settings.setTranscriptionProvider(old) }
+        settings.setTranscriptionProvider(.parakeet)
+        let folder = try makeRow(.failed, code: "model")
+        let router = RoutingTranscriptionService(gemini: stub, others: [.parakeet: ScriptedTranscription()])
+        let queue = RetryQueue(store: store, transcription: SwitchBeforeRouting(router: router), isOnline: { true })
+        let outcome = await queue.retrySingle(record(folder))
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(folder).provider, "parakeet")
+    }
+
+    func testOnlyConnectionFailuresGetAnotherTryOnReconnectOrLaunch() async throws {
+        let lost = TranscriptionError.network(String(URLError.networkConnectionLost.rawValue))
+        let cases: [(TranscriptionError, RetryQueue.DrainTrigger, Int)] = [
+            (lost, .networkRestored, 2), (.timeout, .launch, 2), (lost, .apiKeyChanged, 1),
+            (.network("http_500"), .networkRestored, 1), (.emptyTranscript, .launch, 1),
+            (.localModel("failed"), .networkRestored, 1)
+        ]
+        for (error, trigger, expected) in cases {
+            let folder = try makeRow(.queuedForRetry, code: "offline")
+            calls = 0
+            let interrupted = InterruptedRequest { [unowned self] in
+                self.calls += 1
+                guard self.calls == 1 else { return nil }
+                await self.running?.drain(trigger: trigger)
+                return error
+            }
+            running = RetryQueue(store: store, transcription: interrupted, isOnline: { true })
+            await running?.drain(trigger: .transcriptionConfigChanged)
+            XCTAssertEqual(calls, expected, "\(error) then \(trigger)")
+            XCTAssertEqual(meta(folder).status, expected == 2 ? .recovered : .queuedForRetry)
+            store.delete(id: record(folder).id, removeFolder: true)
+            running = nil
+        }
     }
 }

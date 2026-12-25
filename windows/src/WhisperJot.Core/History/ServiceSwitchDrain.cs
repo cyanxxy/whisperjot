@@ -66,6 +66,16 @@ public sealed class ServiceSwitchDrain : IDisposable
     /// <summary>Another service was chosen: the wait starts over.</summary>
     public void ServiceChanged() => _timer.Change(Settle, Timeout.InfiniteTimeSpan);
 
+    // A round trip normally needs no work. A missed row for the last
+    // settled service makes returning to it a real change.
+    internal void Skipped(string? provider)
+    {
+        if (TranscriptionProviderInfo.TryParse(provider, out var skipped))
+        {
+            Interlocked.CompareExchange(ref _settled, -1, (int)skipped);
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose() => _timer.Dispose();
 

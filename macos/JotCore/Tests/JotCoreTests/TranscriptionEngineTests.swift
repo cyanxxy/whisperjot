@@ -512,12 +512,9 @@ final class TranscriptionEngineTests: XCTestCase {
     func testLiveFollowsTheServicesStreamingSupport() {
         let settings = SettingsStore()
         settings.setLiveTranscription(true)
-        settings.setTranscriptionProvider(.microsoft)
-        XCTAssertTrue(settings.liveTranscriptionActive)
-        settings.setTranscriptionProvider(.gemini)
-        XCTAssertTrue(settings.liveTranscriptionActive)
-        settings.setTranscriptionProvider(.openAI)
-        XCTAssertFalse(settings.liveTranscriptionActive)
+        XCTAssertTrue(settings.liveTranscriptionActive(for: .microsoft))
+        XCTAssertTrue(settings.liveTranscriptionActive(for: .gemini))
+        XCTAssertFalse(settings.liveTranscriptionActive(for: .openAI))
     }
 
     /// Each on-device service asks for what it is actually missing. None of

@@ -568,6 +568,7 @@ final class DictationController {
             self?.showBackgroundNotice(message, for: 5.0, sound: nil)
         }
         retryQueue = queue
+        coordinator.retryQueue = queue
 
         // Both walk EVERY recording folder and read every meta.json. On the main
         // actor that grows without bound as history grows — and the hotkey is
@@ -599,9 +600,10 @@ final class DictationController {
             mainWindow = MainWindowController(
                 store: historyStore,
                 onRetry: { [weak self] record in
+                    let provider = SettingsStore().transcriptionProvider
                     Task { @MainActor [weak self] in
                         guard let self, let queue = self.retryQueue else { return }
-                        if let notice = Self.retryNotice(for: await queue.retrySingle(record)) {
+                        if let notice = Self.retryNotice(for: await queue.retrySingle(record, provider: provider)) {
                             self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
                         }
                     }
@@ -640,6 +642,7 @@ final class DictationController {
         switch outcome {
         case .recovered: return ("Transcribed again — the new text is in History", 3.0, .success)
         case .recoveredPartly: return ("Transcribed again — some words may still be missing", 4.0, nil)
+        case .waitingForOriginalService: return ("Offline — switch back to the original service or press Retry when online", 5.0, nil)
         case .queuedForNetwork: return ("Still offline — will retry automatically when you're back", 4.0, nil)
         case .offline: return ("You're offline — try again when you're back. Your text is unchanged", 4.0, nil)
         case .busy: return ("Already retrying your queued dictations…", 2.5, nil)

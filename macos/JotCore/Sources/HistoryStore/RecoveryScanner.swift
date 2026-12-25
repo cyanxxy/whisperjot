@@ -77,10 +77,11 @@ public final class RecoveryScanner {
             // shared/vectors/recovery.json — including the ordering, which is
             // the part that matters: see RecoveryTriage.decide.
             let cafURL = FileLayout.audioCAF(in: folder)
+            let provider = currentProvider()
             let disposition = RecoveryTriage.decide(
                 hasTranscript: meta.rawTranscript != nil,
                 hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
-                isMostRecent: isMostRecent && meta.mayGo(to: currentProvider())
+                isMostRecent: isMostRecent && meta.mayGo(to: provider)
             )
 
             guard SessionMeta.read(from: folder) == meta else { continue }
@@ -99,7 +100,7 @@ public final class RecoveryScanner {
 
             case .autoTranscribe:
                 do {
-                    let result = try await transcription.transcribeSaved(meta, cafURL: cafURL)
+                    let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, provider: provider)
                     guard SessionMeta.read(from: folder) == meta else { continue }
                     meta.applyRecovered(result)
                     // Deleted while the upload ran (Delete All at launch): stay deleted.

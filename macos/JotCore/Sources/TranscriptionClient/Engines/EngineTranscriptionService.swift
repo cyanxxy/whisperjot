@@ -204,22 +204,20 @@ enum LocalEngine {
 public struct RoutingTranscriptionService: TranscriptionServicing {
     private let gemini: any TranscriptionServicing
     private let others: [SettingsStore.TranscriptionProvider: any TranscriptionServicing]
-    private let settings: SettingsStore
 
-    /// A provider missing from `others` falls back to Gemini rather than
-    /// failing: the default is always there.
     public init(
         gemini: any TranscriptionServicing,
-        others: [SettingsStore.TranscriptionProvider: any TranscriptionServicing],
-        settings: SettingsStore = SettingsStore()
+        others: [SettingsStore.TranscriptionProvider: any TranscriptionServicing]
     ) {
         self.gemini = gemini
         self.others = others
-        self.settings = settings
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        let service = others[settings.transcriptionProvider] ?? gemini
+        guard let provider = context.provider,
+              let service = provider == .gemini ? gemini : others[provider] else {
+            throw TranscriptionError.modelUnavailable(model: context.provider?.rawValue ?? "", detail: "Service unavailable")
+        }
         return try await service.transcribe(audioURL: audioURL, durationSeconds: durationSeconds, context: context)
     }
 }

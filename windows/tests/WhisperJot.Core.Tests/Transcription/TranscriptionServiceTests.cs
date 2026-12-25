@@ -487,19 +487,20 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task The_router_falls_back_to_gemini_for_a_missing_service()
+    public async Task The_router_refuses_a_missing_cloud_service()
     {
         var gemini = Service(new FakeEngine().Answer("from gemini"));
         var openAI = Service(new FakeEngine().Answer("from openai"));
-        var provider = TranscriptionProvider.Xai;
+
         var router = new RoutingTranscriptionService(
-            gemini, new Dictionary<TranscriptionProvider, ITranscriptionService> { [TranscriptionProvider.OpenAI] = openAI }, () => provider);
+            gemini, new Dictionary<TranscriptionProvider, ITranscriptionService> { [TranscriptionProvider.OpenAI] = openAI });
 
-        var fallback = await Clock.DriveAsync(router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty, CancellationToken.None), _time);
-        provider = TranscriptionProvider.OpenAI;
-        var routed = await Clock.DriveAsync(router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty, CancellationToken.None), _time);
-
-        Assert.Equal(("from gemini", "from openai"), (fallback.RawTranscript, routed.RawTranscript));
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => router.TranscribeAsync(
+            "x.pcm", TimeSpan.FromSeconds(3), new DictationContext { Provider = TranscriptionProvider.Xai }, CancellationToken.None));
+        Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
+        var routed = await Clock.DriveAsync(router.TranscribeAsync(
+            "x.pcm", TimeSpan.FromSeconds(3), new DictationContext { Provider = TranscriptionProvider.OpenAI }, CancellationToken.None), _time);
+        Assert.Equal("from openai", routed.RawTranscript);
     }
 
     [Fact]
@@ -507,10 +508,10 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
     {
         var engine = new FakeEngine();
         var router = new RoutingTranscriptionService(
-            Service(engine), new Dictionary<TranscriptionProvider, ITranscriptionService>(), () => TranscriptionProvider.Parakeet);
+            Service(engine), new Dictionary<TranscriptionProvider, ITranscriptionService>());
 
         var error = await Assert.ThrowsAsync<TranscriptionException>(
-            () => router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty, CancellationToken.None));
+            () => router.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), new DictationContext { Provider = TranscriptionProvider.Parakeet }, CancellationToken.None));
 
         Assert.Equal(TranscriptionErrorKind.ModelUnavailable, error.Kind);
         Assert.Empty(engine.KeywordsSeen); // Gemini was never asked
@@ -526,8 +527,7 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
             {
                 [TranscriptionProvider.OpenAI] = Service(new FakeEngine().Answer("o")),
                 [TranscriptionProvider.Microsoft] = Service(new FakeEngine().Answer("m")),
-            },
-            () => TranscriptionProvider.Gemini);
+            });
 
         Assert.Equal([TranscriptionProvider.Gemini, TranscriptionProvider.Microsoft, TranscriptionProvider.OpenAI], router.Providers);
     }

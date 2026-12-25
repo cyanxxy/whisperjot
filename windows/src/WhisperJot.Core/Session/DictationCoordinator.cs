@@ -310,6 +310,9 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>The live session's folder; "Delete all" must not sweep it.</summary>
     public string? ActiveSessionFolder => _session?.Folder;
 
+    /// <summary>Shares the path observation with the queue that takes over offline recordings.</summary>
+    public RetryQueue? RetryQueue { get; set; }
+
     /// <summary>
     /// True while quitting now would strand audio: a live engine whose file is
     /// still open, or a stop or meta write that has not landed.
@@ -554,7 +557,7 @@ public sealed partial class DictationCoordinator : IDisposable
             return false;
         }
 
-        var context = _deps.ContextProvider();
+        var context = _deps.ContextProvider() with { Provider = _deps.CurrentProvider?.Invoke() };
         var meta = new SessionMeta
         {
             Id = id,
@@ -563,7 +566,7 @@ public sealed partial class DictationCoordinator : IDisposable
             Status = SessionStatus.Recording,
             TargetProcessName = context.TargetProcessName,
             TargetAppName = context.TargetAppName,
-            Provider = _deps.CurrentProvider?.Invoke().StableId(),
+            Provider = context.Provider?.StableId(),
         };
         _session = new ActiveSession(id, folder, startedAt, context, meta);
         // Written, not announced: History lists a session once it has audio.
@@ -1181,8 +1184,13 @@ public sealed partial class DictationCoordinator : IDisposable
     {
         // Nothing awaits this task, so every failure, including one while
         // completing (a History write, an observer), must end in a terminal state here.
+        var generation = RetryQueue?.ConnectionGeneration;
         try
         {
+            if (session.Context.Provider?.RunsOnThisPc() == false && RetryQueue?.IsOnline == false)
+            {
+                throw new TranscriptionException(TranscriptionErrorKind.Offline);
+            }
             var result = await _deps.Transcription.TranscribeAsync(
                 FileLayout.AudioPcm(session.Folder), duration, CurrentContext(session), token);
             if (!token.IsCancellationRequested)
@@ -1197,7 +1205,7 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             if (!token.IsCancellationRequested)
             {
-                FailTranscription(session.Id, e);
+                FailTranscription(session.Id, e, generation);
             }
         }
     }
@@ -1284,7 +1292,7 @@ public sealed partial class DictationCoordinator : IDisposable
         }
     }
 
-    private void FailTranscription(Guid sessionId, Exception error)
+    private void FailTranscription(Guid sessionId, Exception error, int? generation)
     {
         if (_session is not { } session || session.Id != sessionId)
         {
@@ -1309,6 +1317,10 @@ public sealed partial class DictationCoordinator : IDisposable
             UpdateMeta(meta => meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = "offline" });
             Apply(new DictationEvent.QueuedForRetry());
             _session = null;
+            if (generation is { } before)
+            {
+                RetryQueue?.DidPark(sessionId, before);
+            }
             RaiseChanged();
             return;
         }

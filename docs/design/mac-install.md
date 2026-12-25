@@ -1,7 +1,7 @@
 # Mac install: spec
 
-> **Status: draft, 2026-12-24. Nothing here is built yet.** Delete this line, or
-> mark the parts that shipped, as they land. The code is authoritative.
+> **Status, 2026-12-25: Part B is built. Parts A, C and D are not.** Update this
+> line as they land. The code is authoritative.
 
 ## 1. Problem
 
@@ -269,16 +269,18 @@ End with the version change: `✓ Updated WhisperJot 0.1.0 (9) → 0.1.0 (10)`.
 
 ### Acceptance
 
-- [ ] `preflight.sh` with several things missing lists them all in one run.
-- [ ] With the Command Line Tools selected, the Xcode line appears and no raw
+- [x] `preflight.sh` with several things missing lists them all in one run.
+- [x] With the Command Line Tools selected, the Xcode line appears and no raw
       `xcode-select` error does.
-- [ ] No certificate, and a certificate whose lookup fails, both reach the ad-hoc
+- [x] No certificate, and a certificate whose lookup fails, both reach the ad-hoc
       message.
-- [ ] Killing the script at any point, then running it again, ends with one
+- [x] Killing the script at any point, then running it again, ends with one
       working copy and no hidden leftovers.
 
-Shell has no test suite here. Check these by hand with stub commands on `PATH`
-and a temporary destination, which needs `DEST_DIR` to be overridable.
+Shell has no test suite here. Checked by hand on 2026-12-25 with stub commands
+on `PATH` and a temporary destination (`JOT_INSTALL_DIR`). The kill was tried
+while the new copy was opening, and the state between steps 3 and 4 was set up
+by hand.
 
 ## 7. Part C: uninstall
 

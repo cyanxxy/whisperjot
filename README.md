@@ -240,17 +240,19 @@ cd whisperjot
 ./macos/scripts/install.sh
 ```
 
-`install.sh` builds an optimized copy, quits any WhisperJot that's running
-(saving a dictation in progress), installs it in `/Applications` and opens it.
-Run it again any time to update.
+`install.sh` first checks that your Mac has what it needs, and lists anything
+missing with how to fix it. Then it builds an optimized copy, quits any
+WhisperJot that's running (saving a dictation in progress), installs it in
+`/Applications` and opens it. If the new copy doesn't open, the old one goes
+back. Run it again any time to update.
 
 > [!NOTE]
 > **Sign in to Xcode once, and macOS remembers the permission to type.**
 > `install.sh` signs with the Apple Development certificate in your keychain,
 > which any Apple ID gives you: sign in under **Xcode → Settings → Accounts**,
 > and choose **Always Allow** when the first signing asks for your login
-> password. Without a certificate it still installs, but macOS asks for the
-> permission again after every install.
+> password. Without a certificate it still installs, but after every install
+> macOS asks for the permission again and your API keys need pasting again.
 
 A short setup then walks you through picking a service, the microphone, and
 permission to type at your cursor. On macOS 27 that permission is the list
@@ -277,8 +279,8 @@ whatever terminal agent you already use:
 Install WhisperJot on my Mac from source, following the Install section of
 https://github.com/cyanxxy/whisperjot (private: use `gh repo clone` or SSH).
 
-- Check I'm on macOS 26+ with Xcode 27+ first. Stop and tell me if I'm not,
-  and don't try to work around it.
+- Run ./macos/scripts/preflight.sh first. If it lists anything missing, stop
+  and show me the list, and don't try to work around it.
 - The build takes a few minutes; don't interrupt it.
 - If install.sh finds no Apple Development certificate, stop and ask me to
   sign in to Xcode, then run it again.

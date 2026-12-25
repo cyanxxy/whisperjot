@@ -24,11 +24,6 @@ public final class RecoveryScanner {
     private let transcription: TranscriptionServicing
     private let audioRetentionDays: () -> Int
     private let currentProvider: () -> SettingsStore.TranscriptionProvider
-    /// Sessions started after this belong to THIS process. The hotkey is armed
-    /// before the scan runs, so a dictation begun in the first second after
-    /// launch is "recording" in the index too — it is live, not interrupted.
-    private let launchedAt: Date
-
     public var onRecovered: ((String) -> Void)?
 
     private static func recoveredMessage(for meta: SessionMeta) -> String {
@@ -40,13 +35,11 @@ public final class RecoveryScanner {
     public init(
         store: HistoryStore,
         transcription: TranscriptionServicing,
-        launchedAt: Date = Date(),
         audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays },
         currentProvider: @escaping () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider }
     ) {
         self.store = store
         self.transcription = transcription
-        self.launchedAt = launchedAt
         self.audioRetentionDays = audioRetentionDays
         self.currentProvider = currentProvider
     }
@@ -57,11 +50,12 @@ public final class RecoveryScanner {
         // a key press would queue behind it on the main actor.
         let store = self.store
         await Task.detached(priority: .utility) { store.reindex() }.value
-        let interrupted = store.interruptedRecords().filter { $0.startedAt < launchedAt }
+        let interrupted = store.interruptedRecords()
         guard !interrupted.isEmpty else { return }
         Log.history.info("RecoveryScanner: \(interrupted.count) interrupted session(s) found")
 
-        for (index, record) in interrupted.enumerated() {
+        var mostRecent = true
+        for record in interrupted {
             let folder = record.folderURL
             guard var meta = SessionMeta.read(from: folder) else {
                 // The reindex above salvages a folder whose meta cannot be
@@ -72,6 +66,13 @@ public final class RecoveryScanner {
                 continue
             }
 
+            // The hotkey is armed before the scan. Live rows must neither
+            // consume the one recovery slot nor be sent, even after a clock change.
+            guard meta.runID != SessionMeta.currentRunID,
+                  [.recording, .recorded, .transcribing].contains(meta.status) else { continue }
+            let isMostRecent = mostRecent
+            mostRecent = false
+
             // The decision itself is pure and pinned by
             // shared/vectors/recovery.json — including the ordering, which is
             // the part that matters: see RecoveryTriage.decide.
@@ -79,14 +80,15 @@ public final class RecoveryScanner {
             let disposition = RecoveryTriage.decide(
                 hasTranscript: meta.rawTranscript != nil,
                 hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
-                isMostRecent: index == 0 && meta.mayGo(to: currentProvider())
+                isMostRecent: isMostRecent && meta.mayGo(to: currentProvider())
             )
 
+            guard SessionMeta.read(from: folder) == meta else { continue }
             switch disposition {
             case .surfaceStoredTranscript:
                 meta.status = .recovered
                 guard store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays()) else { continue }
-                if index == 0 {
+                if isMostRecent {
                     onRecovered?(Self.recoveredMessage(for: meta))
                 }
 
@@ -98,12 +100,14 @@ public final class RecoveryScanner {
             case .autoTranscribe:
                 do {
                     let result = try await transcription.transcribeSaved(meta, cafURL: cafURL)
+                    guard SessionMeta.read(from: folder) == meta else { continue }
                     meta.applyRecovered(result)
                     // Deleted while the upload ran (Delete All at launch): stay deleted.
                     guard store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays()) else { continue }
                     onRecovered?(Self.recoveredMessage(for: meta))
                     Log.history.info("RecoveryScanner: recovered \(record.id, privacy: .public)")
                 } catch {
+                    guard SessionMeta.read(from: folder) == meta else { continue }
                     classifyFailure(error, meta: meta, folder: folder)
                 }
 

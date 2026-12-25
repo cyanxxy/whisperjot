@@ -177,6 +177,7 @@ internal sealed class FakeTranscription(TimeProvider time) : ITranscriptionServi
 
 internal sealed class FakeInserter : ITextInserter
 {
+    public Action? During { get; set; }
     public InsertionOutcome Outcome { get; set; } = InsertionOutcome.Inserted;
 
     public string? InsertedText { get; private set; }
@@ -187,6 +188,7 @@ internal sealed class FakeInserter : ITextInserter
     {
         InsertedText = text;
         LastContext = context;
+        During?.Invoke();
         return Task.FromResult(Outcome);
     }
 }

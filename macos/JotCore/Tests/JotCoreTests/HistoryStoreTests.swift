@@ -53,7 +53,10 @@ final class HistoryStoreTests: XCTestCase {
     /// invisible ghosts forever and the DB stops mirroring the disk.
     func testReindexPrunesInvisibleOrphans() throws {
         let recordings = root.appendingPathComponent("recordings", isDirectory: true)
-        _ = try makeSession(status: .silent, transcript: nil, onDisk: false)
+        // Cross a prune page while deleting the previous page's keys.
+        for _ in 0..<130 {
+            _ = try makeSession(status: .silent, transcript: nil, onDisk: false)
+        }
         _ = try makeSession(status: .cancelled, transcript: nil, onDisk: false)
         let keptVisible = try makeSession(status: .inserted, transcript: "hello there", onDisk: true)
         let keptInvisible = try makeSession(status: .silent, transcript: nil, onDisk: true)
@@ -313,5 +316,97 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertNotNil(quarantined.first { $0.hasSuffix(".sqlite-wal") })
         XCTAssertNotNil(quarantined.first { $0.hasSuffix(".sqlite-shm") })
         XCTAssertEqual(recovered.records().count, 0, "a usable, empty index")
+    }
+}
+
+@MainActor
+final class HistoryReconciliationTests: RetryFixture {
+    func testReindexCannotRollBackACorrectionOrCompletionBetweenFolders() throws {
+        let first = try makeRow(.inserted, transcript: "old")
+        let second = try makeRow(.recorded)
+        let third = try makeRow(.recording)
+        let folders = [first, second, third].lazy.map { [self] folder in
+            if folder == second {
+                XCTAssertTrue(store.updateTranscript(of: record(first), to: "fix"))
+            } else if folder == third {
+                var done = meta(second)
+                done.status = .queuedForRetry
+                store.persist(meta: done, folder: second)
+            }
+            return folder
+        }
+
+        store.reindex(folders: folders)
+        XCTAssertEqual(try store.record(id: record(first).id)?.displayText, "fix")
+        XCTAssertEqual(store.retryableRecords().map(\.id), [record(second).id])
+    }
+
+    func testRefusedCorrectionNeverReachesTheIndex() throws {
+        let folder = try makeRow(.inserted, transcript: "original")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        XCTAssertFalse(store.updateTranscript(of: record(folder), to: "fix"))
+        XCTAssertEqual(store.records().first?.displayText, "original")
+        store.reindex()
+        XCTAssertEqual(store.records().first?.displayText, "original")
+    }
+
+    func testDeleteAndDeleteAllKeepTheRowWhenTheFolderCannotMove() throws {
+        let folder = try makeRow(.inserted, transcript: "keep me")
+        let id = record(folder).id
+        let blocked = root.appendingPathComponent("removed")
+        try Data().write(to: blocked)
+
+        XCTAssertFalse(store.delete(id: id, removeFolder: true))
+        XCTAssertNotNil(try store.record(id: id))
+        XCTAssertFalse(store.deleteAll(removeFolders: true))
+        XCTAssertNotNil(try store.record(id: id))
+        XCTAssertEqual(meta(folder).rawTranscript, "keep me")
+    }
+
+    func testDeleteAllCannotConfuseAnUnreadableDirectoryWithAnEmptyOne() throws {
+        let folder = try makeRow(.inserted, transcript: "keep me")
+        let id = record(folder).id
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: recordings.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: recordings.path) }
+        XCTAssertFalse(store.deleteAll(removeFolders: true))
+        XCTAssertNotNil(try store.record(id: id))
+    }
+
+    func testReindexFinishesADeletionInterruptedAfterTheRename() throws {
+        let folder = try makeRow(.inserted, transcript: "gone")
+        let id = record(folder).id
+        let removed = root.appendingPathComponent("removed", isDirectory: true)
+        try FileManager.default.createDirectory(at: removed, withIntermediateDirectories: true)
+        let leftover = removed.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.moveItem(at: folder, to: leftover)
+
+        store.reindex()
+        XCTAssertNil(try store.record(id: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+    }
+
+    func testDeleteDuringReindexStaysDeleted() throws {
+        for all in [false, true] {
+            let folder = try makeRow(.inserted, transcript: "gone")
+            let id = record(folder).id
+            let active = try makeRow(.recording)
+            let folders = [folder, active].lazy.map { [self] next in
+                if next == active {
+                    if all {
+                        XCTAssertTrue(store.deleteAll(removeFolders: true, sparing: active))
+                    } else {
+                        XCTAssertTrue(store.delete(id: id, removeFolder: true))
+                    }
+                }
+                return next
+            }
+            store.reindex(folders: folders)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: active.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+            XCTAssertNil(try store.record(id: id))
+            XCTAssertTrue(FileLayout.sessionFolders(in: root.appendingPathComponent("removed")).isEmpty)
+        }
     }
 }

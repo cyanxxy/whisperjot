@@ -558,6 +558,7 @@ public sealed partial class DictationCoordinator : IDisposable
         var meta = new SessionMeta
         {
             Id = id,
+            RunId = SessionMeta.CurrentRunId,
             StartedAt = startedAt,
             Status = SessionStatus.Recording,
             TargetProcessName = context.TargetProcessName,
@@ -1252,16 +1253,29 @@ public sealed partial class DictationCoordinator : IDisposable
         };
         // Inserting has no failure exit (the text exists and History has it),
         // so nothing may stand between the outcome and its transition.
+        _lastResult = result.CleanedTranscript;
         try
         {
-            UpdateMeta(meta => meta with { Status = status, PipelineSeconds = pipelineSeconds });
+            _lastResult = HistoryStore.WithCurrentMeta(session.Folder, saved =>
+            {
+                if (!Directory.Exists(session.Folder))
+                {
+                    return null;
+                }
+                // An edit wins. If the first write failed, keep the words in memory.
+                UpdateMeta(meta => (saved?.RawTranscript is null ? meta : saved) with
+                {
+                    Status = status,
+                    PipelineSeconds = pipelineSeconds,
+                });
+                return _session?.Meta.CleanedTranscript;
+            });
         }
         catch (Exception e)
         {
             Log.OutcomeWriteFailed(_log, e);
         }
         Apply(@event);
-        _lastResult = result.CleanedTranscript;
         _session = null;
         RaiseChanged();
         if (missing is { } why)
@@ -1498,6 +1512,13 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Log.EventIgnored(_log, @event, _state);
             return false;
+        }
+        // The change notification can precede stop by an entire device
+        // drain. A crash in that gap must leave a manual-only recording.
+        if (@event is Cancel && _session is { } session)
+        {
+            var code = session.InSecureField ? SessionMetaFile.DiscardedCode : "cancel_pending";
+            WriteMeta(session with { Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = code } });
         }
         var ended = HotkeySessionSync.ShouldEndGrammarSession(_state, next, next);
         HotkeySession = new HotkeySession(HotkeySessionSync.EscCancels(next) ? _externalPress : null,

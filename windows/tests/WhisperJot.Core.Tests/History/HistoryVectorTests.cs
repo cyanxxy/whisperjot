@@ -205,6 +205,7 @@ public sealed class HistoryVectorTests
         var meta = LoadMeta("full.json");
 
         Assert.Equal(SessionMeta.CurrentSchemaVersion, meta.SchemaVersion);
+        Assert.Equal(Guid.Parse("C2926C5A-3397-4C2B-9F3A-F2BE37FA225C"), meta.RunId);
         Assert.Equal(Guid.Parse("6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60"), meta.Id);
         Assert.Equal(new DateTimeOffset(2026, 9, 21, 14, 13, 20, TimeSpan.Zero), meta.StartedAt);
         Assert.Equal(SessionStatus.Inserted, meta.Status);

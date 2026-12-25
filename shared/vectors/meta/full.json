@@ -12,6 +12,7 @@
   "pipelineSeconds" : 0.75,
   "rawTranscript" : "um so let's meet at 2 actually 3",
   "retryAttempts" : 2,
+  "runID" : "C2926C5A-3397-4C2B-9F3A-F2BE37FA225C",
   "schemaVersion" : 1,
   "speechPeakDBFS" : -18,
   "startedAt" : "2026-09-21T14:13:20Z",

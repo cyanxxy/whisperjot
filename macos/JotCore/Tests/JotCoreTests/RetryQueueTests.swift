@@ -572,7 +572,7 @@ final class RetryQueueTests: RetryFixture {
 final class RecoveryScannerTests: RetryFixture {
 
     private func scanner() -> RecoveryScanner {
-        RecoveryScanner(store: store, transcription: stub, launchedAt: clock,
+        RecoveryScanner(store: store, transcription: stub,
                         audioRetentionDays: { [unowned self] in self.retentionDays })
     }
 
@@ -673,6 +673,9 @@ final class RecoveryScannerTests: RetryFixture {
     /// live, not interrupted.
     func testLiveSessionStartedAfterLaunchIsLeftAlone() async throws {
         let live = try makeRow(.recording, age: -5)
+        var running = meta(live)
+        running.runID = SessionMeta.currentRunID
+        running.write(to: live)
         await scanner().scanAndRecover()
         XCTAssertEqual(stub.callCount, 0)
         XCTAssertEqual(meta(live).status, .recording)
@@ -696,5 +699,43 @@ final class RecoveryScannerTests: RetryFixture {
         await scanner().scanAndRecover()
         XCTAssertFalse(FileManager.default.fileExists(atPath: row.path))
         XCTAssertEqual(store.allIDsForTesting(), [])
+    }
+
+    func testClockRollbackDoesNotHideAnInterruption() async throws {
+        let row = try makeRow(.recorded, age: -1)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(meta(row).status, .recovered)
+        XCTAssertEqual(stub.callCount, 1)
+    }
+
+    func testRecoveryRechecksTheStatusBeforeSending() async throws {
+        let row = try makeRow(.recorded)
+        var cancelled = meta(row)
+        cancelled.status = .cancelled
+        let scan = RecoveryScanner(store: store, transcription: stub, currentProvider: {
+            cancelled.write(to: row)
+            return .gemini
+        })
+        await scan.scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(row).status, .cancelled)
+    }
+
+    func testRecoveryRechecksTheStatusAfterSuccessAndFailure() async throws {
+        for fails in [false, true] {
+            let row = try makeRow(.recorded)
+            let store = self.store!
+            stub.answer(row) { _ in
+                var cancelled = try XCTUnwrap(SessionMeta.read(from: row))
+                cancelled.status = .cancelled
+                store.persist(meta: cancelled, folder: row)
+                if fails { throw TranscriptionError.offline }
+                return TranscriptionResult(rawTranscript: "late", cleanedTranscript: "late", modelID: "test")
+            }
+            await scanner().scanAndRecover()
+            XCTAssertEqual(meta(row).status, .cancelled)
+            XCTAssertNil(meta(row).rawTranscript)
+        }
+        XCTAssertEqual(stub.callCount, 2)
     }
 }

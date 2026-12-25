@@ -145,7 +145,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             ActiveSessionFolder = () => Coordinator.ActiveSessionFolder,
         };
         Recovery = new RecoveryScanner(
-            History, Transcription, time.GetUtcNow(), () => Settings.Current.AudioRetentionDays,
+            History, Transcription, () => Settings.Current.AudioRetentionDays,
             () => Settings.Current.TranscriptionProvider, loggers.CreateLogger<RecoveryScanner>());
 
         _time = time;
@@ -642,7 +642,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private void OnSessionUpdated(object? sender, SessionUpdatedEventArgs e)
     {
-        History.Upsert(e.Meta, e.Folder);
+        History.IndexIfPresent(e.Meta, e.Folder);
         RetentionPolicy.PurgeAudioIfNeverKeep(e.Meta, e.Folder, Settings.Current.AudioRetentionDays, _log);
     }
 

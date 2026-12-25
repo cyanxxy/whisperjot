@@ -128,10 +128,12 @@ final class DictationCoordinatorTests: XCTestCase {
     final class FakeInserter: TextInserting {
         var outcome: InsertionOutcome = .inserted
         private(set) var insertedText: String?
+        var during: (@MainActor () -> Void)?
         private(set) var allowedSubmit: Bool?
         func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
             insertedText = text
             allowedSubmit = allowSubmit
+            during?()
             return outcome
         }
     }
@@ -180,6 +182,7 @@ final class DictationCoordinatorTests: XCTestCase {
             // Explicit, never read from UserDefaults: a developer with the
             // experiment switched on must not get different test results.
             noiseHandlingEnabled: { noiseHandling },
+            currentProvider: { .gemini },
             // Never read the host's real secure-input state: it is system-wide,
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
@@ -1451,5 +1454,96 @@ extension DictationCoordinatorTests {
         c.handle(r.doubleTapTimeout(at: 0.59).intents[0], press: r.processor.press)
         XCTAssertEqual(c.state, .recording(locked: true))
         await c.prepareForTermination()
+    }
+}
+
+extension DictationCoordinatorTests {
+    func testRecoveryLeavesLiveAudioAloneInTheLaunchSecond() async throws {
+        let c = makeCoordinator()
+        let launch = Date(timeIntervalSince1970: 1800000000.25)
+        fakeNow = launch.addingTimeInterval(0.1)
+        let db = try HistoryStore(databaseURL: sandbox.appendingPathComponent("db"))
+        c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+        capture.result = AudioCaptureResult(framesWritten: 192000, durationSeconds: 12, peakLevel: 1)
+        c.handle(.begin)
+        await pump()
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        let audio = FileLayout.audioCAF(in: folder)
+        try Data(repeating: 1, count: 384000).write(to: audio)
+        let stub = ScriptedTranscription()
+        await RecoveryScanner(
+            store: db, transcription: stub,
+            audioRetentionDays: { -1 }, currentProvider: { .gemini }
+        ).scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertEqual(c.state, .recording(locked: false))
+        XCTAssertNil(SessionMeta.read(from: folder)?.rawTranscript)
+        fakeNow = fakeNow.addingTimeInterval(12)
+        await c.prepareForTermination()
+        XCTAssertEqual(SessionMeta.read(from: folder)?.status, .recorded)
+        XCTAssertNil(SessionMeta.read(from: folder)?.rawTranscript)
+        XCTAssertNil(try db.record(id: XCTUnwrap(SessionMeta.read(from: folder)).id.uuidString)?.rawTranscript)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+    }
+
+    func testInsertionKeepsACorrectionOrDeletion() async throws {
+        for delete in [false, true] {
+            let c = makeCoordinator()
+            let db = try HistoryStore(databaseURL: sandbox.appendingPathComponent(UUID().uuidString))
+            c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+            c.handle(.begin)
+            await pump()
+            let folder = try XCTUnwrap(c.activeSessionFolder)
+            inserter.during = {
+                guard let r = db.records().first else { return XCTFail() }
+                if delete {
+                    db.delete(id: r.id, removeFolder: true)
+                } else {
+                    XCTAssertTrue(db.updateTranscript(of: r, to: "fix"))
+                }
+            }
+            c.handle(.finalize)
+            await settle()
+            XCTAssertEqual(c.lastResult, delete ? nil : "fix")
+            if !delete { XCTAssertEqual(SessionMeta.read(from: folder)?.status, .inserted) }
+            XCTAssertEqual(db.records().first?.displayText, delete ? nil : "fix")
+            XCTAssertEqual(SessionMeta.read(from: folder)?.cleanedTranscript, delete ? nil : "fix")
+        }
+    }
+
+    func testCancellationIsManualOnlyEvenBeforeStopCompletes() async throws {
+        let c = makeCoordinator()
+        capture.result = AudioCaptureResult(framesWritten: 192000, durationSeconds: 12)
+        c.handle(.begin)
+        await pump()
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        try Data(repeating: 1, count: 384000).write(to: FileLayout.audioCAF(in: folder))
+        let observation = c.$state.sink { state in
+            if state == .cancelled { XCTAssertEqual(SessionMeta.read(from: folder)?.status, .cancelled) }
+        }
+        _ = withExtendedLifetime(observation) { c.handle(.cancel) }
+        XCTAssertEqual(c.state, .cancelled)
+        let running = try HistoryStore(databaseURL: sandbox.appendingPathComponent("running.sqlite"))
+        running.reindex()
+        XCTAssertTrue(running.records().isEmpty, "no Retry until stop or a new process")
+        let copy = sandbox.appendingPathComponent("restart")
+        FileLayout.overrideRoot = copy
+        try FileManager.default.createDirectory(at: FileLayout.recordingsRoot, withIntermediateDirectories: true)
+        let snapshot = FileLayout.recordingsRoot.appendingPathComponent(folder.lastPathComponent)
+        try FileManager.default.copyItem(at: folder, to: snapshot)
+        var previous = try XCTUnwrap(SessionMeta.read(from: snapshot))
+        previous.runID = UUID()
+        previous.write(to: snapshot)
+        await c.prepareForTermination()
+        let db = try HistoryStore(databaseURL: copy.appendingPathComponent("db"))
+        let stub = ScriptedTranscription()
+        await RecoveryScanner(
+            store: db, transcription: stub,
+            audioRetentionDays: { 0 }, currentProvider: { .gemini }
+        ).scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(db.records().first?.status, "cancelled")
+        XCTAssertTrue(db.retryableRecords().isEmpty)
     }
 }

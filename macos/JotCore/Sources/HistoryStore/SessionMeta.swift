@@ -78,6 +78,9 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Those three used to be one case: `read` returned nil for all of them and
     /// every caller treated nil as "this session does not exist".
     public var schemaVersion: Int?
+    // Wall time can jump backwards, and ISO-8601 drops fractional seconds.
+    static let currentRunID = UUID()
+    public var runID: UUID?
     public var id: UUID
     public var startedAt: Date
     public var status: Status
@@ -128,7 +131,8 @@ public struct SessionMeta: Codable, Equatable, Sendable {
 
     // MARK: - Disk I/O (atomic)
 
-    public func write(to folder: URL) {
+    @discardableResult
+    public func write(to folder: URL) -> Bool {
         let url = FileLayout.metaJSON(in: folder)
         do {
             let encoder = JSONEncoder()
@@ -136,8 +140,10 @@ public struct SessionMeta: Codable, Equatable, Sendable {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(self)
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
             Log.history.error("SessionMeta: write failed for \(self.id, privacy: .public): \(error)")
+            return false
         }
     }
 

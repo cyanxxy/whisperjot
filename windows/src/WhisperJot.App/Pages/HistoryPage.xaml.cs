@@ -324,8 +324,8 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         {
             RetryOutcome.Recovered => ("Transcribed.", InfoBarSeverity.Success),
             RetryOutcome.RecoveredPartly => ("Transcribed, but some words may still be missing.", InfoBarSeverity.Warning),
-            RetryOutcome.QueuedForNetwork or RetryOutcome.Offline =>
-                ("You're offline; it will retry when you're back online.", InfoBarSeverity.Informational),
+            RetryOutcome.QueuedForNetwork or RetryOutcome.WaitingForOriginalService or RetryOutcome.Offline =>
+                (HistoryRowPresenter.OfflineNotice(outcome), InfoBarSeverity.Informational),
             RetryOutcome.Blocked => ("Your service refused it; check your key in Transcription.", InfoBarSeverity.Error),
             RetryOutcome.Failed or RetryOutcome.FailedKeptText => ("That didn't work; the details are on the row.", InfoBarSeverity.Error),
             RetryOutcome.KeptCorrection => ("Kept your fix; the retry finished after you edited it.", InfoBarSeverity.Informational),

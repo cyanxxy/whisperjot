@@ -18,6 +18,7 @@ using WhisperJot.Core.Audio;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Transcription;
 
@@ -180,6 +181,7 @@ internal sealed class CoordinatorHarness : IDisposable
         Func<DictationContext, CancellationToken, Task<IReadOnlyList<string>>>? screenTerms = null,
         bool rootIsAFile = false,
         ITranscriptionService? transcriptionOverride = null,
+        Func<TranscriptionProvider>? currentProvider = null,
         Func<DictationContext, CancellationToken, Task<bool>>? secureFieldProbe = null)
     {
         Sandbox = Path.Combine(Path.GetTempPath(), $"whisperjot-tests-{Guid.NewGuid():N}");
@@ -197,6 +199,7 @@ internal sealed class CoordinatorHarness : IDisposable
             () => Capture, transcriptionOverride ?? Transcription, Inserter, new FileLayout(Sandbox))
         {
             Time = Time,
+            CurrentProvider = currentProvider,
             NoiseHandlingEnabled = () => noiseHandling,
             BeginRefusal = () => beginRefusal,
             ScreenTerms = screenTerms,

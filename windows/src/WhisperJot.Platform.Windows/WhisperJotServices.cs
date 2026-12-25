@@ -149,6 +149,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             ActiveSessionFolder = () => Coordinator.ActiveSessionFolder,
         };
+        Coordinator.RetryQueue = RetryQueue;
         Recovery = new RecoveryScanner(
             History, Transcription, time.GetUtcNow(), () => Settings.Current.AudioRetentionDays,
             () => Settings.Current.TranscriptionProvider, loggers.CreateLogger<RecoveryScanner>());
@@ -159,6 +160,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _lastSettings = settings;
         _switchDrain = new ServiceSwitchDrain(
             () => Settings.Current.TranscriptionProvider, IsServiceReadyOrUnknown, RetryQueue.RequestDrain, time);
+        RetryQueue.SwitchDrain = _switchDrain;
         _retentionDays = settings.AudioRetentionDays;
         Hook = new KeyboardHook(settings.HotkeyKey, OnHotkeyIntent, time, loggers.CreateLogger<KeyboardHook>());
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
@@ -588,7 +590,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             services[TranscriptionProvider.Parakeet] = Local(TranscriptionProvider.Parakeet);
             services[TranscriptionProvider.Gguf] = Local(TranscriptionProvider.Gguf);
         }
-        return new RoutingTranscriptionService(geminiService, services, () => Settings.Current.TranscriptionProvider);
+        return new RoutingTranscriptionService(geminiService, services);
     }
 
     /// <summary>

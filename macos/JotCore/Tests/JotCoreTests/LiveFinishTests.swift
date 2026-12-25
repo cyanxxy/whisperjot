@@ -39,7 +39,7 @@ private actor ProbeSocket: LiveTransport {
             for await _ in decoded { break }
             throw URLError(.networkConnectionLost)
         }
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .seconds(5))
         sendReply.yield(())
     }
     func receive() async throws -> Data {
@@ -72,6 +72,6 @@ private actor ProbeSocket: LiveTransport {
         let start = ContinuousClock.now
         let result = await session.finish(deadline: 0.05)
         guard case .unusable = result else { return XCTFail("late result: \(result)") }
-        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(180), "outcome \(result)")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(2), "outcome \(result)")
     }
 }

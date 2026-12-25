@@ -180,6 +180,15 @@ public sealed class HotkeyRouterTests
     }
 
     [Fact]
+    public void Letting_go_after_the_recording_ended_by_itself_says_nothing()
+    {
+        var press = Hotkey(true, 0).Effects.Press;
+        _router.UpdateSession(new HotkeySession(null, press)); // the cap, or an unplugged mic
+        Assert.Null(Hotkey(false, 600).Effects.Intent);
+        Assert.Equal(HotkeyIntent.Begin, Hotkey(true, 601).Effects.Intent);
+    }
+
+    [Fact]
     public void A_key_held_from_before_the_session_neither_aborts_nor_is_eaten()
     {
         Down(KeyClass.Other, LetterA, 0); // pressed before the dictation key

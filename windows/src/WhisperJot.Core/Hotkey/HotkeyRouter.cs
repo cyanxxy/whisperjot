@@ -120,9 +120,6 @@ public sealed class HotkeyRouter
     /// <summary>The coordinator refused <paramref name="press"/>'s begin: the grammar's session is phantom.</summary>
     public void ResetGrammar(int press) => Processor.Reset(press);
 
-    /// <summary>The coordinator stopped capturing <paramref name="press"/>'s session by other means (see <see cref="HotkeyProcessor.SessionEnded"/>).</summary>
-    public HotkeyEffects SessionEnded(int press) => Processor.SessionEnded(press);
-
     /// <summary>
     /// The hook was off (Windows removes a hook that answers too slowly, silently)
     /// and has just been reinstalled: events from the gap are gone. If the
@@ -166,16 +163,17 @@ public sealed class HotkeyRouter
     }
 
     /// <summary>The double-tap timer fired.</summary>
-    public HotkeyEffects DoubleTapTimeout(TimeSpan now) => Processor.Handle(HotkeyEvent.DoubleTapTimeout, now);
+    public HotkeyEffects DoubleTapTimeout(TimeSpan now)
+    {
+        RetireEndedPress(_session);
+        return Processor.Handle(HotkeyEvent.DoubleTapTimeout, now);
+    }
 
     /// <summary>A key-down that did not come from this app's own synthetic input.</summary>
     public RouteDecision KeyDown(KeyStroke stroke, TimeSpan now)
     {
         var session = _session;
-        if (session.EndedPress is int ended && Processor.IsSessionActive)
-        {
-            Processor.SessionEnded(ended);
-        }
+        RetireEndedPress(session);
         var isAutorepeat = !_down.Add(stroke.KeyId);
         if (stroke.Class == KeyClass.Hotkey)
         {
@@ -219,9 +217,23 @@ public sealed class HotkeyRouter
                 return RouteDecision.Pass;
             }
             KeyIsDown = false;
+            RetireEndedPress(_session);
             return new RouteDecision(Consume: false, Processor.Handle(HotkeyEvent.HotkeyUp, now));
         }
         return _swallowed.Remove(stroke.KeyId) ? new RouteDecision(true, HotkeyEffects.None) : RouteDecision.Pass;
+    }
+
+    /// <summary>
+    /// Drops a press whose recording already ended (cap, unplugged mic, pill
+    /// stop), so letting go of a key still held says nothing about it (see
+    /// <see cref="HotkeyProcessor.SessionEnded"/>).
+    /// </summary>
+    private void RetireEndedPress(HotkeySession session)
+    {
+        if (session.EndedPress is int ended)
+        {
+            Processor.SessionEnded(ended);
+        }
     }
 
     private RouteDecision Classify(KeyStroke stroke, TimeSpan now, int? cancelPress)

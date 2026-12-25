@@ -55,8 +55,16 @@ internal sealed class FakeClipboard : IClipboard
         return Task.FromResult(true);
     }
 
-    public Task<bool> RestoreAsync(ClipboardContents contents, CancellationToken cancellationToken = default)
+    public Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default)
     {
+        if (ReadThrows is { } error)
+        {
+            return Task.FromException<bool>(error);
+        }
+        if (Locked || sequence != SequenceNumber || marker != _contents.SessionMarker)
+        {
+            return Task.FromResult(false);
+        }
         _contents = contents;
         SequenceNumber++;
         Restores++;

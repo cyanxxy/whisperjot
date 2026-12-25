@@ -106,8 +106,11 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
         WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false, cancellationToken);
 
     /// <inheritdoc/>
-    public Task<bool> RestoreAsync(ClipboardContents contents, CancellationToken cancellationToken = default) =>
-        WithClipboardAsync(() => RestoreOpen(contents), whenLocked: false, cancellationToken);
+    public Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default) =>
+        // OpenClipboard excludes other writers (Microsoft Learn, 2026-12-25).
+        // Recheck inside the successful open, after any retries.
+        WithClipboardAsync(() => SequenceNumber == sequence && ReadString(s_markerFormat) == marker
+            && RestoreOpen(contents), whenLocked: false, cancellationToken);
 
     private unsafe ClipboardContents ReadOpen()
     {

@@ -27,7 +27,8 @@ final class FakePasteboard: PasteboardStore {
 
     func readItems() -> [PasteInserter.ItemData] { items }
 
-    func replaceContents(with items: [PasteInserter.ItemData]) {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
+        if let expected, expected != changeCount { return }
         // clearContents and writeObjects each bump the real changeCount.
         changeCount += items.isEmpty ? 1 : 2
         self.items = items

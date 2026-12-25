@@ -40,7 +40,7 @@ public struct TonePass: Sendable {
             existingCleaned: result.cleanedTranscript,
             isPartial: result.isPartial,
             modelID: result.modelID,
-            provider: settings.transcriptionProvider,
+            provider: context.provider ?? settings.transcriptionProvider,
             context: context,
             gemini: gemini,
             onDevice: onDevice,

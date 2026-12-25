@@ -207,11 +207,20 @@ final class MetaTranscriptionTests: XCTestCase {
     func testEachDictationGoesToTheServiceChosenAtThatMoment() async throws {
         let router = RoutingTranscriptionService(gemini: Named(id: "gemini"), others: [.meta: Named(id: "meta")])
         let url = URL(fileURLWithPath: "/dev/null")
-        var result = try await router.transcribe(audioURL: url, durationSeconds: 1, context: DictationContext())
+        var context = DictationContext()
+        context.provider = .gemini
+        var result = try await router.transcribe(audioURL: url, durationSeconds: 1, context: context)
         XCTAssertEqual(result.modelID, "gemini")
-        SettingsStore().setTranscriptionProvider(.meta)
-        result = try await router.transcribe(audioURL: url, durationSeconds: 1, context: DictationContext())
+        context.provider = .meta
+        result = try await router.transcribe(audioURL: url, durationSeconds: 1, context: context)
         XCTAssertEqual(result.modelID, "meta")
+        context.provider = .parakeet
+        do {
+            _ = try await router.transcribe(audioURL: url, durationSeconds: 1, context: context)
+            XCTFail("An unavailable service must never fall back to Gemini")
+        } catch TranscriptionError.modelUnavailable(let model, _) {
+            XCTAssertEqual(model, "parakeet")
+        }
     }
 
     private struct Named: TranscriptionServicing {

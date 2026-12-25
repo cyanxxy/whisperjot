@@ -83,15 +83,15 @@ public enum ProviderServices {
         }
     }
 
-    /// Builds a live transcriber for the currently configured provider, or nil
+    /// Builds a live transcriber for the provider chosen at key-down, or nil
     /// when live mode is off, paused by the circuit breaker, or unavailable.
     @MainActor
     public static func makeLiveTranscriber(
+        provider: SettingsStore.TranscriptionProvider,
         screenTerms: @escaping @Sendable () async -> [String]
     ) -> LiveTranscribing? {
         let settings = SettingsStore()
-        guard settings.liveTranscriptionActive else { return nil }
-        let provider = settings.transcriptionProvider
+        guard settings.liveTranscription, provider.supportsLive else { return nil }
         let stats = LiveStats(provider: provider)
         if let until = stats.pausedUntil {
             Log.transcription.info(

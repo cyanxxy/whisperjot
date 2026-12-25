@@ -161,10 +161,11 @@ final class DictationCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        transcription: FakeTranscription = FakeTranscription(),
+        transcription: any TranscriptionServicing = FakeTranscription(),
+        currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider = { .gemini },
         noiseHandling: Bool = false,
         secureInput: Bool = false,
-        makeLiveSession: @escaping @MainActor () -> LiveTranscribing? = { nil },
+        makeLiveSession: @escaping @MainActor (SettingsStore.TranscriptionProvider) -> LiveTranscribing? = { _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] }
     ) -> DictationCoordinator {
         capture = FakeCapture()
@@ -180,11 +181,12 @@ final class DictationCoordinatorTests: XCTestCase {
             // Explicit, never read from UserDefaults: a developer with the
             // experiment switched on must not get different test results.
             noiseHandlingEnabled: { noiseHandling },
+            currentProvider: currentProvider,
             // Never read the host's real secure-input state: it is system-wide,
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
             secureInputActive: { secureInput },
-            makeLiveSession: { _ in makeLiveSession() },
+            makeLiveSession: { provider, _ in makeLiveSession(provider) },
             screenTerms: screenTerms
         )
         lastCoordinator = coordinator
@@ -192,6 +194,8 @@ final class DictationCoordinatorTests: XCTestCase {
     }
 
     private var lastCoordinator: DictationCoordinator?
+    private var chosen = SettingsStore.TranscriptionProvider.gemini
+    private var online = false
 
     /// Drain the deferred engine start (begin queues it one main-actor tick out
     /// so the pill can paint before the engine blocks — the latency fix).
@@ -242,7 +246,7 @@ final class DictationCoordinatorTests: XCTestCase {
             rawTranscript: "live words", cleanedTranscript: "Live words.", modelID: "live"
         ))
         var lives: [LiveTranscribing] = [lateFailure, working]
-        let c = makeCoordinator(makeLiveSession: { lives.isEmpty ? nil : lives.removeFirst() })
+        let c = makeCoordinator(makeLiveSession: { _ in lives.isEmpty ? nil : lives.removeFirst() })
 
         c.handle(.begin) // A: engine up, handshake under way
         await pump()
@@ -1212,7 +1216,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSession: { getter in
+            makeLiveSession: { _, getter in
                 let live = SlowFallbackLive(fetchTerms: getter)
                 liveBox = live
                 return live
@@ -1249,7 +1253,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSession: { _ in live },
+            makeLiveSession: { _, _ in live },
             shouldDiscardAsNoSpeech: { _ in true }
         )
         lastCoordinator = c
@@ -1277,7 +1281,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSession: { _ in live },
+            makeLiveSession: { _, _ in live },
             postProcessLive: { result, _ in
                 TranscriptionResult(
                     rawTranscript: result.rawTranscript,
@@ -1295,5 +1299,86 @@ extension DictationCoordinatorTests {
 
         XCTAssertEqual(c.state, .done(.inserted))
         XCTAssertEqual(inserter.insertedText, "Please review this.")
+    }
+}
+
+extension DictationCoordinatorTests {
+    func testBatchLiveWarmupAndFallbackKeepTheKeyDownService() async throws {
+        for timing in ["batch", "before setup", "while speaking"] {
+            chosen = .parakeet
+            var opened: SettingsStore.TranscriptionProvider?
+            var saved: SessionMeta?
+            let cloud = ScriptedTranscription()
+            let local = ScriptedTranscription()
+            let router = RoutingTranscriptionService(gemini: cloud, others: [.parakeet: local])
+            let coordinator = makeCoordinator(transcription: router, currentProvider: { [unowned self] in self.chosen }, makeLiveSession: { provider in
+                guard timing != "batch" else { return nil }
+                opened = provider
+                return LiveFallbackTests.ScriptedLive(outcome: nil)
+            })
+            coordinator.onSessionUpdate = { meta, _ in saved = meta }
+            coordinator.handle(.begin)
+            if timing != "before setup" { await pump() }
+            chosen = .gemini
+            await pump()
+            coordinator.handle(.finalize)
+            await settle()
+            XCTAssertEqual(saved?.provider, "parakeet")
+            if timing != "batch" { XCTAssertEqual(opened, .parakeet) }
+            XCTAssertEqual(cloud.callCount, 0)
+            XCTAssertEqual(local.callCount, 1)
+        }
+    }
+
+    func testReconnectBeforeOfflineWriteCatchesUpTheNewRow() async throws {
+        let store = try HistoryStore(databaseURL: sandbox.appendingPathComponent("late.sqlite"))
+        let sent = ScriptedTranscription()
+        let queue = RetryQueue(store: store, transcription: sent, isOnline: { true }, currentProvider: { .gemini })
+        let interrupted = InterruptedRequest {
+            await queue.drain(trigger: .networkRestored)
+            return .offline
+        }
+        let coordinator = makeCoordinator(transcription: interrupted)
+        coordinator.retryQueue = queue
+        coordinator.onSessionUpdate = { meta, folder in store.upsert(meta: meta, folder: folder) }
+        coordinator.handle(.begin)
+        await pump()
+        let folder = try XCTUnwrap(coordinator.activeSessionFolder)
+        try Data([1]).write(to: FileLayout.audioCAF(in: folder))
+        coordinator.handle(.finalize)
+        await settle()
+        await waitUntil { SessionMeta.read(from: folder)?.status == .recovered }
+        XCTAssertEqual(SessionMeta.read(from: folder)?.status, .recovered)
+        XCTAssertEqual(sent.callCount, 1)
+    }
+
+    func testKnownOfflineSkipsCloudButNotLocalAndDrainsOnReconnect() async throws {
+        let store = try HistoryStore(databaseURL: sandbox.appendingPathComponent("offline.sqlite"))
+        let cloud = ScriptedTranscription()
+        let local = ScriptedTranscription()
+        let router = RoutingTranscriptionService(gemini: cloud, others: [.parakeet: local])
+        let queue = RetryQueue(
+            store: store, transcription: router, isOnline: { [unowned self] in self.online }, currentProvider: { .gemini }
+        )
+        for provider in [SettingsStore.TranscriptionProvider.gemini, .parakeet] {
+            let coordinator = makeCoordinator(transcription: router, currentProvider: { provider }, makeLiveSession: { service in
+                XCTAssertEqual(service, .parakeet)
+                return nil
+            })
+            coordinator.retryQueue = queue
+            coordinator.onSessionUpdate = { meta, folder in store.upsert(meta: meta, folder: folder) }
+            coordinator.handle(.begin)
+            await pump()
+            try Data([1]).write(to: FileLayout.audioCAF(in: XCTUnwrap(coordinator.activeSessionFolder)))
+            coordinator.handle(.finalize)
+            await settle()
+        }
+        XCTAssertEqual(store.retryableRecords().count, 1)
+        XCTAssertEqual(cloud.callCount, 0)
+        XCTAssertEqual(local.callCount, 1)
+        online = true
+        await queue.drain()
+        XCTAssertEqual(cloud.callCount, 1)
+        XCTAssertTrue(store.retryableRecords().isEmpty)
     }
 }

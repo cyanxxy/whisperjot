@@ -15,7 +15,10 @@ Voice for all user-facing copy: Material writing style — sentence case, short,
 ### v1 — "hold a key, speak, perfect text appears; nothing is ever lost"
 
 **Capture & activation**
-- Hold-to-talk global hotkey (default Fn/Globe; fallback ⌥Space-style alternative when no Apple keyboard), release = transcribe + insert. Double-tap same key = hands-free lock; press again or Esc = stop. Esc while holding = cancel (audio still saved to History).
+- Hold-to-talk global hotkey (default Fn/Globe; fallback ⌥Space-style alternative when no Apple keyboard), release = transcribe + insert. Space while holding or optional double-tap locks hands-free. Another press stops it. A recording started from the pill or menu also stops on a tap, hold, Space gesture or double-tap. Esc cancels through transcription and passes through during insertion.
+- Key releases and double-tap timeouts belong to the recording that accepted the press. A stop already classified when its recording ends gives feedback if it arrives at rest. Quitting closes admission before teardown starts.
+- Live text needs a successful end send and a complete turn within one eight-second budget, including the flush. Otherwise use the recording. Failed conversion, channel mixing, allocation or disk writes mark a gap at the last written frame. Windows meters and forwards only written packets.
+- Overlapping automatic pastes carry the original clipboard forward. Windows compares ownership and restores within one clipboard open. macOS checks ownership again immediately before clearing. A copy between those two AppKit calls can still be overwritten.
 - Pre-warmed AVAudioEngine (start on hotkey-down, keep warm; VoiceInk #687 proves engine-start races silently eat the first second). Zero-buffer detection = error, never "empty transcript".
 - Input device pinned per session (no mid-dictation AirPods switcheroo; see failure matrix F13).
 - Recording cap: soft warning at 9:00, hard stop + auto-transcribe at 10:00 (inline_data 20 MB request limit; FLAC keeps 10 min at ~14 MB base64. Chunked long-form is v1.x).

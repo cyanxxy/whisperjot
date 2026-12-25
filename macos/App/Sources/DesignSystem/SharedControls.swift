@@ -133,6 +133,11 @@ final class ObservableSettings {
         set { if newValue != store.transcriptionProvider { store.setTranscriptionProvider(newValue) } }
     }
 
+    var spokenLanguages: SpokenLanguages {
+        get { read(\.spokenLanguages) }
+        set { if newValue != store.spokenLanguages { store.setSpokenLanguages(newValue) } }
+    }
+
     var parakeetVariant: ParakeetVariant {
         get { read(\.parakeetVariant) }
         set { if newValue != store.parakeetVariant { store.setParakeetVariant(newValue) } }

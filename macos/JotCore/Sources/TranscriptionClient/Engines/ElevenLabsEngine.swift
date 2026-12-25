@@ -43,7 +43,8 @@ public enum ElevenLabs {
     /// Form fields before the file. Audio-event tags ("(laughter)") and
     /// timestamps are switched off: a dictation is the words alone.
     /// `no_verbatim` — no fillers, no false starts — follows Smart
-    /// transcription. `language_code` is omitted for automatic detection.
+    /// transcription. `language_code` is added from Settings when there is one
+    /// language (`SpokenLanguages.hintFields`).
     static func formFields(keywords: [String], clean: Bool) -> [(name: String, value: String)] {
         [
             ("model_id", model),
@@ -84,14 +85,17 @@ public struct ElevenLabsEngine: TranscriptionEngine {
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
-        let form = Multipart(
-            fields: ElevenLabs.formFields(keywords: keywords, clean: clean()),
-            filename: "audio.flac", contentType: "audio/flac", data: flac
-        )
-        let data = try await http.post(
-            ElevenLabs.host.appendingPathComponent("v1/speech-to-text"), multipart: form, deadline: deadline,
-            label: modelID, error: ElevenLabs.httpError
-        )
+        let hints = SettingsStore().spokenLanguages.hintFields(for: .elevenLabs)
+        let data = try await SpokenLanguages.sending(hints, none: []) { hints in
+            let form = Multipart(
+                fields: ElevenLabs.formFields(keywords: keywords, clean: clean()) + hints,
+                filename: "audio.flac", contentType: "audio/flac", data: flac
+            )
+            return try await http.post(
+                ElevenLabs.host.appendingPathComponent("v1/speech-to-text"), multipart: form, deadline: deadline,
+                label: modelID, error: ElevenLabs.httpError
+            )
+        }
         return try ElevenLabs.extractText(from: data)
     }
 

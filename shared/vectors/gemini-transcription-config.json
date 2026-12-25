@@ -1,6 +1,9 @@
 {
   "cases" : [
     {
+      "languages" : [
+
+      ],
       "mode" : "verbatim",
       "vocabulary" : [
 
@@ -12,6 +15,9 @@
           "Spanner"
         ]
       },
+      "languages" : [
+
+      ],
       "mode" : "verbatim",
       "vocabulary" : [
         "Spanner"
@@ -22,8 +28,16 @@
         "custom_vocabulary" : [
           "Ammaar",
           "Kubernetes"
+        ],
+        "language_codes" : [
+          "en",
+          "fa"
         ]
       },
+      "languages" : [
+        "en",
+        "fa"
+      ],
       "mode" : "verbatim",
       "vocabulary" : [
         "Ammaar",
@@ -32,8 +46,25 @@
     },
     {
       "config" : {
+        "language_codes" : [
+          "en"
+        ]
+      },
+      "languages" : [
+        "en"
+      ],
+      "mode" : "verbatim",
+      "vocabulary" : [
+
+      ]
+    },
+    {
+      "config" : {
         "mode" : "smart"
       },
+      "languages" : [
+
+      ],
       "mode" : "smart",
       "vocabulary" : [
 
@@ -46,6 +77,9 @@
         ],
         "mode" : "smart"
       },
+      "languages" : [
+
+      ],
       "mode" : "smart",
       "vocabulary" : [
         "Spanner"
@@ -59,10 +93,26 @@
         ],
         "mode" : "smart"
       },
+      "languages" : [
+        "en",
+        "fa"
+      ],
       "mode" : "smart",
       "vocabulary" : [
         "Ammaar",
         "Kubernetes"
+      ]
+    },
+    {
+      "config" : {
+        "mode" : "smart"
+      },
+      "languages" : [
+        "en"
+      ],
+      "mode" : "smart",
+      "vocabulary" : [
+
       ]
     }
   ]

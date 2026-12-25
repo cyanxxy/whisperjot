@@ -48,29 +48,34 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         // the rules this transcript is being produced under.
         let vocabulary = Self.vocabularyPlan(screenTerms: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
+        let languages = settings.spokenLanguages
+        var mode = policy.mode
         let heard = try await Self.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
             primary: {
                 try await EngineHTTP.withTransientRetry(label: "transcribe") {
                     try await sendTranscribe(
-                        flacData: flacData, config: config, policy: policy,
+                        flacData: flacData, config: config, mode: mode, languages: languages,
                         vocabulary: vocabulary, deadline: deadline
                     )
                 }
             },
-            // NB: goes through the same policy-aware call as the primary path.
+            // Asked again word for word when the languages are known: only that
+            // mode can be told them, and smart mode has already had its turn.
             resend: {
-                try await sendTranscribe(
-                    flacData: flacData, config: config, policy: policy,
+                if !languages.codes.isEmpty { mode = .verbatim }
+                return try await sendTranscribe(
+                    flacData: flacData, config: config, mode: mode, languages: languages,
                     vocabulary: vocabulary, deadline: deadline
                 )
-            }
+            },
+            isPlausible: context.accepts(from: settings)
         )
 
         return await TonePass.apply(
             raw: heard.text,
             isPartial: heard.isPartial,
-            modelID: "\(config.transcribeModel)/\(policy.mode.rawValue)",
+            modelID: "\(config.transcribeModel)/\(mode.rawValue)",
             provider: .gemini,
             context: context,
             gemini: self,
@@ -89,21 +94,25 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// not retryable, or discarded outright — instead of the retry queue.
     ///
     /// `resend` is nil for a model that would only repeat itself.
+    ///
+    /// Words the user cannot have said (`isPlausible`) are asked about again
+    /// like no words at all, and never inserted: the recording is what is kept.
     static func transcriptWithSecondChance(
         durationSeconds: Double,
         primary: () async throws -> EngineTranscript,
-        resend: (() async throws -> EngineTranscript)?
+        resend: (() async throws -> EngineTranscript)?,
+        isPlausible: (String) -> Bool = { _ in true }
     ) async throws -> EngineTranscript {
         var heard = try await primary()
         var trimmed = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty, durationSeconds >= 0.6, let resend {
+        if trimmed.isEmpty || !isPlausible(trimmed), durationSeconds >= 0.6, let resend {
             // An empty result on real audio is sometimes model nondeterminism —
             // one re-send before surfacing anything (audit L25).
-            Log.transcription.info("empty transcript on \(String(format: "%.1f", durationSeconds))s audio — one re-send")
+            Log.transcription.info("\(trimmed.isEmpty ? "empty transcript" : "a transcript in no language the user speaks", privacy: .public) on \(String(format: "%.1f", durationSeconds))s audio — one re-send")
             heard = try await resend()
             trimmed = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty, isPlausible(trimmed) else {
             // The coordinator classifies silence vs dropped-transcript by energy.
             throw TranscriptionError.emptyTranscript
         }
@@ -194,14 +203,16 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// The ONE place a transcription request is sent. Every caller — primary,
     /// silent retry, and the empty-transcript second chance — goes through here.
     private func sendTranscribe(
-        flacData: Data, config: GeminiConfig, policy: SettingsStore.FormattingPolicy,
+        flacData: Data, config: GeminiConfig, mode: GeminiClient.TranscriptionMode, languages: SpokenLanguages,
         vocabulary: VocabularyPlan, deadline: TimeInterval
     ) async throws -> EngineTranscript {
         try await Self.sendWithVocabularyFallback(plan: vocabulary) { terms in
-            try await client.transcribeInteraction(
-                audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
-                mode: policy.mode, customVocabulary: terms, deadline: deadline
-            )
+            try await SpokenLanguages.sending(mode == .verbatim ? languages.codes : [], none: []) { codes in
+                try await client.transcribeInteraction(
+                    audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
+                    mode: mode, customVocabulary: terms, languageCodes: codes, deadline: deadline
+                )
+            }
         }
     }
 

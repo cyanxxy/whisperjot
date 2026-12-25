@@ -60,8 +60,8 @@ public enum OpenRouter {
     }
 
     /// Multipart fields before the file. `json`, the format parsed here (the
-    /// multipart form rejects `text`, `srt` and `vtt`). No `language`:
-    /// automatic detection, as on every other path.
+    /// multipart form rejects `text`, `srt` and `vtt`). `language` is added from
+    /// Settings when there is one (`SpokenLanguages.hintFields`).
     static func formFields(model: String, keywords: [String]) -> [(name: String, value: String)] {
         [("model", model), ("response_format", "json")] + keyterms(keywords).map { ("keyterms[]", $0) }
     }
@@ -330,15 +330,18 @@ public struct OpenRouterEngine: TranscriptionEngine {
     }
 
     private func send(_ audio: EncodedAudio, model: String, keywords: [String], deadline: TimeInterval) async throws -> String {
-        let form = Multipart(
-            fields: OpenRouter.formFields(model: model, keywords: keywords),
-            filename: audio.filename, contentType: audio.contentType, data: audio.data
-        )
-        let data = try await http.post(
-            OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
-            label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
-            error: { OpenRouter.httpError(status: $0, data: $1, model: model) }
-        )
+        let hints = SettingsStore().spokenLanguages.hintFields(for: .openRouter)
+        let data = try await SpokenLanguages.sending(hints, none: []) { hints in
+            let form = Multipart(
+                fields: OpenRouter.formFields(model: model, keywords: keywords) + hints,
+                filename: audio.filename, contentType: audio.contentType, data: audio.data
+            )
+            return try await http.post(
+                OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
+                label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
+                error: { OpenRouter.httpError(status: $0, data: $1, model: model) }
+            )
+        }
         return try OpenRouter.extractText(from: data)
     }
 

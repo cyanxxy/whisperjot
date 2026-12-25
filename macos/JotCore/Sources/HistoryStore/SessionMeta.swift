@@ -46,6 +46,13 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Whether words may be missing from the transcript.
     public var isPartial: Bool { rawTranscript != nil && errorCode == Self.partialTranscriptCode }
 
+    /// Whether a background retry may send this recording to `current`. The
+    /// audio was meant for one service: switching to another, or from one that
+    /// runs on this Mac, does not hand it the recordings still waiting.
+    func mayGo(to current: SettingsStore.TranscriptionProvider) -> Bool {
+        provider == nil || provider == current.rawValue
+    }
+
     var dictationContext: DictationContext {
         DictationContext(targetAppBundleID: targetAppBundleID, targetAppName: targetAppName)
     }
@@ -85,6 +92,10 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Human-relevant API error detail (e.g. the 404 body naming the model).
     public var errorMessage: String?
     public var modelID: String?
+    /// The service this recording was made for
+    /// (`SettingsStore.TranscriptionProvider`). A retry nobody asked for goes
+    /// to that one only. Nil in files written before it was recorded.
+    public var provider: String?
     /// Key-up → terminal-state latency, for the local stats overlay.
     public var pipelineSeconds: Double?
     /// How loud the room was (10th-percentile level, dBFS) and how loud the

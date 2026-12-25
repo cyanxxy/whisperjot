@@ -135,6 +135,13 @@ public struct DictationContext: Equatable, Sendable {
     /// it, so the speech detector does not get to refuse it again.
     public var wasAskedForAgain = false
 
+    /// Whether an answer could be what the user said (`SpokenLanguages`). A
+    /// recording they pressed Retry on is never refused: they will read it.
+    func accepts(from settings: SettingsStore) -> (String) -> Bool {
+        let languages = wasAskedForAgain ? .automatic : settings.spokenLanguages
+        return { languages.couldHaveWritten($0) }
+    }
+
     public init(
         targetAppBundleID: String? = nil,
         targetAppName: String? = nil,

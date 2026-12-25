@@ -1,0 +1,1298 @@
+{
+  "answers" : [
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "না"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "نه، ممنون"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "No, thanks."
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "Нет"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "いいえ"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "不"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "아니요"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "42 — 7%"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : ""
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "Straße, naïve, ﬁne"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "ＯＫ"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "Ask Наташа about it"
+    },
+    {
+      "languages" : [
+
+      ],
+      "plausible" : true,
+      "text" : "हाँ"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "না"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "نه، ممنون"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : "No, thanks."
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "Нет"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "いいえ"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "不"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "아니요"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : "42 — 7%"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : ""
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : "Straße, naïve, ﬁne"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : "ＯＫ"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : true,
+      "text" : "Ask Наташа about it"
+    },
+    {
+      "languages" : [
+        "en"
+      ],
+      "plausible" : false,
+      "text" : "हाँ"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "না"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "نه، ممنون"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "No, thanks."
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "Нет"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "いいえ"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "不"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "아니요"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "42 — 7%"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : ""
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "Straße, naïve, ﬁne"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "ＯＫ"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : true,
+      "text" : "Ask Наташа about it"
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "plausible" : false,
+      "text" : "हाँ"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : false,
+      "text" : "না"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : false,
+      "text" : "نه، ممنون"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "No, thanks."
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : false,
+      "text" : "Нет"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "いいえ"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "不"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : false,
+      "text" : "아니요"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "42 — 7%"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : ""
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "Straße, naïve, ﬁne"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "ＯＫ"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : true,
+      "text" : "Ask Наташа about it"
+    },
+    {
+      "languages" : [
+        "ja"
+      ],
+      "plausible" : false,
+      "text" : "हाँ"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "না"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "نه، ممنون"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "No, thanks."
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "Нет"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "いいえ"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "不"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "아니요"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "42 — 7%"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : ""
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "Straße, naïve, ﬁne"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "ＯＫ"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "Ask Наташа about it"
+    },
+    {
+      "languages" : [
+        "xx"
+      ],
+      "plausible" : true,
+      "text" : "हाँ"
+    }
+  ],
+  "catalog" : [
+    {
+      "code" : "af",
+      "script" : "latin"
+    },
+    {
+      "code" : "ar",
+      "script" : "arabic"
+    },
+    {
+      "code" : "az",
+      "script" : "latin"
+    },
+    {
+      "code" : "be",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "bg",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "bn",
+      "script" : "bengali"
+    },
+    {
+      "code" : "bs",
+      "script" : "latin"
+    },
+    {
+      "code" : "ca",
+      "script" : "latin"
+    },
+    {
+      "code" : "cs",
+      "script" : "latin"
+    },
+    {
+      "code" : "cy",
+      "script" : "latin"
+    },
+    {
+      "code" : "da",
+      "script" : "latin"
+    },
+    {
+      "code" : "de",
+      "script" : "latin"
+    },
+    {
+      "code" : "el",
+      "script" : "greek"
+    },
+    {
+      "code" : "en",
+      "script" : "latin"
+    },
+    {
+      "code" : "es",
+      "script" : "latin"
+    },
+    {
+      "code" : "et",
+      "script" : "latin"
+    },
+    {
+      "code" : "fa",
+      "script" : "arabic"
+    },
+    {
+      "code" : "fi",
+      "script" : "latin"
+    },
+    {
+      "code" : "fr",
+      "script" : "latin"
+    },
+    {
+      "code" : "gl",
+      "script" : "latin"
+    },
+    {
+      "code" : "gu",
+      "script" : "gujarati"
+    },
+    {
+      "code" : "he",
+      "script" : "hebrew"
+    },
+    {
+      "code" : "hi",
+      "script" : "devanagari"
+    },
+    {
+      "code" : "hr",
+      "script" : "latin"
+    },
+    {
+      "code" : "hu",
+      "script" : "latin"
+    },
+    {
+      "code" : "hy",
+      "script" : "armenian"
+    },
+    {
+      "code" : "id",
+      "script" : "latin"
+    },
+    {
+      "code" : "is",
+      "script" : "latin"
+    },
+    {
+      "code" : "it",
+      "script" : "latin"
+    },
+    {
+      "code" : "ja",
+      "script" : "japanese"
+    },
+    {
+      "code" : "ka",
+      "script" : "georgian"
+    },
+    {
+      "code" : "kk",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "kn",
+      "script" : "kannada"
+    },
+    {
+      "code" : "ko",
+      "script" : "korean"
+    },
+    {
+      "code" : "lt",
+      "script" : "latin"
+    },
+    {
+      "code" : "lv",
+      "script" : "latin"
+    },
+    {
+      "code" : "mk",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "ml",
+      "script" : "malayalam"
+    },
+    {
+      "code" : "mr",
+      "script" : "devanagari"
+    },
+    {
+      "code" : "ms",
+      "script" : "latin"
+    },
+    {
+      "code" : "mt",
+      "script" : "latin"
+    },
+    {
+      "code" : "ne",
+      "script" : "devanagari"
+    },
+    {
+      "code" : "nl",
+      "script" : "latin"
+    },
+    {
+      "code" : "no",
+      "script" : "latin"
+    },
+    {
+      "code" : "pa",
+      "script" : "gurmukhi"
+    },
+    {
+      "code" : "pl",
+      "script" : "latin"
+    },
+    {
+      "code" : "pt",
+      "script" : "latin"
+    },
+    {
+      "code" : "ro",
+      "script" : "latin"
+    },
+    {
+      "code" : "ru",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "si",
+      "script" : "sinhala"
+    },
+    {
+      "code" : "sk",
+      "script" : "latin"
+    },
+    {
+      "code" : "sl",
+      "script" : "latin"
+    },
+    {
+      "code" : "sr",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "sv",
+      "script" : "latin"
+    },
+    {
+      "code" : "sw",
+      "script" : "latin"
+    },
+    {
+      "code" : "ta",
+      "script" : "tamil"
+    },
+    {
+      "code" : "te",
+      "script" : "telugu"
+    },
+    {
+      "code" : "th",
+      "script" : "thai"
+    },
+    {
+      "code" : "tl",
+      "script" : "latin"
+    },
+    {
+      "code" : "tr",
+      "script" : "latin"
+    },
+    {
+      "code" : "uk",
+      "script" : "cyrillic"
+    },
+    {
+      "code" : "ur",
+      "script" : "arabic"
+    },
+    {
+      "code" : "vi",
+      "script" : "latin"
+    },
+    {
+      "code" : "zh",
+      "script" : "chinese"
+    }
+  ],
+  "hints" : [
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "gemini"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "meta"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "microsoft"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "elevenLabs"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "openAI"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "xai"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "openRouter"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "parakeet"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "appleSpeech"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+
+      ],
+      "provider" : "gguf"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "gemini"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "meta"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "microsoft"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language_code",
+          "value" : "en"
+        }
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "elevenLabs"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "languages[]",
+          "value" : "en"
+        }
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "openAI"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "en"
+        }
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "xai"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "en"
+        }
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "openRouter"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "parakeet"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "appleSpeech"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en"
+      ],
+      "provider" : "gguf"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "gemini"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "meta"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "microsoft"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "elevenLabs"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "languages[]",
+          "value" : "en"
+        },
+        {
+          "name" : "languages[]",
+          "value" : "fa"
+        }
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "openAI"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "xai"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "openRouter"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "parakeet"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "appleSpeech"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "gguf"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "gemini"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "meta"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "microsoft"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language_code",
+          "value" : "ja"
+        }
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "elevenLabs"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "languages[]",
+          "value" : "ja"
+        }
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "openAI"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "ja"
+        }
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "xai"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "ja"
+        }
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "openRouter"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "parakeet"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "appleSpeech"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "ja"
+      ],
+      "provider" : "gguf"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "gemini"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "meta"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "microsoft"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language_code",
+          "value" : "xx"
+        }
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "elevenLabs"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "languages[]",
+          "value" : "xx"
+        }
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "openAI"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "xx"
+        }
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "xai"
+    },
+    {
+      "fields" : [
+        {
+          "name" : "language",
+          "value" : "xx"
+        }
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "openRouter"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "parakeet"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "appleSpeech"
+    },
+    {
+      "fields" : [
+
+      ],
+      "languages" : [
+        "xx"
+      ],
+      "provider" : "gguf"
+    }
+  ],
+  "unheard" : [
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "parakeet",
+      "unheard" : [
+        "fa"
+      ]
+    },
+    {
+      "languages" : [
+        "en",
+        "fa"
+      ],
+      "provider" : "gemini",
+      "unheard" : [
+
+      ]
+    },
+    {
+      "languages" : [
+        "ar",
+        "de",
+        "hi"
+      ],
+      "provider" : "parakeet",
+      "unheard" : [
+        "ar",
+        "hi"
+      ]
+    },
+    {
+      "languages" : [
+        "ar",
+        "de",
+        "hi"
+      ],
+      "provider" : "gemini",
+      "unheard" : [
+
+      ]
+    },
+    {
+      "languages" : [
+
+      ],
+      "provider" : "parakeet",
+      "unheard" : [
+
+      ]
+    },
+    {
+      "languages" : [
+
+      ],
+      "provider" : "gemini",
+      "unheard" : [
+
+      ]
+    }
+  ]
+}

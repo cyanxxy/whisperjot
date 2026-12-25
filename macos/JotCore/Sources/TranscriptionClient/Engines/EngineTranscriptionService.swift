@@ -137,7 +137,8 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             // one would only make the user wait twice for "no speech".
             resend: engine.answersTheSameTwice
                 ? nil
-                : { try await send(audioURL, keywords: keywords, deadline: deadline) }
+                : { try await send(audioURL, keywords: keywords, deadline: deadline) },
+            isPlausible: context.accepts(from: settings)
         )
 
         return await TonePass.apply(
@@ -197,8 +198,9 @@ enum LocalEngine {
 }
 
 /// What the app hands the coordinator, the retry queue and crash recovery:
-/// the service is chosen per dictation, so a queued recording retries on
-/// whichever service the user has picked by then.
+/// the service is chosen per dictation. A queued recording is only handed over
+/// while the service it was made for is chosen, or when the user presses Retry
+/// (`SessionMeta.mayGo`).
 public struct RoutingTranscriptionService: TranscriptionServicing {
     private let gemini: any TranscriptionServicing
     private let others: [SettingsStore.TranscriptionProvider: any TranscriptionServicing]

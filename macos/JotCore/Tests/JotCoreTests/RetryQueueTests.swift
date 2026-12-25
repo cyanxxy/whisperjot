@@ -600,6 +600,19 @@ final class RecoveryScannerTests: RetryFixture {
         XCTAssertEqual(meta(row).errorCode, "offline")
     }
 
+    /// The dictation that crashed was made for Gemini; the user has since chosen
+    /// a model on this Mac. Nothing goes anywhere until they press Retry.
+    func testAnInterruptionMadeForAnotherServiceWaitsForTheUser() async throws {
+        let row = try makeRow(.recorded)
+        var made = meta(row)
+        made.provider = "meta"
+        made.write(to: row)
+        await scanner().scanAndRecover()
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertEqual(meta(row).status, .queuedForRetry)
+        XCTAssertEqual(meta(row).errorCode, "recovered")
+    }
+
     /// Crashed AFTER the transcript was stored (mid-insertion): the words
     /// exist, so they must be surfaced without re-uploading anything. This
     /// branch is first in `scanAndRecover` on purpose — under "Never keep

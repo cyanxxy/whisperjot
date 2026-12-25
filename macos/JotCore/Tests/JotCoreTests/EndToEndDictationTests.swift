@@ -36,7 +36,7 @@ final class EndToEndDictationTests: XCTestCase {
     private var heldFor: TimeInterval = 0
     private var wordsMissing: [DictationCoordinator.MissingWords] = []
     private let pressedAt = Date()
-    private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries"]
+    private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries", "spokenLanguages"]
     private var defaultsBefore: [String: Any] = [:]
 
     override func setUp() async throws {
@@ -189,10 +189,10 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(row.displayText, "kept")
     }
 
-    /// Gemini refused, so the user switched to Parakeet, which drains the queue
-    /// and knows fewer languages. Its silence must not cost the row the retry
-    /// that Gemini, once it works again, would have answered.
-    func testALocalModelThatHearsNothingDoesNotEndTheRetriesOfWhatGeminiOwes() async throws {
+    /// Gemini refused, so the user switched to Parakeet. The recording waits
+    /// for Gemini: Parakeet knows fewer languages, and a switch the other way
+    /// would upload audio that was meant to stay on this Mac.
+    func testARecordingWaitsForTheServiceItWasMadeFor() async throws {
         let said = Speech.samples(seconds: 1)
         answer(with: [(403, [:], #"{"error":{"code":403,"message":"API key blocked","details":[{"reason":"API_KEY_SERVICE_BLOCKED"}]}}"#)])
         try await dictate(on: [.speaking(said)])
@@ -205,6 +205,7 @@ final class EndToEndDictationTests: XCTestCase {
         UserDefaults.standard.set("parakeet", forKey: "transcriptionProvider")
         await queue.drain(trigger: .apiKeyChanged)
         XCTAssertEqual(try meta().errorCode, "auth", "the row still waits for Gemini")
+        XCTAssertNil(try meta().retryAttempts, "nobody else was asked")
 
         answer(with: [Reply.transcript("sent at last")])
         UserDefaults.standard.set("gemini", forKey: "transcriptionProvider")
@@ -234,6 +235,32 @@ final class EndToEndDictationTests: XCTestCase {
 
         XCTAssertEqual(ScriptedReplies.served, 2)
         XCTAssertEqual(inserter.insertedText, "second time lucky")
+    }
+
+    /// "No", said by someone who speaks English and Persian, was typed as the
+    /// Bengali "না" on 2026-12-25.
+    func testAWordHeardInALanguageTheUserDoesNotSpeakIsAskedForAgain() async throws {
+        SettingsStore().setSpokenLanguages(SpokenLanguages(["en", "fa"]))
+        answer(with: [Reply.transcript("না"), Reply.transcript("No.")])
+        try await dictate(on: [.speaking(Speech.samples(seconds: 1))])
+
+        XCTAssertEqual(inserter.insertedText, "No.")
+        XCTAssertFalse(ScriptedReplies.bodies[0].contains("language_codes"), "it would switch smart mode off")
+        XCTAssertTrue(ScriptedReplies.bodies[1].contains("language_codes"), "asked the same way, it answers the same")
+        XCTAssertFalse(ScriptedReplies.bodies[1].contains("smart"))
+    }
+
+    func testAWordHeardWrongTwiceIsNeverTypedAndARetryStillShowsIt() async throws {
+        SettingsStore().setSpokenLanguages(SpokenLanguages(["en", "fa"]))
+        answer(with: [Reply.transcript("না"), Reply.transcript("না")])
+        try await dictate(on: [.speaking(Speech.samples(seconds: 1))])
+        XCTAssertNil(inserter.insertedText)
+        XCTAssertEqual(coordinator.state, .failed(.validation))
+
+        answer(with: [Reply.transcript("না")])
+        let row = try XCTUnwrap(store.records().first)
+        let outcome = await retryQueue().retrySingle(row)
+        XCTAssertEqual(outcome, .recovered, "asked for by hand, the user is shown what came back")
     }
 
     func testLoudSpeechWithNoAnswerFailsVisiblyAndKeepsTheRecording() async throws {

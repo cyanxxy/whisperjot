@@ -123,7 +123,10 @@ enum LongClip {
                     piece, pending: pending + rest, splitsLeft: splitsLeft, canAfford: canAfford, run: run
                 )
                 if !result.text.isEmpty { texts.append(result.text) }
-                stoppedEarly = stoppedEarly || result.stoppedEarly
+                // Nothing for a piece someone clearly spoke in is a hole in the
+                // text, whatever the model called it.
+                let missed = result.text.isEmpty && holdsVoice(piece)
+                stoppedEarly = stoppedEarly || result.stoppedEarly || missed
             } catch let error where !(error is CancellationError) {
                 Log.transcription.error("a piece of a clip failed: \(String(describing: error), privacy: .public)")
                 failure = failure ?? error
@@ -132,6 +135,14 @@ enum LongClip {
         }
         if texts.isEmpty, let failure { throw failure }
         return Run(text: texts.joined(separator: " "), stoppedEarly: stoppedEarly)
+    }
+
+    /// Whether 100 ms of this is as loud as a voice near the mic (−40 dBFS).
+    static func holdsVoice(_ samples: [Float]) -> Bool {
+        stride(from: 0, to: samples.count, by: quietSpan).contains { start in
+            let span = samples[start..<min(start + quietSpan, samples.count)]
+            return span.reduce(0) { $0 + $1 * $1 } / Float(span.count) > 1e-4
+        }
     }
 
     /// Whether there is anything here at all. Digital silence only: a room's

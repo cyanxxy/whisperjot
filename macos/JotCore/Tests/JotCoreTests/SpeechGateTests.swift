@@ -100,6 +100,16 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertEqual(calls, 1, "a detector that cannot say must gate nothing")
     }
 
+    /// The user pressed Retry: they know there is speech in it.
+    func testARecordingAskedForAgainIsNotRefusedAgain() async throws {
+        let counter = Counter()
+        var context = DictationContext()
+        context.wasAskedForAgain = true
+        _ = try await gate(false, counter: counter).transcribe(audioURL: audio, durationSeconds: 2, context: context)
+        let calls = await counter.calls
+        XCTAssertEqual(calls, 1)
+    }
+
     func testDisabledGateDoesNotEvenAskTheDetector() async throws {
         let counter = Counter()
         // Verdict `false` would discard if the gate were on.

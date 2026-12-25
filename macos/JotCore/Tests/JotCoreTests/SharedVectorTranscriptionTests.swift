@@ -398,21 +398,25 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         struct Config: Codable, Equatable {
             var mode: String?
             var custom_vocabulary: [String]?
+            var language_codes: [String]?
         }
-        struct Case: Codable, Equatable { var mode: String; var vocabulary: [String]; var config: Config? }
+        struct Case: Codable, Equatable { var mode: String; var vocabulary: [String]; var languages: [String]; var config: Config? }
         var cases: [Case]
     }
 
     func testTranscriptionConfigVectorMatchesSwift() throws {
         var cases: [TranscriptionConfigVector.Case] = []
         for mode in GeminiClient.TranscriptionMode.allCases {
-            for vocabulary in [[], ["Spanner"], ["Ammaar", "Kubernetes"]] {
-                let config = GeminiClient.transcriptionConfig(mode: mode, customVocabulary: vocabulary)
+            for (vocabulary, languages) in [([], []), (["Spanner"], []), (["Ammaar", "Kubernetes"], ["en", "fa"]), ([], ["en"])] {
+                let config = GeminiClient.transcriptionConfig(mode: mode, customVocabulary: vocabulary, languageCodes: languages)
                 // The landmine: language_codes silently disables smart mode.
-                XCTAssertEqual(Set(config?.keys.map { $0 } ?? []).subtracting(["mode", "custom_vocabulary"]), [])
+                if mode == .smart { XCTAssertNil(config?["language_codes"]) }
                 cases.append(.init(
-                    mode: mode.rawValue, vocabulary: vocabulary,
-                    config: config.map { .init(mode: $0["mode"] as? String, custom_vocabulary: $0["custom_vocabulary"] as? [String]) }
+                    mode: mode.rawValue, vocabulary: vocabulary, languages: languages,
+                    config: config.map {
+                        .init(mode: $0["mode"] as? String, custom_vocabulary: $0["custom_vocabulary"] as? [String],
+                              language_codes: $0["language_codes"] as? [String])
+                    }
                 ))
             }
         }

@@ -43,7 +43,7 @@ public enum OpenAI {
     /// `gpt-4o-transcribe`/`-mini` does not apply to `gpt-transcribe`, which
     /// also supports `stream=true` (api/reference .../transcriptions/create,
     /// read 2026-11-05). `temperature` is undocumented for it and left out.
-    /// No `languages`: automatic detection, as on every other path.
+    /// `languages[]` is added from Settings (`SpokenLanguages.hintFields`).
     static func formFields(keywords: [String]) -> [(name: String, value: String)] {
         [("model", model), ("response_format", "json")] + Self.keywords(keywords).map { ("keywords[]", $0) }
     }
@@ -91,14 +91,17 @@ public struct OpenAIEngine: TranscriptionEngine {
         // but with almost nothing to spare — and roughly half that as FLAC.
         let flac = try AudioUpload.flac(from: cafURL)
         try AudioLimits.checkUpload(audioBytes: flac.count, provider: .openAI)
-        let form = Multipart(
-            fields: OpenAI.formFields(keywords: keywords),
-            filename: "audio.flac", contentType: "audio/flac", data: flac
-        )
-        let data = try await http.post(
-            OpenAI.host.appendingPathComponent("v1/audio/transcriptions"), multipart: form, deadline: deadline,
-            label: modelID, error: OpenAI.httpError
-        )
+        let hints = SettingsStore().spokenLanguages.hintFields(for: .openAI)
+        let data = try await SpokenLanguages.sending(hints, none: []) { hints in
+            let form = Multipart(
+                fields: OpenAI.formFields(keywords: keywords) + hints,
+                filename: "audio.flac", contentType: "audio/flac", data: flac
+            )
+            return try await http.post(
+                OpenAI.host.appendingPathComponent("v1/audio/transcriptions"), multipart: form, deadline: deadline,
+                label: modelID, error: OpenAI.httpError
+            )
+        }
         return try OpenAI.extractText(from: data)
     }
 

@@ -26,10 +26,10 @@ final class TranscriptionConfigTests: XCTestCase {
     /// runtime signal of any kind. The published example pairs them, so this is
     /// exactly how the regression would arrive: someone adds locale support, every
     /// dictation quietly stops being cleaned up, and nothing anywhere reports it.
-    func testNeverSendsLanguageCodes() {
-        for mode in GeminiClient.TranscriptionMode.allCases {
+    func testSmartModeNeverSendsLanguageCodes() {
+        for mode in [GeminiClient.TranscriptionMode.smart] {
             for vocabulary in [[], ["Spanner"], ["Ammaar", "Kubernetes"]] {
-                let config = GeminiClient.transcriptionConfig(mode: mode, customVocabulary: vocabulary)
+                let config = GeminiClient.transcriptionConfig(mode: mode, customVocabulary: vocabulary, languageCodes: ["en"])
                 XCTAssertNil(config?["language_codes"],
                              "language_codes silently disables smart mode — \(mode), \(vocabulary)")
                 XCTAssertNil(config?["languageCodes"], "camelCase spelling is the same landmine")
@@ -47,6 +47,11 @@ final class TranscriptionConfigTests: XCTestCase {
         let config = GeminiClient.transcriptionConfig(mode: .smart, customVocabulary: ["Kubernetes"])
         XCTAssertEqual(config?["mode"] as? String, "smart")
         XCTAssertEqual(config?["custom_vocabulary"] as? [String], ["Kubernetes"])
+    }
+
+    func testVerbatimCarriesTheLanguagesTheUserSpeaks() {
+        let config = GeminiClient.transcriptionConfig(mode: .verbatim, customVocabulary: [], languageCodes: ["en", "fa"])
+        XCTAssertEqual(config?["language_codes"] as? [String], ["en", "fa"])
     }
 
     /// Vocabulary must survive on the verbatim path too — it biases the

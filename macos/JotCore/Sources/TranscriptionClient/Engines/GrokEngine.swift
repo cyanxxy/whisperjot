@@ -33,8 +33,8 @@ public enum Grok {
     /// Batch form fields, in order. `file` must be LAST — "fields sent after
     /// `file` may be ignored" — so it is appended by the caller after these.
     /// `filler_words` follows Smart transcription: off (the API's default)
-    /// drops "uh"/"um". `language` is omitted for automatic detection, as on
-    /// every other path.
+    /// drops "uh"/"um". `language` is added from Settings when there is one
+    /// language (`SpokenLanguages.hintFields`).
     static func formFields(keywords: [String], clean: Bool) -> [(name: String, value: String)] {
         [("model", model), ("filler_words", clean ? "false" : "true")] + keyterms(keywords).map { ("keyterm", $0) }
     }
@@ -72,14 +72,17 @@ public struct GrokEngine: TranscriptionEngine {
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
-        let form = Multipart(
-            fields: Grok.formFields(keywords: keywords, clean: clean()),
-            filename: "audio.flac", contentType: "audio/flac", data: flac
-        )
-        let data = try await http.post(
-            Grok.host.appendingPathComponent("v1/stt"), multipart: form, deadline: deadline,
-            label: modelID, error: Grok.httpError
-        )
+        let hints = SettingsStore().spokenLanguages.hintFields(for: .xai)
+        let data = try await SpokenLanguages.sending(hints, none: []) { hints in
+            let form = Multipart(
+                fields: Grok.formFields(keywords: keywords, clean: clean()) + hints,
+                filename: "audio.flac", contentType: "audio/flac", data: flac
+            )
+            return try await http.post(
+                Grok.host.appendingPathComponent("v1/stt"), multipart: form, deadline: deadline,
+                label: modelID, error: Grok.httpError
+            )
+        }
         return try Grok.extractText(from: data)
     }
 

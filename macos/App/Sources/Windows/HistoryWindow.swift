@@ -265,12 +265,37 @@ struct HistoryPane: View {
         FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: record.folderURL).path)
     }
 
+    /// The service a waiting recording was made for, when another is chosen now
+    /// (`SessionMeta.mayGo`).
+    private func otherService(_ record: DictationRecord) -> SettingsStore.TranscriptionProvider? {
+        SessionMeta.read(from: record.folderURL)?.provider
+            .flatMap(SettingsStore.TranscriptionProvider.init(rawValue:))
+            .flatMap { $0 == SettingsStore().transcriptionProvider ? nil : $0 }
+    }
+
+    /// Failed, and still picked up by the retry queue when its wall lifts.
+    private static func retriesItself(_ code: String?) -> Bool {
+        code == "auth" || code == "quota"
+    }
+
+    private func waitingTitle(_ record: DictationRecord) -> String {
+        if let service = otherService(record) {
+            return "Waiting for \(service.displayName) — Retry to use \(SettingsStore().transcriptionProvider.displayName)"
+        }
+        return switch record.errorCode {
+        case "auth": "API key was rejected — retries once you fix it in Settings → Transcription"
+        case "quota": "Daily quota reached — retries automatically tomorrow"
+        default: "Waiting for network"
+        }
+    }
+
     private func attentionTitle(_ record: DictationRecord) -> String {
         switch SessionMeta.Status(rawValue: record.status) {
         // Older crash interruptions are never sent on their own (RecoveryScanner).
         case .queuedForRetry where record.errorCode == "recovered":
             return "Recovered recording — Retry to transcribe it"
-        case .queuedForRetry: return "Waiting for network"
+        case .queuedForRetry: return waitingTitle(record)
+        case .failed where Self.retriesItself(record.errorCode): return waitingTitle(record)
         case .cancelled:
             // Only claim "audio kept" when it actually is (retention truth).
             return audioExists(record)
@@ -282,8 +307,8 @@ struct HistoryPane: View {
             return "Too noisy — no speech heard"
         case .failed where record.errorCode == "bad_request": return "Couldn't process this one"
         case .failed where record.errorCode == "model": return "Model not available — see Settings → Transcription"
-        case .failed where record.errorCode == "auth": return "API key was rejected — retries once you fix it in Settings → Transcription"
-        case .failed where record.errorCode == "quota": return "Daily quota reached — retries automatically tomorrow"
+        case .failed where record.errorCode == "no_speech": return "No speech heard — Retry to transcribe it anyway"
+        case .failed where record.errorCode == "empty": return "The model heard no words — Retry to ask again"
         case .failed where record.errorCode == "retry_exhausted": return "Couldn't transcribe after several tries — Retry to try again"
         case .failed where record.errorCode == "audio_unreadable": return "This recording's audio couldn't be read"
         case .failed: return "Transcription failed"

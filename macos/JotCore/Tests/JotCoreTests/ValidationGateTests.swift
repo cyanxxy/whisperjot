@@ -17,6 +17,17 @@ import XCTest
 
 final class ValidationGateTests: XCTestCase {
 
+    /// The one word whose loss every other check forgives, and the only one
+    /// that makes the message say the opposite.
+    func testLosingTheNegationIsRejected() {
+        XCTAssertEqual(ValidationGate.validate(raw: "Do not send it.", cleaned: "Send it.").reason, "negation_lost")
+        XCTAssertEqual(ValidationGate.validate(raw: "um, we can't ship on Friday", cleaned: "We can ship on Friday.").reason, "negation_lost")
+        XCTAssertTrue(ValidationGate.validate(raw: "don't send it", cleaned: "Do not send it.").accepted)
+        XCTAssertTrue(ValidationGate.validate(
+            raw: "let's meet at two no wait three", cleaned: "Let's meet at 3."
+        ).accepted, "a self-correction takes its \"no\" with it")
+    }
+
     // MARK: Accept — real pairs from the live endpoint probes
 
     func testAcceptsSelfCorrectionCollapse() {

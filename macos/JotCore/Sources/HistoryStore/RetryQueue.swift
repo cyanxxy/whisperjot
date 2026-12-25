@@ -132,6 +132,7 @@ public final class RetryQueue {
     private let isOnlineOverride: (@MainActor () -> Bool)?
     private let now: () -> Date
     private let audioRetentionDays: () -> Int
+    private let currentProvider: () -> SettingsStore.TranscriptionProvider
     private var draining = false
     private var lastPathSatisfied = false
     /// The monitor has reported at least once. Before that, `currentPath` is a
@@ -164,13 +165,15 @@ public final class RetryQueue {
         transcription: TranscriptionServicing,
         isOnline: (@MainActor () -> Bool)? = nil,
         now: @escaping () -> Date = Date.init,
-        audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays }
+        audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays },
+        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider }
     ) {
         self.store = store
         self.transcription = transcription
         self.isOnlineOverride = isOnline
         self.now = now
         self.audioRetentionDays = audioRetentionDays
+        self.currentProvider = currentProvider
         // Watching from creation, not from start(): the app calls start() only
         // once crash recovery has finished, and a manual Retry or a key-change
         // drain in that window read a monitor that had never been started —
@@ -355,6 +358,9 @@ public final class RetryQueue {
             store.persist(meta: meta, folder: folder)
             return .failed
         }
+        // Waits, promise intact, for the service it was made for; Retry in
+        // History sends it to the one chosen now.
+        guard meta.mayGo(to: currentProvider()) else { return .skipped }
         do {
             try await transcribe(&meta, cafURL: cafURL)
             return finish(meta, folder: folder) ? .recovered : .skipped
@@ -374,11 +380,10 @@ public final class RetryQueue {
                 fail(&meta, folder: folder, code: "model", message: message)
                 return .blocked(error as? TranscriptionError ?? .modelUnavailable(model: "", detail: message))
             case .permanent where error as? TranscriptionError == .emptyTranscript:
-                // The service answering now may not be the one this row was
-                // waiting for, and may not know its language: a switch to
-                // Parakeet ended the retries of everything Gemini still owed
-                // (2026-12-25). One silent model is an attempt, not a verdict,
-                // and the row keeps the code that says what it waits for.
+                // One silent answer is an attempt, not a verdict, and the row
+                // keeps the code that says what it waits for. A row from before
+                // `provider` was recorded may be answered by another service
+                // than it was made for, which may not know its language.
                 return spendAttempt(&meta, folder: folder, code: "empty", keepingCode: true)
             case .permanent(let code, let message):
                 fail(&meta, folder: folder, code: code, message: message)
@@ -431,6 +436,7 @@ public final class RetryQueue {
             }
             return .audioGone(hasText: hadText)
         }
+        meta.provider = currentProvider().rawValue
         var attempt = meta
         do {
             try await transcribe(&attempt, cafURL: cafURL, askedForAgain: true)

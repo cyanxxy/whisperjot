@@ -388,6 +388,9 @@ struct DictationPane: View {
                     Text("\(provider.displayName) transcribes word for word: it has no Smart transcription. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
                 } else {
                     Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken, unless tone matching below is on, which rewrites either way.")
+                    if provider == .gemini {
+                        Text("Gemini also takes some sentences as instructions while this is on: say \"delete that\" or \"scratch the last part\" and it may edit the text instead of writing the words.")
+                    }
                 }
             }
 
@@ -474,6 +477,52 @@ struct DictationPane: View {
         }
         // Apple Intelligence is toggled in System Settings, so refresh on appear.
         .onAppear { onDeviceToneReady = AppleIntelligenceRewriter().isAvailable }
+    }
+}
+
+/// The languages the user dictates in (`SpokenLanguages`).
+private struct SpokenLanguagesSection: View {
+    let settings: ObservableSettings
+
+    private var chosen: [SpokenLanguages.Language] {
+        SpokenLanguages.catalog.filter { settings.spokenLanguages.codes.contains($0.code) }
+    }
+    private var summary: String {
+        chosen.isEmpty ? "Any language" : chosen.map(\.name).formatted(.list(type: .and, width: .narrow))
+    }
+    private var warning: String? {
+        let provider = settings.transcriptionProvider
+        if provider == .appleSpeech, chosen.count > 1 {
+            return "Apple Speech hears one language at a time, the one chosen above."
+        }
+        let unheard = settings.spokenLanguages.unheard(by: provider, gguf: SettingsStore().ggufModel)
+        guard !unheard.isEmpty else { return nil }
+        let names = unheard.map(\.name).formatted(.list(type: .and))
+        return "\(settings.modelName(for: provider)) has no \(names). It will write something else instead: choose another service for \(unheard.count == 1 ? "it" : "them")."
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Languages you speak") {
+                Menu(summary) {
+                    Button("Any language") { settings.spokenLanguages = .automatic }
+                    Divider()
+                    ForEach(SpokenLanguages.catalog.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }) { language in
+                        Toggle(language.name, isOn: Binding(
+                            get: { settings.spokenLanguages.codes.contains(language.code) },
+                            set: { on in
+                                let others = settings.spokenLanguages.codes.filter { $0 != language.code }
+                                settings.spokenLanguages = SpokenLanguages(on ? others + [language.code] : others)
+                            }
+                        ))
+                    }
+                }
+                .fixedSize()
+            }
+            if let warning { CaptionText(warning, isError: true) }
+        } footer: {
+            Text("Choose every language you dictate in. An answer written in another alphabet is asked for again and never typed, and services that can be told the language are. With Any language, the model decides from the sound alone, which for a word or two can go wrong.")
+        }
     }
 }
 
@@ -987,6 +1036,7 @@ struct TranscriptionPane: View {
             serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
             if provider.isOnDevice { setupSection }
             if provider != .gemini { GeminiKeySection() }
+            SpokenLanguagesSection(settings: settings)
         }
         .onAppear {
             refreshAppleSpeech()

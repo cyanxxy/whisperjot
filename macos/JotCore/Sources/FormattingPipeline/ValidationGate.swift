@@ -79,6 +79,7 @@ public enum ValidationGate {
             }
         }
         guard !rawWords.isEmpty else { return .ok }
+        if lostNegation(raw: rawWords, cleaned: cleanWords) { return .fail("negation_lost") }
 
         let ratio = Double(cleanWords.count) / Double(rawWords.count)
         // Expansion is most dangerous on short raws (hallucinated content), so the
@@ -102,6 +103,29 @@ public enum ValidationGate {
         }
         return .ok
     }
+
+    /// "Do not send it" → "Send it": every other check passes, and the message
+    /// says the opposite. Only when the negation is all that went, give or take
+    /// a filler: a self-correction ("don't — actually, do send it") takes other
+    /// words with it.
+    private static func lostNegation(raw: [String], cleaned: [String]) -> Bool {
+        let removed = Set(raw).subtracting(cleaned)
+        guard !removed.isDisjoint(with: negations) else { return false }
+        return removed.isSubset(of: negations.union(negationCompany))
+            && Set(cleaned).subtracting(raw).isSubset(of: negationCompany)
+    }
+
+    /// Words that negate on their own, in the languages that have such a word.
+    /// A contraction arrives in two pieces: "don't" is "don" and "t".
+    private static let negations: Set<String> = [
+        "not", "never", "no", "cannot", "t", "don", "doesn", "didn", "won", "wouldn", "shouldn", "couldn", "isn", "aren",
+        "wasn", "weren", "hasn", "haven", "hadn", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
+        "nunca", "jamás", "niet", "geen", "nooit", "non", "não", "не", "никогда",
+    ]
+    private static let negationCompany: Set<String> = [
+        "do", "does", "did", "can", "will", "would", "should", "could", "is", "are", "was", "were", "has", "have", "had",
+        "um", "uh", "uhm", "er", "erm", "ah", "hmm",
+    ]
 
     // MARK: - Text plumbing
 

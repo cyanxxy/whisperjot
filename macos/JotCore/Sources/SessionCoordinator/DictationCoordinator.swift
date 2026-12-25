@@ -237,6 +237,10 @@ public final class DictationCoordinator: ObservableObject {
     /// Injectable so the noise behaviours can be exercised both ways headlessly,
     /// without a UserDefaults round-trip in the test.
     private let noiseHandlingEnabled: @MainActor () -> Bool
+    private let currentProvider: @MainActor () -> SettingsStore.TranscriptionProvider
+    /// Whether a live transcript could be what the user said; the batch path
+    /// asks for itself.
+    private let couldHaveBeenSaid: @MainActor (String) -> Bool
     /// Injectable because the real check reads SYSTEM-WIDE state. Left un-injected,
     /// every begin-a-session test fails on any machine that happens to have secure
     /// input held — a stuck loginwindow after a lock screen, or Terminal's Secure
@@ -272,6 +276,8 @@ public final class DictationCoordinator: ObservableObject {
         contextProvider: @escaping @MainActor () -> DictationContext = { DictationContext() },
         now: @escaping () -> Date = Date.init,
         noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
+        currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider },
+        couldHaveBeenSaid: @escaping @MainActor (String) -> Bool = { SettingsStore().spokenLanguages.couldHaveWritten($0) },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
         makeLiveSession: @escaping @MainActor (@escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
@@ -284,6 +290,8 @@ public final class DictationCoordinator: ObservableObject {
         self.contextProvider = contextProvider
         self.now = now
         self.noiseHandlingEnabled = noiseHandlingEnabled
+        self.currentProvider = currentProvider
+        self.couldHaveBeenSaid = couldHaveBeenSaid
         self.makeLiveSession = makeLiveSession
         self.secureInputActive = secureInputActive
         self.screenTerms = screenTerms
@@ -412,6 +420,7 @@ public final class DictationCoordinator: ObservableObject {
             let context = contextProvider()
             meta.targetAppBundleID = context.targetAppBundleID
             meta.targetAppName = context.targetAppName
+            meta.provider = currentProvider().rawValue
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
             screenTermsTask?.cancel()
@@ -856,7 +865,7 @@ public final class DictationCoordinator: ObservableObject {
                         framesWritten: result.framesWritten
                     )
                     guard !Task.isCancelled else { return }
-                    if let liveResult {
+                    if let liveResult, self.couldHaveBeenSaid(liveResult.rawTranscript) {
                         // Speech gate (Silero VAD) applies to live too: a hold
                         // over background noise must not hallucinate straight
                         // to the cursor.

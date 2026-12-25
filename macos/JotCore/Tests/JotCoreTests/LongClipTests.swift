@@ -156,6 +156,20 @@ final class SharedVectorLongClipTests: XCTestCase {
         XCTAssertEqual(result, .init(text: "piece 1 piece 3", stoppedEarly: true))
     }
 
+    /// Half a minute of speech answered with nothing is a hole in the text.
+    func testAPieceWithAVoiceInItAndNoWordsMakesTheResultPartial() throws {
+        for (level, missed) in [(Float(0.25), true), (0.001, false)] {
+            let quietPart = [Float](repeating: level, count: 24 * LongClip.sampleRate)
+            let clip = [Float](repeating: 0.25, count: 24 * LongClip.sampleRate) + quietPart
+            var calls = 0
+            let result = try LongClip.transcribe(clip, window: 25 * LongClip.sampleRate) { _ in
+                calls += 1
+                return .init(text: calls == 1 ? "the first half" : "", stoppedEarly: false)
+            }
+            XCTAssertEqual(result, .init(text: "the first half", stoppedEarly: missed))
+        }
+    }
+
     func testAClipWhoseEveryPieceFailsIsAFailure() {
         XCTAssertThrowsError(try LongClip.transcribe(Self.minute, window: 25 * LongClip.sampleRate) { _ in throw Broken() }) {
             XCTAssertTrue($0 is Broken)

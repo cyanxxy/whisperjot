@@ -511,6 +511,7 @@ public final class GeminiClient: Sendable {
         endpoint: URL,
         mode: TranscriptionMode,
         customVocabulary: [String],
+        languageCodes: [String] = [],
         deadline: TimeInterval
     ) async throws -> EngineTranscript {
         // Refuse before the upload rather than after it: the audio is inlined
@@ -522,7 +523,7 @@ public final class GeminiClient: Sendable {
             "model": model,
             "input": [["type": "audio", "mime_type": mimeType, "data": audio.base64EncodedString()]],
         ]
-        if let config = Self.transcriptionConfig(mode: mode, customVocabulary: customVocabulary) {
+        if let config = Self.transcriptionConfig(mode: mode, customVocabulary: customVocabulary, languageCodes: languageCodes) {
             body["generation_config"] = ["transcription_config": config]
         }
 
@@ -610,17 +611,24 @@ public final class GeminiClient: Sendable {
 
     /// The ONLY place a transcription_config is constructed.
     ///
-    /// NEVER add `language_codes` here. VERIFIED 2026-08-20 against the live API:
+    /// NEVER send `language_codes` in smart mode. VERIFIED 2026-08-20 against the live API:
     /// sending {"mode":"smart","language_codes":["en-US"]} returns VERBATIM output
     /// with HTTP 200 and no error — smart mode is silently disabled and there is
     /// no runtime signal whatsoever. (The published example pairs them, which is
     /// how this would have shipped.) `custom_vocabulary` is safe to combine.
     /// TranscriptionConfigTests pins this; a comment alone cannot defend it.
-    static func transcriptionConfig(mode: TranscriptionMode, customVocabulary: [String]) -> [String: Any]? {
+    /// Word for word there is nothing to disable, and the field is a documented
+    /// hint: an array of BCP-47 codes (docs/transcribe, read 2026-12-25).
+    static func transcriptionConfig(
+        mode: TranscriptionMode, customVocabulary: [String], languageCodes: [String] = []
+    ) -> [String: Any]? {
         switch mode {
         case .verbatim:
             // Server default. Omitting the field is byte-identical to sending it.
-            return customVocabulary.isEmpty ? nil : ["custom_vocabulary": customVocabulary]
+            var config: [String: Any] = [:]
+            if !customVocabulary.isEmpty { config["custom_vocabulary"] = customVocabulary }
+            if !languageCodes.isEmpty { config["language_codes"] = languageCodes }
+            return config.isEmpty ? nil : config
         case .smart:
             var config: [String: Any] = ["mode": "smart"]
             if !customVocabulary.isEmpty { config["custom_vocabulary"] = customVocabulary }

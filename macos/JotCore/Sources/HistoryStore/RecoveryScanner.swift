@@ -23,6 +23,7 @@ public final class RecoveryScanner {
     private let store: HistoryStore
     private let transcription: TranscriptionServicing
     private let audioRetentionDays: () -> Int
+    private let currentProvider: () -> SettingsStore.TranscriptionProvider
     /// Sessions started after this belong to THIS process. The hotkey is armed
     /// before the scan runs, so a dictation begun in the first second after
     /// launch is "recording" in the index too — it is live, not interrupted.
@@ -40,12 +41,14 @@ public final class RecoveryScanner {
         store: HistoryStore,
         transcription: TranscriptionServicing,
         launchedAt: Date = Date(),
-        audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays }
+        audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays },
+        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider }
     ) {
         self.store = store
         self.transcription = transcription
         self.launchedAt = launchedAt
         self.audioRetentionDays = audioRetentionDays
+        self.currentProvider = currentProvider
     }
 
     public func scanAndRecover() async {
@@ -76,7 +79,7 @@ public final class RecoveryScanner {
             let disposition = RecoveryTriage.decide(
                 hasTranscript: meta.rawTranscript != nil,
                 hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
-                isMostRecent: index == 0
+                isMostRecent: index == 0 && meta.mayGo(to: currentProvider())
             )
 
             switch disposition {

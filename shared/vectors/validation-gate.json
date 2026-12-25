@@ -298,6 +298,45 @@
       "reason" : "ai_selfreference"
     },
     {
+      "accepted" : false,
+      "cleaned" : "Send it.",
+      "raw" : "Do not send it.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Send it to them.",
+      "raw" : "um, don't send it to them",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We can ship on Friday.",
+      "raw" : "we can't ship on Friday",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Do not send it.",
+      "raw" : "don't send it"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "It's not ready.",
+      "raw" : "it's not not ready"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Bitte senden.",
+      "raw" : "bitte nicht senden",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Do call him.",
+      "raw" : "don't call him, actually do call him"
+    },
+    {
       "accepted" : true,
       "cleaned" : "Of course we can meet.",
       "raw" : "of course we can meet"

@@ -148,6 +148,14 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "smartCleanupPass")
     }
 
+    /// The languages the user dictates in; empty lets each service work it out.
+    public var spokenLanguages: SpokenLanguages {
+        SpokenLanguages(Self.defaults.stringArray(forKey: "spokenLanguages") ?? [])
+    }
+    public func setSpokenLanguages(_ languages: SpokenLanguages) {
+        Self.set(languages.codes.isEmpty ? nil : languages.codes, forKey: "spokenLanguages")
+    }
+
     /// Judge speech relative to the room instead of by fixed thresholds, which
     /// any occupied room clears: the mic then stayed open 1.5 s past key-up.
     /// (The key keeps its first name so a choice already made still counts.)

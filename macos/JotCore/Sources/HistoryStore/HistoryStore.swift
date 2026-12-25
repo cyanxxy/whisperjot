@@ -195,82 +195,147 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    public func delete(id: String, removeFolder: Bool) {
+    @discardableResult
+    public func delete(id: String, removeFolder: Bool) -> Bool {
         do {
-            let record = try queue.write { db -> DictationRecord? in
-                let record = try DictationRecord.fetchOne(db, key: id)
-                try DictationRecord.deleteOne(db, key: id)
-                return record
+            if removeFolder, let record = try record(id: id), !Self.removeFolder(record.folderURL) {
+                return false
             }
-            if removeFolder, let record {
-                try? FileManager.default.removeItem(at: record.folderURL)
-            }
+            _ = try queue.write { db in try DictationRecord.deleteOne(db, key: id) }
             Self.notifyChanged()
+            return true
         } catch {
             Log.history.error("HistoryStore: delete failed: \(error)")
+            return false
         }
     }
 
-    public func deleteAll(removeFolders: Bool, sparing activeFolder: URL? = nil) {
+    @discardableResult
+    public func deleteAll(removeFolders: Bool, sparing activeFolder: URL? = nil) -> Bool {
         do {
-            _ = try queue.write { db in
-                try DictationRecord.deleteAll(db)
+            let removed = removeFolders ? try Self.removeRecordings(sparing: activeFolder) : true
+            try queue.write { db in
+                if removed {
+                    try DictationRecord.deleteAll(db)
+                } else {
+                    // A folder that could not move would come back at launch.
+                    for record in try DictationRecord.fetchAll(db)
+                    where !FileManager.default.fileExists(atPath: record.folder) {
+                        try DictationRecord.deleteOne(db, key: record.id)
+                    }
+                }
             }
             Self.notifyChanged()
+            return removed
         } catch {
             Log.history.error("HistoryStore: deleteAll failed: \(error)")
-        }
-        if removeFolders {
-            Self.sweepRecordingFolders(sparing: activeFolder)
+            return false
         }
     }
 
-    /// Sweeps every session folder on disk except `activeFolder`. Used both by
-    /// `deleteAll` and as the fallback when the SQLite handle is unavailable.
-    public static func sweepRecordingFolders(sparing activeFolder: URL? = nil) {
-        let active = activeFolder?.standardizedFileURL
-        for folder in FileLayout.sessionFolders() where folder.standardizedFileURL != active {
-            try? FileManager.default.removeItem(at: folder)
-        }
-    }
-
-    /// Rebuild the index from the folders on disk (launch reconciliation).
-    /// Folders are the source of truth: rows whose folders vanished (external
-    /// cleanup, Finder deletion) are pruned, never shown as ghosts.
-    public func reindex(recordingsRoot: URL = FileLayout.recordingsRoot) {
-        var records: [DictationRecord] = []
-        for folder in FileLayout.sessionFolders(in: recordingsRoot) {
-            switch SessionMeta.readOrFail(from: folder) {
-            case .success(let meta):
-                records.append(DictationRecord(meta: meta, folder: folder))
-            case .failure(let reason):
-                if let salvaged = salvage(folder: folder, reason: reason) {
-                    records.append(salvaged)
-                }
-            }
-        }
-        // Save all records and prune orphaned rows (from the UNFILTERED table)
-        // in one transaction so launch doesn't pay N commits and N UI reloads.
+    /// Sweeps even hidden sessions, including when the index is unavailable.
+    @discardableResult
+    public static func sweepRecordingFolders(sparing activeFolder: URL? = nil) -> Bool {
         do {
-            let pruned = try queue.write { db -> Int in
-                for record in records {
-                    try record.save(db)
+            return try removeRecordings(sparing: activeFolder)
+        } catch {
+            Log.history.error("HistoryStore: could not list recordings: \(error)")
+            return false
+        }
+    }
+
+    private static func removeRecordings(sparing activeFolder: URL?) throws -> Bool {
+        let active = activeFolder?.resolvingSymlinksInPath()
+        var removed = true
+        for folder in try FileLayout.listSessionFolders(in: FileLayout.recordingsRoot)
+        where folder.resolvingSymlinksInPath() != active {
+            if !removeFolder(folder) { removed = false }
+        }
+        return removed
+    }
+
+    private static func removedRoot(beside recordings: URL) -> URL {
+        recordings.deletingLastPathComponent().appendingPathComponent("removed", isDirectory: true)
+    }
+
+    // A rename takes the entire session out of recovery before the SQL commit.
+    // If killed during recursive removal, launch finishes outside the scan root.
+    private static func removeFolder(_ folder: URL) -> Bool {
+        let files = FileManager.default
+        let removed = removedRoot(beside: folder.deletingLastPathComponent())
+        let destination = removed.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try files.createDirectory(at: removed, withIntermediateDirectories: true)
+            try files.moveItem(at: folder, to: destination)
+        } catch {
+            if (error as? CocoaError)?.code == .fileNoSuchFile { return true }
+            Log.history.error("HistoryStore: could not move deleted session: \(error)")
+            return false
+        }
+        eraseRemoved(destination)
+        return true
+    }
+
+    private static func eraseRemoved(_ folder: URL) {
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch {
+            Log.history.error("HistoryStore: cleanup of deleted session failed: \(error)")
+        }
+    }
+
+    public func reindex(recordingsRoot: URL = FileLayout.recordingsRoot) {
+        for folder in FileLayout.sessionFolders(in: Self.removedRoot(beside: recordingsRoot))
+        where UUID(uuidString: folder.lastPathComponent) != nil {
+            Self.eraseRemoved(folder)
+        }
+        reindex(folders: FileLayout.sessionFolders(in: recordingsRoot))
+    }
+
+    func reindex(folders: some Sequence<URL>) {
+        do {
+            // GRDB 7.12.1 DatabaseWriter.write (checked 2026-12-25) serializes
+            // the read with the save. Yield the writer between folders so a
+            // key press never queues behind the entire walk.
+            for folder in folders {
+                try queue.write { db in
+                    switch SessionMeta.readOrFail(from: folder) {
+                    case .success(let meta):
+                        try DictationRecord(meta: meta, folder: folder).save(db)
+                    case .failure(let reason):
+                        try salvage(folder: folder, reason: reason)?.save(db)
+                    }
                 }
-                let all = try DictationRecord.fetchAll(db)
-                let orphans = all.filter { !FileManager.default.fileExists(atPath: $0.folder) }
-                for orphan in orphans {
-                    try DictationRecord.deleteOne(db, key: orphan.id)
-                }
-                return orphans.count
             }
-            if pruned > 0 {
-                Log.history.info("reindex pruned \(pruned) orphaned row(s)")
-            }
-            if !records.isEmpty || pruned > 0 {
-                Self.notifyChanged()
-            }
+            try pruneMissingFolders()
+            Self.notifyChanged()
         } catch {
             Log.history.error("HistoryStore: reindex failed: \(error)")
+        }
+    }
+
+    // DatabaseQueue also serializes reads. Bound the time a hotkey waits
+    // even when a whole library disappeared between launches.
+    private func pruneMissingFolders() throws {
+        var after = ""
+        while true {
+            let rows = try queue.read { db in
+                try Row.fetchAll(db, sql: "SELECT id, folder FROM dictation WHERE id > ? ORDER BY id LIMIT 128",
+                                 arguments: [after])
+            }
+            guard let last = rows.last else { return }
+            after = last["id"]
+            let missing = rows.filter { !FileManager.default.fileExists(atPath: $0["folder"]) }
+            guard !missing.isEmpty else { continue }
+            try queue.write { db in
+                for row in missing {
+                    let id: String = row["id"]
+                    if let current = try DictationRecord.fetchOne(db, key: id),
+                       !FileManager.default.fileExists(atPath: current.folder) {
+                        try DictationRecord.deleteOne(db, key: id)
+                    }
+                }
+            }
         }
     }
 

@@ -630,11 +630,11 @@ final class DictationController {
                 },
                 onDeleteAllHistory: { [weak self] in
                     guard let self else { return }
-                    if let store = self.historyStore {
-                        store.deleteAll(removeFolders: true, sparing: self.coordinator.activeSessionFolder)
-                    } else {
-                        // No DB handle (quarantined at launch): still sweep the folders.
-                        HistoryStore.sweepRecordingFolders(sparing: self.coordinator.activeSessionFolder)
+                    let active = self.coordinator.activeSessionFolder
+                    let removed = self.historyStore?.deleteAll(removeFolders: true, sparing: active)
+                        ?? HistoryStore.sweepRecordingFolders(sparing: active)
+                    if !removed {
+                        self.showNotice("Couldn't delete all of History — try again", for: 3.0, sound: nil)
                     }
                     self.coordinator.clearLastResult()
                     self.learning.stop()

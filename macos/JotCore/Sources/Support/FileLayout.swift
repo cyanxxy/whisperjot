@@ -50,10 +50,18 @@ public enum FileLayout {
 
     /// Lists session subdirectories inside `root` (defaults to `recordingsRoot`).
     public static func sessionFolders(in root: URL = recordingsRoot) -> [URL] {
-        let items = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil
-        )) ?? []
-        return items.filter(\.hasDirectoryPath)
+        (try? listSessionFolders(in: root)) ?? []
+    }
+
+    /// Deletion must distinguish an empty library from a failed directory read.
+    static func listSessionFolders(in root: URL) throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil
+            ).filter(\.hasDirectoryPath)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
     /// Creates (if needed) and returns a fresh session folder. Name is

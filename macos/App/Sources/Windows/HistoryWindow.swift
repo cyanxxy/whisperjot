@@ -34,11 +34,16 @@ struct HistoryPane: View {
     @State private var detailRecord: DictationRecord?
     @State private var showAllAttention = false
     @State private var confirmingDiscardAll = false
+    @State private var deletionFailed = false
     private let settings = ObservableSettings.shared
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if deletionFailed {
+                Text("Couldn't delete everything you selected. Try again.")
+                    .jotFont(.labelSmall)
+            }
             if records.isEmpty {
                 emptyState
             } else {
@@ -62,7 +67,7 @@ struct HistoryPane: View {
                 onRetry: { onRetry(record) },
                 onSave: { original, fixed in onCorrect(record, original, fixed) },
                 onDelete: {
-                    store.delete(id: record.id, removeFolder: true)
+                    delete([record])
                     detailRecord = nil
                     reload()
                 }
@@ -182,9 +187,7 @@ struct HistoryPane: View {
                             isPresented: $confirmingDiscardAll
                         ) {
                             Button("Discard \(attention.count) Recordings", role: .destructive) {
-                                for record in attention {
-                                    store.delete(id: record.id, removeFolder: true)
-                                }
+                                delete(attention)
                                 reload()
                             }
                         }
@@ -248,7 +251,7 @@ struct HistoryPane: View {
                 .controlSize(.small)
             }
             Button {
-                store.delete(id: record.id, removeFolder: true)
+                delete([record])
                 reload()
             } label: {
                 Image(systemName: "xmark")
@@ -355,7 +358,7 @@ struct HistoryPane: View {
             Button("Retry Transcription") { onRetry(record) }
             Divider()
             Button("Delete", role: .destructive) {
-                store.delete(id: record.id, removeFolder: true)
+                delete([record])
                 reload()
             }
         }
@@ -428,6 +431,13 @@ struct HistoryPane: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+
+    private func delete(_ selection: [DictationRecord]) {
+        deletionFailed = false
+        for record in selection {
+            if !store.delete(id: record.id, removeFolder: true) { deletionFailed = true }
+        }
     }
 
     /// The list alone. The totals above it read every transcript ever kept, and

@@ -377,6 +377,7 @@ final class SharedVectorHistoryTests: XCTestCase {
     private static func metaSamples() -> [(String, SessionMeta)] {
         let started = Date(timeIntervalSince1970: 1_790_000_000)
         var full = SessionMeta(id: UUID(uuidString: "6F1A1E0C-6D1B-4B6E-9E0A-1B2C3D4E5F60")!, startedAt: started, status: .inserted)
+        full.runID = UUID(uuidString: "C2926C5A-3397-4C2B-9F3A-F2BE37FA225C")
         full.targetAppBundleID = "com.tinyspeck.slackmacgap"
         full.targetAppName = "Slack"
         full.audioDurationSeconds = 4.25

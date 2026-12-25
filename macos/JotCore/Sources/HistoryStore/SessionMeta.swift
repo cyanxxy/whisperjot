@@ -78,6 +78,9 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Those three used to be one case: `read` returned nil for all of them and
     /// every caller treated nil as "this session does not exist".
     public var schemaVersion: Int?
+    // Wall time can jump backwards, and ISO-8601 drops fractional seconds.
+    static let currentRunID = UUID()
+    public var runID: UUID?
     public var id: UUID
     public var startedAt: Date
     public var status: Status

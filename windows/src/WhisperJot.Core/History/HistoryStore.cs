@@ -73,7 +73,7 @@ public sealed class HistoryStore
     private const string VisibleFilter = """
         (rawTranscript IS NOT NULL OR cleanedTranscript IS NOT NULL
          OR status IN ('failed','queuedForRetry')
-         OR (status = 'cancelled' AND durationSeconds >= 10))
+         OR (status = 'cancelled' AND (durationSeconds >= 10 OR errorCode = 'cancel_pending')))
         AND status != 'silent'
         """;
 
@@ -357,6 +357,11 @@ public sealed class HistoryStore
         meta ??= Salvage(folder, failure);
         if (meta is null)
         {
+            return;
+        }
+        if (meta.RunId == SessionMeta.CurrentRunId && meta.ErrorCode == "cancel_pending")
+        {
+            // Stop still owns the keep/discard decision.
             return;
         }
         if (meta is { Status: SessionStatus.Cancelled, ErrorCode: SessionMetaFile.DiscardedCode })

@@ -717,7 +717,7 @@ public sealed class RetryQueueTests : RetryFixture
 /// <summary>Crash recovery classifies like the queue.</summary>
 public sealed class RecoveryScannerTests : RetryFixture
 {
-    private RecoveryScanner Scanner() => new(Store, Stub, Clock.GetUtcNow(), () => RetentionDays, () => Chosen);
+    private RecoveryScanner Scanner() => new(Store, Stub, () => RetentionDays, () => Chosen);
 
     [Fact]
     public async Task An_auth_failure_is_not_waiting_for_network()
@@ -780,6 +780,7 @@ public sealed class RecoveryScannerTests : RetryFixture
     public async Task A_live_session_started_after_launch_is_left_alone()
     {
         var live = MakeRow(SessionStatus.Recording, ageSeconds: -5);
+        SessionMetaFile.Write(Meta(live) with { RunId = SessionMeta.CurrentRunId }, live);
         await Scanner().ScanAndRecoverAsync(TestContext.Current.CancellationToken);
         Assert.Equal(0, Stub.CallCount);
         Assert.Equal(SessionStatus.Recording, Meta(live).Status);

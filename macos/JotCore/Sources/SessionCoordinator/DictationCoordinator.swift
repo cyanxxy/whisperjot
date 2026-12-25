@@ -417,6 +417,7 @@ public final class DictationCoordinator: ObservableObject {
         do {
             let folder = try FileLayout.makeSessionFolder(id: id, now: startedAt)
             var meta = SessionMeta(id: id, startedAt: startedAt, status: .recording)
+            meta.runID = SessionMeta.currentRunID
             let context = contextProvider()
             meta.targetAppBundleID = context.targetAppBundleID
             meta.targetAppName = context.targetAppName
@@ -1118,6 +1119,14 @@ public final class DictationCoordinator: ObservableObject {
         guard let next = DictationStateMachine.transition(state, on: event) else {
             Log.session.debug("ignored event \(String(describing: event), privacy: .public) in \(String(describing: self.state), privacy: .public)")
             return false
+        }
+        // Publish Esc only after the folder is safe from crash recovery. The
+        // measured duration (and any short-clip discard) still waits for stop.
+        if event == .cancel, let session {
+            var pending = session.meta
+            pending.status = .cancelled
+            pending.errorCode = "cancel_pending"
+            pending.write(to: session.folder)
         }
         state = next
         Log.session.info("state → \(String(describing: next), privacy: .public)")

@@ -301,6 +301,8 @@ public final class HistoryStore: @unchecked Sendable {
                 try queue.write { db in
                     switch SessionMeta.readOrFail(from: folder) {
                     case .success(let meta):
+                        // A pending stop in this run still owns the keep/discard decision.
+                        if meta.runID == SessionMeta.currentRunID && meta.errorCode == "cancel_pending" { return }
                         try DictationRecord(meta: meta, folder: folder).save(db)
                     case .failure(let reason):
                         try salvage(folder: folder, reason: reason)?.save(db)
@@ -403,7 +405,7 @@ public final class HistoryStore: @unchecked Sendable {
         let visible = """
             (rawTranscript IS NOT NULL OR cleanedTranscript IS NOT NULL
              OR status IN ('failed','queuedForRetry')
-             OR (status = 'cancelled' AND durationSeconds >= 10))
+             OR (status = 'cancelled' AND (durationSeconds >= 10 OR errorCode = 'cancel_pending')))
             AND status != 'silent'
             """
         return (try? queue.read { db in

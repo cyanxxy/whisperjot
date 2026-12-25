@@ -90,6 +90,12 @@ public sealed record SessionMeta
     /// </summary>
     public int? SchemaVersion { get; init; }
 
+    internal static Guid CurrentRunId { get; } = Guid.NewGuid();
+
+    /// <summary>The process that recorded this session. Absent in older files.</summary>
+    [JsonPropertyName("runID")]
+    public Guid? RunId { get; init; }
+
     /// <summary>The session id.</summary>
     public required Guid Id { get; init; }
 

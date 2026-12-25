@@ -510,6 +510,7 @@ public sealed partial class DictationCoordinator : IDisposable
         var meta = new SessionMeta
         {
             Id = id,
+            RunId = SessionMeta.CurrentRunId,
             StartedAt = startedAt,
             Status = SessionStatus.Recording,
             TargetProcessName = context.TargetProcessName,
@@ -1443,6 +1444,13 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Log.EventIgnored(_log, @event, _state);
             return false;
+        }
+        // The change notification can precede stop by an entire device
+        // drain. A crash in that gap must leave a manual-only recording.
+        if (@event is Cancel && _session is { } session)
+        {
+            var code = session.InSecureField ? SessionMetaFile.DiscardedCode : "cancel_pending";
+            WriteMeta(session with { Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = code } });
         }
         _state = next;
         Log.StateChanged(_log, next);

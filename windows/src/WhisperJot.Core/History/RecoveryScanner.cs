@@ -31,7 +31,6 @@ public sealed class RecoveryScanner
 
     private readonly HistoryStore _store;
     private readonly ITranscriptionService _transcription;
-    private readonly DateTimeOffset _launchedAt;
     private readonly Func<int> _audioRetentionDays;
     private readonly Func<TranscriptionProvider> _currentProvider;
     private readonly ILogger _logger;
@@ -39,18 +38,12 @@ public sealed class RecoveryScanner
     /// <summary>Creates the scanner.</summary>
     /// <param name="store">The History index.</param>
     /// <param name="transcription">Transcribes the most recent interrupted session.</param>
-    /// <param name="launchedAt">
-    /// Sessions started after this belong to this process. The hotkey is armed
-    /// before the scan runs, so a dictation begun in the first second after
-    /// launch is "recording" in the index too; it is live, not interrupted.
-    /// </param>
     /// <param name="audioRetentionDays">The retention setting.</param>
     /// <param name="currentProvider">The service chosen now, read per row.</param>
     /// <param name="logger">Logs ids and codes, never text.</param>
     public RecoveryScanner(
         HistoryStore store,
         ITranscriptionService transcription,
-        DateTimeOffset launchedAt,
         Func<int> audioRetentionDays,
         Func<TranscriptionProvider> currentProvider,
         ILogger<RecoveryScanner>? logger = null)
@@ -61,7 +54,6 @@ public sealed class RecoveryScanner
         ArgumentNullException.ThrowIfNull(currentProvider);
         _store = store;
         _transcription = transcription;
-        _launchedAt = launchedAt;
         _audioRetentionDays = audioRetentionDays;
         _currentProvider = currentProvider;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
@@ -80,17 +72,17 @@ public sealed class RecoveryScanner
         // The reindex walks every folder and decodes every meta.json: unbounded
         // as History grows, so it runs off the caller's thread.
         await Task.Run(_store.Reindex, cancellationToken).ConfigureAwait(false);
-        var interrupted = _store.InterruptedRecords().Where(r => r.StartedAt < _launchedAt).ToList();
+        var interrupted = _store.InterruptedRecords();
         if (interrupted.Count == 0)
         {
             return;
         }
         _logger.InterruptedFound(interrupted.Count);
 
-        for (var index = 0; index < interrupted.Count; index++)
+        var mostRecent = true;
+        foreach (var record in interrupted)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var record = interrupted[index];
             var folder = record.Folder;
             if (SessionMetaFile.TryRead(folder) is not { } meta)
             {
@@ -102,6 +94,15 @@ public sealed class RecoveryScanner
                 continue;
             }
 
+            // The clock may have moved either way since the last launch.
+            if (meta.RunId == SessionMeta.CurrentRunId
+                || meta.Status is not (SessionStatus.Recording or SessionStatus.Recorded or SessionStatus.Transcribing))
+            {
+                continue;
+            }
+            var isMostRecent = mostRecent;
+            mostRecent = false;
+
             // The triage itself lives in RecoveryTriage, where shared/vectors
             // pins it against the macOS implementation: these rules decide
             // whether a user's words come back.
@@ -109,7 +110,7 @@ public sealed class RecoveryScanner
             switch (RecoveryTriage.Decide(
                 hasTranscript: meta.RawTranscript is not null,
                 hasAudio: File.Exists(pcm),
-                isMostRecent: index == 0 && meta.MayGoTo(_currentProvider())))
+                isMostRecent: isMostRecent && meta.MayGoTo(_currentProvider())))
             {
                 case RecoveryDisposition.SurfaceStoredTranscript:
                 {
@@ -121,7 +122,7 @@ public sealed class RecoveryScanner
                         continue;
                     }
                     RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
-                    if (index == 0)
+                    if (isMostRecent)
                     {
                         RecoveredLastDictation?.Invoke(this, new RecoveredDictationEventArgs(recovered.IsPartial));
                     }

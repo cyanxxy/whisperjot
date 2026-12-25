@@ -177,9 +177,9 @@ final class LiveFallbackTests: XCTestCase {
         XCTAssertNil(stats.pausedUntil)
     }
 
-    /// finish() before setup, then the handshake throwing because finish closed
-    /// it: one failure, counted once.
-    func testFinishBeforeSetupCountsOnce() async throws {
+    /// Three quick sentences, each let go while still connecting, used to pause
+    /// live mode for half an hour. Nothing had failed.
+    func testLettingGoBeforeSetupFallsBackWithoutCountingAFault() async throws {
         let stats = scratchStats()
         let (transcriber, _) = makeTranscriber(script: [], stats: stats)
         let began = Task { try await transcriber.begin() }
@@ -187,8 +187,8 @@ final class LiveFallbackTests: XCTestCase {
         let result = await transcriber.finish(deadline: 1.0, framesWritten: 800)
         XCTAssertNil(result)
         _ = try? await began.value
-        XCTAssertEqual(stats.attempts, 1)
-        XCTAssertEqual(stats.consecutiveFailures, 1)
+        XCTAssertEqual(stats.attempts, 0)
+        XCTAssertEqual(stats.consecutiveFailures, 0)
     }
 
     /// A handshake that genuinely failed, then a finish that finds no setup:

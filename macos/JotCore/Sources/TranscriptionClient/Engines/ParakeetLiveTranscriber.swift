@@ -37,7 +37,7 @@ import Synchronization
 ///
 /// Nothing streamed ever reaches the cursor. Partials are display-only, by the
 /// protocol's own contract.
-public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendable {
+public final class ParakeetLiveTranscriber: LiveTranscribing {
 
     private let variant: ParakeetVariant
     private let replacementRules: @Sendable () -> [ReplacementEngine.Rule]
@@ -51,8 +51,15 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
 
     /// Bytes the MODEL has been handed, not bytes we were given.
     private let delivered = ByteCount()
-    private var pump: Task<Void, Never>?
-    private var partialPump: Task<Void, Never>?
+    /// This dictation's claim on `ParakeetLive`, which holds one at a time.
+    private let id = UUID()
+    private struct Pumps {
+        var audio: Task<Void, Never>?
+        var partials: Task<Void, Never>?
+        /// The dictation is over, perhaps before `begin()` got anywhere.
+        var ended = false
+    }
+    private let pumps = Mutex(Pumps())
 
     public init(
         variant: ParakeetVariant,
@@ -80,29 +87,41 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
 
     public func begin() async throws {
         do {
-            let updates = try await ParakeetLive.shared.start(variant: variant, biasTerms: biasTerms)
+            let updates = try await ParakeetLive.shared.start(id, variant: variant, biasTerms: biasTerms)
             // The audio pump. One buffer at a time, converted here and handed
             // straight over: `AVAudioPCMBuffer` is not Sendable, so it is
             // created and sent inside the same iteration and never held.
-            pump = Task { [pcm, delivered] in
+            let audio = Task { [id, pcm, delivered] in
                 for await chunk in pcm {
                     guard !Task.isCancelled else { return }
                     guard let buffer = Self.buffer(from: chunk) else { continue }
-                    await ParakeetLive.shared.stream(buffer)
+                    await ParakeetLive.shared.stream(buffer, for: id)
                     delivered.add(chunk.count)
                 }
             }
-            partialPump = Task { [partialInput] in
+            let partials = Task { [partialInput] in
                 for await update in updates {
                     guard !Task.isCancelled else { return }
                     partialInput.yield(update.text)
                 }
             }
+            let ended = pumps.withLock { pumps in
+                pumps.audio = audio
+                pumps.partials = partials
+                return pumps.ended
+            }
+            if ended {
+                audio.cancel()
+                partials.cancel()
+                await ParakeetLive.shared.cancel(id)
+                throw ParakeetLive.LiveError.ended
+            }
         } catch {
             // Cold launch or post-idle unload (`notReady`) means the model
             // hasn't finished warming yet — not that live streaming is broken.
             // Counting it would trip the 30-minute breaker after 3 cold starts.
-            if (error as? ParakeetLive.LiveError) != .notReady {
+            // Nor is a key let go before the session was set up.
+            if !(error is ParakeetLive.LiveError) {
                 outcome.record { $0.recordFallback(.neverOpened) }
             }
             throw error
@@ -119,43 +138,44 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
         let wallDeadline = Date().addingTimeInterval(deadline)
         // No more audio is coming; let the pump drain what it has.
         pcmInput.finish()
-        let drained = await withTaskGroup(of: Bool.self) { [pump] group in
-            group.addTask { await pump?.value; return true }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(0, deadline) * 1_000_000_000))
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+        let (pump, partialPump) = pumps.withLock { pumps in
+            pumps.ended = true
+            return (pumps.audio, pumps.partials)
         }
-        guard drained else {
+        guard let pump else {
+            // Let go before the session was set up: `begin()` stands down.
+            Log.transcription.info("local stream was still starting — transcribing the clip instead")
+            await ParakeetLive.shared.cancel(id)
+            partialInput.finish()
+            return nil
+        }
+        let drained: Void? = try? await TimeoutPolicy.withDeadline(seconds: deadline) { await pump.value }
+        guard drained != nil else {
             // The model never caught up with the microphone. Nothing is lost —
             // the CAF has every byte — but this stream cannot be trusted.
             Log.transcription.info("local stream did not drain within \(deadline, privacy: .public)s — transcribing the clip instead")
             outcome.record { $0.recordFallback(.truncated) }
-            await ParakeetLive.shared.cancel()
+            await ParakeetLive.shared.cancel(id)
             partialInput.finish()
             return nil
         }
 
         let remaining = max(0.2, wallDeadline.timeIntervalSinceNow)
-        let finishOutcome = await Self.finishWithDeadline(seconds: remaining) {
-            try await ParakeetLive.shared.finish()
+        defer {
+            partialPump?.cancel()
+            partialInput.finish()
         }
-        partialPump?.cancel()
-        partialInput.finish()
-
         let text: String
-        switch finishOutcome {
-        case .completed(let finished):
-            text = finished
-        case .timedOut:
+        do {
+            text = try await TimeoutPolicy.withDeadline(seconds: remaining) { [id] in
+                try await ParakeetLive.shared.finish(id)
+            }
+        } catch is TimeoutPolicy.DeadlineExceeded {
             Log.transcription.info("local stream finish timed out after \(deadline, privacy: .public)s — transcribing the clip instead")
             outcome.record { $0.recordFallback(.noFinal) }
-            await ParakeetLive.shared.cancel()
+            await ParakeetLive.shared.cancel(id)
             return nil
-        case .failed(let error):
+        } catch {
             Log.transcription.info("local stream failed (\(error.localizedDescription, privacy: .public)) — transcribing the clip instead")
             outcome.record { $0.recordFallback(.truncated) }
             return nil
@@ -172,43 +192,15 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
         )
     }
 
-    enum FinishOutcome: Sendable {
-        case completed(String)
-        case timedOut
-        case failed(Error)
-    }
-
-    /// Races a Core ML `finish()` against a wall-clock deadline without waiting
-    /// on a stalled child task if the timeout fires first.
-    static func finishWithDeadline(
-        seconds: TimeInterval,
-        operation: @escaping @Sendable () async throws -> String
-    ) async -> FinishOutcome {
-        let gate = ParakeetFinishGate()
-        let runner = Task {
-            do {
-                let text = try await operation()
-                await gate.resolve(.completed(text))
-            } catch {
-                await gate.resolve(.failed(error))
-            }
-        }
-        let timer = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
-            await gate.resolve(.timedOut)
-        }
-        let outcome = await gate.wait()
-        timer.cancel()
-        if case .timedOut = outcome { runner.cancel() }
-        return outcome
-    }
-
     public func abort() async {
         pcmInput.finish()
         partialInput.finish()
-        pump?.cancel()
-        partialPump?.cancel()
-        await ParakeetLive.shared.cancel()
+        pumps.withLock { pumps in
+            pumps.ended = true
+            pumps.audio?.cancel()
+            pumps.partials?.cancel()
+        }
+        await ParakeetLive.shared.cancel(id)
     }
 
     // MARK: - Conversion
@@ -255,8 +247,10 @@ public final class ParakeetLiveTranscriber: LiveTranscribing, @unchecked Sendabl
 actor ParakeetLive {
     static let shared = ParakeetLive()
 
-    /// Set from `start` until `finish` or `cancel`.
-    private var manager: SlidingWindowAsrManager?
+    /// Set from `start` until `finish` or `cancel`. Named by the dictation it
+    /// belongs to: the last one is torn down without anyone waiting for it, and
+    /// unnamed, its late `cancel` ended the stream of the next.
+    private var current: (id: UUID, manager: SlidingWindowAsrManager)?
 
     private init() {}
 
@@ -264,7 +258,7 @@ actor ParakeetLive {
     /// model is not loaded yet — the caller falls back to the batch path,
     /// which loads it.
     func start(
-        variant: ParakeetVariant, biasTerms: [String]
+        _ id: UUID, variant: ParakeetVariant, biasTerms: [String]
     ) async throws -> AsyncStream<SlidingWindowTranscriptionUpdate> {
         guard let models = await ParakeetRuntime.shared.models(for: variant) else {
             throw LiveError.notReady
@@ -275,11 +269,11 @@ actor ParakeetLive {
         await ParakeetRuntime.shared.noteUse()
         // A dictation that was neither finished nor aborted left its session
         // waiting for audio, holding the models while it waits.
-        await cancel()
+        if let stale = current?.id { await cancel(stale) }
         let manager = SlidingWindowAsrManager()
         // Kept before the first suspension below, so an abort that arrives
         // while the session is still being set up ends this one.
-        self.manager = manager
+        current = (id, manager)
         try await manager.loadModels(models)
         // Live and boosting compose: a held key gets the user's vocabulary
         // too, when they have switched it on.
@@ -289,6 +283,7 @@ actor ParakeetLive {
             try await ParakeetVocabulary.configureBoosting(on: manager, terms: terms, ctcModels: ctc)
         }
         let updates = await manager.transcriptionUpdates
+        guard current?.id == id else { throw LiveError.ended }
         try await manager.startStreaming()
         return updates
     }
@@ -297,42 +292,29 @@ actor ParakeetLive {
     /// caller creates a fresh one per chunk and never touches it again, which
     /// is what lets a non-Sendable `AVAudioPCMBuffer` cross two isolation
     /// boundaries safely.
-    func stream(_ buffer: sending AVAudioPCMBuffer) async {
-        await manager?.streamAudio(buffer)
+    func stream(_ buffer: sending AVAudioPCMBuffer, for id: UUID) async {
+        guard let current, current.id == id else { return }
+        await current.manager.streamAudio(buffer)
     }
 
-    func finish() async throws -> String {
-        guard let manager else { throw LiveError.notReady }
-        self.manager = nil
+    func finish(_ id: UUID) async throws -> String {
+        guard let current, current.id == id else { throw LiveError.ended }
+        let manager = current.manager
+        self.current = nil
         await ParakeetRuntime.shared.noteUse()
         return try await manager.finish()
     }
 
-    func cancel() async {
-        guard let manager else { return }
-        self.manager = nil
-        await manager.cancel()
+    func cancel(_ id: UUID) async {
+        guard let current, current.id == id else { return }
+        self.current = nil
+        await current.manager.cancel()
     }
 
     enum LiveError: Error, Equatable {
         /// The model is not loaded, so there is nothing to stream into.
         case notReady
-    }
-}
-
-private actor ParakeetFinishGate {
-    private var continuation: CheckedContinuation<ParakeetLiveTranscriber.FinishOutcome, Never>?
-    private var resolved: ParakeetLiveTranscriber.FinishOutcome?
-
-    func wait() async -> ParakeetLiveTranscriber.FinishOutcome {
-        if let resolved { return resolved }
-        return await withCheckedContinuation { continuation = $0 }
-    }
-
-    func resolve(_ outcome: ParakeetLiveTranscriber.FinishOutcome) {
-        guard resolved == nil else { return }
-        resolved = outcome
-        continuation?.resume(returning: outcome)
-        continuation = nil
+        /// The dictation was over before its session was.
+        case ended
     }
 }

@@ -474,7 +474,7 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
 
         let outcome = await session.finish(deadline: 1.0)
-        guard case .unusable = outcome else { return XCTFail("expected unusable, got \(outcome)") }
+        guard case .cancelled = outcome else { return XCTFail("expected cancelled, got \(outcome)") }
         XCTAssertGreaterThanOrEqual(transport.closeCount, 1, "every early return must close the socket")
 
         let began = Date()
@@ -580,12 +580,12 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         }
     }
 
-    func testFinishBeforeStartIsUnusableNotACrash() async {
+    func testFinishBeforeStartFallsBackAndDoesNotCrash() async {
         let transport = FakeTransport(script: [])
         let session = makeSession(transport)
         let outcome = await session.finish(deadline: 0.2)
-        guard case .unusable = outcome else {
-            return XCTFail("finishing a session that never started must be unusable")
+        guard case .cancelled = outcome else {
+            return XCTFail("nothing was started, so nothing failed: got \(outcome)")
         }
     }
 

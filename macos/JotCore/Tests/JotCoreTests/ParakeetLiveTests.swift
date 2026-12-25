@@ -114,17 +114,19 @@ final class ParakeetLiveTests: XCTestCase {
         }
     }
 
-    func testFinishWithDeadlineTimesOutPromptlyOnStalledOperation() async {
-        let started = Date()
-        let outcome = await ParakeetLiveTranscriber.finishWithDeadline(seconds: 0.05) {
-            try await Task.sleep(nanoseconds: 5_000_000_000)
-            return "too late"
-        }
-        let elapsed = Date().timeIntervalSince(started)
-        guard case .timedOut = outcome else {
-            return XCTFail("expected .timedOut")
-        }
-        XCTAssertLessThan(elapsed, 1.0, "deadline must return promptly without waiting on a stalled finish")
+    /// A key let go before the model was set up: the clip is transcribed whole,
+    /// and that is not a fault of the local stream.
+    func testFinishBeforeBeginFallsBackWithoutCountingAFault() async throws {
+        let suite = "parakeet-live-early-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stats = LiveStats(provider: .parakeet, defaults: defaults)
+        let transcriber = ParakeetLiveTranscriber(
+            variant: .v3, biasTerms: [], replacementRules: { [] }, stats: stats
+        )
+        let outcome = await transcriber.finish(deadline: 1, framesWritten: 8_000)
+        XCTAssertNil(outcome)
+        XCTAssertEqual(stats.attempts, 0)
     }
 }
 

@@ -365,9 +365,12 @@ public actor LiveTranscriptionSession {
     public func finish(deadline: TimeInterval = 6.0) async -> LiveOutcome {
         if abandoned { return .cancelled }
         guard didSetup else {
+            // Let go while still connecting: nothing went wrong with live mode,
+            // and counting it paused live for half an hour after three quick
+            // dictations. A handshake that really failed was counted by `start`.
             abandoned = true
             close()
-            return .unusable("setup never completed")
+            return .cancelled
         }
         if let failure { close(); return .unusable(failure) }
 

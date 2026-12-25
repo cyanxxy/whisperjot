@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Text;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
 
@@ -38,7 +39,7 @@ public sealed class DictionaryStoreTests : IDisposable
         IReadOnlyList<Import> Imports,
         IReadOnlyList<Shape> CasingByShape);
 
-    private sealed record VectorEntry(string Term, string? Misspelling, bool Starred, double CreatedAt, string Source, bool? EnforceCasing = null);
+    private sealed record VectorEntry(string Term, string? Misspelling, bool Starred, double CreatedAt, string Source, bool? EnforceCasing = null, bool MisspellingIsLearned = false);
 
     private sealed record Shape(string Term, bool Enforced, bool AtAdd);
 
@@ -48,7 +49,8 @@ public sealed class DictionaryStoreTests : IDisposable
 
     public sealed record Import(
         string Name, IReadOnlyList<string> Existing, string Csv, int ExpectImported,
-        IReadOnlyList<ImportedPair> ExpectEntries, IReadOnlyList<bool?> ExpectCasing)
+        IReadOnlyList<ImportedPair> ExpectEntries, IReadOnlyList<bool?> ExpectCasing,
+        IReadOnlyList<bool> ExpectStarred, IReadOnlyList<bool> ExpectLearned, IReadOnlyList<bool> ExpectChosen)
     {
         public override string ToString() => Name;
     }
@@ -64,7 +66,7 @@ public sealed class DictionaryStoreTests : IDisposable
         var store = Open();
         store.Save(entries.Select(e => new DictionaryEntry(
             Guid.NewGuid(), e.Term, e.Misspelling, e.Starred, Epoch.AddSeconds(e.CreatedAt),
-            Enum.Parse<DictionarySource>(e.Source, ignoreCase: true), e.EnforceCasing)));
+            Enum.Parse<DictionarySource>(e.Source, ignoreCase: true), e.EnforceCasing, e.MisspellingIsLearned)));
         return store;
     }
 
@@ -94,9 +96,12 @@ public sealed class DictionaryStoreTests : IDisposable
     {
         using var store = OpenWith(vector.Existing.Select((term, i) => new VectorEntry(term, null, false, i, "manual")));
 
-        Assert.Equal(vector.ExpectImported, store.ImportCsv(vector.Csv));
+        Assert.Equal(new DictionaryImportResult(vector.ExpectImported, 0), store.ImportCsv(vector.Csv));
         Assert.Equal(vector.ExpectEntries, store.Entries.Select(e => new ImportedPair(e.Misspelling ?? "", e.Term)));
         Assert.Equal(vector.ExpectCasing, store.Entries.Select(e => e.EnforceCasing));
+        Assert.Equal(vector.ExpectStarred, store.Entries.Select(e => e.Starred));
+        Assert.Equal(vector.ExpectLearned, store.Entries.Select(e => e.MisspellingIsLearned));
+        Assert.Equal(vector.ExpectChosen, store.Entries.Select(e => e.CasingIsChosen));
     }
 
     [Fact]
@@ -263,7 +268,7 @@ public sealed class DictionaryStoreTests : IDisposable
 
         using var temp = new TempLayout();
         using var target = new DictionaryStore(temp.Layout);
-        Assert.Equal(2, target.ImportCsv(csv));
+        Assert.Equal(2, target.ImportCsv(csv).Imported);
         Assert.Equal(["Say \"hi\"", "Multi\nline"], target.Entries.Select(e => e.Term));
         Assert.Equal(["hi", null], target.Entries.Select(e => e.Misspelling));
     }
@@ -293,6 +298,45 @@ public sealed class DictionaryStoreTests : IDisposable
         Assert.Null(store.Entries.Single(e => e.Id == learned.Id).Misspelling);
         Assert.True(store.Update(learned.Id, "K8s", "line\none"));
         Assert.Null(store.Entries.Single(e => e.Id == learned.Id).Misspelling);
+    }
+
+    [Fact]
+    public void Words_past_the_import_limit_are_counted_and_a_second_import_adds_them()
+    {
+        using var store = Open();
+        const int limit = DictionaryStore.MaxImportedEntries;
+        var csv = string.Join('\n', Enumerable.Range(0, limit + 3).Select(i => $"word{i},")) + $"\nWORD{limit},";
+        Assert.Equal(new DictionaryImportResult(limit, 3), store.ImportCsv(csv));
+        Assert.Equal(new DictionaryImportResult(3, 0), store.ImportCsv(csv));
+    }
+
+    [Fact]
+    public void Editing_a_term_moves_a_default_casing_but_keeps_a_chosen_one()
+    {
+        using var store = Open();
+        store.Add("iphone");
+        var id = store.Entries[0].Id;
+        Assert.True(store.Update(id, "iPhone", null));
+        Assert.True(store.Entries[0].EnforceCasing);
+
+        store.ToggleCasing(id);
+        Assert.True(store.Update(id, "iPhones", null));
+        Assert.False(store.Entries[0].EnforceCasing);
+        // Off is also the default for "iphone", which must not make the choice look like one.
+        Assert.True(store.Update(id, "iphone", null));
+        Assert.True(store.Update(id, "iPhone", null));
+        Assert.False(store.Entries[0].EnforceCasing);
+    }
+
+    [Fact]
+    public void Files_from_Excel_decode()
+    {
+        const string text = "term\tmisspelling\nZoë\tzoey";
+        Assert.Equal(text, DictionaryStore.DecodeCsv(Encoding.UTF8.GetBytes(text)));
+        Assert.Equal(text, DictionaryStore.DecodeCsv(Encoding.Latin1.GetBytes(text)));
+        Assert.Equal(text, DictionaryStore.DecodeCsv([.. Encoding.Unicode.Preamble, .. Encoding.Unicode.GetBytes(text)]));
+        Assert.Equal(text, DictionaryStore.DecodeCsv([.. Encoding.BigEndianUnicode.Preamble, .. Encoding.BigEndianUnicode.GetBytes(text)]));
+        Assert.Null(DictionaryStore.DecodeCsv(Encoding.Unicode.GetBytes(text))); // no BOM: refused, not garbled
     }
 
     [Fact]

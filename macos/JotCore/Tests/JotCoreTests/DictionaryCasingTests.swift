@@ -108,7 +108,7 @@ final class DictionaryCasingTests: XCTestCase {
         XCTAssertEqual(byTerm["Mansour"], true)
 
         UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
-        XCTAssertEqual(store.importCSV("term,misspelling\ngRPC,g r p c"), 1)
+        XCTAssertEqual(store.importCSV("term,misspelling\ngRPC,g r p c").imported, 1)
         XCTAssertEqual(store.entries().first?.enforceCasing, true)
     }
 
@@ -127,6 +127,65 @@ final class DictionaryCasingTests: XCTestCase {
         store.add(term: "AWS", enforceCasing: true)
         store.add(term: "Amazon Web Services", misspelling: "aws")
         XCTAssertEqual(corrected("host it on aws"), "host it on Amazon Web Services")
+    }
+
+    /// A learned rule may predate the term it collides with.
+    func testALearnedRuleNeverRewritesTheUsersOwnTerm() {
+        store.addLearned(term: "Open AI", wrongForm: "openai")
+        XCTAssertEqual(corrected("ask openai"), "ask Open AI")
+        store.add(term: "OpenAI")
+        XCTAssertEqual(corrected("ask openai"), "ask OpenAI")
+
+        if let learned = store.entries().first(where: { $0.term == "Open AI" }) { store.toggleStar(id: learned.id) }
+        XCTAssertEqual(corrected("ask openai"), "ask OpenAI", "a star does not make a guess the user's word")
+    }
+
+    /// The learner may attach a wrong form to an entry the user wrote. The entry
+    /// is the user's; the wrong form is still a guess.
+    func testASpellingLearnedOntoTheUsersEntryIsStillAGuess() {
+        store.add(term: "OpenAI")
+        store.add(term: "Open AI Labs")
+        store.addLearnedMisspelling(term: "Open AI Labs", wrongForm: "open ai")
+        XCTAssertEqual(corrected("ask open ai"), "ask Open AI Labs")
+        store.add(term: "Open AI")
+        XCTAssertEqual(corrected("ask open ai"), "ask Open AI")
+
+        // Neither a rename nor a trip through a file makes the guess the user's.
+        let labs = store.entries().first { $0.term == "Open AI Labs" }
+        labs.map { XCTAssertTrue(store.update(id: $0.id, term: "Open AI Lab", misspelling: $0.misspelling)) }
+        XCTAssertEqual(corrected("ask open ai"), "ask Open AI")
+        let csv = store.exportCSV()
+        store.save([])
+        store.importCSV(csv)
+        XCTAssertEqual(corrected("ask open ai"), "ask Open AI")
+    }
+
+    func testEditingATermsCasingTurnsItsRuleOn() throws {
+        store.add(term: "iphone")
+        let id = try XCTUnwrap(store.entries().first?.id)
+        XCTAssertTrue(store.update(id: id, term: "iPhone", misspelling: nil))
+        XCTAssertEqual(corrected("my iphone"), "my iPhone")
+    }
+
+    func testEditingATermKeepsACasingChoiceTheUserMade() throws {
+        store.add(term: "iPhone")
+        let id = try XCTUnwrap(store.entries().first?.id)
+        store.toggleCasing(id: id)
+        XCTAssertTrue(store.update(id: id, term: "iPhones", misspelling: nil))
+        XCTAssertEqual(store.entries().first?.enforceCasing, false)
+        // Off is also the default for "iphone", which must not make the choice
+        // look like one.
+        XCTAssertTrue(store.update(id: id, term: "iphone", misspelling: nil))
+        XCTAssertTrue(store.update(id: id, term: "iPhone", misspelling: nil))
+        XCTAssertEqual(store.entries().first?.enforceCasing, false)
+    }
+
+    func testDecodingAFileFromExcel() throws {
+        let text = "term\tmisspelling\nZoë\tzoey"
+        XCTAssertEqual(DictionaryStore.decodeCSV(Data(text.utf8)), text)
+        XCTAssertEqual(DictionaryStore.decodeCSV(try XCTUnwrap(text.data(using: .windowsCP1252))), text)
+        XCTAssertEqual(DictionaryStore.decodeCSV(try XCTUnwrap(text.data(using: .utf16))), text)
+        XCTAssertNil(DictionaryStore.decodeCSV(try XCTUnwrap(text.data(using: .utf16LittleEndian))), "no BOM: refused, not garbled")
     }
 
     func testALearnedCasingFixEnforcesCasing() {

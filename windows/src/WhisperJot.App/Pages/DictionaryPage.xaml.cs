@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -226,14 +227,24 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, _window);
         picker.FileTypeFilter.Add(".csv");
+        // Excel's "Unicode Text" export.
+        picker.FileTypeFilter.Add(".txt");
+        picker.FileTypeFilter.Add(".tsv");
         try
         {
             if (await picker.PickSingleFileAsync() is not { } file)
             {
                 return;
             }
-            var imported = _dictionary.ImportCsv(await FileIO.ReadTextAsync(file));
-            Say(imported == 1 ? "Imported 1 word." : $"Imported {imported} words.", InfoBarSeverity.Success);
+            // Bytes, not ReadTextAsync: that refuses the old Windows code page.
+            if (DictionaryStore.DecodeCsv((await FileIO.ReadBufferAsync(file)).ToArray()) is not { } csv)
+            {
+                Say("That file could not be read: its text encoding is not one this app knows.", InfoBarSeverity.Error);
+                return;
+            }
+            var (imported, leftOut) = _dictionary.ImportCsv(csv);
+            var summary = imported == 1 ? "Imported 1 word." : $"Imported {imported} words.";
+            Say(leftOut > 0 ? $"{summary} Import the file again for {leftOut} more." : summary, InfoBarSeverity.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {

@@ -35,6 +35,11 @@ import CTranscribe
 /// 2026-11-08); the rest ignore it with a warning, which costs nothing — so
 /// the terms are always passed and the library decides.
 public struct GGUFEngine: TranscriptionEngine {
+    /// Terms reach the decoder as text, not as a sound to spot, so Parakeet's
+    /// three-letter floor does not apply: it dropped "AI" and most Chinese and
+    /// Japanese names.
+    static let minimumTermLength = 2
+
     private let artifact: @Sendable () -> GGUFCatalog.Artifact?
 
     public init(artifact: @escaping @Sendable () -> GGUFCatalog.Artifact? = { SettingsStore().ggufModel }) {
@@ -151,7 +156,7 @@ actor GGUFRuntime {
         // output. The library routes it per family — a bias on the decoder
         // where that exists, a context prompt where it does not — so this one
         // call covers Whisper, Qwen3-ASR, Parakeet and the rest.
-        let terms = ParakeetVocabulary.usableTerms(from: vocabulary)
+        let terms = ParakeetVocabulary.usableTerms(from: vocabulary, minimumLength: GGUFEngine.minimumTermLength)
 
         // Whisper, Parakeet and GigaAM take any length; the families that do
         // not are handed pieces, and a piece whose decode stopped before its

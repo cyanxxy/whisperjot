@@ -109,9 +109,15 @@ public struct AXReadBack: EditReading {
             if let matchStart = matchSuffix(canonicalTarget: target, endingAt: candidateEnd, in: windowText) {
                 let startOffset = windowText.utf16.distance(from: windowText.startIndex, to: matchStart)
                 let prefixUnits = Array(windowText[..<matchStart].utf16)
-                let contextCount = min(EditLearner.contextRadius, prefixUnits.count)
+                var contextStart = max(0, prefixUnits.count - EditLearner.contextRadius)
+                // Never slice inside a UTF-16 surrogate pair (an emoji 20 units
+                // before the cursor): String(decoding:as:) would replace a lone
+                // low surrogate with U+FFFD and break prefix matching on re-read.
+                if contextStart < prefixUnits.count, UTF16.isTrailSurrogate(prefixUnits[contextStart]) {
+                    contextStart += 1
+                }
                 let contextBefore = String(
-                    decoding: prefixUnits[(prefixUnits.count - contextCount)...],
+                    decoding: prefixUnits[contextStart...],
                     as: UTF16.self
                 )
                 return MatchedInsertion(
@@ -197,22 +203,47 @@ public struct AXReadBack: EditReading {
         var range = observation.readRange()
         guard range.location >= 0 else { return nil }
         let total = AXElement.characterCount(of: element)
-        var clipped = true
         if let total {
             guard total > range.location else { return nil }
             let end = min(NSMaxRange(range), total)
-            clipped = end < total
+            let clipped = end < total
             range.length = end - range.location
+            return AXElement.string(in: element, range: range, wholeValueCap: Self.wholeValueCap)
+                .map { ObservedWindow(text: $0, isClipped: clipped) }
         }
         if let text = AXElement.string(in: element, range: range, wholeValueCap: Self.wholeValueCap) {
-            return ObservedWindow(text: text, isClipped: clipped)
+            // If the app clamped the returned slice shorter than requested,
+            // we reached the end of the field — not a clipped window edge.
+            return ObservedWindow(text: text, isClipped: text.utf16.count >= range.length)
         }
         // Unknown length and the padded read overshot: some apps reject a range
-        // past the end instead of clamping. Try again without the trailing pad.
-        guard total == nil else { return nil }
-        range.length = observation.contextBefore.utf16.count + observation.inserted.utf16.count
-        return AXElement.string(in: element, range: range, wholeValueCap: Self.wholeValueCap)
-            .map { ObservedWindow(text: $0, isClipped: true) }
+        // past the end instead of clamping. Try without the trailing pad, then
+        // shrink to the cursor if the user shortened the final word.
+        let unpaddedLength = observation.contextBefore.utf16.count + observation.inserted.utf16.count
+        if let text = AXElement.string(
+            in: element, range: NSRange(location: range.location, length: unpaddedLength), wholeValueCap: Self.wholeValueCap
+        ) {
+            return ObservedWindow(text: text, isClipped: text.utf16.count >= unpaddedLength)
+        }
+        if let cursor = AXElement.rangeAttribute(kAXSelectedTextRangeAttribute, of: element) {
+            let cursorLength = (cursor.location + cursor.length) - range.location
+            if cursorLength > observation.contextBefore.utf16.count, cursorLength < unpaddedLength {
+                // One unit past the cursor first. If it reads, the cursor is not at
+                // the end of the field and may sit inside a word, whose first half
+                // must not be learned as the user's spelling.
+                let past = NSRange(location: range.location, length: cursorLength + 1)
+                if let text = AXElement.string(in: element, range: past, wholeValueCap: Self.wholeValueCap),
+                   text.utf16.count > cursorLength {
+                    return ObservedWindow(text: text, isClipped: true)
+                }
+                if let text = AXElement.string(
+                    in: element, range: NSRange(location: range.location, length: cursorLength), wholeValueCap: Self.wholeValueCap
+                ) {
+                    return ObservedWindow(text: text, isClipped: false)
+                }
+            }
+        }
+        return nil
     }
 
     public func isFocused(_ observation: InsertionObservation) async -> Bool {

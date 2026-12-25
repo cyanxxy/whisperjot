@@ -139,7 +139,9 @@ public enum ReplacementEngine {
         if hasExplicitCasing {
             return replacement // dictionary term carries its own casing (gRPC, iPhone)
         }
-        if original == original.uppercased(), original.count > 1 {
+        // Digits and scripts without case ("24/7", Arabic, Chinese) equal their
+        // own uppercase form too, so ALL-CAPS needs an actual capital.
+        if original.contains(where: \.isUppercase), original == original.uppercased(), original.count > 1 {
             return replacement.uppercased()
         }
         if original.first?.isUppercase == true {

@@ -222,6 +222,7 @@ final class SharedVectorHistoryTests: XCTestCase {
             var createdAt: Double
             var source: String
             var enforceCasing: Bool?
+            var misspellingIsLearned: Bool?
         }
         struct Pair: Codable, Equatable {
             var wrong: String
@@ -239,6 +240,9 @@ final class SharedVectorHistoryTests: XCTestCase {
             var expectImported: Int
             var expectEntries: [Pair]
             var expectCasing: [Bool?]
+            var expectStarred: [Bool]
+            var expectLearned: [Bool]
+            var expectChosen: [Bool]
         }
         var entries: [Entry]
         var vocabulary: [String]
@@ -273,6 +277,11 @@ final class SharedVectorHistoryTests: XCTestCase {
         .init(term: "Apple", starred: false, createdAt: 46, source: "manual"),
         .init(term: "npm", starred: false, createdAt: 47, source: "csv", enforceCasing: true),
         .init(term: "Meta Muse", starred: false, createdAt: 48, source: "manual", enforceCasing: false),
+        .init(term: "Open Kubernetes", misspelling: "kubernetes", starred: false, createdAt: 49, source: "auto"),
+        .init(term: "I Phone", misspelling: "iphone", starred: true, createdAt: 50, source: "auto"),
+        .init(term: "NPM Inc", misspelling: "npm", starred: false, createdAt: 51, source: "manual", misspellingIsLearned: true),
+        .init(term: "Claude", misspelling: "clod", starred: true, createdAt: 52, source: "auto"),
+        .init(term: "Cloud", misspelling: "Clod", starred: false, createdAt: 53, source: "manual"),
     ]
 
     private static let shapeInputs = [
@@ -288,6 +297,11 @@ final class SharedVectorHistoryTests: XCTestCase {
         ("dedupes against existing and itself", ["Kubernetes"], "kubernetes,k8s\nDocker,\nDOCKER,\nPodman, pod man "),
         ("over-long and empty terms are skipped", [], "\(String(repeating: "y", count: 61)),\n,empty\n  ok  ,fine"),
         ("casing column overrides the default", [], "term,misspelling,casing\nMeta Muse,,off\nMansour,,on\niPhone,,\nAWS,,maybe"),
+        ("starred column restores the star", [], "term,misspelling,casing,starred\nKubernetes,,on,on\nDocker,,,\nPodman,,,off"),
+        ("learned and casing_chosen columns are restored", [], "term,misspelling,casing,starred,learned,casing_chosen\nOpen AI Labs,open ai,,,on,\niPhone,,off,,on,on"),
+        ("tab-separated file", [], "term\tmisspelling\r\nKubernetes\tcooper netties\r\ngRPC, Inc\t"),
+        ("tab-separated file with a comma in the first word", [], "Acme, Inc\tacme ink\nKubernetes\tcooper netties"),
+        ("quoted tab does not make a file tab-separated", [], "\"a\tb\",ab\nDocker,docket"),
         ("utf-8 bom before header is dropped", [], "\u{FEFF}term,misspelling\nKubernetes,cooper netties\ngRPC,"),
         ("utf-8 bom before headerless row is stripped", [], "\u{FEFF}Kubernetes,cooper netties"),
         ("invalid misspellings are dropped on import", [], "Kubernetes,kubernetes\nMansour,\(String(repeating: "x", count: 61))\nAmmaar,\"two\nlines\"\ngRPC, g rpc "),
@@ -304,7 +318,7 @@ final class SharedVectorHistoryTests: XCTestCase {
             var entry = DictionaryEntry(
                 term: input.term, misspelling: input.misspelling, starred: input.starred,
                 source: DictionaryEntry.Source(rawValue: input.source) ?? .manual,
-                enforceCasing: input.enforceCasing
+                enforceCasing: input.enforceCasing, misspellingIsLearned: input.misspellingIsLearned ?? false
             )
             entry.createdAt = Self.dictionaryEpoch.addingTimeInterval(input.createdAt)
             return entry
@@ -344,11 +358,14 @@ final class SharedVectorHistoryTests: XCTestCase {
                 DictionaryVector.Entry(term: $0.element, starred: false, createdAt: Double($0.offset), source: "manual")
             }
             return withDictionary(existing) { store -> DictionaryVector.Import in
-                let imported = store.importCSV(input.csv)
+                let imported = store.importCSV(input.csv).imported
                 return DictionaryVector.Import(
                     name: input.name, existing: input.existing, csv: input.csv, expectImported: imported,
                     expectEntries: store.entries().map { DictionaryVector.Pair(wrong: $0.misspelling ?? "", right: $0.term) },
-                    expectCasing: store.entries().map(\.enforceCasing)
+                    expectCasing: store.entries().map(\.enforceCasing),
+                    expectStarred: store.entries().map(\.starred),
+                    expectLearned: store.entries().map(\.misspellingIsLearned),
+                    expectChosen: store.entries().map(\.casingIsChosen)
                 )
             }
         }

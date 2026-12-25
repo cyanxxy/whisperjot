@@ -593,6 +593,69 @@
       "clipped" : false,
       "contextBefore" : "",
       "expect" : [
+
+      ],
+      "explicit" : false,
+      "inserted" : "we like receive forms",
+      "name" : "stray capital in an ordinary word",
+      "window" : "we like rEceive forms"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+
+      ],
+      "explicit" : false,
+      "inserted" : "we like receive forms",
+      "name" : "two leading capitals in an ordinary word",
+      "window" : "we like REceive forms"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+
+      ],
+      "explicit" : false,
+      "inserted" : "we like recieve forms",
+      "name" : "two leading capitals in a spelling fix",
+      "window" : "we like REceive forms"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "TypeScript",
+          "wrong" : "typescript"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "written in typescript today",
+      "name" : "ordinary compound brand",
+      "window" : "written in TypeScript today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
+          "kind" : "casing",
+          "right" : "rEceive",
+          "wrong" : "receive"
+        }
+      ],
+      "explicit" : true,
+      "inserted" : "we like receive forms",
+      "name" : "stray capital explicit",
+      "window" : "we like rEceive forms"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
         {
           "kind" : "casing",
           "right" : "Kubernetes",
@@ -1217,6 +1280,26 @@
     },
     {
       "existing" : [
+        "OpenAI"
+      ],
+      "name" : "wrong form that is the user's own term is left alone",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Open AI today",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : true,
+              "source" : "manual",
+              "term" : "OpenAI"
+            }
+          ],
+          "original" : "ask openai today"
+        }
+      ]
+    },
+    {
+      "existing" : [
         "MANSOUR"
       ],
       "name" : "spelling fix leaves differently cased entry alone",
@@ -1249,7 +1332,8 @@
     "meeting",
     "receive",
     "release",
-    "speech"
+    "speech",
+    "typescript"
   ],
   "stopwords" : [
     "a",

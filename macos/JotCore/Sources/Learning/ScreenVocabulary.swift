@@ -81,7 +81,7 @@ public enum ScreenVocabulary {
         var out: [String] = []
         for candidate in rankedCandidates(in: text, excluding: known) {
             guard out.count < limit else { break }
-            guard !learner.isOrdinary(candidate) else { continue }
+            guard isTechnicalIdentifier(candidate) || !learner.isOrdinary(candidate) else { continue }
             out.append(candidate)
         }
         return out
@@ -110,7 +110,7 @@ public enum ScreenVocabulary {
                 var out: [String] = []
                 for candidate in batch {
                     guard out.count < remaining else { break }
-                    if !learner.isOrdinary(candidate) { out.append(candidate) }
+                    if isTechnicalIdentifier(candidate) || !learner.isOrdinary(candidate) { out.append(candidate) }
                 }
                 return out
             }
@@ -137,6 +137,13 @@ public enum ScreenVocabulary {
     /// Has a capital, or joins words the way identifiers do.
     static func isShaped(_ term: String) -> Bool {
         term.contains(where: \.isUppercase) || term.contains("_") || term.contains("-")
+    }
+
+    /// Mixed-case ("camelCase", "iPhone", "EditLearner") or underscore
+    /// ("snake_case", "sanitized_vocabulary") tokens are technical identifiers
+    /// or brands and must never be dropped by an ordinary-word spell checker.
+    static func isTechnicalIdentifier(_ term: String) -> Bool {
+        term.contains("_") || DictionaryEntry.casingByShape(term)
     }
 
     /// Words worth considering, in order. Dotted names split into their parts

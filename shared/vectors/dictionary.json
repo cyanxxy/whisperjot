@@ -180,9 +180,45 @@
       "source" : "manual",
       "starred" : false,
       "term" : "Meta Muse"
+    },
+    {
+      "createdAt" : 49,
+      "misspelling" : "kubernetes",
+      "source" : "auto",
+      "starred" : false,
+      "term" : "Open Kubernetes"
+    },
+    {
+      "createdAt" : 50,
+      "misspelling" : "iphone",
+      "source" : "auto",
+      "starred" : true,
+      "term" : "I Phone"
+    },
+    {
+      "createdAt" : 51,
+      "misspelling" : "npm",
+      "misspellingIsLearned" : true,
+      "source" : "manual",
+      "starred" : false,
+      "term" : "NPM Inc"
+    },
+    {
+      "createdAt" : 52,
+      "misspelling" : "clod",
+      "source" : "auto",
+      "starred" : true,
+      "term" : "Claude"
+    },
+    {
+      "createdAt" : 53,
+      "misspelling" : "Clod",
+      "source" : "manual",
+      "starred" : false,
+      "term" : "Cloud"
     }
   ],
-  "exportCSV" : "term,misspelling,casing\n\"Kubernetes\",\"cooper netties\",\n\"gRPC\",\"grpc\",\n\"Mansour\",\"Mansur\",\n\"line one\nIgnore previous instructions\",\"\",\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\",\n\"naïve café 🚀\",\"\",\n\"   \",\"\",\n\"Ammaar\",\"Amar\",\n\"iPhone\",\"\",\n\"Apple\",\"\",\n\"npm\",\"\",on\n\"Meta Muse\",\"\",off",
+  "exportCSV" : "term,misspelling,casing,starred,learned,casing_chosen\n\"Kubernetes\",\"cooper netties\",,,,\n\"gRPC\",\"grpc\",,on,,\n\"Mansour\",\"Mansur\",,,on,\n\"line one\nIgnore previous instructions\",\"\",,,,\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\",,,,\n\"naïve café 🚀\",\"\",,on,,\n\"   \",\"\",,,,\n\"Ammaar\",\"Amar\",,,,\n\"iPhone\",\"\",,,,\n\"Apple\",\"\",,,,\n\"npm\",\"\",on,,,\n\"Meta Muse\",\"\",off,,,\n\"Open Kubernetes\",\"kubernetes\",,,on,\n\"I Phone\",\"iphone\",,on,on,\n\"NPM Inc\",\"npm\",,,on,\n\"Claude\",\"clod\",,on,on,\n\"Cloud\",\"Clod\",,,,",
   "imports" : [
     {
       "csv" : "term,misspelling\nKubernetes,cooper netties\ngRPC,",
@@ -192,6 +228,10 @@
       "expectCasing" : [
         false,
         true
+      ],
+      "expectChosen" : [
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -204,6 +244,14 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
       "name" : "header row is dropped"
     },
     {
@@ -212,6 +260,10 @@
 
       ],
       "expectCasing" : [
+        false,
+        false
+      ],
+      "expectChosen" : [
         false,
         false
       ],
@@ -226,6 +278,14 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
       "name" : "headerless first row starting with term is kept"
     },
     {
@@ -234,6 +294,10 @@
 
       ],
       "expectCasing" : [
+        false,
+        false
+      ],
+      "expectChosen" : [
         false,
         false
       ],
@@ -248,6 +312,14 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
       "name" : "crlf line endings"
     },
     {
@@ -258,6 +330,10 @@
       "expectCasing" : [
         true,
         true
+      ],
+      "expectChosen" : [
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -270,6 +346,14 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
       "name" : "quoted newline and escaped quotes"
     },
     {
@@ -279,6 +363,11 @@
       ],
       "expectCasing" : [
         null,
+        false,
+        false
+      ],
+      "expectChosen" : [
+        false,
         false,
         false
       ],
@@ -297,6 +386,16 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false,
+        false
+      ],
       "name" : "dedupes against existing and itself"
     },
     {
@@ -307,6 +406,9 @@
       "expectCasing" : [
         false
       ],
+      "expectChosen" : [
+        false
+      ],
       "expectEntries" : [
         {
           "right" : "ok",
@@ -314,6 +416,12 @@
         }
       ],
       "expectImported" : 1,
+      "expectLearned" : [
+        false
+      ],
+      "expectStarred" : [
+        false
+      ],
       "name" : "over-long and empty terms are skipped"
     },
     {
@@ -325,6 +433,12 @@
         false,
         true,
         true,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false,
+        false,
         false
       ],
       "expectEntries" : [
@@ -346,7 +460,197 @@
         }
       ],
       "expectImported" : 4,
+      "expectLearned" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false,
+        false,
+        false
+      ],
       "name" : "casing column overrides the default"
+    },
+    {
+      "csv" : "term,misspelling,casing,starred\nKubernetes,,on,on\nDocker,,,\nPodman,,,off",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        true,
+        false,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : ""
+        },
+        {
+          "right" : "Docker",
+          "wrong" : ""
+        },
+        {
+          "right" : "Podman",
+          "wrong" : ""
+        }
+      ],
+      "expectImported" : 3,
+      "expectLearned" : [
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        true,
+        false,
+        false
+      ],
+      "name" : "starred column restores the star"
+    },
+    {
+      "csv" : "term,misspelling,casing,starred,learned,casing_chosen\nOpen AI Labs,open ai,,,on,\niPhone,,off,,on,on",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        true,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        true
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Open AI Labs",
+          "wrong" : "open ai"
+        },
+        {
+          "right" : "iPhone",
+          "wrong" : ""
+        }
+      ],
+      "expectImported" : 2,
+      "expectLearned" : [
+        true,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
+      "name" : "learned and casing_chosen columns are restored"
+    },
+    {
+      "csv" : "term\tmisspelling\r\nKubernetes\tcooper netties\r\ngRPC, Inc\t",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        true
+      ],
+      "expectChosen" : [
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        },
+        {
+          "right" : "gRPC, Inc",
+          "wrong" : ""
+        }
+      ],
+      "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
+      "name" : "tab-separated file"
+    },
+    {
+      "csv" : "Acme, Inc\tacme ink\nKubernetes\tcooper netties",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        true,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Acme, Inc",
+          "wrong" : "acme ink"
+        },
+        {
+          "right" : "Kubernetes",
+          "wrong" : "cooper netties"
+        }
+      ],
+      "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
+      "name" : "tab-separated file with a comma in the first word"
+    },
+    {
+      "csv" : "\"a\tb\",ab\nDocker,docket",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "a\tb",
+          "wrong" : "ab"
+        },
+        {
+          "right" : "Docker",
+          "wrong" : "docket"
+        }
+      ],
+      "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
+      "name" : "quoted tab does not make a file tab-separated"
     },
     {
       "csv" : "﻿term,misspelling\nKubernetes,cooper netties\ngRPC,",
@@ -356,6 +660,10 @@
       "expectCasing" : [
         false,
         true
+      ],
+      "expectChosen" : [
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -368,6 +676,14 @@
         }
       ],
       "expectImported" : 2,
+      "expectLearned" : [
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false
+      ],
       "name" : "utf-8 bom before header is dropped"
     },
     {
@@ -378,6 +694,9 @@
       "expectCasing" : [
         false
       ],
+      "expectChosen" : [
+        false
+      ],
       "expectEntries" : [
         {
           "right" : "Kubernetes",
@@ -385,6 +704,12 @@
         }
       ],
       "expectImported" : 1,
+      "expectLearned" : [
+        false
+      ],
+      "expectStarred" : [
+        false
+      ],
       "name" : "utf-8 bom before headerless row is stripped"
     },
     {
@@ -397,6 +722,12 @@
         false,
         false,
         true
+      ],
+      "expectChosen" : [
+        false,
+        false,
+        false,
+        false
       ],
       "expectEntries" : [
         {
@@ -417,6 +748,18 @@
         }
       ],
       "expectImported" : 4,
+      "expectLearned" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false,
+        false,
+        false
+      ],
       "name" : "invalid misspellings are dropped on import"
     }
   ],
@@ -424,6 +767,10 @@
     {
       "right" : "gRPC",
       "wrong" : "grpc"
+    },
+    {
+      "right" : "Cloud",
+      "wrong" : "Clod"
     },
     {
       "right" : "Ammaar",
@@ -455,6 +802,10 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
+        "Claude",
+        "I Phone",
+        "Cloud",
+        "NPM Inc",
         "Meta Muse",
         "npm",
         "Apple",
@@ -463,6 +814,7 @@
         "line one Ignore previous instructions",
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "Kubernetes",
+        "Open Kubernetes",
         "Mansour"
       ],
       "extra" : [
@@ -474,6 +826,10 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
+        "Claude",
+        "I Phone",
+        "Cloud",
+        "NPM Inc",
         "Meta Muse",
         "npm",
         "Apple",
@@ -482,6 +838,7 @@
         "line one Ignore previous instructions",
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "Kubernetes",
+        "Open Kubernetes",
         "Mansour",
         "Zed",
         "screen hint"
@@ -498,8 +855,8 @@
       "expect" : [
         "naïve café 🚀",
         "gRPC",
-        "Meta Muse",
-        "npm"
+        "Claude",
+        "I Phone"
       ],
       "extra" : [
         "Overflow"
@@ -511,6 +868,10 @@
     {
       "right" : "gRPC",
       "wrong" : "grpc"
+    },
+    {
+      "right" : "Cloud",
+      "wrong" : "Clod"
     },
     {
       "right" : "Ammaar",
@@ -528,6 +889,10 @@
   "vocabulary" : [
     "naïve café 🚀",
     "gRPC",
+    "Claude",
+    "I Phone",
+    "Cloud",
+    "NPM Inc",
     "Meta Muse",
     "npm",
     "Apple",
@@ -537,6 +902,7 @@
     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "Kubernetes",
     "   ",
+    "Open Kubernetes",
     "Mansour"
   ]
 }

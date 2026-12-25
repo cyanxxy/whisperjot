@@ -65,6 +65,14 @@ final class ParakeetVocabularyTests: XCTestCase {
         XCTAssertEqual(ParakeetVocabularySettings.minimumTermLength, 3)
     }
 
+    /// A GGUF model reads the terms as text, so two characters are enough.
+    func testTwoCharacterTermsReachAGGUFModel() {
+        XCTAssertEqual(
+            ParakeetVocabulary.usableTerms(from: ["AI", "東京", "x"], minimumLength: GGUFEngine.minimumTermLength),
+            ["AI", "東京"]
+        )
+    }
+
     func testTermsAreTrimmed() {
         XCTAssertEqual(ParakeetVocabulary.usableTerms(from: ["  Mansour  ", "\nWhisperJot\n"]), ["Mansour", "WhisperJot"])
     }

@@ -250,6 +250,28 @@
       ]
     },
     {
+      "input" : "open 24/7 daily",
+      "name" : "digits are not all caps",
+      "output" : "open around the clock daily",
+      "rules" : [
+        {
+          "right" : "around the clock",
+          "wrong" : "24/7"
+        }
+      ]
+    },
+    {
+      "input" : "استخدم كوبرنيتيس الآن",
+      "name" : "a script without case is not all caps",
+      "output" : "استخدم kubectl الآن",
+      "rules" : [
+        {
+          "right" : "kubectl",
+          "wrong" : "كوبرنيتيس"
+        }
+      ]
+    },
+    {
       "input" : "my iphone's case, two iphones",
       "name" : "possessive keeps its apostrophe",
       "output" : "my iPhone's case, two iphones",
@@ -303,6 +325,24 @@
       "output" : "y",
       "replacement" : "y",
       "wrong" : "x"
+    },
+    {
+      "original" : "24/7",
+      "output" : "nonstop",
+      "replacement" : "nonstop",
+      "wrong" : "24/7"
+    },
+    {
+      "original" : "苹果",
+      "output" : "apple",
+      "replacement" : "apple",
+      "wrong" : "苹果"
+    },
+    {
+      "original" : "K8S",
+      "output" : "CLUSTER",
+      "replacement" : "cluster",
+      "wrong" : "k8s"
     }
   ]
 }

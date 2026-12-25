@@ -144,6 +144,11 @@ final class SharedVectorLearningTests: XCTestCase {
         ("split to proper name", "ask openai today", "", "ask Open AI today", false, false),
         ("ordinary split rejected", "thanks alot today", "", "thanks a lot today", false, false),
         ("sentence start greeting not glued", "hello kubernetes", "", "Hello Kubernetes", false, true),
+        ("stray capital in an ordinary word", "we like receive forms", "", "we like rEceive forms", false, false),
+        ("two leading capitals in an ordinary word", "we like receive forms", "", "we like REceive forms", false, false),
+        ("two leading capitals in a spelling fix", "we like recieve forms", "", "we like REceive forms", false, false),
+        ("ordinary compound brand", "written in typescript today", "", "written in TypeScript today", false, false),
+        ("stray capital explicit", "we like receive forms", "", "we like rEceive forms", false, true),
         ("same fix twice", "kubernetes and kubernetes", "", "Kubernetes and Kubernetes", false, false),
     ]
 
@@ -191,6 +196,7 @@ final class SharedVectorLearningTests: XCTestCase {
             ("undo", nil, nil),
             ("fix", "ask Mansur about the release", "ask Mansour about the release"),
         ]),
+        ("wrong form that is the user's own term is left alone", ["OpenAI"], [("fix", "ask openai today", "ask Open AI today")]),
         ("spelling fix leaves differently cased entry alone", ["MANSOUR"], [
             ("fix", "ask Mansur about the release", "ask Mansour about the release"),
         ]),
@@ -272,7 +278,7 @@ final class SharedVectorLearningTests: XCTestCase {
 }
 
 private let learningVectorLexicon: Set<String> = [
-    "receive", "meeting", "cluster", "deploy", "great", "clod", "release", "build",
+    "receive", "typescript", "meeting", "cluster", "deploy", "great", "clod", "release", "build",
     "claude", "apple", "speech", "hello", "lot",
 ]
 

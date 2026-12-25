@@ -134,12 +134,15 @@ final class SharedVectorFormattingTests: XCTestCase {
         ("leftmost match wins an overlap", [("open ai", "OpenAI"), ("ai studio", "AI Studio")], "open ai studio"),
         ("a longer wrong form that fails the boundary falls back to a shorter one", [("gemini", "Gemini"), ("gemini ap", "Gemini AP")], "gemini api"),
         ("accented wrong side", [("café", "Café Nero")], "meet at café now"),
+        ("digits are not all caps", [("24/7", "around the clock")], "open 24/7 daily"),
+        ("a script without case is not all caps", [("كوبرنيتيس", "kubectl")], "استخدم كوبرنيتيس الآن"),
         ("possessive keeps its apostrophe", [("iphone", "iPhone")], "my iphone's case, two iphones"),
     ]
 
     static let casingInputs: [(String, String, String)] = [
         ("Standup", "stand-up", ""), ("STANDUP", "stand-up", "standup"), ("standup", "Stand-Up", ""),
         ("A", "b", "a"), ("ÉCOLE", "école", "ecole"), ("Ecole", "école", "ecole"), ("x", "y", "x"),
+        ("24/7", "nonstop", "24/7"), ("苹果", "apple", "苹果"), ("K8S", "cluster", "k8s"),
     ]
 
     func testReplacementVectorMatchesSwift() throws {

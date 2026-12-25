@@ -101,7 +101,10 @@ public static class ReplacementEngine
             return replacement;
         }
         var elements = TextElements.Split(original);
-        if (elements.Count > 1 && string.Equals(original, original.ToUpperInvariant(), StringComparison.Ordinal))
+        // Digits and scripts without case ("24/7", Arabic, Chinese) equal their
+        // own uppercase form too, so ALL-CAPS needs an actual capital.
+        if (elements.Count > 1 && elements.Any(TextElements.IsUppercase)
+            && string.Equals(original, original.ToUpperInvariant(), StringComparison.Ordinal))
         {
             return replacement.ToUpperInvariant();
         }

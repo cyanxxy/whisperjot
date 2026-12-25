@@ -97,13 +97,16 @@ public actor ParakeetVocabulary {
     /// The terms the rescorer will actually use: trimmed, truncated to a
     /// sane length, de-duplicated case-insensitively, and long enough to
     /// clear its minimum. A one- or two-letter term matches far too much
-    /// audio to be safe.
-    public static func usableTerms(from keywords: [String]) -> [String] {
+    /// audio for the rescorer to be safe; a model that takes the terms as text
+    /// passes its own `minimumLength`.
+    public static func usableTerms(
+        from keywords: [String], minimumLength: Int = ParakeetVocabularySettings.minimumTermLength
+    ) -> [String] {
         var seen = Set<String>()
         var terms: [String] = []
         for keyword in keywords {
             var trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= ParakeetVocabularySettings.minimumTermLength else { continue }
+            guard trimmed.count >= minimumLength else { continue }
             if trimmed.count > ParakeetVocabularySettings.maximumTermLength {
                 trimmed = String(trimmed.prefix(ParakeetVocabularySettings.maximumTermLength))
             }

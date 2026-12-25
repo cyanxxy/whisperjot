@@ -16,6 +16,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json.Serialization;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Text;
 
 namespace WhisperJot.Core.Learning;
@@ -301,10 +302,29 @@ public sealed class EditLearner
     }
 
     /// <summary>One word → 2–3 word proper name ("openai" → "Open AI", "claudecode" → "Claude Code").</summary>
-    private static LearnedCorrection? Split(Word wrong, List<Word> right)
+    private LearnedCorrection? Split(Word wrong, List<Word> right)
     {
         var rightTexts = right.ConvertAll(w => w.Text);
-        if (!rightTexts.Any(StartsWithUppercase)
+        var hasProperCapitalization = false;
+        for (var i = 0; i < right.Count; i++)
+        {
+            var word = right[i];
+            if (i == 0 && word.StartsSentence)
+            {
+                if (DictionaryEntry.CasingByShape(word.Text)
+                    || (StartsWithUppercase(word.Text) && !IsOrdinary(word.Text)))
+                {
+                    hasProperCapitalization = true;
+                    break;
+                }
+            }
+            else if (StartsWithUppercase(word.Text) || DictionaryEntry.CasingByShape(word.Text))
+            {
+                hasProperCapitalization = true;
+                break;
+            }
+        }
+        if (!hasProperCapitalization
             || !rightTexts.All(t => TextElements.Split(t).Any(IsLetter))
             || Stopwords.Contains(TextElements.Lowercased(rightTexts[0]))
             || Stopwords.Contains(TextElements.Lowercased(rightTexts[^1])))
@@ -432,12 +452,27 @@ public sealed class EditLearner
             return !NumberSuffixes.Contains(trailing);
         }
 
+        if (elements[^1] is "#" or "+" && IsLetter(elements[0]) && IsUppercase(elements[0]))
+        {
+            return elements.Count >= 2;
+        }
+        if (elements[0] == "." && elements.Count >= 3)
+        {
+            return IsUppercase(elements[1]) && elements.Skip(1).Any(IsLetter);
+        }
+        if (word.Contains('_', StringComparison.Ordinal))
+        {
+            return elements.Count >= 3;
+        }
+        // A stray capital in an everyday word ("wOrk", "WOrk") is a typo, and
+        // one casing sighting is enough to learn, so it must not count.
+        if (DictionaryEntry.CasingByShape(word))
+        {
+            return elements.Count >= 3 && (explicitFix || !IsOrdinary(word) || IsCapitalizedCompound(elements));
+        }
+
         if (elements.Count == 2)
         {
-            if (IsLetter(elements[0]) && IsUppercase(elements[0]) && elements[1] is "#" or "+")
-            {
-                return true;
-            }
             if (elements.All(e => IsLetter(e) && IsUppercase(e)))
             {
                 return explicitFix || !IsOrdinary(word);
@@ -455,6 +490,14 @@ public sealed class EditLearner
         }
         return !startsSentence && IsUppercase(elements[0]) && (isSpellingSwap || explicitFix);
     }
+
+    /// <summary>
+    /// "TypeScript", "YouTube": capitalised parts of two or more letters each.
+    /// A slip of the Shift key ("wOrk", "WOrk") does not have this shape.
+    /// </summary>
+    private static bool IsCapitalizedCompound(List<string> elements) =>
+        IsUppercase(elements[0])
+        && !elements.Where((e, i) => IsUppercase(e) && (i + 1 >= elements.Count || !TextElements.IsLowercase(elements[i + 1]))).Any();
 
     // MARK: - Evidence
 

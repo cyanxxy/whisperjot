@@ -80,21 +80,28 @@ final class DictionaryImportTests: XCTestCase {
     }
 
     func testHeaderRowIsDropped() {
-        XCTAssertEqual(store.importCSV("term,misspelling\nKubernetes,cooper netties"), 1)
+        XCTAssertEqual(store.importCSV("term,misspelling\nKubernetes,cooper netties").imported, 1)
         XCTAssertEqual(store.entries().map(\.term), ["Kubernetes"])
     }
 
     func testHeaderlessFirstRowStartingWithTermIsKept() {
         // "terminal" hasPrefix("term") — the old sniff ate this real entry.
-        XCTAssertEqual(store.importCSV("terminal,termie\nKubernetes,"), 2)
+        XCTAssertEqual(store.importCSV("terminal,termie\nKubernetes,").imported, 2)
         XCTAssertEqual(store.entries().map(\.term), ["terminal", "Kubernetes"])
     }
 
     func testImportDedupesAgainstExistingAndItself() {
         _ = store.add(term: "Gemini")
-        let count = store.importCSV("gemini,\nGemini,\nVeo,\nveo,")
+        let count = store.importCSV("gemini,\nGemini,\nVeo,\nveo,").imported
         XCTAssertEqual(count, 1)
         XCTAssertEqual(store.entries().map(\.term), ["Gemini", "Veo"])
+    }
+
+    func testWordsPastTheImportLimitAreCountedAndASecondImportAddsThem() {
+        let limit = DictionaryStore.maxImportedEntries
+        let csv = (0..<(limit + 3)).map { "word\($0)," }.joined(separator: "\n") + "\nWORD\(limit),"
+        XCTAssertEqual(store.importCSV(csv), .init(imported: limit, leftOut: 3))
+        XCTAssertEqual(store.importCSV(csv), .init(imported: 3, leftOut: 0))
     }
 
     func testSpellingsPrioritizeStarred() {

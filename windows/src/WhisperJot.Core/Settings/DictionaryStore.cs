@@ -17,6 +17,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Formatting;
@@ -75,6 +76,11 @@ internal static class DictionarySourceIds
 /// "iPhone"). Null means the term's shape decides (<see cref="CasingByShape"/>):
 /// entries saved before this existed read that way.
 /// </param>
+/// <param name="MisspellingIsLearned">
+/// The misspelling came from an edit the learner watched, not from the user: a
+/// guess even on an entry the user wrote.
+/// </param>
+/// <param name="CasingIsChosen">The user flipped the casing toggle, so no later edit may re-derive it.</param>
 public sealed record DictionaryEntry(
     Guid Id,
     string Term,
@@ -82,8 +88,15 @@ public sealed record DictionaryEntry(
     bool Starred,
     DateTimeOffset CreatedAt,
     [property: JsonConverter(typeof(DictionarySourceJsonConverter))] DictionarySource Source = DictionarySource.Manual,
-    bool? EnforceCasing = null)
+    bool? EnforceCasing = null,
+    bool MisspellingIsLearned = false,
+    bool CasingIsChosen = false)
 {
+    /// <summary>Whether the wrong form is the learner's guess rather than the user's word.</summary>
+    [JsonIgnore]
+    internal bool HasLearnedMisspelling =>
+        !string.IsNullOrEmpty(Misspelling) && (Source == DictionarySource.Auto || MisspellingIsLearned);
+
     /// <summary>Whether a casing rule is applied for this term.</summary>
     [JsonIgnore]
     public bool EnforcesCasing => EnforceCasing ?? CasingByShape(Term);
@@ -139,6 +152,14 @@ public sealed record DictionaryEntry(
 }
 
 
+/// <summary>What a CSV import did.</summary>
+/// <param name="Imported">How many entries were added.</param>
+/// <param name="LeftOut">
+/// New words past <see cref="DictionaryStore.MaxImportedEntries"/>. Importing the same
+/// file again picks them up, because the ones already here are skipped.
+/// </param>
+public readonly record struct DictionaryImportResult(int Imported, int LeftOut);
+
 /// <summary>The on-disk shape of dictionary.json.</summary>
 internal sealed record DictionaryDocument
 {
@@ -172,7 +193,9 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// <summary>The default byte ceiling for <see cref="SanitizedVocabulary"/>.</summary>
     public const int DefaultVocabularyBytes = 2_048;
 
-    private const int MaxImportRows = 1_000;
+    /// <summary>New entries one import adds at most.</summary>
+    public const int MaxImportedEntries = 1_000;
+
     private static readonly FrozenSet<string> HeaderWords = FrozenSet.Create(StringComparer.OrdinalIgnoreCase, "term", "word", "phrase");
 
     private readonly JsonDocumentFile<DictionaryDocument> _file;
@@ -230,8 +253,10 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
 
     /// <summary>
     /// Updates an existing entry's term and/or "heard as" misspelling in place,
-    /// preserving its star, timestamp and casing toggle. Editing a learned
-    /// entry promotes it to manual so the user's change takes user priority.
+    /// preserving its star, timestamp and casing toggle. A casing flag that was
+    /// only the old term's default follows the new term ("iphone" → "iPhone"
+    /// turns it on); one the user flipped stays. Editing a learned entry
+    /// promotes it to manual so the user's change takes user priority.
     /// </summary>
     /// <returns>
     /// False if the entry is missing, the term is empty or over-long, or
@@ -261,10 +286,17 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             {
                 return entries;
             }
+            var followsDefault = !match.CasingIsChosen
+                && !string.Equals(match.Term, trimmed, StringComparison.Ordinal)
+                && match.EnforceCasing == DictionaryEntry.DefaultEnforcesCasing(match.Term);
             var next = match with
             {
                 Term = trimmed,
                 Misspelling = cleanMisspelling,
+                // Renaming the term says nothing about a wrong form left as it was.
+                MisspellingIsLearned = match.HasLearnedMisspelling
+                    && string.Equals(match.Misspelling, cleanMisspelling, StringComparison.Ordinal),
+                EnforceCasing = followsDefault ? DictionaryEntry.DefaultEnforcesCasing(trimmed) : match.EnforceCasing,
                 Source = match.Source == DictionarySource.Auto ? DictionarySource.Manual : match.Source,
             };
             return [.. entries.Select(e => e.Id == id ? next : e)];
@@ -280,7 +312,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// shape default never decides for it again.
     /// </summary>
     public void ToggleCasing(Guid id) => Mutate(entries => entries.Any(e => e.Id == id)
-        ? [.. entries.Select(e => e.Id == id ? e with { EnforceCasing = !e.EnforcesCasing } : e)]
+        ? [.. entries.Select(e => e.Id == id ? e with { EnforceCasing = !e.EnforcesCasing, CasingIsChosen = true } : e)]
         : entries);
 
     /// <summary>Flips an entry's star.</summary>
@@ -307,7 +339,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             added = null;
             if (entries.Any(e => SameTerm(e.Term, trimmed))
-                || (rule is not null && entries.Any(e => e.Misspelling is { } m && SameTerm(m, rule)))
+                || (rule is not null && IsClaimed(rule, entries))
                 || entries.Count(e => e.Source == DictionarySource.Auto) >= MaxLearnedEntries)
             {
                 return entries;
@@ -336,7 +368,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             return entries;
         }
-        return [.. entries.Select(e => e.Id == id ? e with { Misspelling = clean } : e)];
+        return [.. entries.Select(e => e.Id == id ? e with { Misspelling = clean, MisspellingIsLearned = false } : e)];
     });
 
     /// <summary>
@@ -388,11 +420,11 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             var match = entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal));
             if (match is null
                 || !string.IsNullOrEmpty(match.Misspelling)
-                || entries.Any(e => e.Misspelling is { } m && SameTerm(m, rule)))
+                || IsClaimed(rule, entries))
             {
                 return entries;
             }
-            changed = match with { Misspelling = rule };
+            changed = match with { Misspelling = rule, MisspellingIsLearned = true };
             return [.. entries.Select(e => e.Id == match.Id ? changed : e)];
         });
         return changed;
@@ -502,11 +534,30 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// Spelling hints for the prompt: the top 10 entries with misspellings,
     /// starred first, matching <see cref="Vocabulary"/>.
     /// </summary>
-    public IReadOnlyList<ReplacementRule> Spellings() => Prioritized()
-        .Where(e => !string.IsNullOrEmpty(e.Misspelling))
-        .Take(MaxSpellings)
-        .Select(e => new ReplacementRule(e.Misspelling!, e.Term))
-        .ToList();
+    public IReadOnlyList<ReplacementRule> Spellings() => SpellingRules(Prioritized().ToList()).Take(MaxSpellings).ToList();
+
+    /// <summary>
+    /// Each entry's wrong→right rule, in the order given. A learned rule whose
+    /// wrong form is one of the user's own terms or wrong forms, wherever it
+    /// ranks, or a term ranked above it is left out: a guess never overrules
+    /// the user, and starring the guess does not make it theirs.
+    /// </summary>
+    private static IEnumerable<ReplacementRule> SpellingRules(List<DictionaryEntry> ranked)
+    {
+        var claimedByUser = ranked.Where(e => e.Source != DictionarySource.Auto).Select(e => e.Term)
+            .Concat(ranked.Where(e => !e.HasLearnedMisspelling).Select(e => e.Misspelling).OfType<string>())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var termsAbove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in ranked)
+        {
+            if (entry.Misspelling is { Length: > 0 } wrong
+                && !(entry.HasLearnedMisspelling && (claimedByUser.Contains(wrong) || termsAbove.Contains(wrong))))
+            {
+                yield return new ReplacementRule(wrong, entry.Term);
+            }
+            termsAbove.Add(entry.Term);
+        }
+    }
 
     /// <summary>
     /// Every rule the replacement engine applies after the model: each entry's
@@ -520,7 +571,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         var ranked = Prioritized().ToList();
         return
         [
-            .. ranked.Where(e => !string.IsNullOrEmpty(e.Misspelling)).Select(e => new ReplacementRule(e.Misspelling!, e.Term)),
+            .. SpellingRules(ranked),
             .. ranked.Where(e => e.EnforcesCasing).Select(e => new ReplacementRule(e.Term, e.Term)),
         ];
     }
@@ -528,69 +579,116 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     // MARK: - CSV (data portability)
 
     /// <summary>
-    /// Every entry as <c>term,misspelling,casing</c> CSV with RFC 4180 quoting.
+    /// Every entry as <c>term,misspelling,casing,starred,learned,casing_chosen</c> CSV with RFC 4180 quoting.
     /// <c>casing</c> is on, off, or empty for an entry that never said, so a toggle
-    /// survives export and re-import and a two-column file still imports.
+    /// survives export and re-import; <c>starred</c>, <c>learned</c> (the misspelling
+    /// is a guess) and <c>casing_chosen</c> are on or empty. A file without these
+    /// columns still imports.
     /// </summary>
     public string ExportCsv()
     {
-        var lines = new List<string> { "term,misspelling,casing" };
+        var lines = new List<string> { "term,misspelling,casing,starred,learned,casing_chosen" };
         foreach (var entry in Entries)
         {
             var casing = entry.EnforceCasing switch { true => "on", false => "off", null => "" };
-            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\",{casing}");
+            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\",{casing},{On(entry.Starred)},{On(entry.HasLearnedMisspelling)},{On(entry.CasingIsChosen)}");
         }
         return string.Join('\n', lines);
 
+        static string On(bool value) => value ? "on" : "";
         static string Quote(string value) => value.Replace("\"", "\"\"", StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// Imports <c>term[,misspelling[,casing]]</c> rows, skipping duplicates (against the
-    /// Dictionary and the file itself), empty and over-long terms, and a header
-    /// row. At most 1,000 rows.
+    /// Reads a Dictionary file's text, or null when the encoding is unknown, as
+    /// the macOS <c>DictionaryStore.decodeCSV</c>. Excel writes "CSV UTF-8", the
+    /// old Windows code page, or UTF-16 ("Unicode Text"). The code page accepts
+    /// almost any bytes, so UTF-16 has to be recognised first, or it comes out
+    /// as words full of NULs.
     /// </summary>
-    /// <returns>How many entries were added.</returns>
-    public int ImportCsv(string csv)
+    public static string? DecodeCsv(ReadOnlySpan<byte> data)
+    {
+        string text;
+        if (data.StartsWith(Encoding.Unicode.Preamble))
+        {
+            text = Encoding.Unicode.GetString(data[2..]);
+        }
+        else if (data.StartsWith(Encoding.BigEndianUnicode.Preamble))
+        {
+            text = Encoding.BigEndianUnicode.GetString(data[2..]);
+        }
+        else if (Utf8.IsValid(data))
+        {
+            text = Encoding.UTF8.GetString(data);
+        }
+        else if (CodePagesEncodingProvider.Instance.GetEncoding(1252) is { } windows1252)
+        {
+            text = windows1252.GetString(data);
+        }
+        else
+        {
+            return null;
+        }
+        return text.Contains('\0', StringComparison.Ordinal) ? null : text;
+    }
+
+    /// <summary>
+    /// Imports the columns <see cref="ExportCsv"/> writes, all but the term optional, skipping duplicates
+    /// (against the Dictionary and the file itself), empty and over-long terms, and a
+    /// header row. Adds at most <see cref="MaxImportedEntries"/>. A file whose first row
+    /// has a tab outside quotes (Excel's "Unicode Text") is read as tab-separated.
+    /// </summary>
+    /// <returns>How many entries were added, and how many were left out by the limit.</returns>
+    public DictionaryImportResult ImportCsv(string csv)
     {
         ArgumentNullException.ThrowIfNull(csv);
         // Strip a leading UTF-8 BOM (Excel and Sheets prepend one), so a header
         // row isn't imported as "\uFEFFterm" and the first term stays clean.
         var stripped = csv.StartsWith('\uFEFF') ? csv[1..] : csv;
         var records = SplitRecords(stripped);
+        var separator = records.Count > 0 && ParseCsvLine(records[0], '\t').Count > 1 ? '\t' : ',';
         // Only drop the first line when its first cell is exactly a header
         // word: a prefix test would eat a real first entry like "terminal".
-        if (records.Count > 0 && ParseCsvLine(records[0]) is [var firstCell, ..]
+        if (records.Count > 0 && ParseCsvLine(records[0], separator) is [var firstCell, ..]
             && HeaderWords.Contains(firstCell))
         {
             records.RemoveAt(0);
         }
         var imported = 0;
+        var leftOut = 0;
         Mutate(entries =>
         {
             imported = 0;
+            leftOut = 0;
             var current = entries.ToList();
             var seen = new HashSet<string>(current.Select(e => e.Term), StringComparer.OrdinalIgnoreCase);
             foreach (var record in records)
             {
-                if (imported >= MaxImportRows)
-                {
-                    break;
-                }
-                var columns = ParseCsvLine(record);
+                var columns = ParseCsvLine(record, separator);
                 var term = columns[0].Trim();
                 if (!IsValidLength(term) || !seen.Add(term))
                 {
                     continue;
                 }
+                if (imported >= MaxImportedEntries)
+                {
+                    leftOut++;
+                    continue;
+                }
                 var misspelling = columns.Count > 1 ? UsableMisspelling(columns[1], term) : null;
-                var casing = (columns.Count > 2 ? ParseCasing(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
-                current.Add(NewEntry(term, misspelling, DictionarySource.Csv, casing));
+                var casing = (columns.Count > 2 ? ParseSwitch(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
+                bool IsOn(int column) => columns.Count > column && ParseSwitch(columns[column]) == true;
+                current.Add(NewEntry(term, misspelling, DictionarySource.Csv, casing) with
+                {
+                    Starred = IsOn(3),
+                    MisspellingIsLearned = misspelling is not null && IsOn(4),
+                    CasingIsChosen = IsOn(5),
+                });
                 imported++;
             }
             return imported > 0 ? current : entries;
         });
-        return imported;
+        return new DictionaryImportResult(imported, leftOut);
     }
 
     /// <inheritdoc />
@@ -625,7 +723,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         }
     }
 
-    private static bool? ParseCasing(string cell) => cell.ToUpperInvariant() switch
+    private static bool? ParseSwitch(string cell) => cell.ToUpperInvariant() switch
     {
         "ON" or "TRUE" => true,
         "OFF" or "FALSE" => false,
@@ -633,6 +731,14 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     };
 
     private static bool IsValidLength(string term) => TextElements.Length(term) is >= 1 and <= MaxTermLength;
+
+    /// <summary>
+    /// Whether a wrong form already means something here: it maps to another
+    /// term, or it is itself a term the Dictionary spells ("openai" next to
+    /// "OpenAI"), which a learned rule would rewrite.
+    /// </summary>
+    private static bool IsClaimed(string wrongForm, IReadOnlyList<DictionaryEntry> entries) =>
+        entries.Any(e => SameTerm(e.Term, wrongForm) || (e.Misspelling is { } m && SameTerm(m, wrongForm)));
 
     private static bool SameTerm(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
@@ -685,7 +791,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         return records;
     }
 
-    private static List<string> ParseCsvLine(string line)
+    private static List<string> ParseCsvLine(string line, char separator)
     {
         var columns = new List<string>();
         var current = new StringBuilder();
@@ -702,7 +808,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             {
                 inQuotes = !inQuotes;
             }
-            else if (c == ',' && !inQuotes)
+            else if (c == separator && !inQuotes)
             {
                 columns.Add(current.ToString());
                 current.Clear();

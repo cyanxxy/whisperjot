@@ -114,8 +114,16 @@ public final class EditLearningCoordinator {
     private var pending: Pending?
     /// True once an insertion has been captured and is being watched.
     var isWatching: Bool { pending != nil }
+    /// Monotonic generation bumped on every `stop()` / `didInsert()` so an
+    /// in-flight async read can never credit evidence or mutate the dictionary
+    /// after learning was stopped, disabled, or wiped.
+    private var generation: UInt64 = 0
+    /// Serializes `check()` so the +10s timer and `dictationWillBegin()` can
+    /// never overlap across `await reader.read` and double-count one edit.
+    private var checkTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
+    private var followUpTask: Task<Void, Never>?
 
     public init(
         reader: EditReading,
@@ -139,6 +147,7 @@ public final class EditLearningCoordinator {
         stop()
         guard isEnabled(), !text.isEmpty, text.utf16.count <= EditLearner.maxInsertedUTF16 else { return }
         let app = bundleID ?? "unknown app"
+        let runGeneration = generation
         captureTask = Task { [weak self, reader, timing] in
             var waited: TimeInterval = 0
             var lastMiss = CaptureMiss.unreadable
@@ -148,9 +157,9 @@ public final class EditLearningCoordinator {
                 waited += delay
                 switch await reader.capture(inserted: text, expectedPID: targetPID, bundleID: bundleID) {
                 case .success(let observation):
-                    guard !Task.isCancelled, let self else { return }
+                    guard !Task.isCancelled, let self, self.generation == runGeneration, self.isEnabled() else { return }
                     self.pending = Pending(observation: observation)
-                    self.armTimer(after: max(0, timing.check - waited), for: observation.id)
+                    self.armTimer(after: max(0, timing.check - waited), for: observation.id, generation: runGeneration)
                     Log.learning.info("watching the dictation in \(app, privacy: .public)")
                     return
                 case .failure(let miss):
@@ -165,19 +174,22 @@ public final class EditLearningCoordinator {
     /// watching, re-read it now, before the new text changes the field.
     public func dictationWillBegin() {
         captureTask?.cancel()
+        followUpTask?.cancel()
         guard let current = pending else { return }
         let id = current.observation.id
+        let runGeneration = generation
         if Date().timeIntervalSince(current.observation.insertedAt) > timing.followUpWindow {
             stop()
             return
         }
-        Task { [weak self, reader] in
+        followUpTask = Task { [weak self, reader] in
             let sameElement = await reader.isFocused(current.observation)
-            guard let self, self.pending?.observation.id == id else { return }
+            guard !Task.isCancelled, let self, self.generation == runGeneration,
+                  self.pending?.observation.id == id else { return }
             if sameElement {
                 self.timerTask?.cancel()
-                await self.check(id: id, final: true)
-            } else if current.timedCheckDone {
+                await self.runCheck(id: id, final: true, generation: runGeneration)
+            } else if self.pending?.timedCheckDone == true {
                 // Its timed check ran and the user moved on to another field —
                 // there is no "next dictation into the same element" left.
                 self.stop()
@@ -229,31 +241,46 @@ public final class EditLearningCoordinator {
 
     /// Drop the watched insertion (setting turned off, history wiped).
     public func stop() {
+        generation &+= 1
         captureTask?.cancel()
         timerTask?.cancel()
+        followUpTask?.cancel()
+        checkTask?.cancel()
         captureTask = nil
         timerTask = nil
+        followUpTask = nil
+        checkTask = nil
         pending = nil
     }
 
     // MARK: - Checks
 
-    private func armTimer(after delay: TimeInterval, for id: UUID) {
+    private func armTimer(after delay: TimeInterval, for id: UUID, generation runGeneration: UInt64) {
         timerTask?.cancel()
         timerTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            await self.check(id: id, final: false)
+            guard !Task.isCancelled, let self, self.generation == runGeneration else { return }
+            await self.runCheck(id: id, final: false, generation: runGeneration)
         }
     }
 
-    private func check(id: UUID, final: Bool) async {
-        guard let current = pending, current.observation.id == id else { return }
-        if final {
-            pending = nil
-        } else {
-            pending?.timedCheckDone = true
+    /// Runs `check` strictly one at a time per watch generation so a follow-up
+    /// check arriving mid-read waits for the timed check's `credited` set before
+    /// reading — preventing a single spelling fix from being counted twice.
+    private func runCheck(id: UUID, final: Bool, generation runGeneration: UInt64) async {
+        let prior = checkTask
+        let task = Task { @MainActor [weak self] in
+            await prior?.value
+            guard !Task.isCancelled, let self, self.generation == runGeneration else { return }
+            await self.check(id: id, final: final, generation: runGeneration)
         }
+        checkTask = task
+        await task.value
+    }
+
+    private func check(id: UUID, final: Bool, generation runGeneration: UInt64) async {
+        guard generation == runGeneration,
+              let current = pending, current.observation.id == id else { return }
         guard isEnabled() else {
             stop()
             return
@@ -261,18 +288,25 @@ public final class EditLearningCoordinator {
         guard let window = await reader.read(current.observation) else {
             // Gone, secure, a different app now, or unreadable: nothing to
             // learn from this insertion, now or at the next dictation.
-            if pending?.observation.id == id { pending = nil }
+            if generation == runGeneration, pending?.observation.id == id { pending = nil }
             Log.learning.info("re-read in \(current.observation.bundleID ?? "unknown app", privacy: .public) refused or failed — skipping")
             return
         }
+        guard !Task.isCancelled, generation == runGeneration, isEnabled(),
+              let latest = pending, latest.observation.id == id else { return }
+        if final {
+            pending = nil
+        } else {
+            pending?.timedCheckDone = true
+        }
         let found = learner.corrections(
-            inserted: current.observation.inserted,
-            contextBefore: current.observation.contextBefore,
+            inserted: latest.observation.inserted,
+            contextBefore: latest.observation.contextBefore,
             window: window.text,
             windowIsClipped: window.isClipped
         )
-        let fresh = found.filter { !current.credited.contains($0) }
-        if pending?.observation.id == id {
+        let fresh = found.filter { !latest.credited.contains($0) }
+        if !final, pending?.observation.id == id {
             pending?.credited.formUnion(fresh)
         }
         let learned = store(evidence.record(fresh))

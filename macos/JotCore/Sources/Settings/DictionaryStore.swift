@@ -42,6 +42,11 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     /// narrow `casingByShape`, so an update never starts rewriting text an
     /// entry left alone before.
     public var enforceCasing: Bool?
+    /// `misspelling` came from an edit the learner watched, not from the user:
+    /// a guess even on an entry the user wrote.
+    public var misspellingIsLearned: Bool
+    /// The user flipped the casing toggle, so no later edit may re-derive it.
+    public var casingIsChosen: Bool
 
     public enum Source: String, Codable, Sendable {
         case manual, csv, auto
@@ -49,7 +54,7 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
 
     public init(
         term: String, misspelling: String? = nil, starred: Bool = false,
-        source: Source = .manual, enforceCasing: Bool? = nil
+        source: Source = .manual, enforceCasing: Bool? = nil, misspellingIsLearned: Bool = false
     ) {
         self.id = UUID()
         self.term = term
@@ -58,6 +63,13 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = Date()
         self.source = source
         self.enforceCasing = enforceCasing
+        self.misspellingIsLearned = misspellingIsLearned
+        self.casingIsChosen = false
+    }
+
+    /// Whether the wrong form is the learner's guess rather than the user's word.
+    var hasLearnedMisspelling: Bool {
+        !(misspelling ?? "").isEmpty && (source == .auto || misspellingIsLearned)
     }
 
     public var enforcesCasing: Bool { enforceCasing ?? Self.casingByShape(term) }
@@ -94,7 +106,7 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     // back then was typed or imported by hand, and a decode failure here would
     // read as an EMPTY dictionary (entries() swallows the error).
     private enum CodingKeys: String, CodingKey {
-        case id, term, misspelling, starred, createdAt, source, enforceCasing
+        case id, term, misspelling, starred, createdAt, source, enforceCasing, misspellingIsLearned, casingIsChosen
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +118,8 @@ public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         source = (try? container.decodeIfPresent(Source.self, forKey: .source)) ?? .manual
         enforceCasing = try? container.decodeIfPresent(Bool.self, forKey: .enforceCasing)
+        misspellingIsLearned = (try? container.decodeIfPresent(Bool.self, forKey: .misspellingIsLearned)) ?? false
+        casingIsChosen = (try? container.decodeIfPresent(Bool.self, forKey: .casingIsChosen)) ?? false
     }
 }
 
@@ -169,12 +183,16 @@ public struct DictionaryStore: Sendable {
     }
 
     /// Updates an existing entry's term and/or "heard as" misspelling in place,
-    /// preserving its star, timestamp and casing toggle. Editing a learned
-    /// entry promotes it to manual so the user's change takes user priority.
+    /// preserving its star, timestamp and casing toggle. A casing flag that was
+    /// only the old term's default follows the new term ("iphone" → "iPhone"
+    /// turns it on); one the user flipped stays. Editing a learned entry
+    /// promotes it to manual so the user's change takes user priority.
     /// Returns false if the entry is missing, the term is empty/over-long, or
     /// another entry already owns that term (case-insensitively).
     @discardableResult
-    public func update(id: UUID, term: String, misspelling: String?) -> Bool {
+    public func update(
+        id: UUID, term: String, misspelling: String?, isOrdinaryWord: (String) -> Bool = { _ in true }
+    ) -> Bool {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(trimmed.count) else { return false }
         var current = entries()
@@ -186,8 +204,15 @@ public struct DictionaryStore: Sendable {
         guard current[index].term != trimmed || current[index].misspelling != cleanMisspelling else {
             return true
         }
+        let old = current[index]
+        if old.term != trimmed, !old.casingIsChosen,
+           old.enforceCasing == DictionaryEntry.defaultEnforcesCasing(old.term, isOrdinaryWord: isOrdinaryWord) {
+            current[index].enforceCasing = DictionaryEntry.defaultEnforcesCasing(trimmed, isOrdinaryWord: isOrdinaryWord)
+        }
         current[index].term = trimmed
         current[index].misspelling = cleanMisspelling
+        // Renaming the term says nothing about a wrong form left as it was.
+        current[index].misspellingIsLearned = old.hasLearnedMisspelling && old.misspelling == cleanMisspelling
         if current[index].source == .auto {
             current[index].source = .manual
         }
@@ -229,14 +254,20 @@ public struct DictionaryStore: Sendable {
         let rule = Self.usableMisspelling(wrongForm, for: trimmed)
         var current = entries()
         guard !current.contains(where: { $0.term.lowercased() == trimmed.lowercased() }) else { return nil }
-        if let rule, current.contains(where: { $0.misspelling?.lowercased() == rule.lowercased() }) {
-            return nil // that wrong form already maps somewhere the user chose
-        }
+        if let rule, Self.isClaimed(rule, in: current) { return nil }
         guard current.filter({ $0.source == .auto }).count < Self.maxLearnedEntries else { return nil }
         let entry = DictionaryEntry(term: trimmed, misspelling: rule, source: .auto, enforceCasing: enforceCasing)
         current.append(entry)
         save(current)
         return entry
+    }
+
+    /// Whether a wrong form already means something here: it maps to another
+    /// term, or it is itself a term the Dictionary spells ("openai" next to
+    /// "OpenAI"), which a learned rule would rewrite.
+    private static func isClaimed(_ wrongForm: String, in entries: [DictionaryEntry]) -> Bool {
+        let folded = wrongForm.lowercased()
+        return entries.contains { $0.misspelling?.lowercased() == folded || $0.term.lowercased() == folded }
     }
 
     /// Undo for a learned word: removes it AND tells the learner never to
@@ -271,7 +302,11 @@ public struct DictionaryStore: Sendable {
 
     /// Flips whether this term's casing is enforced, storing the answer explicitly.
     public func toggleCasing(id: UUID) {
-        mutateEntry(where: { $0.id == id }) { $0.enforceCasing = !$0.enforcesCasing; return true }
+        mutateEntry(where: { $0.id == id }) {
+            $0.enforceCasing = !$0.enforcesCasing
+            $0.casingIsChosen = true
+            return true
+        }
     }
 
     public func setCasing(id: UUID, enforced: Bool) {
@@ -284,6 +319,7 @@ public struct DictionaryStore: Sendable {
             let clean = Self.usableMisspelling(misspelling, for: entry.term)
             guard entry.misspelling != clean else { return false }
             entry.misspelling = clean
+            entry.misspellingIsLearned = false
             return true
         }
     }
@@ -305,8 +341,9 @@ public struct DictionaryStore: Sendable {
         var current = entries()
         guard let index = current.firstIndex(where: { $0.term == term }),
               current[index].misspelling?.isEmpty ?? true,
-              !current.contains(where: { $0.misspelling?.lowercased() == rule.lowercased() }) else { return nil }
+              !Self.isClaimed(rule, in: current) else { return nil }
         current[index].misspelling = rule
+        current[index].misspellingIsLearned = true
         save(current)
         return current[index]
     }
@@ -409,12 +446,24 @@ public struct DictionaryStore: Sendable {
     /// order as vocabulary(): "Starred words are prioritized" must be true for
     /// both prompt inputs, not just one.
     public func spellings() -> [(wrong: String, right: String)] {
-        prioritized()
-            .compactMap { entry in
-                entry.misspelling.flatMap { $0.isEmpty ? nil : (wrong: $0, right: entry.term) }
-            }
-            .prefix(10)
-            .map { $0 }
+        Self.spellingRules(prioritized()).prefix(10).map { (wrong: $0.wrong, right: $0.right) }
+    }
+
+    /// Each entry's wrong→right rule, in the order given. A learned rule whose
+    /// wrong form is one of the user's own terms or wrong forms, wherever it
+    /// ranks, or a term ranked above it is left out: a guess never overrules
+    /// the user, and starring the guess does not make it theirs.
+    private static func spellingRules(_ ranked: [DictionaryEntry]) -> [ReplacementEngine.Rule] {
+        var claimedByUser = Set(ranked.filter { $0.source != .auto }.map { $0.term.lowercased() })
+        claimedByUser.formUnion(ranked.filter { !$0.hasLearnedMisspelling }.compactMap { $0.misspelling?.lowercased() })
+        var termsAbove = Set<String>()
+        return ranked.compactMap { entry in
+            defer { termsAbove.insert(entry.term.lowercased()) }
+            guard let wrong = entry.misspelling, !wrong.isEmpty else { return nil }
+            let folded = wrong.lowercased()
+            if entry.hasLearnedMisspelling, claimedByUser.contains(folded) || termsAbove.contains(folded) { return nil }
+            return ReplacementEngine.Rule(wrong: wrong, right: entry.term)
+        }
     }
 
     /// Every rule the ReplacementEngine applies after the model, in the order
@@ -430,31 +479,44 @@ public struct DictionaryStore: Sendable {
     /// out the same whichever service heard it.
     public func replacementRules() -> [ReplacementEngine.Rule] {
         let ranked = prioritized()
-        let explicit = ranked.compactMap { entry in
-            entry.misspelling.flatMap { $0.isEmpty ? nil : ReplacementEngine.Rule(wrong: $0, right: entry.term) }
-        }
         let casing = ranked.filter(\.enforcesCasing).map { ReplacementEngine.Rule(wrong: $0.term, right: $0.term) }
-        return explicit + casing
+        return Self.spellingRules(ranked) + casing
     }
 
     // MARK: - CSV (data portability)
 
     /// `casing` is "on", "off", or empty for an entry that never said —
-    /// so a toggle survives an export and re-import, and an older file with
-    /// two columns still imports.
+    /// so a toggle survives an export and re-import; `starred`, `learned` (the
+    /// misspelling is a guess) and `casing_chosen` are "on" or empty. An older
+    /// file without these columns still imports.
     public func exportCSV() -> String {
-        var lines = ["term,misspelling,casing"]
+        var lines = ["term,misspelling,casing,starred,learned,casing_chosen"]
         for entry in entries() {
             let term = entry.term.replacingOccurrences(of: "\"", with: "\"\"")
             let misspelling = (entry.misspelling ?? "").replacingOccurrences(of: "\"", with: "\"\"")
             let casing = entry.enforceCasing.map { $0 ? "on" : "off" } ?? ""
-            lines.append("\"\(term)\",\"\(misspelling)\",\(casing)")
+            let flags = [entry.starred, entry.hasLearnedMisspelling, entry.casingIsChosen].map { $0 ? "on" : "" }
+            lines.append("\"\(term)\",\"\(misspelling)\",\(casing),\(flags.joined(separator: ","))")
         }
         return lines.joined(separator: "\n")
     }
 
-    /// The `casing` column: on/off (true/false accepted), anything else unset.
-    static func parseCasing(_ cell: String) -> Bool? {
+    /// Reads a Dictionary file's text, or nil when the encoding is unknown.
+    ///
+    /// Excel writes "CSV UTF-8", the old Windows code page, or UTF-16
+    /// ("Unicode Text"). The code page accepts almost any bytes, so UTF-16 has
+    /// to be recognised first, or it comes out as words full of NULs.
+    public static func decodeCSV(_ data: Data) -> String? {
+        let isUTF16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        let text = isUTF16
+            ? String(data: data, encoding: .utf16)
+            : String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
+        guard let text, !text.contains("\0") else { return nil }
+        return text
+    }
+
+    /// An on/off cell (true/false accepted), anything else unset.
+    static func parseSwitch(_ cell: String) -> Bool? {
         switch cell.lowercased() {
         case "on", "true": return true
         case "off", "false": return false
@@ -484,20 +546,32 @@ public struct DictionaryStore: Sendable {
         return records
     }
 
+    /// New entries one import adds at most.
+    public static let maxImportedEntries = 1_000
+
+    public struct ImportResult: Equatable, Sendable {
+        public var imported = 0
+        /// New words past `maxImportedEntries`. Importing the same file again
+        /// picks them up, because the ones already here are skipped.
+        public var leftOut = 0
+    }
+
     /// A `casing` column, when the file has one, decides each new term's
     /// casing; otherwise `isOrdinaryWord` is the lexicon for its default
-    /// (`DictionaryEntry.defaultEnforcesCasing`).
+    /// (`DictionaryEntry.defaultEnforcesCasing`). A file whose first row has a
+    /// tab outside quotes (Excel's "Unicode Text") is read as tab-separated.
     @discardableResult
-    public func importCSV(_ csv: String, isOrdinaryWord: ((String) -> Bool)? = nil) -> Int {
+    public func importCSV(_ csv: String, isOrdinaryWord: ((String) -> Bool)? = nil) -> ImportResult {
         // Strip a leading UTF-8 BOM (Excel and Sheets prepend one), so a header
         // row isn't imported as "\u{feff}term" and the first term stays clean.
         let stripped = csv.hasPrefix("\u{FEFF}") ? String(csv.dropFirst()) : csv
         var lines = splitRecords(stripped)
+        let separator: Character = lines.first.map { parseCSVLine($0, separator: "\t").count > 1 } == true ? "\t" : ","
         // Only drop the first line when its first CELL is exactly a header word —
         // hasPrefix("term") would eat a real first entry like "terminal" from a
         // headerless file (audit L30 + settings live-audit).
         if let first = lines.first {
-            let firstCell = parseCSVLine(first).first?.lowercased() ?? ""
+            let firstCell = parseCSVLine(first, separator: separator).first?.lowercased() ?? ""
             if ["term", "word", "phrase"].contains(firstCell) {
                 lines.removeFirst()
             }
@@ -506,26 +580,35 @@ public struct DictionaryStore: Sendable {
         // from UserDefaults every time — O(n²) and a visible hitch at the cap.
         var current = entries()
         var seen = Set(current.map { $0.term.lowercased() })
-        var imported = 0
-        for line in lines where imported < 1000 {
-            let columns = parseCSVLine(line)
+        var result = ImportResult()
+        for line in lines {
+            let columns = parseCSVLine(line, separator: separator)
             guard let rawTerm = columns.first else { continue }
             let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (1...60).contains(term.count), !seen.contains(term.lowercased()) else { continue }
+            guard (1...60).contains(term.count), seen.insert(term.lowercased()).inserted else { continue }
+            guard result.imported < Self.maxImportedEntries else {
+                result.leftOut += 1
+                continue
+            }
             let misspelling = columns.count > 1 ? Self.usableMisspelling(columns[1], for: term) : nil
-            let casing = (columns.count > 2 ? Self.parseCasing(columns[2]) : nil)
+            let casing = (columns.count > 2 ? Self.parseSwitch(columns[2]) : nil)
                 ?? DictionaryEntry.defaultEnforcesCasing(term, isOrdinaryWord: isOrdinaryWord ?? { _ in true })
-            current.append(DictionaryEntry(term: term, misspelling: misspelling, source: .csv, enforceCasing: casing))
-            seen.insert(term.lowercased())
-            imported += 1
+            func isOn(_ column: Int) -> Bool { columns.count > column && Self.parseSwitch(columns[column]) == true }
+            var entry = DictionaryEntry(
+                term: term, misspelling: misspelling, starred: isOn(3), source: .csv, enforceCasing: casing,
+                misspellingIsLearned: misspelling != nil && isOn(4)
+            )
+            entry.casingIsChosen = isOn(5)
+            current.append(entry)
+            result.imported += 1
         }
-        if imported > 0 {
+        if result.imported > 0 {
             save(current)
         }
-        return imported
+        return result
     }
 
-    private func parseCSVLine(_ line: String) -> [String] {
+    private func parseCSVLine(_ line: String, separator: Character) -> [String] {
         var columns: [String] = []
         var current = ""
         var inQuotes = false
@@ -539,7 +622,7 @@ public struct DictionaryStore: Sendable {
                 index += 1
             case ("\"", _):
                 inQuotes.toggle()
-            case (",", false):
+            case (separator, false):
                 columns.append(current)
                 current = ""
             default:

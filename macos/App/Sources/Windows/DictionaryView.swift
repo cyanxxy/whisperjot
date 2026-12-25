@@ -293,13 +293,14 @@ struct DictionaryView: View {
     }
 
     private var footerHelp: String {
+        var clauses: [String] = []
         if entries.count > DictionaryStore.maxVocabularyTerms {
-            return "Only the first \(DictionaryStore.maxVocabularyTerms) words (starred, then added by you, then learned) are sent to guide recognition. \"Heard as\" spellings and enforced casing apply to every dictation."
+            clauses.append("Only the first \(DictionaryStore.maxVocabularyTerms) words (starred, then added by you, then learned) are sent to guide recognition. \"Heard as\" spellings and enforced casing apply to every dictation.")
         }
         if autoEntryCount >= DictionaryStore.maxLearnedEntries {
-            return "Learning from your edits stops at \(DictionaryStore.maxLearnedEntries) learned words. Remove or edit learned entries to free room."
+            clauses.append("Learning from your edits stops at \(DictionaryStore.maxLearnedEntries) learned words. Remove or edit learned entries to free room.")
         }
-        return ""
+        return clauses.joined(separator: " ")
     }
 
     private var footer: some View {
@@ -421,7 +422,8 @@ struct DictionaryView: View {
         guard store.update(
             id: entry.id,
             term: editTerm,
-            misspelling: editMisspelling.isEmpty ? nil : editMisspelling
+            misspelling: editMisspelling.isEmpty ? nil : editMisspelling,
+            isOrdinaryWord: SystemLexicon.isOrdinaryWord
         ) else {
             showRejectionFeedback(for: trimmedTerm)
             return
@@ -476,12 +478,20 @@ struct DictionaryView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText, .plainText]
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              let csv = try? String(contentsOf: url, encoding: .utf8) else { return }
-        let count = store.importCSV(csv, isOrdinaryWord: SystemLexicon.isOrdinaryWord)
-        Log.ui.info("Dictionary: imported \(count) entries")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let data = try? Data(contentsOf: url), let csv = DictionaryStore.decodeCSV(data) else {
+            Log.ui.error("Dictionary: couldn't read CSV file")
+            showFeedback("Couldn't read that file — save it as UTF-8 CSV")
+            return
+        }
+        let result = store.importCSV(csv, isOrdinaryWord: SystemLexicon.isOrdinaryWord)
+        Log.ui.info("Dictionary: imported \(result.imported) entries, left out \(result.leftOut)")
         reload()
-        showFeedback(count == 0 ? "Nothing new to import" : "Imported \(Self.wordCount(count))")
+        if result.leftOut > 0 {
+            showFeedback("Imported \(Self.wordCount(result.imported)) — import the file again for \(result.leftOut) more")
+        } else {
+            showFeedback(result.imported == 0 ? "Nothing new to import" : "Imported \(Self.wordCount(result.imported))")
+        }
     }
 
     private func exportCSV() {

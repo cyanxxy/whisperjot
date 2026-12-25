@@ -267,10 +267,18 @@ public struct EditLearner: Sendable {
     }
 
     /// One word → 2–3 word proper name ("openai" → "Open AI",
-    /// "claudecode" → "Claude Code").
+    /// "claudecode" → "Claude Code"). Sentence-start capitalization alone on
+    /// an ordinary compound split ("Weekend" → "Week end") does not qualify.
     private func split(_ wrong: Word, into right: [Word]) -> LearnedCorrection? {
         let rightTexts = right.map(\.text)
-        guard rightTexts.contains(where: Self.startsWithUppercase),
+        let hasProperCapitalization = right.enumerated().contains { index, word in
+            if index == 0, word.startsSentence {
+                return DictionaryEntry.casingByShape(word.text)
+                    || (Self.startsWithUppercase(word.text) && !isOrdinary(word.text))
+            }
+            return Self.startsWithUppercase(word.text) || DictionaryEntry.casingByShape(word.text)
+        }
+        guard hasProperCapitalization,
               rightTexts.allSatisfy({ $0.contains(where: \.isLetter) }),
               let first = rightTexts.first, let last = rightTexts.last,
               !Self.stopwords.contains(first.lowercased()),
@@ -343,6 +351,16 @@ public struct EditLearner: Sendable {
         return out
     }
 
+    /// "TypeScript", "YouTube": capitalised parts of two or more letters each.
+    /// A slip of the Shift key ("wOrk", "WOrk") does not have this shape.
+    private static func isCapitalizedCompound(_ word: String) -> Bool {
+        guard startsWithUppercase(word) else { return false }
+        let characters = Array(word)
+        return characters.indices.allSatisfy { index in
+            !characters[index].isUppercase || (index + 1 < characters.count && characters[index + 1].isLowercase)
+        }
+    }
+
     private static func startsWithUppercase(_ word: String) -> Bool {
         word.first?.isUppercase == true
     }
@@ -373,10 +391,27 @@ public struct EditLearner: Sendable {
             return !Self.numberSuffixes.contains(trailing)
         }
 
+        // Mixed-case brands/identifiers ("iPhone", "gRPC", "TypeScript"),
+        // underscore identifiers ("snake_case"), symbol names ("C++", "C#",
+        // "F#"), and dot-prefixed brands (".NET") are never ordinary prose
+        // words even if a spell checker accepts their lowercased form. The
+        // exception is a stray capital in an everyday word ("wOrk", "WOrk"):
+        // one casing sighting is enough to learn, so a typo must not count.
+        if let last = word.last, (last == "#" || last == "+"), first.isLetter && first.isUppercase {
+            return word.count >= 2
+        }
+        if first == ".", word.count >= 3 {
+            let rest = word.dropFirst()
+            return rest.first?.isUppercase == true && rest.contains(where: \.isLetter)
+        }
+        if word.contains("_") {
+            return word.count >= 3
+        }
+        if DictionaryEntry.casingByShape(word) {
+            return word.count >= 3 && (explicit || !isOrdinary(word) || Self.isCapitalizedCompound(word))
+        }
+
         if word.count == 2 {
-            if first.isLetter && first.isUppercase, let second = word.last, second == "#" || second == "+" {
-                return true
-            }
             if word.allSatisfy({ $0.isLetter && $0.isUppercase }) {
                 return explicit || !isOrdinary(word)
             }

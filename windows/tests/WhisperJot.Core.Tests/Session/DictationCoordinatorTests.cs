@@ -34,8 +34,8 @@ public sealed class DictationCoordinatorTests
     {
         using var h = new CoordinatorHarness();
         h.Transcription.Result = new TranscriptionResult("raw", "clean", "test", IsPartial: true);
-        var told = 0;
-        h.Coordinator.PartialTranscript += (_, _) => told++;
+        var told = new List<MissingWords>();
+        h.Coordinator.WordsMissing += (_, e) => told.Add(e.Why);
         h.Handle(HotkeyIntent.Begin);
         h.Pump();
         h.Handle(HotkeyIntent.Finalize);
@@ -45,7 +45,41 @@ public sealed class DictationCoordinatorTests
         Assert.Equal("clean", h.Inserter.InsertedText);
         Assert.Equal(SessionStatus.Inserted, h.Updates[^1].Status);
         Assert.True(h.Updates[^1].IsPartial);
-        Assert.Equal(1, told);
+        Assert.Equal([MissingWords.ModelStoppedEarly], told);
+    }
+
+    [Theory]
+    [InlineData(0.0, false)] // the microphone coming up
+    [InlineData(1.4, true)]
+    public void A_hole_in_the_recording_is_said_once_the_text_is_in(double gapAt, bool said)
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.Result = new AudioCaptureResult(32_000, TimeSpan.FromSeconds(2), [gapAt]);
+        var told = new List<MissingWords>();
+        h.Coordinator.WordsMissing += (_, e) => told.Add(e.Why);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+
+        Assert.Equal("clean", h.Inserter.InsertedText);
+        Assert.Equal(said ? [MissingWords.MicrophoneDroppedOut] : [], told);
+    }
+
+    [Fact]
+    public void A_microphone_slow_to_open_is_not_called_listening()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        Assert.Null(h.Coordinator.CoachingHint);
+
+        h.Elapse(DictationCoordinator.SoundExpectedWithin + TimeSpan.FromMilliseconds(40));
+        Assert.Equal(DictationCoordinator.StartingMicrophoneHint, h.Coordinator.CoachingHint);
+
+        h.Level(0.2f);
+        h.Pump();
+        Assert.Null(h.Coordinator.CoachingHint);
     }
 
     [Fact]

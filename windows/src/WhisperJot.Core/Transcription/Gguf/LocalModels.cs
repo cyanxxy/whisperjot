@@ -104,7 +104,7 @@ public static class LocalModels
         {
             return BuiltIn.Concat(imported).FirstOrDefault(model => model.Id == id);
         }
-        var language = DictationLanguages.Resolve(settings.DictationLanguage, systemLanguage);
+        var language = DictationLanguages.InUse(settings, systemLanguage);
         return LocalModelAdvice.For(language)
             .Select(advice => advice.Model)
             .First(model => ServiceFor(model) == TranscriptionProvider.Gguf);
@@ -135,7 +135,21 @@ public static class LocalModels
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
         return (before.TranscriptionProvider, before.ParakeetVariant, before.GgufModelId, before.LocalDevice, before.DictationLanguage)
-            != (after.TranscriptionProvider, after.ParakeetVariant, after.GgufModelId, after.LocalDevice, after.DictationLanguage);
+            != (after.TranscriptionProvider, after.ParakeetVariant, after.GgufModelId, after.LocalDevice, after.DictationLanguage)
+            || !before.SpokenLanguageCodes.SequenceEqual(after.SpokenLanguageCodes, StringComparer.Ordinal);
+    }
+
+    /// <summary>The languages the user speaks that <paramref name="model"/> has never heard, so Settings can say it before a dictation does.</summary>
+    public static IReadOnlyList<SpokenLanguage> Unheard(GgufModel model, SpokenLanguages spoken)
+    {
+        ArgumentNullException.ThrowIfNull(spoken);
+        return
+        [
+            .. SpokenLanguages.Catalog.Where(language =>
+                spoken.Codes.Contains(language.Code, StringComparer.Ordinal)
+                && !Supports(model, language.Code)
+                && !Supports(model, DictationLanguages.Canonical(language.Code))),
+        ];
     }
 
     /// <summary>Whether the model transcribes <paramref name="language"/> (<see cref="DictationLanguages.Auto"/>: whether it can tell by itself).</summary>

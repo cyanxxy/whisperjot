@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System.Globalization;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription.Gguf;
 
@@ -59,6 +60,25 @@ public static class DictationLanguages
         return All.Any(language => language.Code == code) ? code : "en";
     }
 
+    /// <summary>
+    /// The language the on-device models are chosen by and told: the one picked
+    /// for them, else the only one the user speaks, else Windows' own. Someone who
+    /// speaks several is heard rather than told: naming one would bend the others.
+    /// </summary>
+    /// <param name="settings">The settings.</param>
+    /// <param name="system">Windows' language, as a code.</param>
+    public static string InUse(SettingsSnapshot settings, string system)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var spoken = settings.SpokenLanguageCodes;
+        if (!string.IsNullOrEmpty(settings.DictationLanguage) || spoken.Count == 0)
+        {
+            return Resolve(settings.DictationLanguage, system);
+        }
+        var only = spoken.Count == 1 ? Canonical(spoken[0]) : Auto;
+        return All.Any(language => language.Code == only) ? only : Auto;
+    }
+
     /// <summary>Windows' display language, as a code.</summary>
     public static string System() => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
 
@@ -66,7 +86,7 @@ public static class DictationLanguages
     public static string Name(string code) => All.FirstOrDefault(language => language.Code == code)?.Name ?? code;
 
     /// <summary>Windows says Norwegian as Bokmål or Nynorsk, and Filipino as either of its codes.</summary>
-    private static string Canonical(string code) => code switch
+    internal static string Canonical(string code) => code switch
     {
         "nb" or "nn" => "no",
         "tl" => "fil",

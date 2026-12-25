@@ -14,6 +14,7 @@
 
 using System.Globalization;
 using WhisperJot.Core.History;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Presentation;
 
@@ -39,15 +40,32 @@ public static class HistoryRowPresenter
     /// <param name="record">The History row.</param>
     /// <param name="audioExists">Whether its recording is still on disk.</param>
     /// <param name="now">For the age of a "ready to paste" row.</param>
-    public static HistoryRowView For(DictationRecord record, bool audioExists, DateTimeOffset now)
+    /// <param name="madeFor">The service the recording was made for (<see cref="SessionMeta.Provider"/>), if known.</param>
+    /// <param name="chosen">The service chosen now.</param>
+    public static HistoryRowView For(
+        DictationRecord record, bool audioExists, DateTimeOffset now, string? madeFor = null,
+        TranscriptionProvider chosen = TranscriptionProvider.Gemini)
     {
         ArgumentNullException.ThrowIfNull(record);
+        if (RetriesItself(record) && TranscriptionProviderInfo.TryParse(madeFor, out var service) && service != chosen)
+        {
+            return new HistoryRowView(
+                $"Waiting for {service.DisplayName()} — Retry to use {chosen.DisplayName()}", Detail: "", audioExists, IsProblem: false);
+        }
         // Retry needs something to work with: the audio to transcribe again, or
         // a transcript to clean up again. Neither is a dead-end button.
         var canRetry = audioExists || record.RawTranscript is not null;
         return new HistoryRowView(
             StatusLine(record, audioExists, now), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
     }
+
+    /// <summary>Whether the retry queue picks this row up on its own once what it waits for is there.</summary>
+    private static bool RetriesItself(DictationRecord record) => record.Status switch
+    {
+        SessionStatus.QueuedForRetry => record.ErrorCode != RecoveryTriage.RecoveredCode,
+        SessionStatus.Failed => record.ErrorCode is "auth" or "quota",
+        _ => false,
+    };
 
     /// <summary>The day a row is listed under.</summary>
     /// <param name="started">When the dictation started, in local time.</param>
@@ -133,7 +151,8 @@ public static class HistoryRowPresenter
     private static string Failure(DictationRecord record) => record.ErrorCode switch
     {
         "audio_purged" => "Audio was deleted by your retention setting",
-        "no_speech" => "No speech heard",
+        "no_speech" => "No speech heard — Retry to transcribe it anyway",
+        "empty" => "The model heard no words — Retry to ask again",
         "tooNoisy" => "Too noisy — no speech heard",
         "bad_request" => "Couldn't process this one",
         "model" => "Model not available — see Settings",

@@ -27,7 +27,11 @@ namespace WhisperJot.Core.Transcription;
 public sealed record TranscriptionPolicy(
     GeminiConfig Gemini,
     TranscriptionMode Mode,
-    bool CleanupPass);
+    bool CleanupPass)
+{
+    /// <summary>The languages the user dictates in.</summary>
+    public SpokenLanguages Languages { get; init; } = SpokenLanguages.Automatic;
+}
 
 /// <summary>Where the transcription services read their settings. Implemented by the settings store.</summary>
 public interface ITranscriptionPolicySource

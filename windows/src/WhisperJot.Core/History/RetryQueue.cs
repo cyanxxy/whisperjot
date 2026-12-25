@@ -166,6 +166,7 @@ public sealed class RetryQueue : IDisposable
     private readonly ITranscriptionService _transcription;
     private readonly INetworkReachability _network;
     private readonly Func<int> _audioRetentionDays;
+    private readonly Func<TranscriptionProvider> _currentProvider;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -181,6 +182,7 @@ public sealed class RetryQueue : IDisposable
     /// <param name="transcription">The service re-sends go through.</param>
     /// <param name="network">The OS's network view.</param>
     /// <param name="audioRetentionDays">The retention setting, read per finished row.</param>
+    /// <param name="currentProvider">The service chosen now, read per row.</param>
     /// <param name="time">The clock.</param>
     /// <param name="logger">Logs counts and codes, never text.</param>
     public RetryQueue(
@@ -188,6 +190,7 @@ public sealed class RetryQueue : IDisposable
         ITranscriptionService transcription,
         INetworkReachability network,
         Func<int> audioRetentionDays,
+        Func<TranscriptionProvider> currentProvider,
         TimeProvider? time = null,
         ILogger<RetryQueue>? logger = null)
     {
@@ -195,10 +198,12 @@ public sealed class RetryQueue : IDisposable
         ArgumentNullException.ThrowIfNull(transcription);
         ArgumentNullException.ThrowIfNull(network);
         ArgumentNullException.ThrowIfNull(audioRetentionDays);
+        ArgumentNullException.ThrowIfNull(currentProvider);
         _store = store;
         _transcription = transcription;
         _network = network;
         _audioRetentionDays = audioRetentionDays;
+        _currentProvider = currentProvider;
         _time = time ?? TimeProvider.System;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         _lastStatus = (int)network.Status;
@@ -473,6 +478,12 @@ public sealed class RetryQueue : IDisposable
             Fail(meta, folder, "audio_purged", null);
             return QueuedResult.Failed;
         }
+        // Waits, promise intact, for the service it was made for; Retry in
+        // History sends it to the one chosen now.
+        if (!meta.MayGoTo(_currentProvider()))
+        {
+            return QueuedResult.Skipped;
+        }
 
         try
         {
@@ -497,10 +508,10 @@ public sealed class RetryQueue : IDisposable
                     return QueuedResult.Blocked(error as TranscriptionException
                         ?? new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, config.Message));
                 case RetryDisposition.Permanent when error is TranscriptionException { Kind: TranscriptionErrorKind.EmptyTranscript }:
-                    // The service answering now may not be the one this row was
-                    // waiting for, and may not know its language. One silent model
-                    // is an attempt, not a verdict, and the row keeps the code
-                    // that says what it waits for.
+                    // One silent answer is an attempt, not a verdict, and the row
+                    // keeps the code that says what it waits for. A row from before
+                    // Provider was recorded may be answered by another service than
+                    // it was made for, which may not know its language.
                     return SpendAttempt(meta, folder, "empty", keepingCode: true);
                 case RetryDisposition.Permanent permanent:
                     Fail(meta, folder, permanent.Code, permanent.Message);
@@ -573,9 +584,10 @@ public sealed class RetryQueue : IDisposable
             return RetryOutcome.AudioGone;
         }
 
+        meta = meta with { Provider = _currentProvider().StableId() };
         try
         {
-            var transcribed = await TranscribeAsync(meta, folder, cancellationToken).ConfigureAwait(false);
+            var transcribed = await TranscribeAsync(meta, folder, cancellationToken, askedForAgain: true).ConfigureAwait(false);
             // A second opinion that stopped early replaces only a transcript
             // that had as well, and heard less.
             if (transcribed.IsPartial && meta.RawTranscript is { } had
@@ -673,13 +685,17 @@ public sealed class RetryQueue : IDisposable
         return SessionMetaFile.TryRead(record.Folder) is { } meta && IsInFlightStatus(meta.Status);
     }
 
-    private async Task<SessionMeta> TranscribeAsync(SessionMeta meta, string folder, CancellationToken cancellationToken)
+    private async Task<SessionMeta> TranscribeAsync(
+        SessionMeta meta, string folder, CancellationToken cancellationToken, bool askedForAgain = false)
     {
         var pcm = FileLayout.AudioPcm(folder);
         var duration = meta.AudioDurationSeconds is double seconds
             ? TimeSpan.FromSeconds(seconds)
             : FileLayout.EstimatedDuration(pcm) ?? FallbackDuration;
-        var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName);
+        var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName)
+        {
+            WasAskedForAgain = askedForAgain,
+        };
         var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
         TranscriptionSucceeded?.Invoke(this, EventArgs.Empty);
         // Recovered, not awaiting a chip: the text was never put on the

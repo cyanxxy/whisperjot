@@ -61,6 +61,12 @@ public sealed partial class WasapiCapture : IAudioCapture
     /// <summary>Disk writes failing this many times in a row is a disk problem, not a hiccup (F22).</summary>
     private const int MaxConsecutiveWriteFailures = 3;
 
+    /// <summary>
+    /// A running stream delivers every 10 ms or so. This long without a packet
+    /// and it is dead without having said so: a headset that dropped its link.
+    /// </summary>
+    private static readonly TimeSpan StallAfter = TimeSpan.FromSeconds(2);
+
     private const uint WaitTimeoutMilliseconds = 100;
     private const int StartTimeoutMilliseconds = 5_000;
 
@@ -237,30 +243,37 @@ public sealed partial class WasapiCapture : IAudioCapture
 
             while (true)
             {
+                var stalled = false;
                 try
                 {
-                    Pump(stream);
-                    return; // stop requested and the tail drained
+                    if (Pump(stream))
+                    {
+                        return; // stop requested and the tail drained
+                    }
+                    stalled = true;
+                    Log.Stalled(_log, StallAfter.TotalSeconds);
                 }
                 catch (Exception e) when (IsStreamLost(e.HResult))
                 {
                     // The mic was unplugged, the default device changed under us,
                     // the stream was suspended, or the audio service restarted.
-                    // Mark the seam and carry on with whatever is the default now.
-                    stream.Dispose();
-                    stream = null;
-                    lock (_gapMarkers)
-                    {
-                        _gapMarkers.Add(CapturedSeconds);
-                    }
-                    if (_stopRequested || ++rebuilds > MaxRebuilds || !TryReopen(out stream))
-                    {
-                        Log.EngineGaveUp(_log, rebuilds);
-                        EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs("The microphone was disconnected"));
-                        return;
-                    }
-                    DeviceChanged?.Invoke(this, new AudioCaptureMessageEventArgs("Microphone changed — still recording"));
                 }
+                // Mark the seam and carry on with whatever is the default now.
+                stream.Dispose();
+                stream = null;
+                lock (_gapMarkers)
+                {
+                    _gapMarkers.Add(CapturedSeconds);
+                }
+                if (_stopRequested || ++rebuilds > MaxRebuilds || !TryReopen(out stream))
+                {
+                    Log.EngineGaveUp(_log, rebuilds);
+                    EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs(
+                        stalled ? "The microphone stopped sending sound" : "The microphone was disconnected"));
+                    return;
+                }
+                DeviceChanged?.Invoke(this, new AudioCaptureMessageEventArgs(
+                    stalled ? "Microphone restarted — still recording" : "Microphone changed — still recording"));
             }
         }
         catch (Exception e)
@@ -331,14 +344,20 @@ public sealed partial class WasapiCapture : IAudioCapture
     }
 
     /// <summary>Copies packets out of the device buffer until a stop is requested, then drains what is left.</summary>
-    private unsafe void Pump(Stream stream)
+    /// <returns>False when the stream has stopped delivering (<see cref="StallAfter"/>).</returns>
+    private unsafe bool Pump(Stream stream)
     {
         var firstPacket = true;
+        var lastPacket = _time.GetTimestamp();
         while (true)
         {
             var stopping = _stopRequested;
             PInvoke.WaitForSingleObject(stream.Event, WaitTimeoutMilliseconds);
             stream.Capture.GetNextPacketSize(out var frames);
+            if (frames > 0)
+            {
+                lastPacket = _time.GetTimestamp();
+            }
             while (frames > 0)
             {
                 byte* data;
@@ -372,7 +391,11 @@ public sealed partial class WasapiCapture : IAudioCapture
             // when the key went up is drained rather than discarded.
             if (stopping)
             {
-                return;
+                return true;
+            }
+            if (_time.GetElapsedTime(lastPacket) >= StallAfter)
+            {
+                return false;
             }
         }
     }
@@ -593,6 +616,9 @@ public sealed partial class WasapiCapture : IAudioCapture
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Reopening the microphone failed")]
         public static partial void ReopenFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "No audio for {Seconds:F0}s — restarting the microphone")]
+        public static partial void Stalled(ILogger logger, double seconds);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Giving up on the microphone after {Rebuilds} rebuilds")]
         public static partial void EngineGaveUp(ILogger logger, int rebuilds);

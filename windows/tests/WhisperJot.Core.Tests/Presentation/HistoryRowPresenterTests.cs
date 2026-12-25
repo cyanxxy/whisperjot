@@ -15,6 +15,7 @@
 using System.Globalization;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Tests.Presentation;
 
@@ -100,6 +101,16 @@ public sealed class HistoryRowPresenterTests
     public void A_row_with_neither_audio_nor_text_offers_no_dead_end_retry()
     {
         Assert.False(HistoryRowPresenter.For(Row(SessionStatus.Failed), audioExists: false, Now).CanRetry);
+    }
+
+    [Theory]
+    [InlineData(SessionStatus.QueuedForRetry, "offline", TranscriptionProvider.OpenAI, "Waiting for Parakeet — Retry to use OpenAI")]
+    [InlineData(SessionStatus.QueuedForRetry, "recovered", TranscriptionProvider.OpenAI, "Recovered recording — Retry to transcribe it")]
+    [InlineData(SessionStatus.Failed, "bad_request", TranscriptionProvider.OpenAI, "Couldn't process this one")]
+    public void A_row_waiting_for_another_service_says_which(SessionStatus status, string code, TranscriptionProvider chosen, string line)
+    {
+        var view = HistoryRowPresenter.For(Row(status, code: code), audioExists: true, Now, TranscriptionProvider.Parakeet.StableId(), chosen);
+        Assert.Equal(line, view.Status);
     }
 
     [Fact]

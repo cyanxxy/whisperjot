@@ -38,8 +38,8 @@ internal static partial class TranscriptionLog
     [LoggerMessage(EventId = 1112, Level = LogLevel.Warning, Message = "{Label} rejected the request with screen vocabulary — retrying with dictionary only")]
     public static partial void ScreenVocabularyRejected(ILogger logger, string label);
 
-    [LoggerMessage(EventId = 1103, Level = LogLevel.Information, Message = "Empty transcript on {Seconds:F1}s of audio — one re-send")]
-    public static partial void EmptyTranscriptResend(ILogger logger, double seconds);
+    [LoggerMessage(EventId = 1103, Level = LogLevel.Information, Message = "{Why} on {Seconds:F1}s of audio — one re-send")]
+    public static partial void SecondChance(ILogger logger, string why, double seconds);
 
     [LoggerMessage(EventId = 1104, Level = LogLevel.Information, Message = "429 with a retry delay of {Seconds:F1}s — waiting once")]
     public static partial void WaitingForRetryDelay(ILogger logger, double seconds);

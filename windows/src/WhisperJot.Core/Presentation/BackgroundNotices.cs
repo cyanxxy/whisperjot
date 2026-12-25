@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using WhisperJot.Core.Session;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Presentation;
@@ -63,9 +64,14 @@ public static class BackgroundNotices
         ? new(PillKind.Notice, "Recovered your last dictation, but some words may be missing — it's in History", LongNotice)
         : new(PillKind.Success, "Recovered your last dictation — it's in History", Notice);
 
-    /// <summary>The model stopped before the end of the last dictation's audio.</summary>
-    public static PillContent Partial { get; } = new(
-        PillKind.Notice, "Some words may be missing — the recording is in History", LongNotice);
+    /// <summary>The last dictation's text may be missing words.</summary>
+    /// <param name="why">What lost them.</param>
+    public static PillContent WordsMissing(MissingWords why) => new(
+        PillKind.Notice,
+        why == MissingWords.MicrophoneDroppedOut
+            ? "The mic dropped out for a moment — check the text"
+            : "Some words may be missing — the recording is in History",
+        LongNotice);
 }
 
 /// <summary>

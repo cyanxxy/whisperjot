@@ -18,6 +18,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.History;
@@ -125,6 +126,21 @@ public sealed record SessionMeta
     /// <summary>The model that produced the text.</summary>
     [JsonPropertyName("modelID")]
     public string? ModelId { get; init; }
+
+    /// <summary>
+    /// The service this recording was made for (<see cref="TranscriptionProviderInfo.StableId"/>).
+    /// A retry nobody asked for goes to that one only. Null in files written
+    /// before it was recorded.
+    /// </summary>
+    public string? Provider { get; init; }
+
+    /// <summary>
+    /// Whether a background retry may send this recording to <paramref name="current"/>.
+    /// The audio was meant for one service: switching to another, or from one
+    /// that runs on this PC, does not hand it the recordings still waiting.
+    /// </summary>
+    public bool MayGoTo(TranscriptionProvider current) =>
+        Provider is null || string.Equals(Provider, current.StableId(), StringComparison.Ordinal);
 
     /// <summary>Key-up to terminal-state latency, in seconds.</summary>
     public double? PipelineSeconds { get; init; }

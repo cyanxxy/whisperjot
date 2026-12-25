@@ -68,6 +68,21 @@ public sealed class LocalModelChoiceTests
     }
 
     [Theory]
+    [InlineData("fr", "en", "fr")] // picked for these models
+    [InlineData("", "fa", "fa")]
+    [InlineData("", "en fa", "auto")] // naming one would bend the other
+    [InlineData("", "", "nl")]
+    public void The_language_in_use_follows_the_ones_the_user_speaks(string picked, string spoken, string language)
+    {
+        var settings = new SettingsSnapshot
+        {
+            DictationLanguage = picked,
+            SpokenLanguageCodes = spoken.Split(' ', StringSplitOptions.RemoveEmptyEntries),
+        };
+        Assert.Equal(language, DictationLanguages.InUse(settings, "nl"));
+    }
+
+    [Theory]
     [InlineData("whisper_large_v3_turbo", "nl", "nl")]
     [InlineData("whisper_large_v3_turbo", "fil", "tl")]
     [InlineData("whisper_large_v3_turbo", "auto", null)]

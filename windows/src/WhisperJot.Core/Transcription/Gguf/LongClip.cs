@@ -123,6 +123,26 @@ public static class LongClip
     /// </summary>
     private static bool HoldsSignal(float[] samples) => Array.Exists(samples, sample => MathF.Abs(sample) > 1e-4f);
 
+    /// <summary>Whether 100 ms of this is as loud as a voice near the mic (−40 dBFS).</summary>
+    internal static bool HoldsVoice(ReadOnlySpan<float> samples)
+    {
+        while (!samples.IsEmpty)
+        {
+            var span = samples[..Math.Min(QuietSpan, samples.Length)];
+            var energy = 0f;
+            foreach (var sample in span)
+            {
+                energy += sample * sample;
+            }
+            if (energy / span.Length > 1e-4f)
+            {
+                return true;
+            }
+            samples = samples[span.Length..];
+        }
+        return false;
+    }
+
     private sealed class Decoder(Func<float[], ClipRun> run, Func<int, bool> canAfford)
     {
         /// <summary>
@@ -155,7 +175,9 @@ public static class LongClip
                     {
                         texts.Add(result.Text);
                     }
-                    stoppedEarly |= result.StoppedEarly;
+                    // Nothing for a piece someone clearly spoke in is a hole in
+                    // the text, whatever the model called it.
+                    stoppedEarly |= result.StoppedEarly || (result.Text.Length == 0 && HoldsVoice(piece));
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {

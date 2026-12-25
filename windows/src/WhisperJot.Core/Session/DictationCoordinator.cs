@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Audio;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Transcription;
 using static WhisperJot.Core.Session.DictationEvent;
@@ -43,8 +44,11 @@ public sealed record DictationCoordinatorDependencies(
     /// <summary>The clock for timestamps, timers and delays.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
-    /// <summary>The noise-handling experiment, read once at key-down.</summary>
+    /// <summary>Whether speech is judged against the room, read once at key-down.</summary>
     public Func<bool> NoiseHandlingEnabled { get; init; } = () => false;
+
+    /// <summary>The service chosen now, recorded with each dictation at key-down.</summary>
+    public Func<TranscriptionProvider>? CurrentProvider { get; init; }
 
     /// <summary>
     /// Why a session must not start right now (a password field has focus),
@@ -75,6 +79,22 @@ public sealed record DictationCoordinatorDependencies(
     public ILogger Logger { get; init; } = NullLogger.Instance;
 }
 
+/// <summary>Why delivered text may be missing words, which the text cannot show.</summary>
+public enum MissingWords
+{
+    /// <summary>The model stopped before the end of the audio. A Retry may hear it.</summary>
+    ModelStoppedEarly,
+    /// <summary>The recording itself has a hole, or ended before the user did.</summary>
+    MicrophoneDroppedOut,
+}
+
+/// <summary>A delivered dictation may be missing words.</summary>
+public sealed class WordsMissingEventArgs(MissingWords why) : EventArgs
+{
+    /// <summary>What lost them.</summary>
+    public MissingWords Why { get; } = why;
+}
+
 /// <summary>
 /// Drives dictation sessions: hotkey intents in, audio on disk, transcription,
 /// insertion, and a meta.json write at every step so nothing is ever lost.
@@ -101,6 +121,12 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>Shown when Windows privacy settings block the microphone.</summary>
     public const string MicrophoneAccessHint =
         "Microphone access is off — turn it on in Windows Settings › Privacy & security › Microphone";
+
+    /// <summary>Shown when the microphone opens slowly, as a Bluetooth headset's does: words spoken meanwhile are lost.</summary>
+    public const string StartingMicrophoneHint = "Starting your microphone…";
+
+    /// <summary>A microphone this long without a sound is still opening. A wired one takes about 0.1 s.</summary>
+    internal static readonly TimeSpan SoundExpectedWithin = TimeSpan.FromSeconds(0.3);
 
     /// <summary>Below this metered peak the user simply didn't speak (F9b).</summary>
     internal const float SilencePeakThreshold = 0.06f;
@@ -133,8 +159,12 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>How often the trailing capture re-reads the level.</summary>
     internal static readonly TimeSpan TrailingPollInterval = TimeSpan.FromMilliseconds(60);
 
-    /// <summary>How far above the measured room a level must sit to still read as speech.</summary>
-    internal const double TrailingFloorMarginDb = 3;
+    /// <summary>
+    /// How far above the measured room a level must sit to still read as speech.
+    /// A room wanders a few dB either side of its floor; speech in 11 real
+    /// dictations sat 15 dB and more above it (macOS, 2026-12-25).
+    /// </summary>
+    internal const double TrailingFloorMarginDb = 6;
 
     /// <summary>Speech/room separation needed before energy readings may stop the trailing capture early.</summary>
     internal const double TrailingTrustSnr = 12;
@@ -147,6 +177,16 @@ public sealed partial class DictationCoordinator : IDisposable
 
     /// <summary>A discard needs both a quiet absolute peak and no separation from the room.</summary>
     internal const double DiscardSnrThreshold = 6;
+
+    /// <summary>
+    /// Sound this quiet that never varies by this much is a room, or a mic
+    /// sending its own hiss, over the absolute peak gate or not: speech moves by
+    /// tens of dB. Loud steady sound is still sent, in case we are wrong.
+    /// </summary>
+    internal const double FlatSeparationDb = 3;
+
+    /// <summary>See <see cref="FlatSeparationDb"/>.</summary>
+    internal const double FlatPeakDbfs = -40;
 
     /// <summary>The empty-transcript duration escape hatch only covers true blips.</summary>
     internal static readonly TimeSpan EmptyTranscriptBlip = TimeSpan.FromSeconds(0.6);
@@ -200,10 +240,12 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>Space-lock (or UI hands-free) that arrived while the engine was still coming up.</summary>
     private bool _pendingLockIn;
 
-    /// <summary>The noise experiment, latched at key-down.</summary>
+    /// <summary>Whether speech is judged against the room, latched at key-down.</summary>
     private bool _noiseHandlingActive;
 
     private NoiseFloorEstimator _noiseFloor = new();
+    /// <summary>The microphone has delivered sound in this session.</summary>
+    private bool _isHearing;
     private float _latestLevel;
     private long _latestLevelAt;
 
@@ -228,11 +270,8 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>Raised after every meta.json write, so the app can mirror the session into History.</summary>
     public event EventHandler<SessionUpdatedEventArgs>? SessionUpdated;
 
-    /// <summary>
-    /// Raised once a dictation's text is delivered but may be missing words: the
-    /// model stopped before the end of the audio, which the text cannot show.
-    /// </summary>
-    public event EventHandler? PartialTranscript;
+    /// <summary>Raised once a dictation's text is delivered but may be missing words.</summary>
+    public event EventHandler<WordsMissingEventArgs>? WordsMissing;
 
     /// <summary>
     /// Raised when a session's files were deleted entirely (blips, no speech,
@@ -475,6 +514,7 @@ public sealed partial class DictationCoordinator : IDisposable
             Status = SessionStatus.Recording,
             TargetProcessName = context.TargetProcessName,
             TargetAppName = context.TargetAppName,
+            Provider = _deps.CurrentProvider?.Invoke().StableId(),
         };
         _session = new ActiveSession(id, folder, startedAt, context, meta);
         // Written, not announced: History lists a session once it has audio.
@@ -487,6 +527,7 @@ public sealed partial class DictationCoordinator : IDisposable
         // speaking" at key-up, so a blip after a loud sentence held finalization
         // for the whole trailing-capture cap before anything new had been metered.
         _latestLevel = 0;
+        _isHearing = false;
         _noiseHandlingActive = _deps.NoiseHandlingEnabled();
 
         var capture = _deps.AudioFactory();
@@ -497,6 +538,7 @@ public sealed partial class DictationCoordinator : IDisposable
         // never lost. Deferred one turn of the owner's loop so the key press is
         // acknowledged on screen before any device work begins.
         _owner.Post(_ => _ = StartCaptureIfStillWarmingAsync(capture, id, folder), null);
+        _ = SayIfMicrophoneIsSlowAsync(id);
         RaiseChanged();
         return true;
     }
@@ -509,6 +551,8 @@ public sealed partial class DictationCoordinator : IDisposable
             // feed this session's room estimate.
             if (_session?.Id == sessionId)
             {
+                _isHearing = true;
+                ForgetStartingHint();
                 IngestLevel(e.Level, updatingMeter: ReferenceEquals(_capture, capture));
             }
         }, null);
@@ -538,6 +582,27 @@ public sealed partial class DictationCoordinator : IDisposable
                 HandleEngineDeath(e.Message);
             }
         }, null);
+    }
+
+    /// <summary>
+    /// "Listening" is only true once sound arrives. A headset can take the best
+    /// part of a second after the key goes down, and the opening words are lost.
+    /// </summary>
+    private async Task SayIfMicrophoneIsSlowAsync(Guid sessionId)
+    {
+        await Task.Delay(SoundExpectedWithin, _deps.Time);
+        if (_session?.Id == sessionId && !_isHearing && _coachingHint is null && _state is Warming or Recording)
+        {
+            SetCoachingHint(StartingMicrophoneHint);
+        }
+    }
+
+    private void ForgetStartingHint()
+    {
+        if (_coachingHint == StartingMicrophoneHint)
+        {
+            SetCoachingHint(null);
+        }
     }
 
     private void ProbeSecureField(Guid sessionId, DictationContext context)
@@ -632,6 +697,7 @@ public sealed partial class DictationCoordinator : IDisposable
         catch (Exception error)
         {
             Log.EngineStartFailed(_log, error);
+            ForgetStartingHint();
             var (failure, accessDenied) = StartFailure(error);
             if (accessDenied)
             {
@@ -785,14 +851,14 @@ public sealed partial class DictationCoordinator : IDisposable
         _noiseFloor.Ingest(level);
         if (updatingMeter)
         {
-            _micLevel = level;
+            _micLevel = AudioLevelCurve.Meter(level);
             RaiseChanged();
         }
     }
 
     /// <summary>
     /// The level below which the user has stopped talking. Absolute by default;
-    /// with the noise experiment on it rises to sit just above a loud room, but
+    /// with noise handling on it rises to sit just above a loud room, but
     /// only upward, and only once the session has shown it can tell speech from
     /// the room at all. Without that separation, run to the cap rather than
     /// risk clipping a word.
@@ -828,6 +894,7 @@ public sealed partial class DictationCoordinator : IDisposable
             return;
         }
         StopCapTimers();
+        ForgetStartingHint();
         // Hand the engine off and release it: stopping drains the in-flight buffer
         // and tears the device down, which must not hold up the owner thread. The
         // pill already shows finalizing.
@@ -1016,6 +1083,12 @@ public sealed partial class DictationCoordinator : IDisposable
             EndSilently(session);
             return;
         }
+        else if (separation < FlatSeparationDb && AudioLevelCurve.DbfsFromLevel(result.PeakLevel) < FlatPeakDbfs)
+        {
+            Log.NothingRoseAboveRoom(_log);
+            EndSilently(session);
+            return;
+        }
         // Quitting: meta says recorded and the file is closed, which is everything
         // the recovery scanner needs. An upload now would race the process exit,
         // and its insertion would land in whatever app is in front.
@@ -1085,6 +1158,11 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             return; // stale completion
         }
+        // A gap at 0 s is the mic coming up, before anything was said.
+        var droppedOut = session.Meta.GapMarkers.Any(gap => gap > 0) || session.Meta.ErrorCode is "engine_died" or "disk_write";
+        MissingWords? missing = result.IsPartial ? MissingWords.ModelStoppedEarly
+            : droppedOut ? MissingWords.MicrophoneDroppedOut
+            : null;
         UpdateMeta(meta => meta with
         {
             RawTranscript = result.RawTranscript,
@@ -1131,9 +1209,9 @@ public sealed partial class DictationCoordinator : IDisposable
         _lastResult = result.CleanedTranscript;
         _session = null;
         RaiseChanged();
-        if (result.IsPartial)
+        if (missing is { } why)
         {
-            Raise(PartialTranscript);
+            Raise(WordsMissing, new WordsMissingEventArgs(why));
         }
     }
 
@@ -1545,8 +1623,11 @@ public sealed partial class DictationCoordinator : IDisposable
         [LoggerMessage(Level = LogLevel.Information, Message = "Finalize completion dropped: its session already ended")]
         public static partial void FinalizeCompletionDropped(ILogger logger);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Room {Floor:F1} dBFS, speech {Peak:F1} dBFS, separation {Snr:F1} dB (noise experiment {Experiment})")]
-        public static partial void RoomMeasured(ILogger logger, double floor, double peak, double snr, bool experiment);
+        [LoggerMessage(Level = LogLevel.Information, Message = "Room {Floor:F1} dBFS, speech {Peak:F1} dBFS, separation {Snr:F1} dB (judged against the room: {NoiseHandling})")]
+        public static partial void RoomMeasured(ILogger logger, double floor, double peak, double snr, bool noiseHandling);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Nothing rose above the room — not sending it")]
+        public static partial void NothingRoseAboveRoom(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Peak unmeasured: uploading rather than guessing silence")]
         public static partial void PeakUnmeasured(ILogger logger);

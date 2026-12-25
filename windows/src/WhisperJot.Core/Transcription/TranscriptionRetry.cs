@@ -30,8 +30,8 @@ internal static class TranscriptionRetry
     /// One silent retry for the transient classes (network, timeout): the audio
     /// is safe on disk, so a second attempt costs nothing but a moment.
     /// </summary>
-    public static async Task<string> WithSilentRetryAsync(
-        Func<CancellationToken, Task<string>> send,
+    public static async Task<EngineTranscript> WithSilentRetryAsync(
+        Func<CancellationToken, Task<EngineTranscript>> send,
         string label,
         TimeProvider time,
         ILogger logger,
@@ -58,20 +58,36 @@ internal static class TranscriptionRetry
     /// it into "empty" once sent an offline dictation down the silence path
     /// instead of the retry queue.
     /// </summary>
-    public static async Task<string> WithSecondChanceAsync(
+    /// <param name="duration">How long the recording is.</param>
+    /// <param name="primary">The first request.</param>
+    /// <param name="resend">The second one, or null for a model that would only repeat itself.</param>
+    /// <param name="isPlausible">
+    /// Whether the user could have said it. Words they cannot have said are asked
+    /// about again like no words at all, and never inserted: the recording is
+    /// what is kept.
+    /// </param>
+    /// <param name="logger">Where log lines go.</param>
+    /// <param name="cancellationToken">Cancels the requests.</param>
+    public static async Task<EngineTranscript> WithSecondChanceAsync(
         TimeSpan duration,
-        Func<CancellationToken, Task<string>> primary,
-        Func<CancellationToken, Task<string>> resend,
+        Func<CancellationToken, Task<EngineTranscript>> primary,
+        Func<CancellationToken, Task<EngineTranscript>>? resend,
+        Func<string, bool> isPlausible,
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var text = (await primary(cancellationToken).ConfigureAwait(false)).Trim();
-        if (text.Length == 0 && duration >= SecondChanceMinimum)
+        bool Answers(string text) => text.Length > 0 && isPlausible(text);
+
+        var heard = await primary(cancellationToken).ConfigureAwait(false);
+        var text = heard.Text.Trim();
+        if (!Answers(text) && duration >= SecondChanceMinimum && resend is not null)
         {
-            TranscriptionLog.EmptyTranscriptResend(logger, duration.TotalSeconds);
-            text = (await resend(cancellationToken).ConfigureAwait(false)).Trim();
+            TranscriptionLog.SecondChance(
+                logger, text.Length == 0 ? "Empty transcript" : "A transcript in no language the user speaks", duration.TotalSeconds);
+            heard = await resend(cancellationToken).ConfigureAwait(false);
+            text = heard.Text.Trim();
         }
         // The coordinator tells silence from a dropped transcript by audio energy.
-        return text.Length == 0 ? throw new TranscriptionException(TranscriptionErrorKind.EmptyTranscript) : text;
+        return Answers(text) ? heard with { Text = text } : throw new TranscriptionException(TranscriptionErrorKind.EmptyTranscript);
     }
 }

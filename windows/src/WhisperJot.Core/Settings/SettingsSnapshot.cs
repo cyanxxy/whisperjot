@@ -64,11 +64,11 @@ public sealed record SettingsSnapshot
     public bool SmartCleanupPass { get; init; }
 
     /// <summary>
-    /// Experimental: judge speech relative to the room instead of fixed
-    /// thresholds. One key gates every noise behaviour; the measurements are
-    /// recorded either way.
+    /// Judge speech relative to the room instead of by fixed thresholds, which
+    /// any occupied room clears: the mic then stayed open 1.5 s past key-up. The
+    /// measurements are recorded either way.
     /// </summary>
-    public bool ExperimentalNoiseHandling { get; init; }
+    public bool NoiseHandling { get; init; } = true;
 
     /// <summary>The dictation key.</summary>
     [JsonConverter(typeof(HotkeyKeyJsonConverter))]
@@ -119,7 +119,11 @@ public sealed record SettingsSnapshot
     /// <summary>Which other on-device model transcribes, by its id; null is the first choice for the language.</summary>
     public string? GgufModelId { get; init; }
 
-    /// <summary>The language the on-device models are told, or "auto"; empty follows Windows.</summary>
+    /// <summary>The languages the user dictates in, as ISO 639-1 codes; empty lets each service work it out.</summary>
+    [JsonPropertyName("spokenLanguages")]
+    public IReadOnlyList<string> SpokenLanguageCodes { get; init; } = [];
+
+    /// <summary>The language the on-device models are told, or "auto"; empty follows <see cref="SpokenLanguageCodes"/>, then Windows.</summary>
     public string DictationLanguage { get; init; } = "";
 
     /// <summary>Where on-device models run.</summary>
@@ -192,7 +196,10 @@ public sealed record SettingsSnapshot
             ValidModel(TranscribeModelOverride) ?? GeminiConfig.DefaultTranscribeModel,
             ValidModel(CleanupModelOverride) ?? GeminiConfig.DefaultCleanupModel),
         SmartTranscription ? TranscriptionMode.Smart : TranscriptionMode.Verbatim,
-        SmartCleanupPass);
+        SmartCleanupPass)
+    {
+        Languages = new SpokenLanguages(SpokenLanguageCodes),
+    };
 
     private static string? ValidModel(string? raw) =>
         NonEmpty(raw) is { } model && GeminiConfig.ModelOverrideProblem(model) is null ? model : null;

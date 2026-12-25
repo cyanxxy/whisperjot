@@ -16,6 +16,7 @@ using System.Globalization;
 using Microsoft.UI.Xaml;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.App.Pages;
@@ -27,7 +28,8 @@ public sealed partial class HistoryRow
     /// <param name="record">The dictation.</param>
     /// <param name="day">The day to head the row with, or empty when the row above already does.</param>
     /// <param name="now">Now, in local time.</param>
-    internal HistoryRow(DictationRecord record, string day, DateTimeOffset now)
+    /// <param name="chosen">The service chosen now.</param>
+    internal HistoryRow(DictationRecord record, string day, DateTimeOffset now, TranscriptionProvider chosen)
     {
         Record = record;
         Id = record.Id;
@@ -36,7 +38,11 @@ public sealed partial class HistoryRow
         Text = record.DisplayText.Length > 0 ? record.DisplayText : "(no transcript yet)";
         HasText = record.DisplayText.Length > 0;
         Meta = HistoryRowPresenter.Meta(record, record.StartedAt.ToLocalTime(), CultureInfo.CurrentCulture);
-        var view = HistoryRowPresenter.For(record, File.Exists(FileLayout.AudioPcm(record.Folder)), now);
+        // Only a row still waiting says which service for; the rest need no second read.
+        var madeFor = record.Status is SessionStatus.QueuedForRetry or SessionStatus.Failed
+            ? SessionMetaFile.TryRead(record.Folder)?.Provider
+            : null;
+        var view = HistoryRowPresenter.For(record, File.Exists(FileLayout.AudioPcm(record.Folder)), now, madeFor, chosen);
         Status = view.Status;
         NewsVisibility = Shown(Status.Length > 0 && !view.IsProblem);
         ProblemVisibility = Shown(Status.Length > 0 && view.IsProblem);

@@ -125,7 +125,7 @@ public sealed partial class PillWindow : Window
         services.RetryQueue.DrainBlocked += OnDrainBlocked;
         services.RetryQueue.TranscriptionSucceeded += OnTranscriptionSucceeded;
         services.Recovery.RecoveredLastDictation += OnRecovered;
-        services.Coordinator.PartialTranscript += OnPartialTranscript;
+        services.Coordinator.WordsMissing += OnWordsMissing;
         Closed += (_, _) =>
         {
             _meterTimer.Stop();
@@ -136,7 +136,7 @@ public sealed partial class PillWindow : Window
             services.RetryQueue.DrainBlocked -= OnDrainBlocked;
             services.RetryQueue.TranscriptionSucceeded -= OnTranscriptionSucceeded;
             services.Recovery.RecoveredLastDictation -= OnRecovered;
-            services.Coordinator.PartialTranscript -= OnPartialTranscript;
+            services.Coordinator.WordsMissing -= OnWordsMissing;
         };
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -173,8 +173,8 @@ public sealed partial class PillWindow : Window
     private void OnRecovered(object? sender, RecoveredDictationEventArgs e) =>
         Announce(BackgroundTopic.Recovered, BackgroundNotices.Recovered(e.IsPartial));
 
-    private void OnPartialTranscript(object? sender, EventArgs e) =>
-        Announce(BackgroundTopic.Partial, BackgroundNotices.Partial);
+    private void OnWordsMissing(object? sender, WordsMissingEventArgs e) =>
+        Announce(BackgroundTopic.Partial, BackgroundNotices.WordsMissing(e.Why));
 
     private void OnTranscriptionSucceeded(object? sender, EventArgs e) =>
         DispatcherQueue.TryEnqueue(_notices.TranscriptionSucceeded);

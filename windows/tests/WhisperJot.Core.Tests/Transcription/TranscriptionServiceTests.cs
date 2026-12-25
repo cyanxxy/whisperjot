@@ -25,20 +25,22 @@ namespace WhisperJot.Core.Tests.Transcription;
 
 public sealed class TranscriptionRetryTests
 {
-    private static Task<string> Run(TimeSpan duration, string primary, Func<string> resend, int[]? resendCalls = null) =>
-        TranscriptionRetry.WithSecondChanceAsync(
+    private static async Task<string> Run(
+        TimeSpan duration, string primary, Func<string> resend, int[]? resendCalls = null, Func<string, bool>? isPlausible = null) =>
+        (await TranscriptionRetry.WithSecondChanceAsync(
             duration,
-            _ => Task.FromResult(primary),
+            _ => Task.FromResult(new EngineTranscript(primary)),
             _ =>
             {
                 if (resendCalls is not null)
                 {
                     resendCalls[0]++;
                 }
-                return Task.FromResult(resend());
+                return Task.FromResult(new EngineTranscript(resend()));
             },
+            isPlausible ?? (_ => true),
             NullLogger.Instance,
-            CancellationToken.None);
+            CancellationToken.None)).Text;
 
     [Theory]
     [InlineData(TranscriptionErrorKind.Offline)]
@@ -70,6 +72,17 @@ public sealed class TranscriptionRetryTests
     }
 
     [Fact]
+    public async Task Words_the_user_cannot_have_said_are_asked_about_again_and_never_returned()
+    {
+        static bool IsPlausible(string text) => text != "না";
+
+        Assert.Equal("no", await Run(TimeSpan.FromSeconds(3), "না", () => "no", isPlausible: IsPlausible));
+        var error = await Assert.ThrowsAsync<TranscriptionException>(
+            () => Run(TimeSpan.FromSeconds(3), "না", () => "না", isPlausible: IsPlausible));
+        Assert.Equal(TranscriptionErrorKind.EmptyTranscript, error.Kind);
+    }
+
+    [Fact]
     public async Task A_non_empty_primary_never_resends()
     {
         var calls = new int[1];
@@ -98,11 +111,11 @@ public sealed class TranscriptionRetryTests
 
         var text = await Clock.DriveAsync(
             TranscriptionRetry.WithSilentRetryAsync(
-                _ => ++attempts == 1 ? throw new TranscriptionException(TranscriptionErrorKind.Network) : Task.FromResult("ok"),
+                _ => ++attempts == 1 ? throw new TranscriptionException(TranscriptionErrorKind.Network) : Task.FromResult(new EngineTranscript("ok")),
                 "test", time, NullLogger.Instance, CancellationToken.None),
             time);
 
-        Assert.Equal(("ok", 2), (text, attempts));
+        Assert.Equal(("ok", 2), (text.Text, attempts));
         Assert.True(time.GetUtcNow() - start >= TranscriptionRetry.SilentRetryDelay);
     }
 
@@ -168,6 +181,54 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
 
         var config = JsonNode.Parse(_handler.Requests[0].Body)?["generation_config"]?["transcription_config"];
         Assert.Equal("""{"mode":"smart","custom_vocabulary":["Kubernetes","Spanner"]}""", config?.ToJsonString());
+    }
+
+    /// <summary>Smart mode cannot be told a language; the second question can, and is asked word for word.</summary>
+    [Fact]
+    public async Task An_answer_in_a_foreign_alphabet_is_asked_again_with_the_languages()
+    {
+        _policy.Current = _policy.Current with { Languages = new SpokenLanguages(["en", "fa"]) };
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"না"}]}]}""")
+            .Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"No."}]}]}""");
+
+        var result = await Transcribe();
+
+        Assert.Equal(new TranscriptionResult("No.", "No.", "gemini-transcribe-1/verbatim"), result);
+        Assert.Equal(
+            ["""{"mode":"smart"}""", """{"language_codes":["en","fa"]}"""],
+            _handler.Requests.Select(r => JsonNode.Parse(r.Body)?["generation_config"]?["transcription_config"]?.ToJsonString()));
+    }
+
+    [Fact]
+    public async Task An_answer_to_a_retry_the_user_asked_for_is_kept_in_any_alphabet()
+    {
+        _policy.Current = _policy.Current with { Languages = new SpokenLanguages(["en"]) };
+        _handler.Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"না"}]}]}""");
+
+        Assert.Equal("না", (await Transcribe(new DictationContext { WasAskedForAgain = true })).RawTranscript);
+    }
+
+    [Fact]
+    public async Task A_language_the_service_refuses_never_costs_the_dictation()
+    {
+        _policy.Current = _policy.Current with { Mode = TranscriptionMode.Verbatim, Languages = new SpokenLanguages(["fa"]) };
+        _handler
+            .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"Unsupported language code"}}""")
+            .Respond(HttpStatusCode.OK, Completed);
+
+        Assert.Equal("cooper netties rocks", (await Transcribe()).RawTranscript);
+        Assert.DoesNotContain("language", _handler.Requests[1].BodyText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_decode_that_was_cut_short_is_marked()
+    {
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"t","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}""")
+            .Respond(HttpStatusCode.OK, """{"status":"failed","errors":[{"code":"invalid_request","message":"Bad continuation."}]}""");
+
+        Assert.True((await Transcribe()).IsPartial);
     }
 
     [Fact]

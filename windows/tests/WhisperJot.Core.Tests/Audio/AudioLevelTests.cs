@@ -27,11 +27,13 @@ public sealed class AudioLevelCurveTests
     }
 
     [Fact]
-    public void The_curve_saturates_at_minus_21_dB()
+    public void Only_the_meter_is_full_at_minus_21_dB()
     {
         Assert.Equal(-20.8, AudioLevelCurve.DbfsFromLevel(1.0f), 1);
         Assert.Equal(-20.8, AudioLevelCurve.SaturationDbfs, 1);
-        Assert.Equal(AudioLevelCurve.DbfsFromLevel(1.0f), AudioLevelCurve.DbfsFromLevel(2.0f), 4);
+        // A loud voice in a loud room: capped, the two read as equally loud.
+        Assert.Equal(-10, AudioLevelCurve.DbfsFromLevel(AudioLevelCurve.LevelFromRms(0.3162f)), 1);
+        Assert.Equal(1, AudioLevelCurve.Meter(AudioLevelCurve.LevelFromRms(0.3162f)));
     }
 
     [Theory]

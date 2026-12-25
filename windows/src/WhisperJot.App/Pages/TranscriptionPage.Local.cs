@@ -40,7 +40,7 @@ public sealed partial class TranscriptionPage
     private void FillLocalPickers()
     {
         LocalPicker.ItemsSource = _models;
-        LanguagePicker.Items.Add($"Windows' language ({DictationLanguages.Name(DictationLanguages.Resolve("", DictationLanguages.System()))})");
+        LanguagePicker.Items.Add("The languages you speak");
         foreach (var language in DictationLanguages.All)
         {
             LanguagePicker.Items.Add(language.Name);
@@ -95,7 +95,7 @@ public sealed partial class TranscriptionPage
         return engine.Note is { } note ? $"{where} {note}" : where;
     }
 
-    /// <summary>-1 for Windows' own, which is listed first.</summary>
+    /// <summary>-1 for the languages the user speaks, which is listed first.</summary>
     private static int IndexOfLanguage(string code)
     {
         for (var i = 0; i < DictationLanguages.All.Count; i++)

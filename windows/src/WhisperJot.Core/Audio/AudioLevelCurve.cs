@@ -16,8 +16,10 @@
 namespace WhisperJot.Core.Audio;
 
 /// <summary>
-/// The perceptual curve from linear RMS to the 0…1 level the pill draws and the
-/// coordinator's thresholds are expressed in.
+/// The perceptual curve from linear RMS to the level the coordinator's
+/// thresholds are expressed in. Loud speech goes past 1, so that the room and
+/// the voice stay apart however loud both are; <see cref="Meter"/> is what the
+/// pill draws.
 /// </summary>
 public static class AudioLevelCurve
 {
@@ -33,19 +35,17 @@ public static class AudioLevelCurve
     /// </summary>
     public const double FloorDbfs = -120;
 
-    /// <summary>Where the curve stops distinguishing louder from loudest (≈ −20.8 dBFS).</summary>
+    /// <summary>Where the meter is full (≈ −20.8 dBFS).</summary>
     public static double SaturationDbfs => 20 * Math.Log10(1 / (double)Gain);
 
-    /// <summary>RMS (0…1 linear) to level (0…1).</summary>
-    public static float LevelFromRms(float rms) =>
-        rms <= 0 ? 0 : Math.Min(1f, MathF.Pow(Math.Min(rms * Gain, 1f), Exponent));
+    /// <summary>RMS (0…1 linear) to level.</summary>
+    public static float LevelFromRms(float rms) => rms <= 0 ? 0 : MathF.Pow(rms * Gain, Exponent);
 
-    /// <summary>
-    /// Level to RMS. Exact inverse below saturation; at level 1 it returns the
-    /// saturation RMS, which is a floor on the true value, not the value.
-    /// </summary>
-    public static float RmsFromLevel(float level) =>
-        level <= 0 ? 0 : MathF.Pow(Math.Min(level, 1f), 1 / Exponent) / Gain;
+    /// <summary>What the pill draws: full height from <see cref="SaturationDbfs"/> up.</summary>
+    public static float Meter(float level) => Math.Min(1f, level);
+
+    /// <summary>Level to RMS: the exact inverse.</summary>
+    public static float RmsFromLevel(float level) => level <= 0 ? 0 : MathF.Pow(level, 1 / Exponent) / Gain;
 
     /// <summary>
     /// Level to dBFS: the space the noise-floor estimator works in, where

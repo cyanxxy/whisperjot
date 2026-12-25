@@ -60,6 +60,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
             .ToList();
         _loading = true;
         ServicePicker.ItemsSource = _rows;
+        SpokenList.ItemsSource = _languages;
         FillLocalPickers();
         _loading = false;
         StartBar.IsOpen = !services.Settings.Current.HasCompletedOnboarding && !IsReady();
@@ -160,6 +161,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         _loading = true;
         ServicePicker.SelectedIndex = index;
         _loading = false;
+        ShowLanguages();
         ShowLocal();
         StartBar.IsOpen &= !IsReady();
         // A service this build cannot run (a local model without its engine) is said

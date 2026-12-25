@@ -49,7 +49,7 @@ public sealed class NoiseFloorEstimator
     /// <summary>How many levels have been ingested in total.</summary>
     public int SampleCount { get; private set; }
 
-    /// <summary>Records one metered level (0…1).</summary>
+    /// <summary>Records one metered level.</summary>
     public void Ingest(float level)
     {
         var db = AudioLevelCurve.DbfsFromLevel(level);
@@ -86,11 +86,6 @@ public sealed class NoiseFloorEstimator
         }
     }
 
-    /// <summary>
-    /// Peak minus floor: a lower bound on the true SNR, because the level curve
-    /// saturates and loud speech understates its own peak. Biasing low means
-    /// "noisy" is concluded more readily than "clean", and every consequence of
-    /// "noisy" keeps audio rather than dropping it.
-    /// </summary>
+    /// <summary>Peak minus floor.</summary>
     public double? MeasuredSnr => FloorDb is double floor ? PeakDb - floor : null;
 }

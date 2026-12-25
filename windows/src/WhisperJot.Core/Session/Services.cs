@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using WhisperJot.Core.Transcription;
+
 namespace WhisperJot.Core.Session;
 
 /// <summary>Where the user was dictating into when the session began.</summary>
@@ -45,6 +47,15 @@ public sealed record DictationContext(
     /// ready (after an unlock) is not where the user was dictating.
     /// </summary>
     public bool CopyOnly { get; init; }
+
+    /// <summary>
+    /// The user pressed Retry on this recording. What comes back is never
+    /// refused for the language it is in: they asked, and they will read it.
+    /// </summary>
+    public bool WasAskedForAgain { get; init; }
+
+    /// <summary>Whether an answer could be what the user said (<see cref="SpokenLanguages.CouldHaveWritten"/>).</summary>
+    internal bool Accepts(string text, SpokenLanguages languages) => WasAskedForAgain || languages.CouldHaveWritten(text);
 }
 
 /// <summary>A finished transcription.</summary>

@@ -94,14 +94,28 @@
       </Border>
       <InfoBar x:Name="KeyBar" IsOpen="False" Closed="OnKeyBarClosed" />
 
+      <TextBlock Text="Languages" Style="{StaticResource JotSectionStyle}" />
+      <controls:SettingCard Glyph="&#xE774;" Header="Languages you speak"
+                            Description="Choose every language you dictate in. An answer written in another alphabet is asked for again and never typed, and services that can be told the language are. With none chosen, the model decides from the sound alone, which for a word or two can go wrong.">
+        <DropDownButton x:Name="SpokenButton" MinWidth="{StaticResource JotPickerMinWidth}" AutomationProperties.Name="Languages you speak">
+          <DropDownButton.Flyout>
+            <Flyout Placement="Bottom">
+              <ListView x:Name="SpokenList" SelectionMode="Multiple" DisplayMemberPath="Name" MaxHeight="{StaticResource JotLanguageListHeight}"
+                        SelectionChanged="OnSpokenChanged" AutomationProperties.Name="Languages you speak" />
+            </Flyout>
+          </DropDownButton.Flyout>
+        </DropDownButton>
+      </controls:SettingCard>
+      <InfoBar x:Name="UnheardBar" Severity="Warning" IsClosable="False" IsOpen="False" />
+
       <TextBlock Text="On this PC" Style="{StaticResource JotSectionStyle}" />
       <InfoBar x:Name="NoEngineBar" Severity="Informational" IsClosable="False" IsOpen="False" Title="Not in this build"
                Message="This copy of the app was built without its on-device engine, so models can't run on this PC. Cloud services work as usual." />
       <StackPanel x:Name="LocalPanel" Spacing="{StaticResource JotSpacingXxs}">
-        <controls:SettingCard Glyph="&#xE774;" Header="Language you dictate in"
-                              Description="Puts the models that know it first, and tells them. Cloud services detect it themselves.">
+        <controls:SettingCard Glyph="&#xE774;" Header="Language for models on this PC"
+                              Description="Puts the models that know it first, and tells them.">
           <ComboBox x:Name="LanguagePicker" MinWidth="{StaticResource JotPickerMinWidth}" SelectionChanged="OnLanguageChanged"
-                    AutomationProperties.Name="Language you dictate in" />
+                    AutomationProperties.Name="Language for models on this PC" />
         </controls:SettingCard>
 
         <!-- Arrow keys only move: passing a model on the way to another must not choose, load and re-send to it. -->

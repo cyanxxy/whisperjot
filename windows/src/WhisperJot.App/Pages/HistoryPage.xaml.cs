@@ -119,10 +119,11 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         var now = DateTimeOffset.Now;
         var rows = new List<HistoryRow>();
         string? lastDay = null;
+        var chosen = _services.Settings.Current.TranscriptionProvider;
         foreach (var record in _services.History.Records(query.Length == 0 ? null : query))
         {
             var day = HistoryRowPresenter.Day(record.StartedAt.ToLocalTime(), now, CultureInfo.CurrentCulture);
-            rows.Add(new HistoryRow(record, day == lastDay ? "" : day, now));
+            rows.Add(new HistoryRow(record, day == lastDay ? "" : day, now, chosen));
             lastDay = day;
         }
         return rows;

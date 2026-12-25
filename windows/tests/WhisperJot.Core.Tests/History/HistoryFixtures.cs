@@ -17,6 +17,7 @@ using Microsoft.Extensions.Time.Testing;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Network;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.Tests.History;
@@ -54,6 +55,8 @@ internal sealed class ScriptedTranscription : ITranscriptionService
 
     public int CallCount => _calls.Count;
 
+    public DictationContext? SeenContext { get; private set; }
+
     public void Answer(string folder, Func<TranscriptionResult> answer) => _answers[Path.GetFileName(folder)] = answer;
 
     public void AnswerAll(Func<TranscriptionResult> answer)
@@ -67,6 +70,7 @@ internal sealed class ScriptedTranscription : ITranscriptionService
     {
         var key = Path.GetFileName(Path.GetDirectoryName(pcmPath)) ?? "";
         _calls.Enqueue(key);
+        SeenContext = context;
         var answer = _answers.TryGetValue(key, out var scripted) ? scripted : _fallback;
         return Task.FromResult(answer());
     }
@@ -109,6 +113,9 @@ public abstract class RetryFixture : IDisposable
 
     internal int RetentionDays { get; set; } = 7;
 
+    /// <summary>The service chosen now.</summary>
+    internal TranscriptionProvider Chosen { get; set; } = TranscriptionProvider.Gemini;
+
     public void Dispose()
     {
         Dispose(disposing: true);
@@ -123,10 +130,11 @@ public abstract class RetryFixture : IDisposable
         }
     }
 
-    internal RetryQueue MakeQueue() => new(Store, Stub, Network, () => RetentionDays, Clock);
+    internal RetryQueue MakeQueue() => new(Store, Stub, Network, () => RetentionDays, () => Chosen, Clock);
 
     internal string MakeRow(
-        SessionStatus status, string? code = null, string? transcript = null, bool audio = true, double ageSeconds = 600)
+        SessionStatus status, string? code = null, string? transcript = null, bool audio = true, double ageSeconds = 600,
+        TranscriptionProvider? madeFor = null)
     {
         var meta = new SessionMeta
         {
@@ -137,6 +145,7 @@ public abstract class RetryFixture : IDisposable
             RawTranscript = transcript,
             CleanedTranscript = transcript,
             AudioDurationSeconds = 3,
+            Provider = madeFor?.StableId(),
         };
         var folder = Path.Combine(Layout.RecordingsRoot, meta.Id.ToString("D"));
         Directory.CreateDirectory(folder);

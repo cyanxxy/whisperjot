@@ -56,8 +56,8 @@ public static class OpenAIApi
     /// json-only restriction documented for <c>gpt-4o-transcribe</c>/<c>-mini</c>
     /// does not apply to <c>gpt-transcribe</c>, which also supports
     /// <c>stream=true</c> (api/reference .../transcriptions/create, read
-    /// 2026-11-05). <c>temperature</c> is undocumented for it and left out. No
-    /// language: automatic detection, as on every other path.
+    /// 2026-11-05). <c>temperature</c> is undocumented for it and left out.
+    /// <c>languages[]</c> is added from Settings (<see cref="SpokenLanguages.HintFields"/>).
     /// </summary>
     public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords) =>
         [("model", model), ("response_format", "json"), .. Keywords(keywords).Select(k => ("keywords[]", k))];
@@ -101,6 +101,7 @@ public sealed class OpenAIEngine : ITranscriptionEngine
 {
     private readonly EngineHttp _http;
     private readonly Func<string?> _modelOverride;
+    private readonly Func<SpokenLanguages> _languages;
 
     /// <summary>Creates the engine.</summary>
     /// <param name="http">A shared client with an infinite timeout.</param>
@@ -109,15 +110,18 @@ public sealed class OpenAIEngine : ITranscriptionEngine
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
     /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    /// <param name="languages">The languages the user dictates in, read per request; null for none chosen.</param>
     public OpenAIEngine(
         HttpClient http,
         Func<string?> apiKey,
         Func<string?>? modelOverride = null,
         TimeProvider? time = null,
         ILogger<OpenAIEngine>? logger = null,
-        INetworkReachability? network = null)
+        INetworkReachability? network = null,
+        Func<SpokenLanguages>? languages = null)
     {
         _modelOverride = modelOverride ?? (() => null);
+        _languages = languages ?? (() => SpokenLanguages.Automatic);
         _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
     }
 
@@ -139,20 +143,23 @@ public sealed class OpenAIEngine : ITranscriptionEngine
         // is 19 MB as WAV — inside the cap, but with almost nothing to spare.
         AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.OpenAI);
 
-        var form = new Multipart();
-        foreach (var (name, value) in OpenAIApi.FormFields(model, keywords))
+        var body = await SpokenLanguages.SendingAsync(_languages().HintFields(TranscriptionProvider.OpenAI), async hints =>
         {
-            form.Field(name, value);
-        }
-        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
-        var body = await _http.PostAsync(
-                new Uri(OpenAIApi.Host, "v1/audio/transcriptions"),
-                form,
-                deadline,
-                model,
-                (status, data) => OpenAIApi.HttpError(status, data, model),
-                cancellationToken)
-            .ConfigureAwait(false);
+            var form = new Multipart();
+            foreach (var (name, value) in OpenAIApi.FormFields(model, keywords).Concat(hints))
+            {
+                form.Field(name, value);
+            }
+            form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+            return await _http.PostAsync(
+                    new Uri(OpenAIApi.Host, "v1/audio/transcriptions"),
+                    form,
+                    deadline,
+                    model,
+                    (status, data) => OpenAIApi.HttpError(status, data, model),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return OpenAIApi.ExtractText(body);
     }
 

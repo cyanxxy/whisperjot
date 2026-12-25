@@ -45,14 +45,18 @@ internal sealed record InteractionsGenerationConfig(
     [property: JsonPropertyName("transcription_config")] TranscriptionConfig TranscriptionConfig);
 
 /// <summary>
-/// The only transcription config the app ever builds. It has NO language field
-/// on purpose: verified 2026-08-20, <c>{"mode":"smart","language_codes":["en-US"]}</c>
-/// returns verbatim output with HTTP 200 and no error, silently disabling smart
-/// mode. The published example pairs them, which is how that would ship.
+/// The only transcription config the app ever builds. <c>language_codes</c> is
+/// never sent in smart mode: verified 2026-08-20,
+/// <c>{"mode":"smart","language_codes":["en-US"]}</c> returns verbatim output with
+/// HTTP 200 and no error, silently disabling smart mode. The published example
+/// pairs them, which is how that would ship. Word for word there is nothing to
+/// disable, and the field is a documented hint: an array of BCP-47 codes
+/// (docs/transcribe, read 2026-12-25).
 /// </summary>
 internal sealed record TranscriptionConfig(
     [property: JsonPropertyName("mode")] string? Mode,
-    [property: JsonPropertyName("custom_vocabulary")] IReadOnlyList<string>? CustomVocabulary);
+    [property: JsonPropertyName("custom_vocabulary")] IReadOnlyList<string>? CustomVocabulary,
+    [property: JsonPropertyName("language_codes")] IReadOnlyList<string>? LanguageCodes = null);
 
 /// <summary>POST v1beta/models/{model}:generateContent.</summary>
 internal sealed record GenerateContentRequest(

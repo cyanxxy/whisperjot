@@ -17,6 +17,7 @@ using WhisperJot.Core.History;
 using WhisperJot.Core.Network;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.History;
@@ -155,6 +156,41 @@ public sealed class RetryQueueTests : RetryFixture
 
         Assert.Equal(SessionStatus.Failed, Meta(broken).Status);
         Assert.Equal("audio_unreadable", Meta(broken).ErrorCode);
+    }
+
+    // MARK: Whose recording it is
+
+    /// <summary>Switching services must not hand the new one audio that was meant for another, or for this PC alone.</summary>
+    [Fact]
+    public async Task A_recording_waits_for_the_service_it_was_made_for()
+    {
+        var local = MakeRow(SessionStatus.QueuedForRetry, "offline", madeFor: TranscriptionProvider.Parakeet);
+        var before = MakeRow(SessionStatus.QueuedForRetry, "offline");
+        Chosen = TranscriptionProvider.OpenAI;
+        using var queue = MakeQueue();
+
+        await queue.DrainAsync(DrainTrigger.ApiKeyChanged, TestContext.Current.CancellationToken);
+
+        Assert.Equal((SessionStatus.QueuedForRetry, "offline", null), (Meta(local).Status, Meta(local).ErrorCode, Meta(local).RetryAttempts));
+        Assert.Equal(SessionStatus.Recovered, Meta(before).Status); // from before services were recorded
+
+        Chosen = TranscriptionProvider.Parakeet;
+        await queue.DrainAsync(DrainTrigger.ApiKeyChanged, TestContext.Current.CancellationToken);
+        Assert.Equal(SessionStatus.Recovered, Meta(local).Status);
+        Assert.False(Stub.SeenContext?.WasAskedForAgain);
+    }
+
+    [Fact]
+    public async Task Retry_sends_it_to_the_service_chosen_now()
+    {
+        var row = MakeRow(SessionStatus.QueuedForRetry, "offline", madeFor: TranscriptionProvider.Parakeet);
+        Chosen = TranscriptionProvider.OpenAI;
+        using var queue = MakeQueue();
+
+        Assert.Equal(RetryOutcome.Recovered, await queue.RetrySingleAsync(Record(row), TestContext.Current.CancellationToken));
+
+        Assert.Equal(TranscriptionProvider.OpenAI.StableId(), Meta(row).Provider);
+        Assert.True(Stub.SeenContext?.WasAskedForAgain);
     }
 
     // MARK: Walls
@@ -681,7 +717,7 @@ public sealed class RetryQueueTests : RetryFixture
 /// <summary>Crash recovery classifies like the queue.</summary>
 public sealed class RecoveryScannerTests : RetryFixture
 {
-    private RecoveryScanner Scanner() => new(Store, Stub, Clock.GetUtcNow(), () => RetentionDays);
+    private RecoveryScanner Scanner() => new(Store, Stub, Clock.GetUtcNow(), () => RetentionDays, () => Chosen);
 
     [Fact]
     public async Task An_auth_failure_is_not_waiting_for_network()
@@ -711,6 +747,15 @@ public sealed class RecoveryScannerTests : RetryFixture
         await Scanner().ScanAndRecoverAsync(TestContext.Current.CancellationToken);
         Assert.Equal(SessionStatus.QueuedForRetry, Meta(row).Status);
         Assert.Equal("offline", Meta(row).ErrorCode);
+    }
+
+    [Fact]
+    public async Task An_interrupted_recording_made_for_another_service_is_manual_only()
+    {
+        var row = MakeRow(SessionStatus.Recording, madeFor: TranscriptionProvider.Parakeet);
+        await Scanner().ScanAndRecoverAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, Stub.CallCount);
+        Assert.Equal("recovered", Meta(row).ErrorCode);
     }
 
     [Fact]

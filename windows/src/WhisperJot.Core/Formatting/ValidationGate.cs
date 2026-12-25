@@ -59,6 +59,23 @@ public static partial class ValidationGate
     };
 
     /// <summary>
+    /// Words that negate on their own, in the languages that have such a word.
+    /// A contraction arrives in two pieces: "don't" is "don" and "t".
+    /// </summary>
+    private static readonly HashSet<string> Negations = new(StringComparer.Ordinal)
+    {
+        "not", "never", "no", "cannot", "t", "don", "doesn", "didn", "won", "wouldn", "shouldn", "couldn", "isn", "aren",
+        "wasn", "weren", "hasn", "haven", "hadn", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
+        "nunca", "jamás", "niet", "geen", "nooit", "non", "não", "не", "никогда",
+    };
+
+    private static readonly HashSet<string> NegationCompany = new(StringComparer.Ordinal)
+    {
+        "do", "does", "did", "can", "will", "would", "should", "could", "is", "are", "was", "were", "has", "have", "had",
+        "um", "uh", "uhm", "er", "erm", "ah", "hmm",
+    };
+
+    /// <summary>
     /// Strips model artifacts that are not failures: code fences,
     /// "CLEAN:"/"Transcript:" labels and wrapping quotes.
     /// </summary>
@@ -115,6 +132,10 @@ public static partial class ValidationGate
         {
             return GateVerdict.Ok;
         }
+        if (LostNegation(rawWords, cleanWords))
+        {
+            return GateVerdict.Fail("negation_lost");
+        }
 
         var ratio = (double)cleanWords.Count / rawWords.Count;
         // Expansion is most dangerous on short raws (hallucinated content), so the
@@ -139,6 +160,20 @@ public static partial class ValidationGate
             return GateVerdict.Fail($"content_divergence_c{Format(containment)}_t{Format(trigram)}");
         }
         return GateVerdict.Ok;
+    }
+
+    /// <summary>
+    /// "Do not send it" → "Send it": every other check passes, and the message
+    /// says the opposite. Only when the negation is all that went, give or take
+    /// a filler: a self-correction ("don't — actually, do send it") takes other
+    /// words with it.
+    /// </summary>
+    private static bool LostNegation(List<string> raw, List<string> cleaned)
+    {
+        var removed = raw.Except(cleaned, StringComparer.Ordinal).ToList();
+        return removed.Exists(Negations.Contains)
+            && removed.TrueForAll(word => Negations.Contains(word) || NegationCompany.Contains(word))
+            && cleaned.Except(raw, StringComparer.Ordinal).All(NegationCompany.Contains);
     }
 
     /// <summary>

@@ -23,7 +23,7 @@ namespace WhisperJot.Core.Audio;
 /// nothing was recorded between the notice and the new engine's first buffer.
 /// </param>
 /// <param name="PeakLevel">
-/// Peak metered level on the 0…1 scale of <see cref="IAudioCapture.LevelChanged"/>.
+/// Peak metered level on the scale of <see cref="IAudioCapture.LevelChanged"/>.
 /// Distinguishes "held the key in silence" from "spoke but the transcript came
 /// back empty" (F9a vs F9b).
 /// </param>
@@ -46,7 +46,7 @@ public sealed record AudioCaptureResult(
 public interface IAudioCapture
 {
     /// <summary>
-    /// The metered level in 0…1, about ten times a second: the rate the
+    /// The metered level (<see cref="AudioLevelCurve"/>), about ten times a second: the rate the
     /// coordinator's noise thresholds and trailing-capture timing assume.
     /// </summary>
     event EventHandler<AudioLevelEventArgs>? LevelChanged;

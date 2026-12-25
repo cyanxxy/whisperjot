@@ -73,7 +73,7 @@ public sealed partial class DictationPage : UserControl, IWindowPage
         SoundsToggle.IsOn = settings.SoundsEnabled;
         RestingToggle.IsOn = settings.ShowIdleIndicator;
         LearnToggle.IsOn = settings.LearnFromEdits;
-        NoiseToggle.IsOn = settings.ExperimentalNoiseHandling;
+        NoiseToggle.IsOn = settings.NoiseHandling;
         GateToggle.IsEnabled = _services.HasSpeechDetector;
         GateToggle.IsOn = _services.HasSpeechDetector && settings.SpeechGate;
         // What does nothing shows as off, not as a greyed-out on; the choice is kept for later.
@@ -105,7 +105,7 @@ public sealed partial class DictationPage : UserControl, IWindowPage
 
     private void OnLearnToggled(object sender, RoutedEventArgs e) => Update(s => s with { LearnFromEdits = LearnToggle.IsOn });
 
-    private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(s => s with { ExperimentalNoiseHandling = NoiseToggle.IsOn });
+    private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(s => s with { NoiseHandling = NoiseToggle.IsOn });
 
     private void OnGateToggled(object sender, RoutedEventArgs e) => Update(s => s with { SpeechGate = GateToggle.IsOn });
 

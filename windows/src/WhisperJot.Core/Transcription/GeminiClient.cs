@@ -66,12 +66,27 @@ public sealed class GeminiClient
     /// surface from generateContent, with its own envelope and the model named in
     /// the body. It is the only place <see cref="TranscriptionMode.Smart"/> works.
     /// </summary>
-    public async Task<string> TranscribeInteractionAsync(
+    /// <remarks>
+    /// Once any words have arrived, nothing after them can cost the user those
+    /// words: a failed round (HTTP, timeout or parse), a deadline that runs out,
+    /// or a server still asking to continue after the last round all return what
+    /// is in hand, marked partial so History says words may be missing.
+    /// </remarks>
+    /// <param name="audio">The encoded recording.</param>
+    /// <param name="model">The model.</param>
+    /// <param name="endpoint">The configured endpoint.</param>
+    /// <param name="mode">Verbatim or smart.</param>
+    /// <param name="customVocabulary">Words to listen for.</param>
+    /// <param name="languageCodes">The languages spoken; only sent word for word.</param>
+    /// <param name="deadline">The budget for every round together.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    public async Task<EngineTranscript> TranscribeInteractionAsync(
         AudioUpload audio,
         string model,
         Uri endpoint,
         TranscriptionMode mode,
         IReadOnlyList<string> customVocabulary,
+        IReadOnlyList<string> languageCodes,
         TimeSpan deadline,
         CancellationToken cancellationToken)
     {
@@ -88,6 +103,7 @@ public sealed class GeminiClient
         var started = _time.GetTimestamp();
         var transcript = new StringBuilder();
         string? token = null;
+        bool HasWords() => !string.IsNullOrWhiteSpace(transcript.ToString());
         for (var round = 0; round <= MaxContinuations; round++)
         {
             var remaining = deadline - _time.GetElapsedTime(started);
@@ -96,16 +112,17 @@ public sealed class GeminiClient
                 // Out of time with words in hand: they are the answer. Throwing here
                 // would discard a transcript we already hold.
                 TranscriptionLog.InteractionContinuationDeadline(_logger, round);
-                break;
+                return HasWords()
+                    ? new EngineTranscript(transcript.ToString(), IsPartial: true)
+                    : throw new TranscriptionException(TranscriptionErrorKind.Timeout);
             }
-            var body = BuildInteractionsBody(audio, model, mode, customVocabulary, token);
-            var reply = await PostAsync(
-                    "v1beta/interactions", body, endpoint, remaining, model, modelIsInPath: false, cancellationToken)
-                .ConfigureAwait(false);
-
             GeminiResponses.InteractionResponse response;
             try
             {
+                var body = BuildInteractionsBody(audio, model, mode, customVocabulary, languageCodes, token);
+                var reply = await PostAsync(
+                        "v1beta/interactions", body, endpoint, remaining, model, modelIsInPath: false, cancellationToken)
+                    .ConfigureAwait(false);
                 response = GeminiResponses.ParseInteraction(reply, model);
             }
             catch (TranscriptionException e)
@@ -113,20 +130,23 @@ public sealed class GeminiClient
                 TranscriptionLog.InteractionNotUsable(_logger, model, e.Kind);
                 // A failure on a CONTINUATION must not cost the user the part that
                 // already arrived.
-                if (transcript.Length > 0)
+                if (HasWords())
                 {
-                    break;
+                    return new EngineTranscript(transcript.ToString(), IsPartial: true);
                 }
                 throw;
             }
             transcript.Append(response.Text);
             if (response.ContinuationToken is not { } next)
             {
-                return transcript.ToString();
+                return new EngineTranscript(transcript.ToString(), response.CutShort);
             }
             token = next;
         }
-        return transcript.ToString();
+        // Still asked to continue after the last round: the tail is missing.
+        return HasWords()
+            ? new EngineTranscript(transcript.ToString(), IsPartial: true)
+            : throw new TranscriptionException(TranscriptionErrorKind.Network, "interaction_continuation_exhausted");
     }
 
     /// <summary>
@@ -171,9 +191,10 @@ public sealed class GeminiClient
         string model,
         TranscriptionMode mode,
         IReadOnlyList<string> customVocabulary,
+        IReadOnlyList<string> languageCodes,
         string? continuationToken = null)
     {
-        var config = BuildTranscriptionConfig(mode, customVocabulary);
+        var config = BuildTranscriptionConfig(mode, customVocabulary, languageCodes);
         var request = new InteractionsRequest(
             model,
             [new InteractionsAudioInput("audio", audio.MimeType, Convert.ToBase64String(audio.Data.Span))],
@@ -185,16 +206,19 @@ public sealed class GeminiClient
     /// <summary>
     /// The ONLY place a transcription config is built. Verbatim is the server
     /// default (omitting the field is byte-identical to sending it), so it is
-    /// omitted unless vocabulary rides along. Vocabulary is orthogonal to the
-    /// mode: it biases the recogniser either way.
+    /// omitted unless something rides along. Vocabulary is orthogonal to the
+    /// mode: it biases the recogniser either way. Languages are not: smart mode
+    /// is silently switched off by them (<see cref="TranscriptionConfig"/>).
     /// </summary>
-    internal static TranscriptionConfig? BuildTranscriptionConfig(TranscriptionMode mode, IReadOnlyList<string> customVocabulary)
+    internal static TranscriptionConfig? BuildTranscriptionConfig(
+        TranscriptionMode mode, IReadOnlyList<string> customVocabulary, IReadOnlyList<string> languageCodes)
     {
         var vocabulary = customVocabulary.Count == 0 ? null : customVocabulary;
+        var languages = languageCodes.Count == 0 ? null : languageCodes;
         return mode switch
         {
             TranscriptionMode.Smart => new TranscriptionConfig("smart", vocabulary),
-            _ => vocabulary is null ? null : new TranscriptionConfig(null, vocabulary),
+            _ => vocabulary is null && languages is null ? null : new TranscriptionConfig(null, vocabulary, languages),
         };
     }
 

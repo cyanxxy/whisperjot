@@ -41,7 +41,7 @@ public sealed class GeminiClientTests : IDisposable
     [Fact]
     public void Interactions_body_has_the_documented_shape()
     {
-        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "gemini-transcribe-1", TranscriptionMode.Smart, ["Kubernetes"]));
+        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "gemini-transcribe-1", TranscriptionMode.Smart, ["Kubernetes"], []));
 
         var expected = JsonNode.Parse("""
             {"model":"gemini-transcribe-1",
@@ -54,7 +54,7 @@ public sealed class GeminiClientTests : IDisposable
     [Fact]
     public void Verbatim_without_vocabulary_omits_the_generation_config()
     {
-        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "m", TranscriptionMode.Verbatim, []))?.AsObject();
+        var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "m", TranscriptionMode.Verbatim, [], []))?.AsObject();
 
         Assert.NotNull(body);
         Assert.False(body.ContainsKey("generation_config"));
@@ -81,11 +81,11 @@ public sealed class GeminiClientTests : IDisposable
     {
         _handler.Respond(HttpStatusCode.OK, Completed);
 
-        var text = await Client().TranscribeInteractionAsync(
-            FakeEncoder.Upload, "gemini-transcribe-1", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+        var heard = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "gemini-transcribe-1", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
         var request = Assert.Single(_handler.Requests);
-        Assert.Equal("Hello.", text);
+        Assert.Equal(new EngineTranscript("Hello."), heard);
         Assert.Equal(new Uri("https://generativelanguage.googleapis.com/v1beta/interactions"), request.Uri);
         Assert.Equal("secret-key", request.Headers["x-goog-api-key"]);
         Assert.DoesNotContain("key=", request.Uri.Query, StringComparison.Ordinal);
@@ -99,10 +99,10 @@ public sealed class GeminiClientTests : IDisposable
             .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"part one "}]}]}""")
             .Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"and the rest"}]}]}""");
 
-        var text = await Client().TranscribeInteractionAsync(
-            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+        var heard = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        Assert.Equal("part one and the rest", text);
+        Assert.Equal(new EngineTranscript("part one and the rest"), heard);
         Assert.Equal(2, _handler.Requests.Count);
         // The token is a top-level request field, and the audio is sent again with
         // it: the token resumes a decode OF that audio.
@@ -121,10 +121,10 @@ public sealed class GeminiClientTests : IDisposable
             .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}""")
             .Respond(HttpStatusCode.OK, """{"status":"failed","errors":[{"code":"invalid_request","message":"Bad continuation."}]}""");
 
-        var text = await Client().TranscribeInteractionAsync(
-            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+        var heard = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        Assert.Equal("the first half", text);
+        Assert.Equal(new EngineTranscript("the first half", IsPartial: true), heard);
     }
 
     [Fact]
@@ -135,11 +135,25 @@ public sealed class GeminiClientTests : IDisposable
             _handler.Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"t","steps":[{"type":"model_output","content":[{"type":"text","text":"x"}]}]}""");
         }
 
-        var text = await Client().TranscribeInteractionAsync(
-            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None);
+        var heard = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        Assert.Equal("xxxxx", text);
+        Assert.Equal(new EngineTranscript("xxxxx", IsPartial: true), heard);
         Assert.Equal(5, _handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_resumed_decode_that_never_answers_keeps_the_part_that_already_arrived()
+    {
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"requires_continuation","continuation_token":"tok-1","steps":[{"type":"model_output","content":[{"type":"text","text":"the first half"}]}]}""")
+            .Hang();
+
+        var heard = await Clock.DriveAsync(
+            Client().TranscribeInteractionAsync(FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None),
+            _time);
+
+        Assert.Equal(new EngineTranscript("the first half", IsPartial: true), heard);
     }
 
     [Fact]
@@ -162,10 +176,10 @@ public sealed class GeminiClientTests : IDisposable
             .Respond(HttpStatusCode.OK, Completed);
 
         var text = await Clock.DriveAsync(
-            Client().TranscribeInteractionAsync(FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], TimeSpan.FromSeconds(30), CancellationToken.None),
+            Client().TranscribeInteractionAsync(FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None),
             _time);
 
-        Assert.Equal("Hello.", text);
+        Assert.Equal("Hello.", text.Text);
         Assert.Equal(2, _handler.Requests.Count);
     }
 

@@ -89,6 +89,20 @@ public sealed class DictationCoordinatorNoiseTests
         Assert.Equal(1, h.Capture.StopCount);
     }
 
+    /// <summary>A mic's own hiss clears the absolute gate, and every model invents words for it.</summary>
+    [Fact]
+    public void Quiet_sound_that_never_varies_is_not_sent()
+    {
+        using var h = new CoordinatorHarness(noiseHandling: true);
+        h.Capture.Result = new AudioCaptureResult(48_000, TimeSpan.FromSeconds(3), [], PeakLevel: 0.1f);
+        Begin(h);
+        HearRoom(h, 0.1f);
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal(0, h.Transcription.Calls);
+        Assert.Equal(new Done(DictationOutcome.Silent), h.State);
+    }
+
     [Fact]
     public void Quiet_speech_above_a_quiet_room_is_not_discarded()
     {

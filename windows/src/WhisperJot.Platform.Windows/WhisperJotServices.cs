@@ -134,7 +134,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             ContextProvider = ForegroundWindow.CaptureContext,
             Time = time,
-            NoiseHandlingEnabled = () => Settings.Current.ExperimentalNoiseHandling,
+            NoiseHandlingEnabled = () => Settings.Current.NoiseHandling,
+            CurrentProvider = () => Settings.Current.TranscriptionProvider,
             SecureFieldProbe = focus.IsPasswordFieldFocusedAsync,
             Logger = loggers.CreateLogger<DictationCoordinator>(),
         });
@@ -143,12 +144,14 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Coordinator.Changed += OnCoordinatorChanged;
 
         RetryQueue = new RetryQueue(
-            History, Transcription, _network, () => Settings.Current.AudioRetentionDays, time, loggers.CreateLogger<RetryQueue>())
+            History, Transcription, _network, () => Settings.Current.AudioRetentionDays,
+            () => Settings.Current.TranscriptionProvider, time, loggers.CreateLogger<RetryQueue>())
         {
             ActiveSessionFolder = () => Coordinator.ActiveSessionFolder,
         };
         Recovery = new RecoveryScanner(
-            History, Transcription, time.GetUtcNow(), () => Settings.Current.AudioRetentionDays, loggers.CreateLogger<RecoveryScanner>());
+            History, Transcription, time.GetUtcNow(), () => Settings.Current.AudioRetentionDays,
+            () => Settings.Current.TranscriptionProvider, loggers.CreateLogger<RecoveryScanner>());
 
         _time = time;
         _retention = new RetentionPolicy(Layout, time, loggers.CreateLogger<RetentionPolicy>());
@@ -355,7 +358,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public IReadOnlyList<GgufModel> Imported => _imported ??= Imports.List();
 
     /// <summary>The language on-device models are chosen by and told.</summary>
-    public string DictationLanguage => DictationLanguages.Resolve(Settings.Current.DictationLanguage, DictationLanguages.System());
+    public string DictationLanguage => DictationLanguages.InUse(Settings.Current, DictationLanguages.System());
 
     /// <summary>The model an on-device service runs; null when the chosen one is gone, and for a cloud service.</summary>
     public GgufModel? ChosenLocalModel(TranscriptionProvider provider) => provider.RunsOnThisPc()
@@ -473,10 +476,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     {
         if (ChosenLocalModel(Settings.Current.TranscriptionProvider)?.Id == model.Id)
         {
-            // Dictations made before the download failed "model", and ones a cloud
-            // service refused may be why it was chosen: as on macOS, the model's
-            // arrival lifts what a new key would. With another service chosen there
-            // is nothing to re-send, and it would go to that service.
+            // Dictations made before the download failed "model": as on macOS, the
+            // model's arrival lifts what a new key would.
             RetryQueue.RequestDrain(DrainTrigger.ApiKeyChanged);
         }
         PrewarmIfChosen(Settings.Current);
@@ -532,6 +533,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Func<string?> Key(SecretAccount account) => () => Secrets.Read(account);
         Func<string?> Pinned(TranscriptionProvider provider) => () => Settings.Current.ModelOverride(provider);
         bool Clean() => Settings.Current.SmartTranscription;
+        SpokenLanguages Languages() => new(Settings.Current.SpokenLanguageCodes);
         EngineTranscriptionService Service(ITranscriptionEngine engine, IAudioEncoder encoder) => new(
             engine, encoder, cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
             loggers.CreateLogger<EngineTranscriptionService>());
@@ -546,7 +548,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                 // against roughly half that as FLAC.
                 [TranscriptionProvider.OpenAI] = Service(
                     new OpenAIEngine(_http, Key(SecretAccount.OpenAI), Pinned(TranscriptionProvider.OpenAI), time,
-                        loggers.CreateLogger<OpenAIEngine>(), _network),
+                        loggers.CreateLogger<OpenAIEngine>(), _network, Languages),
                     flac),
                 // FLAC for the three that document it, as on macOS: half the bytes.
                 [TranscriptionProvider.Microsoft] = Service(
@@ -555,16 +557,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
                     flac),
                 [TranscriptionProvider.ElevenLabs] = Service(
                     new ElevenLabsEngine(_http, Key(SecretAccount.ElevenLabs), Clean, Pinned(TranscriptionProvider.ElevenLabs), time,
-                        loggers.CreateLogger<ElevenLabsEngine>(), _network),
+                        loggers.CreateLogger<ElevenLabsEngine>(), _network, Languages),
                     flac),
                 [TranscriptionProvider.Xai] = Service(
                     new GrokEngine(_http, Key(SecretAccount.Xai), Clean, Pinned(TranscriptionProvider.Xai), time,
-                        loggers.CreateLogger<GrokEngine>(), _network),
+                        loggers.CreateLogger<GrokEngine>(), _network, Languages),
                     flac),
                 // WAV, which every vendor behind it takes; FLAC for Google's models, as OpenRouterApi.SendsWav says.
                 [TranscriptionProvider.OpenRouter] = Service(
                     new OpenRouterEngine(_http, Key(SecretAccount.OpenRouter), Pinned(TranscriptionProvider.OpenRouter), time,
-                        loggers.CreateLogger<OpenRouterEngine>(), _network),
+                        loggers.CreateLogger<OpenRouterEngine>(), _network, Languages),
                     new OpenRouterEncoder(() => OpenRouterApi.ResolveModel(Settings.Current.ModelOverride(TranscriptionProvider.OpenRouter)))),
                 // WAV: the only container Meta's file endpoint takes.
                 [TranscriptionProvider.Meta] = Service(

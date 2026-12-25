@@ -17,6 +17,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -52,7 +53,8 @@ public static class GrokApi
     /// The form fields, in order; the caller appends <c>file</c> LAST, since
     /// "fields sent after file may be ignored". <c>filler_words</c> follows
     /// Smart transcription: off (the API's default) drops "uh"/"um".
-    /// <c>language</c> is omitted for automatic detection, as on every other path.
+    /// <c>language</c> is added from Settings when there is one language
+    /// (<see cref="SpokenLanguages.HintFields"/>).
     /// </summary>
     public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords, bool clean) =>
         [("model", model), ("filler_words", clean ? "false" : "true"), .. Keyterms(keywords).Select(k => ("keyterm", k))];
@@ -107,6 +109,7 @@ public sealed class GrokEngine : ITranscriptionEngine
     private readonly EngineHttp _http;
     private readonly Func<bool> _clean;
     private readonly Func<string?> _modelOverride;
+    private readonly Func<SpokenLanguages> _languages;
 
     /// <summary>Creates the engine.</summary>
     /// <param name="http">A shared client with an infinite timeout.</param>
@@ -116,6 +119,7 @@ public sealed class GrokEngine : ITranscriptionEngine
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
     /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    /// <param name="languages">The languages the user dictates in, read per request; null for none chosen.</param>
     public GrokEngine(
         HttpClient http,
         Func<string?> apiKey,
@@ -123,11 +127,13 @@ public sealed class GrokEngine : ITranscriptionEngine
         Func<string?>? modelOverride = null,
         TimeProvider? time = null,
         ILogger<GrokEngine>? logger = null,
-        INetworkReachability? network = null)
+        INetworkReachability? network = null,
+        Func<SpokenLanguages>? languages = null)
     {
         _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
         _clean = clean;
         _modelOverride = modelOverride ?? (() => null);
+        _languages = languages ?? (() => SpokenLanguages.Automatic);
     }
 
     /// <inheritdoc />
@@ -137,20 +143,23 @@ public sealed class GrokEngine : ITranscriptionEngine
     public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var model = ModelId;
-        var form = new Multipart();
-        foreach (var (name, value) in GrokApi.FormFields(model, keywords, _clean()))
+        var body = await SpokenLanguages.SendingAsync(_languages().HintFields(TranscriptionProvider.Xai), async hints =>
         {
-            form.Field(name, value);
-        }
-        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
-        var body = await _http.PostAsync(
-                new Uri(GrokApi.Host, "v1/stt"),
-                form,
-                deadline,
-                model,
-                (status, data) => GrokApi.HttpError(status, data, model),
-                cancellationToken)
-            .ConfigureAwait(false);
+            var form = new Multipart();
+            foreach (var (name, value) in GrokApi.FormFields(model, keywords, _clean()).Concat(hints))
+            {
+                form.Field(name, value);
+            }
+            form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+            return await _http.PostAsync(
+                    new Uri(GrokApi.Host, "v1/stt"),
+                    form,
+                    deadline,
+                    model,
+                    (status, data) => GrokApi.HttpError(status, data, model),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return GrokApi.ExtractText(body);
     }
 

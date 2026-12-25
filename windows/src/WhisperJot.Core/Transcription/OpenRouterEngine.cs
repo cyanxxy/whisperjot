@@ -87,7 +87,8 @@ public static class OpenRouterApi
     /// <summary>
     /// The multipart fields before the file. <c>json</c>, the format parsed
     /// here (the multipart form rejects <c>text</c>, <c>srt</c> and <c>vtt</c>).
-    /// No language: automatic detection, as on every other path. No routing
+    /// <c>language</c> is added from Settings when there is one
+    /// (<see cref="SpokenLanguages.HintFields"/>). No routing
     /// preferences: OpenRouter merges the account's own privacy settings into
     /// every request, and forcing one here could leave a model with no provider.
     /// </summary>
@@ -328,6 +329,7 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
 {
     private readonly EngineHttp _http;
     private readonly Func<string?> _modelOverride;
+    private readonly Func<SpokenLanguages> _languages;
 
     /// <summary>
     /// The models that refused keyterms this run. The resend without them is
@@ -343,15 +345,18 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
     /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    /// <param name="languages">The languages the user dictates in, read per request; null for none chosen.</param>
     public OpenRouterEngine(
         HttpClient http,
         Func<string?> apiKey,
         Func<string?>? modelOverride = null,
         TimeProvider? time = null,
         ILogger<OpenRouterEngine>? logger = null,
-        INetworkReachability? network = null)
+        INetworkReachability? network = null,
+        Func<SpokenLanguages>? languages = null)
     {
         _modelOverride = modelOverride ?? (() => null);
+        _languages = languages ?? (() => SpokenLanguages.Automatic);
         _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
     }
 
@@ -405,21 +410,24 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     private async Task<string> SendAsync(
         AudioUpload upload, string model, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
-        var form = new Multipart();
-        foreach (var (name, value) in OpenRouterApi.FormFields(model, keywords))
+        var body = await SpokenLanguages.SendingAsync(_languages().HintFields(TranscriptionProvider.OpenRouter), async hints =>
         {
-            form.Field(name, value);
-        }
-        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
-        var body = await _http.PostAsync(
-                new Uri(OpenRouterApi.Host, "api/v1/audio/transcriptions"),
-                form,
-                deadline,
-                model,
-                (status, data) => OpenRouterApi.HttpError(status, data, model),
-                OpenRouterApi.WaitsForRetryAfter,
-                cancellationToken)
-            .ConfigureAwait(false);
+            var form = new Multipart();
+            foreach (var (name, value) in OpenRouterApi.FormFields(model, keywords).Concat(hints))
+            {
+                form.Field(name, value);
+            }
+            form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+            return await _http.PostAsync(
+                    new Uri(OpenRouterApi.Host, "api/v1/audio/transcriptions"),
+                    form,
+                    deadline,
+                    model,
+                    (status, data) => OpenRouterApi.HttpError(status, data, model),
+                    OpenRouterApi.WaitsForRetryAfter,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return OpenRouterApi.ExtractText(body);
     }
 }

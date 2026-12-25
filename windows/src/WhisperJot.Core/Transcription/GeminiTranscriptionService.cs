@@ -82,25 +82,34 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         var deadline = TimeoutPolicy.OverallDeadline(duration);
         // The primary, its silent retry and the second chance all go through
         // SendAsync, so a rare branch can never end up on a different pipeline.
-        var raw = await TranscriptionRetry.WithSecondChanceAsync(
+        var asked = policy;
+        var heard = await TranscriptionRetry.WithSecondChanceAsync(
                 duration,
                 primary: ct => TranscriptionRetry.WithSilentRetryAsync(
-                    c => SendAsync(upload, policy, vocabulary, deadline, c), config.TranscribeModel, _time, _logger, ct),
-                resend: ct => SendAsync(upload, policy, vocabulary, deadline, ct),
+                    c => SendAsync(upload, asked, vocabulary, deadline, c), config.TranscribeModel, _time, _logger, ct),
+                resend: ct =>
+                {
+                    // Word for word when the languages are known: only that mode
+                    // can be told them, and smart mode has already had its turn.
+                    asked = policy.Languages.Codes.Count == 0 ? policy : policy with { Mode = TranscriptionMode.Verbatim };
+                    return SendAsync(upload, asked, vocabulary, deadline, ct);
+                },
+                isPlausible: text => context.Accepts(text, policy.Languages),
                 _logger,
                 cancellationToken)
             .ConfigureAwait(false);
 
-        var modelId = $"{config.TranscribeModel}/{GeminiConfig.WireName(policy.Mode)}";
+        var raw = heard.Text;
+        var modelId = $"{config.TranscribeModel}/{GeminiConfig.WireName(asked.Mode)}";
         if (!policy.CleanupPass)
         {
             // The Dictionary is a HARD guarantee on every path. The gate is
             // deliberately not run here: with no second model there is no
             // independent reference, and Validate(x, x) passes trivially.
-            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), modelId);
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), modelId, heard.IsPartial);
         }
         var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, config, cancellationToken).ConfigureAwait(false);
-        return new TranscriptionResult(raw, cleaned, $"{modelId}+{config.CleanupModel}");
+        return new TranscriptionResult(raw, cleaned, $"{modelId}+{config.CleanupModel}", heard.IsPartial);
     }
 
     private readonly record struct VocabularyPlan(IReadOnlyList<string> Dictionary, IReadOnlyList<string> Combined);
@@ -113,7 +122,7 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     /// snapshot when it was in the failing request and the vocabulary-free retry
     /// succeeded.
     /// </summary>
-    private async Task<string> SendAsync(
+    private async Task<EngineTranscript> SendAsync(
         AudioUpload upload, TranscriptionPolicy policy, VocabularyPlan vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         try
@@ -148,11 +157,14 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         }
     }
 
-    private Task<string> TransportAsync(
+    private Task<EngineTranscript> TransportAsync(
         AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var config = policy.Gemini;
-        return _client.TranscribeInteractionAsync(upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, deadline, cancellationToken);
+        return SpokenLanguages.SendingAsync(
+            policy.Mode == TranscriptionMode.Verbatim ? policy.Languages.Codes : [],
+            codes => _client.TranscribeInteractionAsync(
+                upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, codes, deadline, cancellationToken));
     }
 
     /// <summary>

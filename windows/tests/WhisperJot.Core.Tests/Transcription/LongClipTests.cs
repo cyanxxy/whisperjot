@@ -98,6 +98,19 @@ public sealed class LongClipTests
         Assert.Equal(new ClipRun("everything it heard the first time, which was most of the minute", StoppedEarly: true), result);
     }
 
+    [Theory]
+    [InlineData(0.25f, true)]
+    [InlineData(0.002f, false)] // a pause, not a missed sentence
+    public void Nothing_for_a_piece_someone_spoke_in_is_a_hole(float level, bool hole)
+    {
+        float[] clip = [.. Enumerable.Repeat(0.25f, Window - (5 * 16_000)), .. Enumerable.Repeat(level, Window)];
+        var calls = 0;
+
+        var result = LongClip.Transcribe(clip, Window, _ => new ClipRun(calls++ == 0 ? "first" : "", StoppedEarly: false));
+
+        Assert.Equal(new ClipRun("first", hole), result);
+    }
+
     [Fact]
     public void A_failed_recovery_keeps_what_the_first_decode_heard()
     {

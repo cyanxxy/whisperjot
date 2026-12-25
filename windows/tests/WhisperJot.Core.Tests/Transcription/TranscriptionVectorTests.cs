@@ -61,11 +61,12 @@ public sealed class TranscriptionVectorTests
 
     private sealed record ConfigVector(IReadOnlyList<ConfigCase> Cases);
 
-    private sealed record ConfigCase(string Mode, IReadOnlyList<string> Vocabulary, WireConfig? Config);
+    private sealed record ConfigCase(string Mode, IReadOnlyList<string> Vocabulary, IReadOnlyList<string> Languages, WireConfig? Config);
 
     private sealed record WireConfig(
         string? Mode,
-        [property: JsonPropertyName("custom_vocabulary")] IReadOnlyList<string>? CustomVocabulary);
+        [property: JsonPropertyName("custom_vocabulary")] IReadOnlyList<string>? CustomVocabulary,
+        [property: JsonPropertyName("language_codes")] IReadOnlyList<string>? LanguageCodes);
 
     private sealed record OpenAIVector(
         string DefaultModel, int MaxKeywords, IReadOnlyList<FieldsCase> FormFields,
@@ -240,19 +241,21 @@ public sealed class TranscriptionVectorTests
     }
 
     [Fact]
-    public void Gemini_transcription_config_matches_and_never_names_a_language()
+    public void Gemini_transcription_config_matches_and_smart_mode_never_names_a_language()
     {
         var v = SharedVectors.Load<ConfigVector>("gemini-transcription-config.json");
-        Assert.Equal(6, v.Cases.Count);
+        Assert.Equal(8, v.Cases.Count);
         foreach (var c in v.Cases)
         {
             var mode = Enum.Parse<TranscriptionMode>(c.Mode, ignoreCase: true);
-            var config = GeminiClient.BuildTranscriptionConfig(mode, c.Vocabulary);
+            var config = GeminiClient.BuildTranscriptionConfig(mode, c.Vocabulary, c.Languages);
             Assert.Equal(c.Config?.Mode, config?.Mode);
             Assert.Equal(c.Config?.CustomVocabulary, config?.CustomVocabulary);
+            Assert.Equal(c.Config?.LanguageCodes, config?.LanguageCodes);
 
-            var body = Encoding.UTF8.GetString(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "m", mode, c.Vocabulary));
-            Assert.DoesNotContain("language", body, StringComparison.OrdinalIgnoreCase);
+            var body = Encoding.UTF8.GetString(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "m", mode, c.Vocabulary, c.Languages));
+            // Naming one switches smart mode off without a word.
+            Assert.Equal(mode == TranscriptionMode.Verbatim && c.Languages.Count > 0, body.Contains("language", StringComparison.OrdinalIgnoreCase));
         }
     }
 

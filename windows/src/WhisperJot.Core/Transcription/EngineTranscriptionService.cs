@@ -72,15 +72,10 @@ public sealed class EngineTranscriptionService : ITranscriptionService
         var deadline = TimeoutPolicy.OverallDeadline(duration);
         var upload = await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
 
-        var isPartial = false;
-        async Task<string> Send(CancellationToken ct)
-        {
-            var heard = await SendAsync(upload, keywords, deadline, ct).ConfigureAwait(false);
-            isPartial = heard.IsPartial;
-            return heard.Text;
-        }
+        Task<EngineTranscript> Send(CancellationToken ct) => SendAsync(upload, keywords, deadline, ct);
 
-        var raw = await TranscriptionRetry.WithSecondChanceAsync(
+        var policy = _policy.Current;
+        var heard = await TranscriptionRetry.WithSecondChanceAsync(
                 duration,
                 // An engine that answers the same twice is not retried: a run
                 // that timed out would only queue the retry behind itself, and
@@ -88,19 +83,20 @@ public sealed class EngineTranscriptionService : ITranscriptionService
                 primary: ct => _engine.AnswersTheSameTwice
                     ? Send(ct)
                     : TranscriptionRetry.WithSilentRetryAsync(Send, _engine.ModelId, _time, _logger, ct),
-                resend: ct => _engine.AnswersTheSameTwice ? Task.FromResult("") : Send(ct),
+                resend: _engine.AnswersTheSameTwice ? null : Send,
+                isPlausible: text => context.Accepts(text, policy.Languages),
                 _logger,
                 cancellationToken)
             .ConfigureAwait(false);
 
-        var policy = _policy.Current;
+        var raw = heard.Text;
         if (!policy.CleanupPass || !_hasGeminiKey())
         {
             // The Dictionary's hard guarantee holds on every path.
-            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), _engine.ModelId, isPartial);
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), _engine.ModelId, heard.IsPartial);
         }
         var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, policy.Gemini, cancellationToken).ConfigureAwait(false);
-        return new TranscriptionResult(raw, cleaned, $"{_engine.ModelId}+{policy.Gemini.CleanupModel}", isPartial);
+        return new TranscriptionResult(raw, cleaned, $"{_engine.ModelId}+{policy.Gemini.CleanupModel}", heard.IsPartial);
     }
 
     /// <summary>

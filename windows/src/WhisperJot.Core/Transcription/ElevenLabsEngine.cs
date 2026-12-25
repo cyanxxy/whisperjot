@@ -18,6 +18,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
+using WhisperJot.Core.Settings;
 
 namespace WhisperJot.Core.Transcription;
 
@@ -65,7 +66,8 @@ public static class ElevenLabsApi
     /// The form fields before the file. Audio-event tags ("(laughter)") and
     /// timestamps are switched off: a dictation is the words alone.
     /// <c>no_verbatim</c> (no fillers, no false starts) follows Smart
-    /// transcription. <c>language_code</c> is omitted for automatic detection.
+    /// transcription. <c>language_code</c> is added from Settings when there is
+    /// one language (<see cref="SpokenLanguages.HintFields"/>).
     /// </summary>
     public static IReadOnlyList<(string Name, string Value)> FormFields(string model, IReadOnlyList<string> keywords, bool clean) =>
         [
@@ -118,6 +120,7 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
     private readonly EngineHttp _http;
     private readonly Func<bool> _clean;
     private readonly Func<string?> _modelOverride;
+    private readonly Func<SpokenLanguages> _languages;
 
     /// <summary>Creates the engine.</summary>
     /// <param name="http">A shared client with an infinite timeout.</param>
@@ -127,6 +130,7 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
     /// <param name="time">The clock for deadlines.</param>
     /// <param name="logger">Where log lines go.</param>
     /// <param name="network">What the OS says about connectivity, for telling an outage from a host that does not resolve.</param>
+    /// <param name="languages">The languages the user dictates in, read per request; null for none chosen.</param>
     public ElevenLabsEngine(
         HttpClient http,
         Func<string?> apiKey,
@@ -134,11 +138,13 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
         Func<string?>? modelOverride = null,
         TimeProvider? time = null,
         ILogger<ElevenLabsEngine>? logger = null,
-        INetworkReachability? network = null)
+        INetworkReachability? network = null,
+        Func<SpokenLanguages>? languages = null)
     {
         _http = new EngineHttp(http, EngineHttp.KeyHeader("xi-api-key", apiKey), time, logger, network);
         _clean = clean;
         _modelOverride = modelOverride ?? (() => null);
+        _languages = languages ?? (() => SpokenLanguages.Automatic);
     }
 
     /// <inheritdoc />
@@ -148,20 +154,23 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
     public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var model = ModelId;
-        var form = new Multipart();
-        foreach (var (name, value) in ElevenLabsApi.FormFields(model, keywords, _clean()))
+        var body = await SpokenLanguages.SendingAsync(_languages().HintFields(TranscriptionProvider.ElevenLabs), async hints =>
         {
-            form.Field(name, value);
-        }
-        form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
-        var body = await _http.PostAsync(
-                new Uri(ElevenLabsApi.Host, "v1/speech-to-text"),
-                form,
-                deadline,
-                model,
-                (status, data) => ElevenLabsApi.HttpError(status, data, model),
-                cancellationToken)
-            .ConfigureAwait(false);
+            var form = new Multipart();
+            foreach (var (name, value) in ElevenLabsApi.FormFields(model, keywords, _clean()).Concat(hints))
+            {
+                form.Field(name, value);
+            }
+            form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
+            return await _http.PostAsync(
+                    new Uri(ElevenLabsApi.Host, "v1/speech-to-text"),
+                    form,
+                    deadline,
+                    model,
+                    (status, data) => ElevenLabsApi.HttpError(status, data, model),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return ElevenLabsApi.ExtractText(body);
     }
 

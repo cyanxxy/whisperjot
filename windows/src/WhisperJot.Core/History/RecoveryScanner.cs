@@ -16,6 +16,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.History;
@@ -32,6 +33,7 @@ public sealed class RecoveryScanner
     private readonly ITranscriptionService _transcription;
     private readonly DateTimeOffset _launchedAt;
     private readonly Func<int> _audioRetentionDays;
+    private readonly Func<TranscriptionProvider> _currentProvider;
     private readonly ILogger _logger;
 
     /// <summary>Creates the scanner.</summary>
@@ -43,21 +45,25 @@ public sealed class RecoveryScanner
     /// launch is "recording" in the index too; it is live, not interrupted.
     /// </param>
     /// <param name="audioRetentionDays">The retention setting.</param>
+    /// <param name="currentProvider">The service chosen now, read per row.</param>
     /// <param name="logger">Logs ids and codes, never text.</param>
     public RecoveryScanner(
         HistoryStore store,
         ITranscriptionService transcription,
         DateTimeOffset launchedAt,
         Func<int> audioRetentionDays,
+        Func<TranscriptionProvider> currentProvider,
         ILogger<RecoveryScanner>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(transcription);
         ArgumentNullException.ThrowIfNull(audioRetentionDays);
+        ArgumentNullException.ThrowIfNull(currentProvider);
         _store = store;
         _transcription = transcription;
         _launchedAt = launchedAt;
         _audioRetentionDays = audioRetentionDays;
+        _currentProvider = currentProvider;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
     }
 
@@ -103,7 +109,7 @@ public sealed class RecoveryScanner
             switch (RecoveryTriage.Decide(
                 hasTranscript: meta.RawTranscript is not null,
                 hasAudio: File.Exists(pcm),
-                isMostRecent: index == 0))
+                isMostRecent: index == 0 && meta.MayGoTo(_currentProvider())))
             {
                 case RecoveryDisposition.SurfaceStoredTranscript:
                 {

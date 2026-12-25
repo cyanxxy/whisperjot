@@ -481,7 +481,8 @@ internal static partial class GeminiResponses
     /// </summary>
     /// <param name="Text">The transcript so far.</param>
     /// <param name="ContinuationToken">Non-null when another request should carry this token.</param>
-    public sealed record InteractionResponse(string Text, string? ContinuationToken);
+    /// <param name="CutShort">The server stopped before the end of the audio and offered no way to resume, so words may be missing.</param>
+    public sealed record InteractionResponse(string Text, string? ContinuationToken, bool CutShort = false);
 
     /// <summary>
     /// Parses the interactions envelope,
@@ -530,7 +531,7 @@ internal static partial class GeminiResponses
                 // the same ceiling.
                 if (text.Length > 0 || token is not null)
                 {
-                    return new InteractionResponse(text, token);
+                    return new InteractionResponse(text, token, CutShort: token is null);
                 }
                 throw new TranscriptionException(TranscriptionErrorKind.Network, "interaction_incomplete_empty");
 
@@ -541,7 +542,7 @@ internal static partial class GeminiResponses
                     // and keep the row retryable only if nothing did.
                     if (text.Length > 0)
                     {
-                        return new InteractionResponse(text, null);
+                        return new InteractionResponse(text, null, CutShort: true);
                     }
                     throw new TranscriptionException(
                         TranscriptionErrorKind.Network, "interaction_continuation_missing_token");

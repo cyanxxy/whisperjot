@@ -17,9 +17,8 @@ using WhisperJot.Core.Settings;
 namespace WhisperJot.Core.History;
 
 /// <summary>
-/// Re-sends the rows that were waiting once the user has settled on another
-/// service. A new service has its own key, quota and models, so it lifts what a
-/// new key would.
+/// Re-sends the rows that were waiting for a service once the user has settled
+/// on it again. Rows made for another one stay (<see cref="SessionMeta.MayGoTo"/>).
 /// </summary>
 /// <remarks>
 /// Never at once: the service list is a WinUI RadioButtons, whose selection

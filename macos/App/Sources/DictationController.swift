@@ -45,6 +45,8 @@ final class DictationController {
 
     private var previousState: DictationState = .idle
     private var sessionStartedAt: Date?
+    /// Bluetooth: the key is down but the headset's mic is not open yet.
+    private var waitingForMicrophone = false
     private var elapsedTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
@@ -735,6 +737,7 @@ final class DictationController {
     private var correctionClear: Task<Void, Never>?
 
     private func bind() {
+        coordinator.onFirstAudio = { [weak self] in self?.microphoneIsHearing() }
         coordinator.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
@@ -876,16 +879,17 @@ final class DictationController {
             sessionStartedAt = Date()
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
-            earcons.play(.start)
+            waitingForMicrophone = FirstBufferWatchdog.cueWaitsForAudio()
+            if !waitingForMicrophone { earcons.play(.start) }
             hud.repositionToActiveScreen()
-            setPill(.listening(locked: false))
+            setPill(listeningPill(locked: false))
             startElapsedTimer()
 
         case .recording(let locked):
             if case .recording(false) = previousState, locked {
                 earcons.play(.lock)
             }
-            setPill(.listening(locked: locked))
+            setPill(listeningPill(locked: locked))
 
         case .finalizing:
             stopElapsedTimer()
@@ -1052,15 +1056,32 @@ final class DictationController {
             self.shownLearned = nil
             // Re-derive from coordinator state — a hardcoded .idleDot after the
             // 9-min cap warning stranded a hot mic behind the resting dot.
-            self.setPill(Self.restingPill(for: self.coordinator.state))
+            self.setPill(self.restingPill(for: self.coordinator.state))
             self.drainDeferredPill()
         }
     }
 
-    private static func restingPill(for state: DictationState) -> PillState {
+    /// The mic can hear now, so say so: the cue `.warming` held back.
+    private func microphoneIsHearing() {
+        guard waitingForMicrophone else { return }
+        waitingForMicrophone = false
+        switch coordinator.state {
+        case .warming, .recording:
+            earcons.play(.start)
+            setPill(restingPill(for: coordinator.state))
+        default:
+            break // released before the headset opened
+        }
+    }
+
+    private func listeningPill(locked: Bool) -> PillState {
+        waitingForMicrophone ? .notice("Starting your headset's mic…") : .listening(locked: locked)
+    }
+
+    private func restingPill(for state: DictationState) -> PillState {
         switch state {
-        case .warming: return .listening(locked: false)
-        case .recording(let locked): return .listening(locked: locked)
+        case .warming: return listeningPill(locked: false)
+        case .recording(let locked): return listeningPill(locked: locked)
         case .finalizing, .transcribing, .inserting: return .processing
         default: return .idleDot
         }
@@ -1144,7 +1165,12 @@ final class DictationController {
         case .noMicrophone: return "No microphone found — connect one to dictate"
         case .quotaExhausted: return "Out of quota or credit on your \(name) key — saved to History"
         case .timeout: return "Timed out — saved to History"
-        case .validation: return "Couldn't transcribe — saved to History"
+        case .validation:
+            // A local model has one fixed set of languages and answers anything
+            // else with nothing. Retrying it says the same thing again.
+            return settings.transcriptionProvider.isOnDevice
+                ? "\(name) found no words — it may not know this language. Saved to History"
+                : "Couldn't transcribe — saved to History"
         case .safetyBlocked: return "The API declined this one — saved to History"
         case .noAudio: return "Mic didn't start in time — try again"
         case .audio: return "Mic didn't start — try again"

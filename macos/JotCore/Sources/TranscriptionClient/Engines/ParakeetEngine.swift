@@ -41,8 +41,8 @@ public enum ParakeetVariant: String, CaseIterable, Sendable {
 
     public var summary: String {
         switch self {
-        case .v3: return "25 languages · the original NVIDIA model"
-        case .ultra: return "25 languages · most accurate"
+        case .v3: return "25 European languages · the original NVIDIA model"
+        case .ultra: return "25 European languages · most accurate"
         }
     }
 

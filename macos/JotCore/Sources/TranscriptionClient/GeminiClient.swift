@@ -105,9 +105,16 @@ public extension GeminiClient {
 public final class GeminiClient: Sendable {
     private let http: EngineHTTP
 
-    public init(apiKey: @escaping @Sendable () -> String?) {
+    public convenience init(apiKey: @escaping @Sendable () -> String?) {
+        self.init(apiKey: apiKey, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets a test answer the requests itself.
+    init(apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]?) {
         // Header, never ?key= — query strings leak into logs and proxies.
-        self.http = EngineHTTP(auth: { apiKey().map { ["x-goog-api-key": $0] } ?? [:] })
+        self.http = EngineHTTP(
+            auth: { apiKey().map { ["x-goog-api-key": $0] } ?? [:] }, protocolClasses: protocolClasses
+        )
     }
 
     // MARK: - Calls

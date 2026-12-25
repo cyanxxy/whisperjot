@@ -82,7 +82,7 @@ public enum AudioInputDevices {
     }
 
     /// How the default input is attached — built-in, Bluetooth, USB, etc.
-    static func transportDescription() -> String {
+    public static func transportDescription() -> String {
         guard let device = currentDefaultID() else { return "no-device" }
         guard let transport: UInt32 = property(of: device, selector: kAudioDevicePropertyTransportType) else {
             return "unknown"

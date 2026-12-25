@@ -289,6 +289,19 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void A_long_hold_the_microphone_dropped_out_of_is_the_microphones_failure()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        h.Capture.Result = new AudioCaptureResult(1_600, TimeSpan.FromSeconds(0.1), [0.1]);
+        h.Time.Advance(TimeSpan.FromSeconds(2));
+        h.Handle(HotkeyIntent.Finalize);
+        h.Settle();
+        Assert.Equal(new Failed(DictationFailure.NoAudio), h.State);
+        Assert.Equal(0, h.Transcription.Calls);
+    }
+
+    [Fact]
     public void A_discard_the_disk_refuses_leaves_a_marked_folder_that_reindex_finishes()
     {
         using var h = new CoordinatorHarness();
@@ -495,6 +508,33 @@ public sealed class DictationCoordinatorTests
         h.Settle();
         Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
         Assert.Equal("engine_died", h.Updates[^1].ErrorCode);
+    }
+
+    /// <summary>The last level before the engine died still reads as speech; nobody is left to hear.</summary>
+    [Fact]
+    public void A_dead_engine_is_not_waited_for()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Capture.RaiseLevel(0.9f);
+        h.Pump();
+        h.Capture.RaiseEngineDied("The microphone was disconnected");
+        h.Elapse(TimeSpan.FromSeconds(0.2));
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+    }
+
+    [Fact]
+    public void A_microphone_that_stops_reporting_is_quiet_not_still_talking()
+    {
+        using var h = new CoordinatorHarness();
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Capture.RaiseLevel(0.9f);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        h.Elapse(TimeSpan.FromSeconds(1));
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
     }
 
     [Fact]

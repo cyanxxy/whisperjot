@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+@preconcurrency import AVFoundation
 import CoreAudio
 import Foundation
 
@@ -120,7 +121,7 @@ enum WarmGraphCheck {
 /// flowing. If no buffer arrives within a transport-aware deadline, the engine is
 /// rebuilt in place (same CAF, same session) — whatever silenced it, a stale
 /// format, a Bluetooth renegotiation, a HAL that never spun up.
-enum FirstBufferWatchdog {
+public enum FirstBufferWatchdog {
     /// Measured first-buffer latency: ~150 ms built-in, ~210 ms on an AirPods
     /// route already in HFP. Switching INTO HFP takes up to ~1.5 s, so a Bluetooth
     /// deadline tighter than that would restart a mic that was about to work.
@@ -130,6 +131,14 @@ enum FirstBufferWatchdog {
         case "bluetooth", "bluetooth-le": return 2.0
         default: return 1.0
         }
+    }
+
+    /// Whether "listening" must wait for the first buffer. On a headset that
+    /// takes up to the 1.5 s above, and the user spoke into it. Every other mic
+    /// is cued at once: it opens within the cue itself, and a cue played later
+    /// than it has to be is recorded through the speakers.
+    public static func cueWaitsForAudio(transport: String = AudioInputDevices.transportDescription()) -> Bool {
+        transport == "bluetooth" || transport == "bluetooth-le"
     }
 
     /// Restarts per session before giving up and ending the session, so the
@@ -153,5 +162,63 @@ enum FirstBufferWatchdog {
         guard !stopping, armedGeneration == currentGeneration else { return .fine }
         guard deliveredGeneration < armedGeneration else { return .fine }
         return restartsSoFar < maxRestarts ? .restart : .giveUp
+    }
+}
+
+/// Notices a microphone that is "running" but replaying one buffer.
+///
+/// Seen on a Bluetooth headset on macOS 27 (2026-12-25): a 3.7 s dictation was
+/// 37 copies of the same 100 ms. Buffers kept arriving, so `FirstBufferWatchdog`
+/// was satisfied; the words were never recorded, and the model was asked to
+/// transcribe the loop. A real microphone never produces the same non-silent
+/// samples twice in a row, so one exact repeat is already proof. Digital silence
+/// is exempt: a muted mic legitimately sends zeros forever.
+struct StuckInputDetector {
+    /// Copies in a row before the mic is restarted (~100 ms each).
+    static let repeatsBeforeRestart = 2
+    static let maxRestarts = 2
+
+    enum Verdict: Equatable {
+        case fresh
+        /// A copy of the buffer before it: nothing new to record.
+        case repeated
+        case restart
+        case giveUp
+    }
+
+    private var previous: AVAudioPCMBuffer?
+    private var repeats = 0
+    private var restarts = 0
+    private var gaveUp = false
+
+    mutating func observe(_ buffer: AVAudioPCMBuffer) -> Verdict {
+        defer { previous = buffer }
+        guard let previous, Self.holdsSameSound(previous, buffer) else {
+            repeats = 0
+            return .fresh
+        }
+        repeats += 1
+        guard repeats >= Self.repeatsBeforeRestart, !gaveUp else { return .repeated }
+        repeats = 0
+        guard restarts < Self.maxRestarts else {
+            gaveUp = true
+            return .giveUp
+        }
+        restarts += 1
+        return .restart
+    }
+
+    /// Byte-identical, and not digital silence.
+    static func holdsSameSound(_ a: AVAudioPCMBuffer, _ b: AVAudioPCMBuffer) -> Bool {
+        guard a.frameLength == b.frameLength, a.frameLength > 0, a.format == b.format else { return false }
+        let left = UnsafeMutableAudioBufferListPointer(a.mutableAudioBufferList)
+        let right = UnsafeMutableAudioBufferListPointer(b.mutableAudioBufferList)
+        var heardSomething = false
+        for (x, y) in zip(left, right) {
+            let size = Int(min(x.mDataByteSize, y.mDataByteSize))
+            guard let p = x.mData, let q = y.mData, memcmp(p, q, size) == 0 else { return false }
+            heardSomething = heardSomething || UnsafeRawBufferPointer(start: p, count: size).contains { $0 != 0 }
+        }
+        return heardSomething
     }
 }

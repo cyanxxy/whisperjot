@@ -72,6 +72,9 @@ public final class DictationCoordinator: ObservableObject {
     static let trailingQuietToStop: TimeInterval = 0.25
     /// Hard cap so a noisy room can never hold a session open.
     static let trailingCaptureCap: TimeInterval = 1.5
+    /// A level older than this says nothing about now: the microphone went
+    /// quiet on us. Buffers run 100–400 ms, so a live one is always newer.
+    static let levelGoesStaleAfter: TimeInterval = 0.5
     /// How far above the measured room a level must sit to still read as speech.
     /// Only ever raises the bar from `trailingSpeechThreshold`, never lowers it.
     static let trailingFloorMarginDB: Double = 3
@@ -172,6 +175,7 @@ public final class DictationCoordinator: ObservableObject {
     /// Most recent metered level — decides whether the user was mid-word when
     /// they released the key.
     private var latestLevel: Float = 0
+    private var latestLevelAt = DispatchTime.now()
     /// How loud the room is. Always measured, never in charge: what it feeds is
     /// gated on `noiseHandlingActive`, what it records is not.
     private var noiseFloor = NoiseFloorEstimator()
@@ -196,6 +200,12 @@ public final class DictationCoordinator: ObservableObject {
     /// Fired once a dictation's text is delivered but may be missing words: the
     /// model stopped before the end of the audio, which the text cannot show.
     public var onPartialTranscript: (() -> Void)?
+    /// The microphone delivered its first sound of this dictation. `.recording`
+    /// only means the engine was started: a Bluetooth headset took another
+    /// 0.7 s after that (2026-12-25), and words spoken meanwhile are lost.
+    public var onFirstAudio: (() -> Void)?
+    /// The session `onFirstAudio` has fired for.
+    private var hearing: UUID?
     /// Fired when a session's artifacts were discarded entirely (blips, no-speech,
     /// short cancels) — the app removes its History row. Disk mirrors the UI:
     /// what History doesn't show, we don't store.
@@ -409,8 +419,8 @@ public final class DictationCoordinator: ObservableObject {
 
             let capture = audioFactory()
             self.capture = capture
-            // Identity-guarded like the two callbacks below it. An engine that
-            // is still DRAINING for the previous session keeps metering, and
+            // Session-guarded. An engine that is still DRAINING for the
+            // previous session keeps metering, and
             // `stop()` never clears its level callback: a quiet release and
             // re-press inside that ~160 ms window fed session A's tail into
             // session B's room estimate — the numbers written into B's
@@ -418,8 +428,15 @@ public final class DictationCoordinator: ObservableObject {
             // `tooNoisy` decisions. The C# port already guarded this.
             capture.onLevel = { [weak self, weak capture] level in
                 Task { @MainActor [weak self] in
-                    guard let self, let capture, self.capture === capture else { return }
-                    self.ingestLevel(level, updatingMeter: true)
+                    guard let self, self.session?.id == id else { return }
+                    if self.hearing != id {
+                        self.hearing = id
+                        self.onFirstAudio?()
+                    }
+                    // Past key-up the engine is let go but still draining: its
+                    // last levels belong in this session's room estimate, which
+                    // needs eight of them, and no longer on the meter.
+                    self.ingestLevel(level, updatingMeter: capture != nil && self.capture === capture)
                 }
             }
             capture.onDeviceChange = { [weak self] message in
@@ -597,7 +614,7 @@ public final class DictationCoordinator: ObservableObject {
         Log.audio.error("\(log, privacy: .public)")
         updateMeta { $0.errorCode = errorCode }
         coachingHint = hint
-        finalizeSession()
+        finalizeSession(microphoneIsLive: false)
     }
 
     /// The ONE place levels enter the coordinator.
@@ -609,6 +626,7 @@ public final class DictationCoordinator: ObservableObject {
     private func ingestLevel(_ level: Float, updatingMeter: Bool) {
         if updatingMeter { micLevel = level }
         latestLevel = level
+        latestLevelAt = DispatchTime.now()
         noiseFloor.ingest(level: level)
     }
 
@@ -630,7 +648,9 @@ public final class DictationCoordinator: ObservableObject {
         return min(Self.trailingRelativeCap, max(Self.trailingSpeechThreshold, relative))
     }
 
-    private func finalizeSession() {
+    /// `microphoneIsLive` is false when capture itself broke: there is no more
+    /// speech to wait for, whatever the last level said.
+    private func finalizeSession(microphoneIsLive: Bool = true) {
         guard let sessionID = session?.id else { return }
         // The machine decides first; side effects only on an ACCEPTED finalize
         // (same pattern as cancelSession, audit #10). A second stop while a
@@ -644,7 +664,7 @@ public final class DictationCoordinator: ObservableObject {
         let engine = capture
         capture = nil
         // Quitting: the user chose to stop, and the clock is the app's grace window.
-        let wasSpeaking = !isTerminating && latestLevel >= currentTrailingThreshold()
+        let wasSpeaking = microphoneIsLive && !isTerminating && latestLevel >= currentTrailingThreshold()
         micLevel = 0
         // The stop is its own task so an Esc landing mid-drain can await the same
         // result (see cancelSession) rather than guess a duration of zero.
@@ -699,7 +719,7 @@ public final class DictationCoordinator: ObservableObject {
             // Esc while we wait: the user is done, whatever the meter says —
             // close the mic now rather than hold it open for a cancelled session.
             guard session?.id == sessionID, state == .finalizing, !isTerminating else { break }
-            if latestLevel < currentTrailingThreshold() {
+            if latestLevel < currentTrailingThreshold() || elapsed(since: latestLevelAt) > Self.levelGoesStaleAfter {
                 let since = quietSince ?? DispatchTime.now()
                 quietSince = since
                 if elapsed(since: since) >= Self.trailingQuietToStop { break }
@@ -763,6 +783,14 @@ public final class DictationCoordinator: ObservableObject {
         // Micro-clips can't contain a word — classify locally, never upload
         // (the API errors on them, which used to surface as Failed).
         guard result.durationSeconds >= Self.minimumSendableDuration else {
+            // A long hold that left almost nothing AND a gap marker: the mic
+            // dropped out. "Didn't catch any speech" would blame the user.
+            if heldFor >= Self.blipHoldThreshold, !result.gapMarkers.isEmpty {
+                apply(.noAudioCaptured)
+                discardArtifacts(of: session)
+                self.session = nil
+                return
+            }
             discardAsSilence()
             return
         }

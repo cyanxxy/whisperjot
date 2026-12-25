@@ -53,6 +53,11 @@ why — so there is no Intel slice to keep working. The `.xcodeproj` is
 generated from `macos/project.yml`; never edit or commit it. Tests are XCTest
 in `macos/JotCore/Tests/JotCoreTests`
 (`swift test --package-path macos/JotCore --filter TranscriptionEngineTests`).
+`EndToEndDictationTests` drives whole dictations through the shipping code
+with only the microphone and the server scripted; a bug that lost or changed
+words gets its test there. `JOT_E2E=1` adds the real models
+(`JOT_E2E=1 GEMINI_API_KEY=… ./macos/scripts/test.sh --filter EndToEndDictationTests`),
+and `JOT_E2E_CAF=/path/to/audio.caf` replays one saved recording.
 `./macos/scripts/install.sh` installs a Release build.
 The GGUF engine (`macos/scripts/build-transcribe.sh`) is optional and pinned to
 one transcribe.cpp commit, the same on both platforms

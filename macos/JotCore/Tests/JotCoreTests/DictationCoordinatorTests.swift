@@ -985,6 +985,33 @@ extension DictationCoordinatorTests {
         XCTAssertEqual(capture.stopCount, 1, "room tone is not speech once we know what the room sounds like")
     }
 
+    /// The last level before a mic died still reads as speech. Waiting on it
+    /// held a finished dictation for the whole cap.
+    func testADeadMicrophoneIsNotWaitedFor() async {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        capture.onLevel?(0.9)
+        await pump()
+        capture.onEngineDied?("Mic kept reconnecting")
+        await pump()
+        XCTAssertEqual(capture.stopCount, 1, "nothing more is coming from a dead mic")
+        await settle()
+    }
+
+    /// Same, for a mic that says nothing about having stopped.
+    func testAMicrophoneThatStopsReportingIsQuietNotStillTalking() async throws {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        capture.onLevel?(0.9)
+        await pump()
+        c.handle(.finalize)
+        try await Task.sleep(for: .seconds(DictationCoordinator.levelGoesStaleAfter + DictationCoordinator.trailingQuietToStop + 0.3))
+        XCTAssertEqual(capture.stopCount, 1)
+        await settle()
+    }
+
     /// The trust gate. A session that never showed speech clearly above the room
     /// has not earned a relative judgement, so we keep today's behaviour and pay
     /// the cap rather than risk clipping a word.

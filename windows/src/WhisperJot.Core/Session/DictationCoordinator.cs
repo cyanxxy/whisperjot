@@ -124,6 +124,12 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>A noisy room can never hold a session open longer than this past key-up.</summary>
     internal static readonly TimeSpan TrailingCaptureCap = TimeSpan.FromSeconds(1.5);
 
+    /// <summary>
+    /// A level older than this says nothing about now: the microphone went quiet
+    /// on us. Buffers run 100–400 ms, so a live one is always newer.
+    /// </summary>
+    internal static readonly TimeSpan LevelGoesStaleAfter = TimeSpan.FromSeconds(0.5);
+
     /// <summary>How often the trailing capture re-reads the level.</summary>
     internal static readonly TimeSpan TrailingPollInterval = TimeSpan.FromMilliseconds(60);
 
@@ -199,6 +205,7 @@ public sealed partial class DictationCoordinator : IDisposable
 
     private NoiseFloorEstimator _noiseFloor = new();
     private float _latestLevel;
+    private long _latestLevelAt;
 
     private DictationState _state = new Idle();
     private float _micLevel;
@@ -751,7 +758,7 @@ public sealed partial class DictationCoordinator : IDisposable
         // F22: degrade loudly. A pill stopping on its own with no reason reads as
         // a crash, and the next dictation would hit the same disk.
         SetCoachingHint("Disk problem — dictating what was captured");
-        FinalizeSession();
+        FinalizeSession(microphoneIsLive: false);
     }
 
     /// <summary>
@@ -767,13 +774,14 @@ public sealed partial class DictationCoordinator : IDisposable
         Log.EngineDied(_log, message);
         UpdateMeta(meta => meta with { ErrorCode = "engine_died" });
         SetCoachingHint($"{message} — dictating what was captured");
-        FinalizeSession();
+        FinalizeSession(microphoneIsLive: false);
     }
 
     /// <summary>The one place levels enter the coordinator.</summary>
     private void IngestLevel(float level, bool updatingMeter)
     {
         _latestLevel = level;
+        _latestLevelAt = _deps.Time.GetTimestamp();
         _noiseFloor.Ingest(level);
         if (updatingMeter)
         {
@@ -803,7 +811,11 @@ public sealed partial class DictationCoordinator : IDisposable
         return Math.Min(TrailingRelativeCap, Math.Max(TrailingSpeechThreshold, relative));
     }
 
-    private void FinalizeSession()
+    /// <param name="microphoneIsLive">
+    /// False when capture itself broke: there is no more speech to wait for,
+    /// whatever the last level said.
+    /// </param>
+    private void FinalizeSession(bool microphoneIsLive = true)
     {
         if (_session is not { } session)
         {
@@ -821,7 +833,7 @@ public sealed partial class DictationCoordinator : IDisposable
         // pill already shows finalizing.
         var engine = _capture;
         _capture = null;
-        var wasSpeaking = !_isTerminating && _latestLevel >= CurrentTrailingThreshold();
+        var wasSpeaking = microphoneIsLive && !_isTerminating && _latestLevel >= CurrentTrailingThreshold();
         _micLevel = 0;
         RaiseChanged();
 
@@ -885,7 +897,8 @@ public sealed partial class DictationCoordinator : IDisposable
             {
                 break;
             }
-            if (_latestLevel < CurrentTrailingThreshold())
+            if (_latestLevel < CurrentTrailingThreshold()
+                || _deps.Time.GetElapsedTime(_latestLevelAt) > LevelGoesStaleAfter)
             {
                 quietSince ??= _deps.Time.GetTimestamp();
                 if (_deps.Time.GetElapsedTime(quietSince.Value) >= TrailingQuietToStop)
@@ -977,6 +990,16 @@ public sealed partial class DictationCoordinator : IDisposable
         // Micro-clips can't contain a word: classify locally, never upload.
         if (result.Duration < MinimumSendableDuration)
         {
+            // A long hold that left almost nothing and a gap marker: the mic
+            // dropped out. Silence would blame the user.
+            if (heldFor >= BlipHoldThreshold && result.GapMarkers.Count > 0)
+            {
+                Apply(new NoAudioCaptured());
+                DiscardArtifacts(session);
+                _session = null;
+                RaiseChanged();
+                return;
+            }
             EndSilently(session);
             return;
         }

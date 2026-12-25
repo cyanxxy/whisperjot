@@ -84,7 +84,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// closure captures the converter built for ITS hardware format, so a buffer
     /// still queued when the engine goes away (stop, or a rebuild onto a new
     /// device) converts with the right one instead of finding nil and vanishing.
-    private var engine: AVAudioEngine?
+    private var engine: (any CaptureGraph)?
     /// A graph built and prepared ahead of the key press, NOT started — no audio
     /// flows and no mic indicator until start(). Building it costs 75–135ms on a
     /// Bluetooth route (measured), which is exactly the window where the first
@@ -161,17 +161,26 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// Write queue only: the hardware rate the current graph's tap was installed
     /// at — what a warm start must still match (`WarmGraphCheck`).
     private var builtSampleRate: Double?
+    /// Write queue only: spots a route replaying one buffer (`StuckInputDetector`).
+    private var stuckInput = StuckInputDetector()
 
-    public init() {}
+    private let makeGraph: @Sendable () -> any CaptureGraph
+
+    public convenience init() {
+        self.init(makeGraph: { MicrophoneGraph() })
+    }
+
+    /// Test seam: the end-to-end tests script the microphone and run everything
+    /// above it for real.
+    init(makeGraph: @escaping @Sendable () -> any CaptureGraph) {
+        self.makeGraph = makeGraph
+    }
 
     deinit {
         if let configObserver {
             NotificationCenter.default.removeObserver(configObserver)
         }
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
+        engine?.stop()
     }
 
     // MARK: - Lifecycle
@@ -252,6 +261,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             )
             sessionDevice = AudioInputDevices.currentDefaultID()
             rebuildCount = 0
+            stuckInput = StuckInputDetector()
             // Reuse the prepared graph unless the input device — or its format —
             // moved under us while it sat idle.
             if isPrewarmed, let engine {
@@ -264,8 +274,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 ) {
                     isPrewarmed = false
                     do {
-                        try engine.start()
+                        // Before the start: it can itself change the route, and
+                        // a notice posted while it runs would be missed.
                         observeConfigurationChanges(of: engine)
+                        try engine.start()
                         armFirstBufferWatchdog()
                         Log.audio.info("AudioCaptureEngine: engine running (warm start)")
                         return
@@ -436,11 +448,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         }
         tearDownEngine()
 
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
+        let engine = makeGraph()
 
         // Tap at the hardware format; conversion to 16k mono happens on our queue.
-        let hwFormat = input.outputFormat(forBus: 0)
+        let hwFormat = engine.hardwareFormat
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
             throw CaptureError.noInputDevice
         }
@@ -449,28 +460,13 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         guard let converter else { throw CaptureError.converterUnavailable }
         builtSampleRate = hwFormat.sampleRate
 
-        // NOTE: bufferSize is a REQUEST, and AVAudioNode documents the supported
-        // range as [100, 400]ms — 1024 frames is silently clamped, so buffers
-        // really arrive at ~10Hz, not the ~47Hz this comment used to claim
-        // (docs/design/latency-audit-2026-08-19.md:53). Every threshold that
-        // watches this stream has ~100ms of resolution, no more.
         let hwRate = hwFormat.sampleRate
-        if #available(macOS 27.0, *) {
-            // `installTap(onBus:…)` is deprecated in macOS 27 in favour of
-            // `installAudioTap(…tapProvider:)`, checked in MacOSX27.2.sdk on
-            // 2026-12-04.
-            do {
-                try input.installAudioTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] readOnlyBuffer, _ in
-                    let buffer = AVAudioPCMBuffer(copying: readOnlyBuffer)
-                    self?.ingest(buffer, mixFormat: mixFormat, converter: converter, hwRate: hwRate)
-                }
-            } catch {
-                throw CaptureError.engineStart(String(describing: error))
-            }
-        } else {
-            input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+        do {
+            try engine.installTap(format: hwFormat) { [weak self] buffer in
                 self?.ingest(buffer, mixFormat: mixFormat, converter: converter, hwRate: hwRate)
             }
+        } catch {
+            throw CaptureError.engineStart(String(describing: error))
         }
         self.engine = engine
 
@@ -487,6 +483,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             Log.audio.info("AudioCaptureEngine: \(reason, privacy: .public) abandoned — the session is stopping")
             return
         }
+        observeConfigurationChanges(of: engine)
         do {
             try engine.start()
         } catch {
@@ -494,7 +491,6 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             throw CaptureError.engineStart(String(describing: error))
         }
 
-        observeConfigurationChanges(of: engine)
         armFirstBufferWatchdog()
         Log.audio.info("AudioCaptureEngine: engine running (\(reason, privacy: .public); hw=\(Int(hwFormat.sampleRate))Hz/\(hwFormat.channelCount)ch, device=\(self.sessionDevice.map(String.init) ?? "default", privacy: .public))")
     }
@@ -502,13 +498,13 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// Observe THIS engine only. Rebuilding creates a new engine which posts its
     /// own configuration-change on start — observing all engines (object: nil)
     /// created an infinite rebuild loop that captured zero frames.
-    private func observeConfigurationChanges(of engine: AVAudioEngine) {
+    private func observeConfigurationChanges(of engine: any CaptureGraph) {
         dispatchPrecondition(condition: .onQueue(queue))
         if let configObserver {
             NotificationCenter.default.removeObserver(configObserver)
         }
         configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            forName: .AVAudioEngineConfigurationChange, object: engine.notificationSource, queue: nil
         ) { [weak self, weak engine] _ in
             self?.handleConfigurationChange(from: engine)
         }
@@ -524,10 +520,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             NotificationCenter.default.removeObserver(configObserver)
             self.configObserver = nil
         }
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
+        engine?.stop()
     }
 
     private func releaseEngine() {
@@ -598,13 +591,13 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
     /// Arrives on whatever thread AVFoundation posts from, so it reads nothing:
     /// the engine is only ever looked at on the write queue.
-    private func handleConfigurationChange(from source: AVAudioEngine?) {
+    private func handleConfigurationChange(from source: (any CaptureGraph)?) {
         queue.async { [weak self] in
             self?.respondToConfigurationChange(from: source)
         }
     }
 
-    private func respondToConfigurationChange(from source: AVAudioEngine?) {
+    private func respondToConfigurationChange(from source: (any CaptureGraph)?) {
         dispatchPrecondition(condition: .onQueue(queue))
         let (isStopping, frames) = withStateLock { (stopping, framesWritten) }
         let newDefault = AudioInputDevices.currentDefaultID()
@@ -685,6 +678,12 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         }
         queue.async { [weak self] in
             guard let self, let outputFile = self.outputFile, !self.withStateLock({ self.stopped }) else { return }
+            let verdict = self.stuckInput.observe(buffer)
+            guard verdict == .fresh else {
+                self.landTailBuffer(stamp)
+                self.handleStuckInput(verdict)
+                return
+            }
 
             let ratio = self.targetFormat.sampleRate / hwRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
@@ -769,6 +768,34 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                     self.onWriteFailure?()
                 }
             }
+        }
+    }
+
+    /// Write queue. A replayed buffer holds nothing the user said, so it is never
+    /// written: the recording keeps a gap marker where the speech should be, and
+    /// the mic is restarted while the user is still talking.
+    private func handleStuckInput(_ verdict: StuckInputDetector.Verdict) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let (isStopping, seam) = withStateLock { () -> (Bool, Double) in
+            let seam = Double(framesWritten) / targetFormat.sampleRate
+            if gapMarkers.last != seam { gapMarkers.append(seam) }
+            return (stopping, seam)
+        }
+        guard !isStopping else { return }
+        switch verdict {
+        case .fresh, .repeated:
+            return
+        case .restart:
+            Log.audio.warning("the mic is replaying one buffer at \(seam, format: .fixed(precision: 2))s on \(AudioInputDevices.transportDescription(), privacy: .public) — restarting it")
+            do {
+                try buildEngine(reason: "stuck input", start: true, standDownIfStopping: true)
+            } catch {
+                Log.audio.error("AudioCaptureEngine: stuck-input restart failed: \(error)")
+                onEngineDied?("Mic stopped working")
+            }
+        case .giveUp:
+            Log.audio.error("the mic still replays one buffer after \(StuckInputDetector.maxRestarts) restarts — giving up")
+            onEngineDied?("Mic stopped sending sound")
         }
     }
 

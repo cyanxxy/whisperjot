@@ -43,6 +43,13 @@ The app does not check for updates unless you turn that on. See
    installed, for uploads a recording it judges silent reaches no service at
    all; for live streaming, it runs when you finish speaking so background noise
    isn't typed as a hallucination.
+
+   A recording that is waiting for a retry goes, by itself, only to the service
+   it was made for. Switching services never hands the new one your older
+   recordings, and one made for a service on this Mac is never uploaded on its
+   own. **Retry** in History is you asking: it sends that one recording to the
+   service chosen now. (Recordings made before WhisperJot noted the service go
+   to whichever is chosen.)
 2. **Your dictionary terms**, alongside that audio. The transcription model uses
    them to bias what it hears, which is why names and jargon come out spelled
    right as you speak rather than being corrected afterwards. Only the correct
@@ -53,6 +60,10 @@ The app does not check for updates unless you turn that on. See
    *Only if* "Use words on screen" is on (off by default), up to 30 names and
    terms picked from the window you're dictating into travel with that one
    dictation the same way — see [Words on screen](#words-on-screen).
+   The **languages you speak**, if you choose any in Settings → Transcription,
+   go with the audio too, as language codes, to the services that take them
+   (Gemini when it transcribes word for word, OpenAI, and ElevenLabs, xAI and
+   OpenRouter when you chose exactly one).
 3. **The formatting prompt**, *only if* "Match tone to the app you're in" is on
    in Settings → Dictation — off by default. It contains the transcript being
    formatted, the formatting rules, a coarse tone category derived from the

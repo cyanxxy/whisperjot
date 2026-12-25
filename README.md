@@ -74,7 +74,8 @@ self-corrections are applied: *"at 1pm, actually make it 2"* becomes
 
 #### 🔒 Never loses a word
 Audio is on disk before anything touches the network. Offline, crashed or
-out of quota, the recording waits in History and is retried.
+out of quota, the recording waits in History and is retried with the service
+it was made for.
 
 </td>
 </tr>
@@ -136,6 +137,9 @@ Bring your own key, or none at all. Switch any time in
 **Settings → Transcription**. Services without smart cleanup transcribe word
 for word.
 
+Choose the **languages you speak** there too. Services that can be told are, and
+an answer in an alphabet you don't use is asked for again instead of typed.
+
 #### ☁️ In the cloud, with your key
 
 | Service | Smart cleanup | Live streaming |
@@ -191,7 +195,7 @@ slower and less thorough.
 ## History and the Dictionary
 
 Every dictation lands in **History**, next to the audio it came from. **Retry**
-one the network ate, **Fix** a word that came out wrong, copy it again or
+one the network ate, with whichever service you use now, **Fix** a word that came out wrong, copy it again or
 delete it. It also keeps a running count of words dictated and your average
 WPM, because it's nice to know.
 

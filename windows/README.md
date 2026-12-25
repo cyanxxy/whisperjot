@@ -17,7 +17,7 @@ the platform projects are built, and only Core is tested, on the Mac
 |---|---|
 | Core: session state machine, coordinator, hotkey grammar and router | Done, vector-checked against macOS |
 | Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, vector-checked |
-| Core: History index, retry queue (re-sends when the service, its model or its endpoint changes), crash recovery, retention, settings | Done, vector-checked |
+| Core: History index, retry queue (re-sends when the model or endpoint changes, and only to the service a recording was made for), crash recovery, retention, settings | Done, vector-checked |
 | Core: insertion ladder and clipboard restore | Done |
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, vector-checked |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles |

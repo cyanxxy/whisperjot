@@ -28,10 +28,18 @@ Cloud providers may charge for API usage.
 
 ## Install on macOS
 
-You'll need an **Apple silicon Mac** running **macOS 26 or later**, the full
-**Xcode 27 or later**, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
-The Mac app currently installs from source. The [Windows app](windows/README.md)
-is still in development.
+You'll need an **Apple silicon Mac** running **macOS 26 or later**.
+
+1. [Download WhisperJot for Mac](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip).
+2. Unzip the download and drag **WhisperJot.app** to **Applications**.
+3. Open WhisperJot and follow the setup prompts.
+
+The [Windows app](windows/README.md) is still in development.
+
+### Build from source
+
+For a local build, install **Xcode 27 or later** and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 Open Xcode once to finish setup. In Terminal, install XcodeGen with
 [Homebrew](https://brew.sh) if needed, then clone and install WhisperJot.
@@ -81,7 +89,7 @@ The Dictionary and History work across services.
 | --- | --- | --- |
 | On-device dictation with macOS language support | **Apple Speech** | Uses system speech models. macOS can fetch missing languages. |
 | Live transcription offline | **NVIDIA Parakeet** | Download v3 or Ultra once. The first launch takes a few minutes while your Mac prepares the model. |
-| More local models | **Whisper**, **Qwen3-ASR**, **SenseVoice**, or **GigaAM** | Build the optional [transcribe.cpp runtime](macos/scripts/build-transcribe.sh) before installing WhisperJot to enable GGUF models. |
+| More local models | **Whisper**, **Qwen3-ASR**, **SenseVoice**, or **GigaAM** | The Mac download includes the GGUF runtime. For a source build, run [build-transcribe.sh](macos/scripts/build-transcribe.sh) before installing. |
 | Smart transcription and live streaming | **Google Gemini** (default), **Microsoft MAI**, or **xAI Grok** | Use your own API key. Microsoft also requires your Azure resource name. |
 | Smart transcription after you finish | **ElevenLabs Scribe** | Use your ElevenLabs key. |
 | Other cloud models | **OpenAI**, **Meta Muse**, or **OpenRouter** | Use a provider key, or choose among models with one OpenRouter key. |
@@ -97,14 +105,15 @@ dictating. Review or undo learned words in the Dictionary, or turn off
 correct it. WhisperJot saves audio locally as you speak, so if your connection
 drops you can recover the recording without saying it all again.
 
-Automatic retries use the original service. If you click **Retry** yourself,
-WhisperJot uses the service currently selected. Check that selection before
-retrying a private recording.
+Automatic retries normally use the original service. If a recording loses
+its metadata, [recovery can use your current selection](verification/reconciliation/README.md#automatic-retry-after-metadata-loss).
+Clicking **Retry** also uses your current selection. Check it before retrying
+a recording.
 
 ## Privacy
 
-- **On-device transcription** keeps audio on your Mac. To keep transcript
-  text local too, leave optional Gemini tone matching off.
+- **On-device transcription** processes audio on your Mac. To keep retries
+  local too, leave an on-device service selected.
 - **Cloud transcription** sends audio directly to the service you select.
   Requests can include Dictionary terms and language hints. **Use words on
   screen** is off by default. If enabled, it can also include names and terms

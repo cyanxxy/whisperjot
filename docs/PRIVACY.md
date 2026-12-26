@@ -55,8 +55,10 @@ The app does not check for updates unless you turn that on. See
    including the live stream and any upload if the stream fails. Changing
    services while you speak takes effect on the next dictation.
 
-   Automatic retries and crash recovery can send audio only to the original
-   service. A recording made for an on-device model never uploads on its own. Pressing
+   Automatic retries and crash recovery normally use the original service.
+   If a recording's metadata is missing or damaged but its old History entry
+   remains, [automatic recovery can use the current service](../verification/reconciliation/README.md#automatic-retry-after-metadata-loss),
+   even for a recording originally made with an on-device model. Pressing
    **Retry** in History sends that recording to the service selected when you
    pressed the button. If that request fails, automatic retries still wait for
    the original service. Older recordings without a saved service use the

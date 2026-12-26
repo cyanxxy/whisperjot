@@ -1,10 +1,15 @@
 # Releasing WhisperJot
 
-Current posture: **private, at [cyanxxy/whisperjot](https://github.com/cyanxxy/whisperjot).**
-Nothing has shipped to anyone else yet. Releases are cut by hand
-from a local machine —
-`macos/scripts/release.sh` is the only path a macOS release has gone through so
-far. `.github/workflows/release.yml` runs on `v*` tags (and `workflow_dispatch`)
+The public [WhisperJot releases](https://github.com/cyanxxy/whisperjot/releases)
+start with tag `0.1.0` (Mac build 11). The earlier `v0.1.0` tag refers to
+build 10 and has no published release.
+
+Use `macos/scripts/release.sh` to build locally. When only cloud signing
+is available, distribute the signed, notarized and stapled app in a ZIP
+created with `ditto -c -k --keepParent`. Verify the extracted app with
+`xcrun stapler validate` and `spctl -a -t exec -vv` before publishing.
+
+`.github/workflows/release.yml` runs on `v*` tags (and `workflow_dispatch`)
 to build macOS `.dmg` and Windows x64/Arm64 `.exe` installers — see "CI releases"
 below for the required GitHub secrets.
 

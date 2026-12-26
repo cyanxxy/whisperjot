@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using WhisperJot.Core.Hotkey;
+using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
 using static WhisperJot.Core.Session.DictationEvent;
 using static WhisperJot.Core.Session.DictationState;
@@ -53,6 +55,33 @@ public sealed class DictationStateMachineTests
                 else
                 {
                     Assert.True(next is null, $"{stateName} + {eventName} should be ignored, got {next}");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Capture_handoff_and_listening_indicator_agree_for_every_state_triple()
+    {
+        var states = Vector.States.Select(ParseState).ToArray();
+        var pill = new PillPresenter(() => "service", () => true, () => "key");
+        foreach (var old in states)
+        {
+            var kind = pill.Present(old, null, SilenceReason.NoSpeech).Kind;
+            Assert.Equal(old is Warming or Recording, kind is PillKind.Listening or PillKind.ListeningLocked);
+            Assert.Equal(old is Recording { Locked: true }, kind == PillKind.ListeningLocked);
+            foreach (var pending in new[] { false, true })
+            {
+                var keep = old is Recording { Locked: true } || (old is Warming && pending);
+                Assert.Equal(!keep, HotkeySessionSync.ShouldResetGrammar(old, pending));
+            }
+            foreach (var next in states)
+            {
+                foreach (var live in states)
+                {
+                    var end = HotkeySessionSync.ShouldEndGrammarSession(old, next, live);
+                    var expected = old is (Warming or Recording) && next is not (Warming or Recording) && live is not (Warming or Recording);
+                    Assert.True(end == expected, $"{old} → {next}, now {live}");
                 }
             }
         }

@@ -42,21 +42,10 @@ This project follows
 3. **Design tokens only.** UI changes must use `DesignTokens.swift` /
    `MotionTokens.swift`. If a value isn't in the tokens file, add it there first —
    no magic numbers in views. The full design contract is `docs/design/experience.md`.
-4. **Prompt changes need evidence in the PR.** `PromptV1.swift` steers the
-   optional flash-lite cleanup pass (Settings › Dictation → Tone). The evidence
-   is the cleanup eval in `shared/eval/` — run it against the live model and
-   paste its table into the PR description:
-
-   ```bash
-   JOT_CLEANUP_EVAL=1 GEMINI_API_KEY=... ./scripts/test.sh macos
-   ```
-
-   Its offline half (the corpus's own coherence, and that `ValidationGate`
-   accepts every reference cleanup while still rejecting every known-bad output)
-   runs on every build with no key. Add a case for whatever the change is meant
-   to improve; `shared/eval/README.md` says how. Dictating by hand is still
-   worth doing — the eval scores text, not the feel of the thing — but it is no
-   longer the only record.
+4. **Windows prompt changes need evidence in the PR.** Include before and after
+   examples and add a case to `shared/eval/` for the change. The offline checks
+   verify that the validation gate accepts reference cleanups and rejects
+   known failures. See `shared/eval/README.md`.
 5. **Never-lose-words is an invariant, not a feature.** Any change touching audio,
    networking, or insertion must keep these true: audio is on disk before network I/O
    begins; every failure writes a terminal status; errors are never modal; nothing is

@@ -50,7 +50,7 @@ struct PillView: View {
 
     private var hasInteractiveControls: Bool {
         switch model.state {
-        case .idleDot, .listening(locked: true), .learned: return true
+        case .idleDot, .listening(locked: true), .notice(_, locked: true), .learned: return true
         default: return false
         }
     }
@@ -150,15 +150,18 @@ struct PillView: View {
         case .success(let words):
             successBadge(words: words)
 
-        case .notice(let message):
+        case .notice(let message, let locked):
             messageSurface {
-                Text(message)
-                    .font(JotUI.TypeScale.label())
-                    .foregroundStyle(JotUI.Colors.onSurface)
-                    .lineLimit(JotUI.Pill.messageLineLimit)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, JotUI.Spacing.xxs)
+                HStack(spacing: JotUI.Spacing.s) {
+                    Text(message)
+                        .font(JotUI.TypeScale.label())
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                        .lineLimit(JotUI.Pill.messageLineLimit)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, JotUI.Spacing.xxs)
+                    if locked { stopButton }
+                }
             }
 
         case .error(let message):
@@ -321,7 +324,7 @@ struct PillView: View {
         case .listening(false): return "Listening"
         case .processing: return "Processing"
         case .success(let words): return "Inserted\(words.map { " \($0) words" } ?? "")"
-        case .notice(let message): return message
+        case .notice(let message, _): return message
         case .error(let message): return "Error — \(message)"
         case .learned(let term, _): return "Learned \(term) — added to your dictionary"
         }

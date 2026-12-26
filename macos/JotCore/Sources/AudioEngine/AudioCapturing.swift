@@ -22,6 +22,8 @@ public struct AudioCaptureResult: Equatable, Sendable {
     /// switch, or a configuration change on the same mic. Nothing was recorded
     /// between the notice and the rebuilt engine's first buffer.
     public var gapMarkers: [Double]
+    /// A real input buffer was lost before the first successful write.
+    var lostOpeningAudio = false
     /// Peak metered level (same 0…1 scale as `onLevel`). Distinguishes "held the
     /// key in silence" from "spoke but transcription came back empty" (F9a vs F9b).
     public var peakLevel: Float

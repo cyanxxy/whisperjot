@@ -69,7 +69,7 @@ internal static partial class GeminiResponses
         /// </summary>
         public static readonly HashSet<string> Permanent = new(
             [
-                "invalid_request", "failed_precondition", "out_of_range",
+                "invalid_request", "out_of_range",
                 "parameter_unknown", "already_exists", "unimplemented",
                 "payload_too_large", "unsupported_media_type",
                 // The google.rpc spelling of the same verdict: the documented code
@@ -88,7 +88,7 @@ internal static partial class GeminiResponses
         /// "the request won't succeed until credits are added".
         /// </summary>
         public static readonly HashSet<string> AccountWall =
-            new(["payment_required", "permission_denied"], StringComparer.OrdinalIgnoreCase);
+            new(["payment_required", "permission_denied", "failed_precondition"], StringComparer.OrdinalIgnoreCase);
 
         /// <summary>A hard quota, as opposed to a per-minute throttle.</summary>
         public static readonly HashSet<string> Quota = new(["quota_exceeded"], StringComparer.OrdinalIgnoreCase);
@@ -159,7 +159,7 @@ internal static partial class GeminiResponses
         {
             get
             {
-                if (Reasons.Any(reason => reason.StartsWith("API_KEY_", StringComparison.Ordinal) || KeyReasons.Contains(reason)))
+                if (DocumentedCode.Matches(DocumentedCode.Auth, Code) || Reasons.Any(reason => reason.StartsWith("API_KEY_", StringComparison.Ordinal) || KeyReasons.Contains(reason)))
                 {
                     return true;
                 }
@@ -190,7 +190,10 @@ internal static partial class GeminiResponses
         }
         switch (status)
         {
-            case 400:
+            case 400 when DocumentedCode.Matches(DocumentedCode.AccountWall, info.Code)
+                || NeedsAccountAction(info.Message ?? string.Empty, info.Reasons):
+                return new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily);
+            case 400 or 501:
                 // Permanent: a malformed request. Retrying is pointless.
                 return new TranscriptionException(TranscriptionErrorKind.BadRequest, info.Message ?? $"http_{status}");
             case 402:
@@ -415,7 +418,7 @@ internal static partial class GeminiResponses
     /// stringifies to "400", matches no documented code, and must not be mistaken
     /// for one — so it reads as absent.
     /// </summary>
-    private static string StringCode(JsonElement error) => GetString(error, "code") ?? string.Empty;
+    private static string StringCode(JsonElement error) => GetString(error, "code") ?? GetString(error, "status") ?? string.Empty;
 
     /// <summary>The human-readable message from either envelope, or null.</summary>
     public static string? ErrorMessage(ReadOnlySpan<byte> body)

@@ -121,14 +121,9 @@ public static class MicrosoftApi
         var texts = new List<string>();
         foreach (var phrase in combined.EnumerateArray())
         {
-            if (phrase.ValueKind != JsonValueKind.Object)
-            {
-                throw EngineJson.Unparseable();
-            }
-            if (EngineJson.String(phrase, "text") is { } text)
-            {
-                texts.Add(text);
-            }
+            // Azure Transcribe 2025-10-15, checked 2026-12-26. Dropping a
+            // malformed phrase would publish a fragment as a complete answer.
+            texts.Add(EngineJson.String(phrase, "text") ?? throw EngineJson.Unparseable());
         }
         return string.Join(' ', texts);
     }

@@ -14,8 +14,8 @@
 
 import Foundation
 
-/// Moves the single `smartFormatting` flag onto the two-flag formatting policy
-/// introduced with native smart transcription.
+/// Migrates the original smartFormatting preference to native
+/// Smart transcription.
 ///
 /// Kept out of `LegacyMigration` on purpose: that file is scoped to the bundle
 /// rename and says so. **This must run AFTER it** — `smartFormatting` is in
@@ -35,7 +35,6 @@ public enum FormattingSettingsMigration {
             // Never touched it, or explicitly wanted smart output. Either way
             // they wanted formatting — native smart is now how that happens.
             defaults.set(true, forKey: "smartTranscription")
-            defaults.set(false, forKey: "smartCleanupPass")
             Log.session.info("formatting migration: \(previous == nil ? "default" : "smart-on", privacy: .public) → native smart")
 
         case .some(false) where trips.count >= 3:
@@ -48,7 +47,6 @@ public enum FormattingSettingsMigration {
             // MODEL was unreliable; native smart is a different mechanism
             // entirely and deserves a clean slate.
             defaults.set(true, forKey: "smartTranscription")
-            defaults.set(false, forKey: "smartCleanupPass")
             defaults.removeObject(forKey: "gateTrips")
             defaults.set(true, forKey: "shouldAnnounceSmartRestored")
             Log.session.info("formatting migration: auto-degraded user → native smart, trips cleared")
@@ -57,7 +55,6 @@ public enum FormattingSettingsMigration {
             // No trips: a deliberate verbatim user. Never silently turn
             // formatting back on for someone who turned it off.
             defaults.set(false, forKey: "smartTranscription")
-            defaults.set(false, forKey: "smartCleanupPass")
             Log.session.info("formatting migration: deliberate verbatim user preserved")
         }
 

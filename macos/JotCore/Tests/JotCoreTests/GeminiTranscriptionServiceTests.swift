@@ -81,11 +81,11 @@ final class EmptyTranscriptSecondChanceTests: XCTestCase {
         XCTAssertEqual(calls.value, 0)
     }
 
-    /// Too short to hold a word: no second round-trip, straight to empty.
+    /// Below the half-second F9a boundary we do not ask a second time.
     func testShortClipSkipsTheResend() async {
         let calls = Counter()
         do {
-            _ = try await run(duration: 0.5, resend: .success("x"), resendCalls: calls)
+            _ = try await run(duration: 0.499, resend: .success("x"), resendCalls: calls)
             XCTFail("expected emptyTranscript")
         } catch {
             XCTAssertEqual(error as? TranscriptionError, .emptyTranscript)
@@ -118,7 +118,7 @@ final class EngineSecondChanceTests: XCTestCase {
     private func calls(answersTheSameTwice: Bool) async -> Int {
         let engine = SilentEngine(answersTheSameTwice: answersTheSameTwice)
         let service = EngineTranscriptionService(
-            engine: engine, gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
+            engine: engine
         )
         do {
             _ = try await service.transcribe(
@@ -159,6 +159,12 @@ final class GeminiVocabularyFallbackTests: XCTestCase {
     private actor Attempts {
         private(set) var seen: [[String]] = []
         func record(_ terms: [String]) { seen.append(terms) }
+    }
+
+    func testGeminiVocabularyBudgetDoesNotChangeOtherEngines() {
+        store.save((0..<1_010).map { DictionaryEntry(term: "v\($0)") })
+        XCTAssertEqual(store.geminiVocabulary().count, 1_000)
+        XCTAssertEqual(store.sanitizedVocabulary().count, 100)
     }
 
     func testBadScreenTermRetriesDictionaryOnlyAndNeverSuppressesDictionary() async throws {

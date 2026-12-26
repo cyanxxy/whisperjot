@@ -551,9 +551,6 @@ private struct ServiceSetupScreen: View {
             if saveState == .savedNoModelAccess {
                 CaptionText("That key works, but it can't reach Gemini's transcription model yet. You can finish setup — ask for access, then try a dictation.", isError: true, alignment: .center)
             }
-            if provider != .gemini, showingField {
-                CaptionText("Optional tone matching uses a Gemini key — add one later in Settings.", alignment: .center)
-            }
             if saveState == .validating {
                 ProgressView().controlSize(.small)
             } else {
@@ -590,9 +587,9 @@ private struct ServiceSetupScreen: View {
             var noModelAccess = false
             if chosen == .gemini, check == .valid {
                 let config = SettingsStore().geminiConfig
-                noModelAccess = await GeminiClient(apiKey: { candidate }).resolveAvailableModel(
-                    from: [config.transcribeModel], endpoint: config.endpoint
-                ) == nil
+                noModelAccess = await GeminiClient(apiKey: { candidate }).modelAccessDenied(
+                    model: config.transcribeModel, endpoint: config.endpoint
+                )
             }
             guard !Task.isCancelled else { return }
             guard KeychainStore.saveAPIKey(candidate, account: account) else {

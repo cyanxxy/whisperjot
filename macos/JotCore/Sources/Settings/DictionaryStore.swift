@@ -21,7 +21,7 @@ public extension Notification.Name {
     static let jotDictionaryDidChange = Notification.Name("com.ammaar.jot.dictionary-changed")
 }
 
-/// The personal dictionary: terms (spelling hints fed to the cleanup prompt) and
+/// The personal dictionary: terms (spelling hints fed to the transcription service) and
 /// explicit wrong→right rules (enforced deterministically post-model).
 /// UserDefaults-backed — entries are small and this keeps v1 dependency-free.
 public struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
@@ -374,30 +374,32 @@ public struct DictionaryStore: Sendable {
         Self.prioritized(entries())
     }
 
-    /// Vocabulary for the cleanup prompt, in `prioritized()` order. Cap 100.
+    /// Vocabulary in priority order, capped at 100 terms.
     public func vocabulary() -> [String] {
         prioritized().prefix(Self.maxVocabularyTerms).map(\.term)
     }
 
-    /// Vocabulary as it goes over the wire — the SHARED sanitizer for both the
-    /// cleanup prompt and the transcription request's `custom_vocabulary`.
-    ///
-    /// Dictionary entries are user/CSV data, so newlines are stripped and each
-    /// term capped (audit L31: a crafted entry must not be able to smuggle its
-    /// own instruction line into the prompt). Both consumers call this so they
-    /// cannot drift apart, and a total-byte ceiling bounds the request whatever
-    /// the per-term caps allow. Only CORRECT terms — never misspellings; biasing
-    /// a recogniser toward "cooper netties" is actively harmful, and spellings()
-    /// sits close enough to be wired up by accident.
+    // Gemini transcribe and live-transcribe guides, 2026-12-25.
+    // Keep room for JSON escaping inside the inline envelope allowance.
+    func geminiVocabulary(adding extra: [String] = []) -> [String] {
+        sanitizedVocabulary(adding: extra, maxBytes: 8_192, maxTerms: 1_000)
+    }
+
+    /// Only correct terms go to the recognizer. Bound both individual terms
+    /// and the total size of the vocabulary sent with each request.
     ///
     /// `extra` (screen hints) goes after the Dictionary, so the user's own terms
     /// keep the budget first, and a hint the Dictionary already has is dropped.
-    /// When the Dictionary plus screen hints exceed `maxVocabularyTerms` (100),
+    /// When the Dictionary plus screen hints exceed the provider’s term limit,
     /// non-starred tail entries yield up to `ScreenVocabulary.maxTerms` (30)
     /// slots so engines that cap at 100 do not silently drop every screen hint.
     /// Starred entries are never evicted.
     public func sanitizedVocabulary(adding extra: [String] = [], maxBytes: Int = 2_048) -> [String] {
-        let ranked = Array(prioritized().prefix(Self.maxVocabularyTerms))
+        sanitizedVocabulary(adding: extra, maxBytes: maxBytes, maxTerms: Self.maxVocabularyTerms)
+    }
+
+    private func sanitizedVocabulary(adding extra: [String], maxBytes: Int, maxTerms: Int) -> [String] {
+        let ranked = Array(prioritized().prefix(maxTerms))
         func sanitize(_ term: String) -> String {
             String(
                 term.replacingOccurrences(of: "\n", with: " ")
@@ -421,14 +423,14 @@ public struct DictionaryStore: Sendable {
             extraTerms.append(clean)
         }
         let combined: [String]
-        if ownTerms.count + extraTerms.count <= Self.maxVocabularyTerms {
+        if ownTerms.count + extraTerms.count <= maxTerms {
             combined = ownTerms + extraTerms
         } else {
             let reserve = min(
                 extraTerms.count,
-                min(ScreenVocabulary.maxTerms, max(0, Self.maxVocabularyTerms - ownStarred))
+                min(ScreenVocabulary.maxTerms, max(0, maxTerms - ownStarred))
             )
-            let ownBudget = Self.maxVocabularyTerms - reserve
+            let ownBudget = maxTerms - reserve
             combined = Array(ownTerms.prefix(ownBudget)) + Array(extraTerms.prefix(reserve))
         }
         var used = 0
@@ -442,9 +444,7 @@ public struct DictionaryStore: Sendable {
         return out
     }
 
-    /// Spelling hints for the prompt (top 10 with misspellings) — in the same
-    /// order as vocabulary(): "Starred words are prioritized" must be true for
-    /// both prompt inputs, not just one.
+    /// The ten highest-priority spelling pairs for shared Dictionary vectors.
     public func spellings() -> [(wrong: String, right: String)] {
         Self.spellingRules(prioritized()).prefix(10).map { (wrong: $0.wrong, right: $0.right) }
     }
@@ -473,7 +473,7 @@ public struct DictionaryStore: Sendable {
     /// claim the same wrong form the user's starred or own entry wins.
     ///
     /// This is the one place the post-model correction is decided, and every
-    /// path — every engine, batch and live, the tone pass, the retry queue —
+    /// path — every engine, batch and live, the retry queue —
     /// applies what it returns. The bias each service gets before the model
     /// is only a bias (the vendors' own word); this is what makes a term come
     /// out the same whichever service heard it.

@@ -97,6 +97,7 @@ final class LiveInteractionsProbeTests: XCTestCase {
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "store": false,
             "model": model,
             "input": [["type": "audio", "mime_type": "audio/flac", "data": audio.base64EncodedString()]],
             "generation_config": ["transcription_config": config],

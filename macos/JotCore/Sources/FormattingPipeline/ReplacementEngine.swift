@@ -15,7 +15,7 @@
 import Foundation
 
 /// Deterministic post-model replacement layer (§3.7): the dictionary's guarantee.
-/// The cleanup prompt *suggests* spellings to the model; this layer *enforces* the
+/// After transcription, this layer enforces the
 /// explicit wrong→right rules afterward. Word-boundary, case-preserving
 /// (ALL-CAPS / Title / lower propagation).
 ///

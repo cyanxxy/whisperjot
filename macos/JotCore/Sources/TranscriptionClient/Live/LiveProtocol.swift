@@ -55,13 +55,15 @@ public struct LiveSetup: Equatable, Sendable {
     public var model: String
     public var smart: Bool
     public var customVocabulary: [String]
+    public var languageCodes: [String]
 
     public init(model: String = LiveSetup.defaultModel,
                 smart: Bool = true,
-                customVocabulary: [String] = []) {
+                customVocabulary: [String] = [], languageCodes: [String] = []) {
         self.model = model
         self.smart = smart
         self.customVocabulary = customVocabulary
+        self.languageCodes = languageCodes
     }
 }
 
@@ -73,20 +75,15 @@ public enum LiveProtocol {
 
     /// The ONLY place a live setup frame is constructed.
     ///
-    /// **NEVER add `languageCodes` here without probing it first.** On the
-    /// interactions endpoint, sending `language_codes` alongside `mode: smart`
-    /// returns VERBATIM output with HTTP 200, no error, and no runtime signal of
-    /// any kind — the formatting silently stops happening and nothing anywhere
-    /// says so. The live API takes both fields in the same object, and the
-    /// published example pairs them, which is precisely how that bug would ship
-    /// a second time. Omitting the field is also what the docs prescribe for
-    /// automatic language detection, so there is no cost to leaving it out.
-    ///
+    /// Gemini live-transcribe guide, 2026-12-25. Keep language hints
+    /// verbatim-only to avoid the Smart regression seen on batch.
     /// Manual VAD is not optional here: Jot decides turn boundaries from the
     /// hotkey, so server-side voice detection would cut turns in the middle of
     /// someone pausing to think.
     public static func setupFrame(_ setup: LiveSetup) -> Data {
         var transcription: [String: Any] = ["mode": setup.smart ? "SMART" : "VERBATIM"]
+        let tags = SpokenLanguages.geminiLocales(setup.languageCodes)
+        if !setup.smart, !tags.isEmpty { transcription["languageCodes"] = tags }
         if !setup.customVocabulary.isEmpty {
             transcription["customVocabulary"] = setup.customVocabulary
         }

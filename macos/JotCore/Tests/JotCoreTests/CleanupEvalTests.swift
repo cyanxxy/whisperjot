@@ -18,12 +18,6 @@ import XCTest
 /// The part of the cleanup eval that needs no network, so it runs on every
 /// build: the corpus is coherent, and `ValidationGate` lets good cleanup
 /// through while still catching the known failure modes.
-///
-/// The gate assertion is the load-bearing one. Cleanup quality itself can only
-/// be measured against the live model (`CleanupEvalProbeTests`), but a gate
-/// that rejects a correct cleanup costs the user the feature *silently* — the
-/// dictation falls back to the raw transcript with nothing in the UI to say
-/// why. Non-English cases are in the corpus for exactly that reason.
 final class CleanupEvalTests: XCTestCase {
 
     private var corpus: CleanupEval.Corpus { CleanupEval.corpus }

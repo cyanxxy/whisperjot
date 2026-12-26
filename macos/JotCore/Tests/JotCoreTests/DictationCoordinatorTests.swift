@@ -1269,13 +1269,40 @@ extension DictationCoordinatorTests {
         XCTAssertNil(inserter.insertedText)
     }
 
-    /// A clean live result still runs through `postProcessLive` (Tone Matching)
-    /// when configured.
-    func testLiveResultRunsPostProcessLiveBeforeInsertion() async {
+    func testSmartClearKeepsRecordingWithoutInsertingOrReuploading() async {
+        capture = FakeCapture()
+        inserter = FakeInserter()
+        let batch = ContextBox()
+        let live = LiveFallbackTests.ScriptedLive(
+            outcome: TranscriptionResult(rawTranscript: "", cleanedTranscript: "", modelID: "live")
+        )
+        let c = DictationCoordinator(
+            audioFactory: { [unowned self] in self.capture },
+            transcription: FakeTranscription(seenContext: batch),
+            insertion: inserter,
+            noiseHandlingEnabled: { false },
+            secureInputActive: { false },
+            makeLiveSession: { _, _ in live }
+        )
+        var last: SessionMeta?
+        c.onSessionUpdate = { meta, _ in last = meta }
+        lastCoordinator = c
+        capture.result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0, peakLevel: 0.5)
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(last?.status, .failed)
+        XCTAssertEqual(last?.errorCode, "voiceEditCleared")
+        XCTAssertNil(batch.value)
+        XCTAssertNil(inserter.insertedText)
+    }
+
+    func testLiveInsertsTheDictionaryCorrectedResultWithoutRewriting() async {
         capture = FakeCapture()
         inserter = FakeInserter()
         let live = LiveFallbackTests.ScriptedLive(
-            outcome: TranscriptionResult(rawTranscript: "hey check this out", cleanedTranscript: "hey check this out", modelID: "live")
+            outcome: TranscriptionResult(rawTranscript: "hey check this out", cleanedTranscript: "Hey, check this out!", modelID: "live")
         )
         let c = DictationCoordinator(
             audioFactory: { [unowned self] in self.capture },
@@ -1283,14 +1310,7 @@ extension DictationCoordinatorTests {
             insertion: inserter,
             noiseHandlingEnabled: { false },
             secureInputActive: { false },
-            makeLiveSession: { _, _ in live },
-            postProcessLive: { result, _ in
-                TranscriptionResult(
-                    rawTranscript: result.rawTranscript,
-                    cleanedTranscript: "Please review this.",
-                    modelID: "\(result.modelID)+tone"
-                )
-            }
+            makeLiveSession: { _, _ in live }
         )
         lastCoordinator = c
         capture.result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0, peakLevel: 0.5)
@@ -1300,7 +1320,7 @@ extension DictationCoordinatorTests {
         await settle()
 
         XCTAssertEqual(c.state, .done(.inserted))
-        XCTAssertEqual(inserter.insertedText, "Please review this.")
+        XCTAssertEqual(inserter.insertedText, "Hey, check this out!")
     }
 }
 

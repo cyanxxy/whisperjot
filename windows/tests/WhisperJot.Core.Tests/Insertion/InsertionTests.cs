@@ -78,6 +78,12 @@ internal sealed class FakeClipboard : IClipboard
         SequenceNumber++;
     }
 
+    public void Replace(ClipboardContents contents)
+    {
+        _contents = contents;
+        SequenceNumber++;
+    }
+
     private static ClipboardContents Text(string text) => new([new ClipboardFormatData(13, Encoding.UTF8.GetBytes(text))]);
 }
 

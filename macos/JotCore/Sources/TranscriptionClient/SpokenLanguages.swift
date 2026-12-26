@@ -23,14 +23,33 @@ import Foundation
 public struct SpokenLanguages: Equatable, Sendable {
     public static let automatic = SpokenLanguages([])
 
-    /// ISO 639-1, as every service here takes them.
+    /// ISO 639-1 preference codes. Gemini maps these onto its locale table.
     public let codes: [String]
 
     public init(_ codes: [String]) {
         self.codes = codes
     }
 
-    // MARK: - Hints
+    // Gemini transcribe and live-transcribe locale tables, 2026-12-25.
+    // Keep preferences portable. Use auto-detection for unlisted hints.
+    private static let geminiTags = [
+        "af": "af-ZA", "ar": "ar-EG", "az": "az-AZ", "be": "be-BY", "bg": "bg-BG",
+        "bn": "bn-BD", "bs": "bs-BA", "ca": "ca-ES", "cs": "cs-CZ", "da": "da-DK",
+        "de": "de-DE", "el": "el-GR", "en": "en-US", "es": "es-419", "et": "et-EE",
+        "fa": "fa-IR", "fi": "fi-FI", "fr": "fr-FR", "gl": "gl-ES", "gu": "gu-IN",
+        "he": "he-IL", "hi": "hi-IN", "hr": "hr-HR", "hu": "hu-HU", "hy": "hy-AM",
+        "id": "id-ID", "is": "is-IS", "it": "it-IT", "ja": "ja-JP", "ka": "ka-GE",
+        "kk": "kk-KZ", "kn": "kn-IN", "ko": "ko-KR", "lt": "lt-LT", "lv": "lv-LV",
+        "mk": "mk-MK", "ml": "ml-IN", "mr": "mr-IN", "ms": "ms-MY", "mt": "mt-MT",
+        "ne": "ne-NP", "nl": "nl-NL", "no": "nb-NO", "pa": "pa-IN", "pl": "pl-PL",
+        "pt": "pt-BR", "ro": "ro-RO", "ru": "ru-RU", "sk": "sk-SK", "sl": "sl-SI",
+        "sr": "sr-RS", "sv": "sv-SE", "sw": "sw-KE", "te": "te-IN", "th": "th-TH",
+        "tl": "fil-PH", "tr": "tr-TR", "uk": "uk-UA", "vi": "vi-VN", "zh": "cmn-Hans-CN",
+    ]
+
+    static func geminiLocales(_ codes: [String]) -> [String] {
+        codes.compactMap { geminiTags[$0] ?? (geminiTags.values.contains($0) ? $0 : nil) }
+    }
 
     /// The form fields that tell a service the languages, from the vendors'
     /// references as of 2026-12-25. OpenAI takes a list (`languages[]`,
@@ -168,13 +187,14 @@ public struct SpokenLanguages: Equatable, Sendable {
     ]
 
     /// The languages here that `provider` has no model for, so Settings can
-    /// say it before a dictation does. Cloud services cover the whole catalog.
+    /// say it before a dictation does. Gemini lists only a subset.
     public func unheard(by provider: SettingsStore.TranscriptionProvider, gguf: GGUFCatalog.Artifact? = nil) -> [Language] {
         let covered: Set<String>
         switch provider {
         case .parakeet: covered = Self.parakeet
         case .gguf: covered = Set(gguf?.languages ?? [])
-        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter, .appleSpeech: covered = []
+        case .gemini: covered = Set(Self.geminiTags.keys)
+        case .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter, .appleSpeech: covered = []
         }
         guard !covered.isEmpty else { return [] }
         return Self.catalog.filter { codes.contains($0.code) && !covered.contains($0.code) }

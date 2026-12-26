@@ -156,6 +156,59 @@ final class LiveTranscriptionSessionTests: XCTestCase {
 
     // MARK: - The happy path
 
+    func testGeminiGatewayAndVerbatimTextFrames() throws {
+        let base = try XCTUnwrap(URL(string: "https://gateway.example:8443/prefix/"))
+        let url = try XCTUnwrap(WebSocketTransport.liveURL(endpoint: base))
+        XCTAssertEqual(url.absoluteString, "wss://gateway.example:8443/prefix/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+        XCTAssertNil(WebSocketTransport.liveURL(endpoint: try XCTUnwrap(URL(string: "http://localhost"))))
+        for smart in [true, false] {
+            let dialect = GeminiLiveDialect(setup: LiveSetup(model: "custom", smart: smart, languageCodes: ["fa", "tl"]))
+            let frames = dialect.openingFrames() + dialect.turnStartFrames() + [dialect.audioFrame(Data())] + dialect.turnEndFrames()
+            for frame in frames {
+                guard case .text(let json) = frame else { return XCTFail("Expected JSON text") }
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+                if let setup = object["setup"] as? [String: Any] {
+                    XCTAssertEqual(setup["model"] as? String, "models/custom")
+                    let transcription = try XCTUnwrap(setup["inputAudioTranscription"] as? [String: Any])
+                    XCTAssertEqual(transcription["languageCodes"] as? [String], smart ? nil : ["fa-IR", "fil-PH"])
+                }
+            }
+        }
+    }
+
+    func testGoAwayDuringFinalizationStillAcceptsTheCompletedTurn() async throws {
+        let transport = FakeTransport(script: [setupCompleteFrame()], afterEnd: [
+            frame(["goAway": ["timeLeft": "2s"]]), finalFrame("Done."), turnCompleteFrame(),
+        ])
+        let session = makeSession(transport)
+        try await session.start()
+        let outcome = await session.finish(deadline: 1)
+        XCTAssertEqual(outcome, .completed("Done."))
+    }
+
+    func testInvalidSetupRetriesWithoutVocabularyBeforeSendingAudio() async throws {
+        let first = FakeTransport(script: [])
+        first.connectError = LiveError.socketClosed(1007)
+        let second = FakeTransport(script: [setupCompleteFrame()], afterEnd: [finalFrame("Done."), turnCompleteFrame()])
+        let connections = AsyncStream.makeStream(of: FakeTransport.self)
+        connections.continuation.yield(first)
+        connections.continuation.yield(second)
+        connections.continuation.finish()
+        let session = LiveTranscriptionSession(build: {
+            var iterator = connections.stream.makeAsyncIterator()
+            let transport = await iterator.next() ?? first
+            return (transport, GeminiLiveDialect(setup: LiveSetup(customVocabulary: ["term"])))
+        })
+        session.enqueue(Data([1, 2]))
+        try await session.start()
+        let outcome = await session.finish(deadline: 1)
+        XCTAssertEqual(outcome, .completed("Done."))
+        let setup = try XCTUnwrap(second.sent.first)
+        XCTAssertFalse(String(decoding: setup, as: UTF8.self).contains("customVocabulary"))
+        let bytes = await session.acceptedBytes
+        XCTAssertEqual(bytes, 2)
+    }
+
     func testCleanSessionCompletesWithFinalText() async throws {
         let transport = FakeTransport(script: [setupCompleteFrame()],
                                       afterEnd: [finalFrame("Ship it on Friday."), turnCompleteFrame()])

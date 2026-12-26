@@ -60,6 +60,34 @@ final class EndToEndDictationTests: XCTestCase {
 
     // MARK: - The words that were said are the words that are sent
 
+    func testOversizedGeminiPartsPreserveEveryFrameAndConcurrentRetriesAreIndependent() async throws {
+        let said = Speech.samples(seconds: 2) + [Int16(123)]
+        answer(with: [Reply.transcript("Hello.")])
+        try await dictate(on: [.speaking(said)])
+        let caf = FileLayout.audioCAF(in: try folder())
+        async let first = GeminiTranscriptionService.inlineParts(caf, ceiling: 65_536)
+        async let retry = GeminiTranscriptionService.inlineParts(caf, ceiling: 65_536)
+        let (parts, retried) = try await (first, retry)
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertEqual(parts, retried)
+        let samples = try parts.flatMap { data -> [Int16] in
+            let url = root.appendingPathComponent("part.flac")
+            try data.write(to: url)
+            return try Self.samples(of: url)
+        }
+        XCTAssertEqual(samples.count, said.count)
+        XCTAssertTrue(samples == said)
+    }
+
+    func testLegacyTonePreferenceCannotSendASecondRequest() async throws {
+        UserDefaults.standard.set(true, forKey: "smartCleanupPass")
+        // ScriptedReplies only counts requests with a reply available.
+        answer(with: [Reply.transcript("Hey, check this out!"), (400, [:], "{}")])
+        try await dictate(on: [.speaking(Speech.samples(seconds: 2))])
+        XCTAssertEqual(ScriptedReplies.served, 1)
+        XCTAssertEqual(inserter.insertedText, "Hey, check this out!")
+    }
+
     func testADictationSendsExactlyWhatWasSaidAndInsertsTheAnswer() async throws {
         let said = Speech.samples(seconds: 2)
         answer(with: [Reply.transcript("Let's meet on Monday.")])
@@ -281,7 +309,7 @@ final class EndToEndDictationTests: XCTestCase {
     func testSpokenEnglishComesBackAsTheSameWordsFromParakeet() async throws {
         try requireRealModels()
         try XCTSkipUnless(ParakeetModel.isInstalled(.v3), "Parakeet v3 is not downloaded")
-        try await assertHeard(by: EngineTranscriptionService(engine: ParakeetEngine(), gemini: unusedGemini))
+        try await assertHeard(by: EngineTranscriptionService(engine: ParakeetEngine()))
     }
 
     func testSpokenEnglishComesBackAsTheSameWordsFromGemini() async throws {
@@ -296,11 +324,9 @@ final class EndToEndDictationTests: XCTestCase {
         try requireRealModels()
         guard let path = ProcessInfo.processInfo.environment["JOT_E2E_CAF"] else { throw XCTSkip("JOT_E2E_CAF required") }
         let said = try Self.samples(of: URL(fileURLWithPath: path))
-        try await dictate(on: [.speaking(said)], through: EngineTranscriptionService(engine: ParakeetEngine(), gemini: unusedGemini))
+        try await dictate(on: [.speaking(said)], through: EngineTranscriptionService(engine: ParakeetEngine()))
         print("REPLAY → \(coordinator.state) \(inserter.insertedText ?? "nothing")")
     }
-
-    private var unusedGemini: GeminiTranscriptionService { GeminiTranscriptionService(client: GeminiClient(apiKey: { nil })) }
 
     private func requireRealModels() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_E2E"] == "1", "opt-in: set JOT_E2E=1")

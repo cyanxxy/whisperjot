@@ -89,7 +89,10 @@
     },
     {
       "body" : "{\"combinedPhrases\":[{\"channel\":0},{\"text\":\"Kept.\"}]}",
-      "text" : "Kept."
+      "error" : {
+        "detail" : "unparseable transcribe response",
+        "kind" : "network"
+      }
     },
     {
       "body" : "{\"phrases\":[]}",

@@ -67,16 +67,6 @@ final class ObservableSettings {
         set { if newValue != store.smartTranscriptionEnabled { store.setSmartTranscription(newValue) } }
     }
 
-    var smartCleanupPassEnabled: Bool {
-        get { read(\.smartCleanupPassEnabled) }
-        set { if newValue != store.smartCleanupPassEnabled { store.setSmartCleanupPass(newValue) } }
-    }
-
-    var toneModel: SettingsStore.ToneModel {
-        get { read(\.toneModel) }
-        set { if newValue != store.toneModel { store.setToneModel(newValue) } }
-    }
-
     var speechGate: Bool {
         get { read(\.speechGate) }
         set { if newValue != store.speechGate { store.setSpeechGate(newValue) } }
@@ -123,7 +113,7 @@ final class ObservableSettings {
             guard newValue != store.audioRetentionDays else { return }
             store.setAudioRetentionDays(newValue)
             Task.detached(priority: .utility) {
-                RetentionPolicy(audioRetentionDays: newValue).purgeExpiredAudio()
+                RetentionPolicy().purgeExpiredAudio()
             }
         }
     }
@@ -161,11 +151,6 @@ final class ObservableSettings {
     var ggufModelID: String? {
         get { read(\.ggufModel)?.id }
         set { if newValue != store.ggufModel?.id { store.setGGUFModel(newValue) } }
-    }
-
-    var hasGeminiKey: Bool {
-        _ = revision
-        return KeychainStore.hasAPIKey
     }
 
     func hasKey(_ account: KeychainStore.Account) -> Bool {

@@ -262,11 +262,15 @@ public struct SpeechGatedTranscriptionService: TranscriptionServicing {
     public func transcribe(
         audioURL: URL, durationSeconds: Double, context: DictationContext
     ) async throws -> TranscriptionResult {
-        if enabled(), !context.wasAskedForAgain, await detector.containsSpeech(cafURL: audioURL) == false {
-            throw TranscriptionError.noSpeech
+        let verdict = enabled() && !context.wasAskedForAgain
+            ? await detector.containsSpeech(cafURL: audioURL) : nil
+        if verdict == false { throw TranscriptionError.noSpeech }
+        do {
+            return try await wrapped.transcribe(
+                audioURL: audioURL, durationSeconds: durationSeconds, context: context
+            )
+        } catch TranscriptionError.emptyTranscript where verdict == true {
+            throw TranscriptionError.untranscribedSpeech
         }
-        return try await wrapped.transcribe(
-            audioURL: audioURL, durationSeconds: durationSeconds, context: context
-        )
     }
 }

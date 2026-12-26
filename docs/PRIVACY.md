@@ -32,6 +32,13 @@ The app does not check for updates unless you turn that on. See
    | Apple Speech | none — it runs on this Mac, on models macOS owns. WhisperJot downloads nothing: asking for a language hands the request to macOS, which fetches it the same way system Dictation does. |
    | A local GGUF model (Whisper, Qwen3-ASR, SenseVoice, GigaAM) | none — it runs on this Mac. The one-time model download comes from `huggingface.co` and its download CDN, when you click Download. |
 
+   Gemini batch requests set `store: false` on every round to opt out of
+   [Interactions storage](https://aistudio.google.com/docs/interactions#data-storage-retention).
+   This setting does not control other provider logging. On macOS, overriding
+   the Gemini endpoint in Advanced sends your key, audio and hints to that
+   destination for both batch and Live. Large recordings are split locally
+   into two requests instead of being stored in the Files API.
+
    Live transcription streams to the chosen service's own streaming API
    (Gemini, Microsoft or xAI) and is off for the others. Parakeet streams too,
    but entirely on this Mac — nothing leaves it either way.
@@ -68,31 +75,17 @@ The app does not check for updates unless you turn that on. See
    go with the audio too, as language codes, to the services that take them
    (Gemini when it transcribes word for word, OpenAI, and ElevenLabs, xAI and
    OpenRouter when you chose exactly one).
-3. **The formatting prompt**, *only if* "Match tone to the app you're in" is on
-   in Settings → Dictation — off by default. It contains the transcript being
-   formatted, the formatting rules, a coarse tone category derived from the
-   frontmost app's *category* (e.g. "chat message"), your dictionary terms, and
-   (only if "Use words on screen" is also on) the picked screen terms for that
-   one dictation. With that setting off, your transcript text never leaves this
-   Mac at all. Never window contents, never screenshots, never surrounding text.
-   With another service transcribing, tone matching can run on this Mac
-   instead (Settings → Dictation → **Tone matching runs on** → This Mac): the
-   same prompt goes to Apple Intelligence's on-device model and nothing is
-   sent anywhere. If that model is not available for a dictation, the
-   transcript is inserted as it is; it is never sent to Gemini in its place.
-4. **Your API keys**, each in the request header to its own company only — the
-   Gemini key to Google, an ElevenLabs key to ElevenLabs, and so on. All are
+3. **Your API keys**, each in the request header to its own company only — the
+   Gemini key to Google or your configured gateway, an ElevenLabs key to ElevenLabs, and so on. All are
    stored in the macOS Keychain, never in files or preferences. (The Azure
    resource *name* is a preference; it is not a secret.)
 
 ## What never leaves
 
-- Your history database and stored recordings — audio and transcript text leave
-  only as part of the requests above, never in bulk and never anywhere else
+- Your history database and saved transcript text. The Mac app applies Dictionary
+  rules locally and does not send the transcript for another round of editing.
 - Your dictionary as a file. Individual terms ride with the audio as described
-  above, and your misspelling rules are included in the formatting prompt *only*
-  when tone matching is on — with it off (the default) they never leave. The
-  store itself, and everything you have not dictated against, stays on this Mac
+  above. Misspelling rules stay on this Mac.
 - Which apps you use, when you dictate, or anything you type (the edit
   re-read below looks at a few characters around WhisperJot's own words, on this Mac,
   and keeps none of them)
@@ -196,10 +189,8 @@ does:
   IDs), digit-less secrets and auth headers, links, bare domains, and email
   addresses.
 - Those terms — never the text they came from — are sent with that one
-  dictation to your transcription service (and to Gemini's formatting prompt if
-  Gemini tone matching is also on), as vocabulary hints, the same way your
-  dictionary terms are. With an on-device service and tone matching off (or on
-  this Mac), nothing is sent at all.
+  dictation as vocabulary hints, the same way your dictionary terms are.
+  With an on-device service, nothing is sent.
 - The screen text is held in memory only while the terms are picked, and the
   terms only for that dictation. Neither is written to disk or stored in
   History, and a retry later transcribes without them. The system log records
@@ -224,10 +215,9 @@ the clipboard.
 
 ## On Windows
 
-The Windows app (in development) keeps every promise above. The hosts are the
-same: the transcription service you chose, Gemini for the optional tone pass,
-`huggingface.co` (and its download CDN) for an on-device model when you click
-Download, and nothing else. Where Windows works differently:
+On Windows, optional tone matching sends transcript text and formatting hints
+to Gemini. The Windows app also contacts your chosen transcription service and
+uses `huggingface.co` and its download CDN for model downloads you start.
 
 - **On-device models** (Parakeet, Parakeet Ultra, Parakeet Unified English, Whisper, Qwen3-ASR, Cohere,
   SenseVoice, Granite, GigaAM, NB-Whisper, KB-Whisper, ivrit.ai) are GGUF files
@@ -270,8 +260,5 @@ Download, and nothing else. Where Windows works differently:
 
 - Build from source (`./macos/scripts/build.sh`).
 - Watch traffic with Little Snitch or `nettop` — you'll see exactly one host for
-  transcription (the service you chose; none for Parakeet), plus Google for the
-  optional tone pass when it runs on Gemini, plus the update feed if you
-  switched update checks on.
-- Read the prompt: it's a source file — note it governs only the optional tone pass; with that off, formatting happens inside Google's transcription model and there is no local prompt to read
-  ([PromptV1.swift](../macos/JotCore/Sources/FormattingPipeline/PromptV1.swift)).
+  transcription (the service you chose, none for Parakeet), plus the update
+  feed if you switched update checks on.

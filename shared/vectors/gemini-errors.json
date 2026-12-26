@@ -170,6 +170,43 @@
   ],
   "httpErrors" : [
     {
+      "body" : "{\"error\":{\"code\":\"failed_precondition\",\"message\":\"Enable billing\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 400
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"authentication\",\"message\":\"Invalid credentials\"}}",
+      "error" : {
+        "kind" : "auth"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 403
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"unimplemented\"}}",
+      "error" : {
+        "detail" : "http_501",
+        "kind" : "badRequest"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 501
+    },
+    {
+      "body" : "{\"error\":{\"code\":400,\"status\":\"FAILED_PRECONDITION\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 400
+    },
+    {
       "body" : "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]}}",
       "error" : {
         "kind" : "auth"

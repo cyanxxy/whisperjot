@@ -196,7 +196,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
 
         Assert.Equal(new TranscriptionResult("No.", "No.", "gemini-transcribe-1/verbatim"), result);
         Assert.Equal(
-            ["""{"mode":"smart"}""", """{"language_codes":["en","fa"]}"""],
+            ["""{"mode":"smart"}""", """{"language_codes":["en-US","fa-IR"]}"""],
             _handler.Requests.Select(r => JsonNode.Parse(r.Body)?["generation_config"]?["transcription_config"]?.ToJsonString()));
     }
 

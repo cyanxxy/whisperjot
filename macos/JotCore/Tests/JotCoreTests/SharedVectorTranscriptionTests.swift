@@ -44,7 +44,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             case .rateLimitedTransient: kind = "rateLimitedTransient"
             case .timeout: kind = "timeout"
             case .localModel(let d): kind = "localModel"; detail = d
-            case .emptyTranscript: kind = "emptyTranscript"
+            case .emptyTranscript, .untranscribedSpeech: kind = "emptyTranscript"
             case .safetyBlocked: kind = "safetyBlocked"
             // The speech detector's verdict, never a response's: no parser
             // can produce it, so it appears in no parser's vector.
@@ -237,6 +237,10 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     """
 
     static let httpInputs: [(Int, String, Bool)] = [
+        (400, #"{"error":{"code":"failed_precondition","message":"Enable billing"}}"#, false),
+        (403, #"{"error":{"code":"authentication","message":"Invalid credentials"}}"#, false),
+        (501, #"{"error":{"code":"unimplemented"}}"#, false),
+        (400, #"{"error":{"code":400,"status":"FAILED_PRECONDITION"}}"#, false),
         (400, invalidKey, true),
         (400, "[\(invalidKey)]", false),
         (400, #"{"error":{"code":400,"message":"API key expired. Please renew the API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#, true),
@@ -407,7 +411,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     func testTranscriptionConfigVectorMatchesSwift() throws {
         var cases: [TranscriptionConfigVector.Case] = []
         for mode in GeminiClient.TranscriptionMode.allCases {
-            for (vocabulary, languages) in [([], []), (["Spanner"], []), (["Ammaar", "Kubernetes"], ["en", "fa"]), ([], ["en"])] {
+            for (vocabulary, languages) in [([], []), (["Spanner"], []), (["Ammaar", "Kubernetes"], ["en", "fa"]), ([], ["en"]), ([], ["zh", "tl", "no", "cy", "si", "ta", "ur"])] {
                 let config = GeminiClient.transcriptionConfig(mode: mode, customVocabulary: vocabulary, languageCodes: languages)
                 // The landmine: language_codes silently disables smart mode.
                 if mode == .smart { XCTAssertNil(config?["language_codes"]) }
@@ -797,5 +801,26 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             ].map { ParseVector(body: $0, MetaClient.extractTranscript(from:)) }
         )
         try SharedVectors.check("meta-muse.json", generated: vector)
+    }
+}
+
+// Windows still consumes the generateContent response vectors.
+private extension GeminiClient {
+    static func extractText(from data: Data) throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TranscriptionError.network("unparseable_response")
+        }
+        if let feedback = json["promptFeedback"] as? [String: Any],
+           feedback["blockReason"] != nil {
+            throw TranscriptionError.safetyBlocked
+        }
+        guard let candidates = json["candidates"] as? [[String: Any]], let first = candidates.first else {
+            throw TranscriptionError.network("no_candidates")
+        }
+        if let finish = first["finishReason"] as? String, finish == "SAFETY" {
+            throw TranscriptionError.safetyBlocked
+        }
+        let parts = (first["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
+        return parts.compactMap { $0["text"] as? String }.joined()
     }
 }

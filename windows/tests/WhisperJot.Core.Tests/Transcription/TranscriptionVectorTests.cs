@@ -244,7 +244,7 @@ public sealed class TranscriptionVectorTests
     public void Gemini_transcription_config_matches_and_smart_mode_never_names_a_language()
     {
         var v = SharedVectors.Load<ConfigVector>("gemini-transcription-config.json");
-        Assert.Equal(8, v.Cases.Count);
+        Assert.Equal(10, v.Cases.Count);
         foreach (var c in v.Cases)
         {
             var mode = Enum.Parse<TranscriptionMode>(c.Mode, ignoreCase: true);

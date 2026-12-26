@@ -36,13 +36,11 @@ final class FormattingSettingsMigrationTests: XCTestCase {
 
     private func migrate() { FormattingSettingsMigration.runIfNeeded(defaults: defaults) }
     private var smart: Bool? { defaults.object(forKey: "smartTranscription") as? Bool }
-    private var cleanup: Bool? { defaults.object(forKey: "smartCleanupPass") as? Bool }
 
     /// The overwhelming majority: never opened Settings.
     func testUntouchedUserGetsNativeSmart() {
         migrate()
         XCTAssertEqual(smart, true)
-        XCTAssertEqual(cleanup, false)
     }
 
     /// They wanted smart output. Native smart is now how that happens — they do
@@ -51,7 +49,6 @@ final class FormattingSettingsMigrationTests: XCTestCase {
         defaults.set(true, forKey: "smartFormatting")
         migrate()
         XCTAssertEqual(smart, true)
-        XCTAssertEqual(cleanup, false)
     }
 
     /// `false` with no trips on the clock is a deliberate choice. Respect it —
@@ -61,7 +58,6 @@ final class FormattingSettingsMigrationTests: XCTestCase {
         defaults.set(false, forKey: "smartFormatting")
         migrate()
         XCTAssertEqual(smart, false, "never silently re-enable formatting for someone who disabled it")
-        XCTAssertEqual(cleanup, false)
     }
 
     /// `false` WITH trips still inside the 24h window is the auto-degrade
@@ -75,7 +71,6 @@ final class FormattingSettingsMigrationTests: XCTestCase {
         defaults.set([Date(), Date(), Date()], forKey: "gateTrips")
         migrate()
         XCTAssertEqual(smart, true, "the degrade was about the cleanup model, not about native smart")
-        XCTAssertEqual(cleanup, false)
         XCTAssertNil(defaults.array(forKey: "gateTrips"),
                      "stale trips would instantly re-degrade the restored user")
         XCTAssertTrue(defaults.bool(forKey: "shouldAnnounceSmartRestored"),

@@ -72,6 +72,9 @@ public struct HotkeyRouter {
         key = newKey
         processor.spaceLockMinimumHold = newKey.spaceLockMinimumHold
         keyIsDown = false
+        // Even a synthetic release of the previous binding cannot supply
+        // the first tap of a gesture on the new key.
+        defer { processor.invalidateTapWindow() }
         guard wasDown || processor.isKeyHeld else { return .init() }
         return processor.handle(.hotkeyUp, at: now)
     }

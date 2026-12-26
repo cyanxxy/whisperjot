@@ -57,6 +57,9 @@ public enum TranscriptionError: Error, Equatable, Sendable {
     /// network this model never uses.
     case localModel(String)
     case emptyTranscript
+    /// The detector heard speech or the service returned words in a rejected
+    /// language. An empty result here cannot establish silence.
+    case untranscribedSpeech
     /// The speech detector heard no speech, so nothing was sent (F9b). Not a
     /// failure: a quiet discard, decided before the request rather than after
     /// an empty answer. Only the detector raises this — never a model.
@@ -75,7 +78,7 @@ public enum TranscriptionError: Error, Equatable, Sendable {
         case .rateLimitedTransient: return "rate_limit"
         case .timeout: return "timeout"
         case .localModel: return "local_model"
-        case .emptyTranscript: return "empty"
+        case .emptyTranscript, .untranscribedSpeech: return "empty"
         case .noSpeech: return "no_speech"
         case .safetyBlocked: return "safety"
         }
@@ -91,7 +94,7 @@ public enum TranscriptionError: Error, Equatable, Sendable {
         case .rateLimitedTransient: return .rateLimited
         case .timeout: return .timeout
         case .localModel: return .localModel
-        case .emptyTranscript, .noSpeech: return .validation
+        case .emptyTranscript, .untranscribedSpeech, .noSpeech: return .validation
         case .safetyBlocked: return .safetyBlocked
         }
     }

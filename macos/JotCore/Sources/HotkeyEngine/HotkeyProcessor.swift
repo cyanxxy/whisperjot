@@ -115,7 +115,18 @@ public struct HotkeyProcessor {
     /// window — for users who find tap-tap colliding with quick holds.
     /// Default OFF since dogfood: firm taps routinely exceed the hold threshold,
     /// misreading tap-tap as hold→finalize. Space-while-holding replaced it.
-    public var doubleTapLockEnabled = false
+    public var doubleTapLockEnabled = false {
+        didSet {
+            if !doubleTapLockEnabled { invalidateTapWindow() }
+        }
+    }
+
+    private var secondTapDeadline: TimeInterval?
+
+    mutating func invalidateTapWindow() {
+        secondTapDeadline = nil
+    }
+
     /// A Space arriving sooner than this into the press is a chord, not the
     /// lock (`HotkeyKey.spaceLockMinimumHold`; 0 for fn = timing-free).
     public var spaceLockMinimumHold: TimeInterval = 0
@@ -161,6 +172,7 @@ public struct HotkeyProcessor {
                 phase = .idle
                 fx.intents = [.finalize]
             } else if doubleTapLockEnabled {
+                secondTapDeadline = now + HotkeyTuning.doubleTapWindow
                 phase = .pendingSecondTap(sessionStartAt: startAt)
                 fx.armTimer = HotkeyTuning.doubleTapWindow
             } else {
@@ -199,10 +211,16 @@ public struct HotkeyProcessor {
 
         // MARK: pendingSecondTap (short tap released, window open, still recording)
         case (.pendingSecondTap, .hotkeyDown):
+            fx.disarmTimer = true
+            // The timer callback can be late. Capture is still running, so
+            // classify a fresh hold without starting a second recorder.
+            guard let deadline = secondTapDeadline, now < deadline else {
+                phase = .pressed(downAt: now, sessionStartAt: now)
+                break
+            }
             phase = .locked
             swallowNextUp = true
             fx.intents = [.lockIn]
-            fx.disarmTimer = true
 
         case (.pendingSecondTap, .doubleTapTimeout):
             phase = .idle

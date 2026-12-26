@@ -80,10 +80,11 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true
     )!
 
-    /// Write queue only. There is deliberately no `converter` beside it: each tap
-    /// closure captures the converter built for ITS hardware format, so a buffer
-    /// still queued when the engine goes away (stop, or a rebuild onto a new
-    /// device) converts with the right one instead of finding nil and vanishing.
+    /// Each tap captures its own converter. On the write queue remember
+    /// the last one fed so its buffered samples reach the file and live sink
+    /// before a format change or stop.
+    private var pendingConverter: AVAudioConverter?
+    private var lostOpeningAudio = false
     private var engine: (any CaptureGraph)?
     /// A graph built and prepared ahead of the key press, NOT started — no audio
     /// flows and no mic indicator until start(). Building it costs 75–135ms on a
@@ -248,6 +249,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             stopped = false
             tail = TailDrainTracker()
             gapMarkers = []
+            lostOpeningAudio = false
             consecutiveWriteFailures = 0
             writeFailureReported = false
             peakLevel = 0
@@ -357,6 +359,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         // let the engine go and close the file. Refusing first is what once
         // made this barrier a no-op for the tail it was meant to save.
         await onWriteQueue {
+            if let file = self.outputFile { self.finishConversion(into: file) }
             self.withStateLock { self.stopped = true; self.pcmSink = nil }
             self.releaseEngine()
             self.outputFile = nil
@@ -379,13 +382,15 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         } else {
             effectivePeak = peak
         }
-        return AudioCaptureResult(
+        var result = AudioCaptureResult(
             framesWritten: frames,
             durationSeconds: Double(frames) / targetFormat.sampleRate,
             gapMarkers: gaps,
             peakLevel: effectivePeak,
             peakIsTrustworthy: metered || written
         )
+        result.lostOpeningAudio = withStateLock { lostOpeningAudio }
+        return result
     }
 
     /// Resolves when a buffer stamped after `mark` lands, or when the cap expires
@@ -737,12 +742,44 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         if status == .error { throw CaptureError.converterUnavailable }
     }
 
-    private func markGapAndLand(_ stamp: UInt64) {
+    private func markGapAndLand(_ stamp: UInt64?) {
         withStateLock {
+            if framesWritten == 0 { lostOpeningAudio = true }
             let seam = Double(framesWritten) / targetFormat.sampleRate
             if gapMarkers.last != seam { gapMarkers.append(seam) }
         }
-        landTailBuffer(stamp)
+        if let stamp { landTailBuffer(stamp) }
+    }
+
+    // Apple AVAudioConverter.convert and AVAudioConverterInputStatus,
+    // reviewed 2026-12-26. noDataNow leaves delayed samples in the converter.
+    static func drain(_ converter: AVAudioConverter, emit: (AVAudioPCMBuffer) -> Void) throws {
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4096) else {
+            throw CaptureError.converterUnavailable
+        }
+        while true {
+            var error: NSError?
+            let status = converter.convert(to: out, error: &error) { _, flag in
+                flag.pointee = .endOfStream
+                return nil
+            }
+            if let error { throw error }
+            guard status != .error else { throw CaptureError.converterUnavailable }
+            if out.frameLength > 0 { emit(out) }
+            if status == .endOfStream { return }
+            guard out.frameLength > 0 else { throw CaptureError.converterUnavailable }
+        }
+    }
+
+    private func finishConversion(into file: AVAudioFile) {
+        guard let converter = pendingConverter else { return }
+        pendingConverter = nil
+        do {
+            try Self.drain(converter) { write($0, into: file, stamp: nil) }
+        } catch {
+            Log.audio.error("AudioCaptureEngine: converter drain failed: \(error)")
+            markGapAndLand(nil)
+        }
     }
 
     private func ingest(_ buffer: AVAudioPCMBuffer, mixFormat: AVAudioFormat?, converter: AVAudioConverter, hwRate: Double) {
@@ -784,6 +821,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 input = buffer
             }
 
+            if self.pendingConverter !== converter {
+                self.finishConversion(into: outputFile)
+                self.pendingConverter = converter
+            }
             do {
                 try self.convert(converter, input, out)
             } catch {
@@ -791,44 +832,48 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 self.markGapAndLand(stamp)
                 return
             }
-            guard out.frameLength > 0 else {
-                self.landTailBuffer(stamp)
-                return
+            self.write(out, into: outputFile, stamp: stamp)
+        }
+    }
+
+    private func write(_ out: AVAudioPCMBuffer, into outputFile: AVAudioFile, stamp: UInt64?) {
+        guard out.frameLength > 0 else {
+            if let stamp { landTailBuffer(stamp) }
+            return
+        }
+        self.recordWrittenPeak(out)
+        do {
+            try outputFile.write(from: out)
+            let sink = self.withStateLock { () -> (@Sendable (Data) -> Void)? in
+                self.framesWritten += Int64(out.frameLength)
+                self.consecutiveWriteFailures = 0
+                return self.pcmSink
             }
-            self.recordWrittenPeak(out)
-            do {
-                try outputFile.write(from: out)
-                let sink = self.withStateLock { () -> (@Sendable (Data) -> Void)? in
-                    self.framesWritten += Int64(out.frameLength)
-                    self.consecutiveWriteFailures = 0
-                    return self.pcmSink
-                }
-                // A stop() waiting on the tail can finish now — if this is the
-                // buffer the HAL was filling at key-up, it is the audio that used
-                // to be thrown away.
-                self.landTailBuffer(stamp)
-                // Strictly last, and never under stateLock. Ahead of the waiter it
-                // would add the sink's cost to every finalize; inside the lock it
-                // deadlocks the moment the sink touches anything that takes it.
-                // `out` is interleaved mono Int16, so channel 0 is one contiguous
-                // block and frameLength * 2 is the exact byte count.
-                if let sink, let bytes = Self.pcmBytes(from: out) {
-                    sink(bytes)
-                }
-            } catch {
-                Log.audio.error("AudioCaptureEngine: CAF write failed: \(error)")
-                self.markGapAndLand(stamp)
-                let (failing, shouldReport) = self.withStateLock { () -> (Int, Bool) in
-                    self.consecutiveWriteFailures += 1
-                    let failing = self.consecutiveWriteFailures
-                    let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
-                    if shouldReport { self.writeFailureReported = true }
-                    return (failing, shouldReport)
-                }
-                if shouldReport {
-                    Log.audio.error("AudioCaptureEngine: \(failing) consecutive write failures — ending the session (F22)")
-                    self.onWriteFailure?()
-                }
+            // A stop() waiting on the tail can finish now — if this is the
+            // buffer the HAL was filling at key-up, it is the audio that used
+            // to be thrown away.
+            if let stamp { landTailBuffer(stamp) }
+            // Strictly last, and never under stateLock. Ahead of the waiter it
+            // would add the sink's cost to every finalize; inside the lock it
+            // deadlocks the moment the sink touches anything that takes it.
+            // `out` is interleaved mono Int16, so channel 0 is one contiguous
+            // block and frameLength * 2 is the exact byte count.
+            if let sink, let bytes = Self.pcmBytes(from: out) {
+                sink(bytes)
+            }
+        } catch {
+            Log.audio.error("AudioCaptureEngine: CAF write failed: \(error)")
+            markGapAndLand(stamp)
+            let (failing, shouldReport) = self.withStateLock { () -> (Int, Bool) in
+                self.consecutiveWriteFailures += 1
+                let failing = self.consecutiveWriteFailures
+                let shouldReport = failing >= Self.writeFailureBufferThreshold && !self.writeFailureReported
+                if shouldReport { self.writeFailureReported = true }
+                return (failing, shouldReport)
+            }
+            if shouldReport {
+                Log.audio.error("AudioCaptureEngine: \(failing) consecutive write failures — ending the session (F22)")
+                self.onWriteFailure?()
             }
         }
     }

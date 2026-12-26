@@ -21,15 +21,7 @@ import Foundation
 /// This is NOT a shared vector. A vector is generated from the Swift code and
 /// pins whatever it currently does, bugs included. These cases are authored by
 /// hand and assert what the product *should* produce, so they can legitimately
-/// fail — that is the point. Two suites read them:
-///
-/// - `CleanupEvalTests` (always runs, offline): the corpus is self-consistent,
-///   `ValidationGate` accepts every reference, and rejects every known-bad
-///   output. The gate is what stands between a good cleanup and the user, so a
-///   gate that rejects correct output is a silent product failure — in that
-///   case the dictation falls back to the raw transcript and nobody is told.
-/// - `CleanupEvalProbeTests` (opt-in, hits the live API): the real model's
-///   output scored against the same expectations.
+/// fail. CleanupEvalTests checks both the references and known-bad outputs.
 enum CleanupEval {
 
     // MARK: - Corpus

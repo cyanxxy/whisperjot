@@ -25,7 +25,7 @@ enum PillState: Equatable {
     case processing
     case success(words: Int?)
     /// Neutral informational chip (coaching hint, copied-to-clipboard, offline…).
-    case notice(String)
+    case notice(String, locked: Bool = false)
     /// Error styling: errorContainer surface + "saved to History" framing.
     case error(String)
     /// "Learned 'Kubernetes'" with an Undo button (§4.3). `more` counts the

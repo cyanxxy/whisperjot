@@ -35,11 +35,11 @@ public enum ProviderServices {
 
     /// Every non-Gemini service, each reading its key from the Keychain at the
     /// moment it sends (never captured, so a replaced key applies at once).
-    public static func transcriptionServices(gemini: GeminiTranscriptionService)
+    public static func transcriptionServices()
         -> [SettingsStore.TranscriptionProvider: any TranscriptionServicing] {
         let clean: @Sendable () -> Bool = { SettingsStore().smartTranscriptionEnabled }
         func service(_ engine: any TranscriptionEngine) -> any TranscriptionServicing {
-            EngineTranscriptionService(engine: engine, gemini: gemini)
+            EngineTranscriptionService(engine: engine)
         }
         return [
             .meta: service(MetaEngine(client: MetaClient(apiKey: { KeychainStore.loadAPIKey(.meta) }))),
@@ -111,7 +111,8 @@ public enum ProviderServices {
         let useScreen = settings.useScreenContext
         let vocabulary: @Sendable () async -> [String] = {
             let extra = useScreen ? await screenTerms() : []
-            return DictionaryStore().sanitizedVocabulary(adding: extra)
+            return provider == .gemini ? DictionaryStore().geminiVocabulary(adding: extra)
+                : DictionaryStore().sanitizedVocabulary(adding: extra)
         }
         guard let live = liveSession(for: provider, vocabulary: vocabulary) else { return nil }
         return LiveTranscriber(
@@ -133,12 +134,16 @@ public enum ProviderServices {
             // Presence from memory; key read off-main on connect to avoid key-press latency.
             guard KeychainStore.hasAPIKey else { return nil }
             let smart = settings.smartTranscriptionEnabled
+            let endpoint = settings.geminiConfig.endpoint
+            let model = settings.geminiLiveModelOverride ?? LiveSetup.defaultModel
+            let languages = settings.spokenLanguages.codes
             let session = LiveTranscriptionSession(build: {
                 let vocab = await vocabulary()
-                let transport = WebSocketTransport(apiKey: { KeychainStore.loadAPIKey() ?? "" })
-                return (transport, GeminiLiveDialect(setup: LiveSetup(smart: smart, customVocabulary: vocab)))
+                let transport = WebSocketTransport(endpoint: endpoint, apiKey: { KeychainStore.loadAPIKey() ?? "" })
+                let setup = LiveSetup(model: model, smart: smart, customVocabulary: vocab, languageCodes: languages)
+                return (transport, GeminiLiveDialect(setup: setup))
             })
-            return (session, LiveSetup.defaultModel)
+            return (session, model)
         case .microsoft:
             let resource = settings.microsoftResource
             guard Microsoft.resourceNameProblem(resource) == nil, KeychainStore.hasKey(.microsoft) else { return nil }

@@ -49,6 +49,8 @@ public final class DictationCoordinator: ObservableObject {
         /// never measured). Recorded at finalize so the empty-transcript call
         /// judges the clip on the same evidence that let it upload.
         var roseAboveRoom = false
+        var lostOpeningAudio = false
+        var saveForWake = false
     }
 
     /// Below this metered peak the user simply didn't speak (F9b). Scale matches
@@ -263,9 +265,6 @@ public final class DictationCoordinator: ObservableObject {
     /// matching the batch `SpeechGatedTranscriptionService` gate so live does
     /// not hallucinate text over background noise.
     private let shouldDiscardAsNoSpeech: @Sendable (URL) async -> Bool
-    /// Applies Tone Matching (when enabled) to a clean live transcript so live
-    /// mode respects the same formatting pipeline as batch mode.
-    private let postProcessLive: @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult
     /// Maximum wait a live handshake gives screen hints before connecting with
     /// Dictionary-only vocabulary. Audio buffers in the ring meanwhile.
     static let liveScreenTermsGrace: TimeInterval = 0.25
@@ -284,8 +283,7 @@ public final class DictationCoordinator: ObservableObject {
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
         makeLiveSession: @escaping @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _, _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
-        shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false },
-        postProcessLive: @escaping @Sendable (TranscriptionResult, DictationContext) async -> TranscriptionResult = { result, _ in result }
+        shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false }
     ) {
         self.audioFactory = audioFactory
         self.transcription = transcription
@@ -299,7 +297,6 @@ public final class DictationCoordinator: ObservableObject {
         self.secureInputActive = secureInputActive
         self.screenTerms = screenTerms
         self.shouldDiscardAsNoSpeech = shouldDiscardAsNoSpeech
-        self.postProcessLive = postProcessLive
     }
 
     // MARK: - Hotkey entry point
@@ -386,6 +383,31 @@ public final class DictationCoordinator: ObservableObject {
         }
     }
 
+    // MARK: - Sleep
+
+    public private(set) var queuedForSleep = false
+    private var asleep = false
+
+    /// A dictation interrupted by sleep belongs in History. Even a wake
+    /// before the audio drain finishes must never turn it into a paste.
+    public func prepareForSleep() {
+        asleep = true
+        switch state {
+        case .warming, .recording:
+            session?.saveForWake = true
+            finalizeSession(microphoneIsLive: false)
+        case .finalizing:
+            session?.saveForWake = true
+        default:
+            break
+        }
+    }
+
+    public func didWake() {
+        asleep = false
+        retryQueue?.releaseSleepRecordings()
+    }
+
     // MARK: - Termination
 
     /// True while quitting now would strand audio: a live engine whose CAF is
@@ -447,6 +469,7 @@ public final class DictationCoordinator: ObservableObject {
             }
             return false
         }
+        queuedForSleep = false
         capturePress = press
         externalPress -= 1
         coachingHint = nil
@@ -831,6 +854,7 @@ public final class DictationCoordinator: ObservableObject {
         let speechPeakDB = roomFloorDB == nil ? nil : noiseFloor.peakDB
         let separation = noiseFloor.measuredSNR
         session.peakLevel = result.peakLevel
+        session.lostOpeningAudio = result.lostOpeningAudio
         session.peakIsTrustworthy = result.peakIsTrustworthy
         session.roseAboveRoom = separation.map { $0 >= Self.discardSNRThreshold } ?? false
         self.session = session
@@ -895,6 +919,15 @@ public final class DictationCoordinator: ObservableObject {
             return
         }
         guard apply(.audioFinalized) else { return }
+        if session.saveForWake {
+            retryQueue?.holdForWake(sessionID)
+            updateMeta { $0.status = .queuedForRetry; $0.errorCode = "sleep" }
+            queuedForSleep = true
+            apply(.queuedForRetry)
+            self.session = nil
+            if !asleep { retryQueue?.releaseSleepRecordings() }
+            return
+        }
 
         let finalizeStartedAt = Date()
         inFlightTask = Task { [weak self] in
@@ -911,6 +944,19 @@ public final class DictationCoordinator: ObservableObject {
                         framesWritten: result.framesWritten
                     )
                     guard !Task.isCancelled else { return }
+                    guard self.session?.id == sessionID else { return }
+                    if let liveResult, liveResult.rawTranscript.isEmpty {
+                        // SMART cleared the text. Never paste an empty string
+                        // over a selection or discard the recording.
+                        self.updateMeta {
+                            $0.status = .failed
+                            $0.errorCode = "voiceEditCleared"
+                            $0.errorMessage = "Voice editing cleared the transcript. Retry with Smart transcription off to recover the spoken words."
+                        }
+                        self.apply(.transcriptFailed(.validation))
+                        self.session = nil
+                        return
+                    }
                     if let liveResult, self.couldHaveBeenSaid(liveResult.rawTranscript) {
                         // Speech gate (Silero VAD) applies to live too: a hold
                         // over background noise must not hallucinate straight
@@ -922,9 +968,6 @@ public final class DictationCoordinator: ObservableObject {
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        let liveContext = self.session?.id == sessionID ? (self.session?.context ?? session.context) : session.context
-                        let finalResult = await self.postProcessLive(liveResult, liveContext)
-                        guard !Task.isCancelled else { return }
                         // Show the finished text in place of the guess before the
                         // pill moves on. This is the beat the landing page sells:
                         // the sentence visibly becomes the polished one.
@@ -934,12 +977,12 @@ public final class DictationCoordinator: ObservableObject {
                         // changed, and either way the HUD just shows the sentence.
                         self.correctionSegments = TranscriptDiff.removals(
                             verbatim: self.lastInterim,
-                            cleaned: finalResult.cleanedTranscript
+                            cleaned: liveResult.cleanedTranscript
                         )
-                        self.partialTranscript = finalResult.cleanedTranscript
-                        self.correctedTranscript = finalResult.cleanedTranscript
+                        self.partialTranscript = liveResult.cleanedTranscript
+                        self.correctedTranscript = liveResult.cleanedTranscript
                         await self.completeTranscription(
-                            sessionID: sessionID, outcome: finalResult, startedAt: finalizeStartedAt
+                            sessionID: sessionID, outcome: liveResult, startedAt: finalizeStartedAt
                         )
                         return
                     }
@@ -981,9 +1024,10 @@ public final class DictationCoordinator: ObservableObject {
         }
         apply(.transcriptReady)
 
-        // A gap at 0 s is the mic coming up, before the user was told to speak.
+        // An initial route change alone is harmless. Losing actual input at
+        // the same timestamp must inhibit automatic Return.
         let droppedOut = session.map { session in
-            session.meta.gapMarkers.contains { $0 > 0 }
+            session.lostOpeningAudio || session.meta.gapMarkers.contains { $0 > 0 }
                 || ["engine_died", "disk_write"].contains(session.meta.errorCode)
         } ?? false
         let missing: MissingWords? = outcome.isPartial ? .modelStoppedEarly : droppedOut ? .microphoneDroppedOut : nil
@@ -1046,7 +1090,7 @@ public final class DictationCoordinator: ObservableObject {
                 && !(session?.roseAboveRoom ?? false)
             // Energy decides; the duration escape hatch only covers true blips —
             // a LOUD 1s "Hi!" with a dropped transcript is a real failure (F9a).
-            if quietByEnergy || duration < 0.6 {
+            if quietByEnergy || duration < GeminiTranscriptionService.secondChanceMinimum {
                 discardAsSilence()
                 return
             }

@@ -19,7 +19,6 @@ import Foundation
 public struct GeminiConfig: Sendable, Equatable {
     public var endpoint: URL
     public var transcribeModel: String
-    public var cleanupModel: String
 
     public init(
         endpoint: URL = URL(string: "https://generativelanguage.googleapis.com")!,
@@ -28,12 +27,10 @@ public struct GeminiConfig: Sendable, Equatable {
         // successor to gemini-3.5-transcribe with the same request schema.
         // Do not add automatic substitution — no other model is this product.
         // A user can still pin something else (3.5 included) in Settings → Advanced.
-        transcribeModel: String = "gemini-transcribe-1",
-        cleanupModel: String = "gemini-3.5-flash-lite"
+        transcribeModel: String = "gemini-transcribe-1"
     ) {
         self.endpoint = endpoint
         self.transcribeModel = transcribeModel
-        self.cleanupModel = cleanupModel
     }
 
     /// Why a typed endpoint override can't be committed, or nil if it can
@@ -56,8 +53,6 @@ public struct GeminiConfig: Sendable, Equatable {
     }
 
     /// Why a typed model override can't be committed, or nil if it can.
-    /// The tone-matching model is spliced into a request path, so whitespace
-    /// and URL syntax are never part of a real model id.
     public static func modelOverrideProblem(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -84,8 +79,7 @@ public extension GeminiClient {
     }
 }
 
-/// Low-level Gemini API client: transcription on `POST /v1beta/interactions`,
-/// the tone pass on the cleanup model's `generateContent`.
+/// Gemini transcription client for POST /v1beta/interactions.
 ///
 /// Checked against the docs on 2026-11-05 (the pages have moved host —
 /// `ai.google.dev/gemini-api/docs/*` now redirects to `aistudio.google.com`):
@@ -96,7 +90,7 @@ public extension GeminiClient {
 ///    vocabulary and its per-code retry guidance, which `DocumentedCode`
 ///    mirrors.
 ///  - aistudio.google.com/docs/models + .../models/gemini-transcribe-1 (checked
-///    2026-12-14) — both model ids this client ships with are listed Stable;
+///    2026-12-14) — the default transcription model is listed Stable.
 ///    .../docs/transcribe and the model page say Transcribe 1 takes the same
 ///    request schema as gemini-3.5-transcribe, so only the model id changed.
 ///  - aistudio.google.com/docs/audio — the 20 MB request ceiling enforced in
@@ -118,61 +112,6 @@ public final class GeminiClient: Sendable {
     }
 
     // MARK: - Calls
-
-    /// Text-only cleanup call (flash-lite class, thinking minimized).
-    /// The thinking knob differs by model generation (probed live):
-    ///  - gemini-2.x: `thinkingConfig.thinkingBudget: 0`
-    ///  - gemini-3.x+: `thinkingConfig.thinkingLevel: "low"` (thinkingBudget → 400;
-    ///    bare/top-level thinkingLevel → 400; "low" measured faster and more
-    ///    consistent than "minimal" on our eval set)
-    public func cleanup(prompt: String, model: String, endpoint: URL, deadline: TimeInterval) async throws -> String {
-        let thinkingConfig: [String: Any] = model.hasPrefix("gemini-2")
-            ? ["thinkingBudget": 0]
-            : ["thinkingLevel": "low"]
-        do {
-            return try await sendCleanup(
-                prompt: prompt, model: model, endpoint: endpoint, deadline: deadline,
-                thinkingConfig: thinkingConfig
-            )
-        } catch let error as TranscriptionError {
-            // The knob is named by model GENERATION, and a deprecated 2.x name
-            // auto-routes to 3.x server-side from 2026-12-01 — where
-            // `thinkingBudget` is a 400. Rather than guess which generation a
-            // pinned override will actually be served by, fail open: retry once
-            // with no thinking config at all. A slightly slower tone pass beats
-            // losing it, and the alternative is a dictation that fails on a
-            // field the user never chose.
-            guard case .badRequest(let message) = error, Self.mentionsThinking(message) else { throw error }
-            Log.transcription.error("cleanup rejected the thinking config (\(message, privacy: .public)) — retrying without it")
-            return try await sendCleanup(
-                prompt: prompt, model: model, endpoint: endpoint, deadline: deadline,
-                thinkingConfig: nil
-            )
-        }
-    }
-
-    static func mentionsThinking(_ message: String) -> Bool {
-        let lowered = message.lowercased()
-        return lowered.contains("thinking") || lowered.contains("thinkinglevel")
-            || lowered.contains("thinkingbudget") || lowered.contains("thinking_level")
-            || lowered.contains("thinking_budget")
-    }
-
-    private func sendCleanup(
-        prompt: String, model: String, endpoint: URL, deadline: TimeInterval,
-        thinkingConfig: [String: Any]?
-    ) async throws -> String {
-        var generationConfig: [String: Any] = ["temperature": 0]
-        if let thinkingConfig { generationConfig["thinkingConfig"] = thinkingConfig }
-        let body: [String: Any] = [
-            "contents": [[
-                "role": "user",
-                "parts": [["text": prompt]],
-            ]],
-            "generationConfig": generationConfig,
-        ]
-        return try await generateContent(body: body, model: model, endpoint: endpoint, deadline: deadline)
-    }
 
     /// Cheap key validation for onboarding/Settings.
     /// Why a key check failed, because "false" is not enough to act on.
@@ -197,32 +136,15 @@ public final class GeminiClient: Sendable {
         )
     }
 
-    /// First model in `candidates` this key can actually reach, or nil if none.
-    /// Onboarding runs this so "your key works" means more than "the key
-    /// authenticates" — though not everything: a 200 from the model metadata
-    /// read doesn't guarantee inference succeeds (billing/verification gates
-    /// answer only on inference, handled in `httpError`).
-    public func resolveAvailableModel(from candidates: [String], endpoint: URL) async -> String? {
-        for model in candidates {
-            if let (_, status) = await http.get(endpoint.appendingPathComponent("v1beta/models/\(model)"), timeout: 8),
-               status == 200 {
-                return model
-            }
-        }
-        return nil
+    /// Only a definite refusal warrants an access warning. A timeout or
+    /// throttle on models.get says nothing about inference access.
+    public func modelAccessDenied(model: String, endpoint: URL) async -> Bool {
+        guard let (_, status) = await http.get(endpoint.appendingPathComponent("v1beta/models/\(model)"), timeout: 8)
+        else { return false }
+        return status == 403 || status == 404
     }
 
     // MARK: - Core
-
-    /// Thin parser over `post` — the classic `candidates/content/parts` envelope.
-    private func generateContent(body: [String: Any], model: String, endpoint: URL, deadline: TimeInterval) async throws -> String {
-        let data = try await post(
-            path: "v1beta/models/\(model):generateContent",
-            body: try JSONSerialization.data(withJSONObject: body),
-            endpoint: endpoint, deadline: deadline, modelLabel: model
-        )
-        return try Self.extractText(from: data)
-    }
 
     private func post(
         path: String,
@@ -230,7 +152,7 @@ public final class GeminiClient: Sendable {
         endpoint: URL,
         deadline: TimeInterval,
         modelLabel: String,
-        modelIsInPath: Bool = true
+        modelIsInPath: Bool
     ) async throws -> Data {
         try await http.post(
             endpoint.appendingPathComponent(path),
@@ -256,7 +178,12 @@ public final class GeminiClient: Sendable {
         // must point at the key, and it arrives on several statuses.
         if status == 401 || info.isKeyProblem { return .auth }
         switch status {
-        case 400:
+        // Gemini API errors, checked 2026-12-25. Billing prerequisites
+        // need account action. Unsupported operations never recover on retry.
+        case 400 where DocumentedCode.matches(DocumentedCode.accountWall, info.code)
+            || Self.needsAccountAction(info.message ?? "", reasons: info.reasons):
+            return .rateLimitedDaily
+        case 400, 501:
             // Permanent: malformed request — retrying is pointless.
             return .badRequest(info.message ?? "http_\(status)")
         case 402:
@@ -360,7 +287,7 @@ public final class GeminiClient: Sendable {
         /// `deadline_exceeded` is deliberately absent — for us that is a
         /// timeout, which is retryable and already classified as one.
         static let permanent: Set<String> = [
-            "invalid_request", "failed_precondition", "out_of_range",
+            "invalid_request", "out_of_range",
             "parameter_unknown", "already_exists", "unimplemented",
             "payload_too_large", "unsupported_media_type",
             // The google.rpc spellings of the same verdicts. The documented
@@ -375,7 +302,7 @@ public final class GeminiClient: Sendable {
         /// cannot serve it until the user acts (credits, verification, access).
         /// `payment_required` is the docs' 402, "the request won't succeed
         /// until credits are added".
-        static let accountWall: Set<String> = ["payment_required", "permission_denied"]
+        static let accountWall: Set<String> = ["payment_required", "permission_denied", "failed_precondition"]
         /// A hard quota, as opposed to a per-minute throttle.
         static let quota: Set<String> = ["quota_exceeded"]
         static let throttle: Set<String> = ["rate_limit_exceeded", "too_many_requests"]
@@ -416,7 +343,7 @@ public final class GeminiClient: Sendable {
         /// google.rpc.ErrorInfo `reason`s from `details`.
         var reasons: [String] = []
         /// The documented `snake_case` code (or the URI carrying it) when the
-        /// body has one. Empty for the numeric `code: 400` form.
+        /// body has one, falling back to the google.rpc status.
         var code: String = ""
 
         init(fault: [String: Any]?) {
@@ -424,9 +351,7 @@ public final class GeminiClient: Sendable {
             self.message = fault["message"] as? String
             let details = fault["details"] as? [[String: Any]] ?? []
             self.reasons = details.compactMap { $0["reason"] as? String }
-            // A numeric `code: 400` stringifies to "400", which matches no
-            // documented code and must not be mistaken for one.
-            self.code = (fault["code"] as? String) ?? ""
+            self.code = (fault["code"] as? String) ?? (fault["status"] as? String) ?? ""
         }
 
         /// Reasons that mean "this key, as a key, is unusable". Matching the
@@ -435,6 +360,7 @@ public final class GeminiClient: Sendable {
         static let keyReasons: Set<String> = ["CONSUMER_SUSPENDED", "SERVICE_DISABLED", "ACCESS_TOKEN_TYPE_UNSUPPORTED"]
 
         var isKeyProblem: Bool {
+            if DocumentedCode.matches(DocumentedCode.auth, code) { return true }
             if reasons.contains(where: { $0.hasPrefix("API_KEY_") || Self.keyReasons.contains($0) }) {
                 return true
             }
@@ -520,6 +446,9 @@ public final class GeminiClient: Sendable {
         try AudioLimits.checkInlineRequest(audioBytes: audio.count, provider: .gemini)
 
         var body: [String: Any] = [
+            // Interactions data storage guide, 2026-12-25. Every round
+            // opts out of server-side interaction history.
+            "store": false,
             "model": model,
             "input": [["type": "audio", "mime_type": mimeType, "data": audio.base64EncodedString()]],
         ]
@@ -541,7 +470,7 @@ public final class GeminiClient: Sendable {
             if let token { body["continuation_token"] = token }
             let data = try await post(
                 path: "v1beta/interactions",
-                body: try JSONSerialization.data(withJSONObject: body),
+                body: try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes),
                 endpoint: endpoint, deadline: remaining, modelLabel: model, modelIsInPath: false
             )
             return try Self.parseInteraction(from: data, modelLabel: model)
@@ -591,6 +520,10 @@ public final class GeminiClient: Sendable {
                 }
                 throw error
             }
+            if let last = transcript.last, let first = response.text.first,
+               last.isLetter, first.isLetter, last.isASCII, first.isASCII {
+                transcript += " "
+            }
             transcript += response.text
             guard let next = response.continuationToken else {
                 return EngineTranscript(text: transcript, isPartial: response.cutShort)
@@ -627,7 +560,8 @@ public final class GeminiClient: Sendable {
             // Server default. Omitting the field is byte-identical to sending it.
             var config: [String: Any] = [:]
             if !customVocabulary.isEmpty { config["custom_vocabulary"] = customVocabulary }
-            if !languageCodes.isEmpty { config["language_codes"] = languageCodes }
+            let locales = SpokenLanguages.geminiLocales(languageCodes)
+            if !locales.isEmpty { config["language_codes"] = locales }
             return config.isEmpty ? nil : config
         case .smart:
             var config: [String: Any] = ["mode": "smart"]
@@ -816,24 +750,6 @@ public final class GeminiClient: Sendable {
     }
 
     // MARK: - Response parsing (pure, tested)
-
-    static func extractText(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw TranscriptionError.network("unparseable_response")
-        }
-        if let feedback = json["promptFeedback"] as? [String: Any],
-           feedback["blockReason"] != nil {
-            throw TranscriptionError.safetyBlocked
-        }
-        guard let candidates = json["candidates"] as? [[String: Any]], let first = candidates.first else {
-            throw TranscriptionError.network("no_candidates")
-        }
-        if let finish = first["finishReason"] as? String, finish == "SAFETY" {
-            throw TranscriptionError.safetyBlocked
-        }
-        let parts = (first["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
-        return parts.compactMap { $0["text"] as? String }.joined()
-    }
 
     static func errorMessage(from data: Data) -> String? {
         errorInfo(from: data).message

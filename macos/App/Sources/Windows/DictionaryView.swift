@@ -17,7 +17,7 @@ import SwiftUI
 import JotCore
 
 /// The dictionary manager: teach it your words once, they're spelled right forever.
-/// Terms bias the transcription service and ride in the cleanup prompt;
+/// Terms bias the transcription service. Explicit
 /// misspelling rules, and the casing of terms that enforce it, are applied
 /// deterministically after every dictation, whichever service heard it.
 struct DictionaryView: View {

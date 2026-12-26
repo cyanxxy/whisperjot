@@ -338,16 +338,12 @@ struct GeneralPane: View {
 struct DictationPane: View {
     @Bindable private var settings = ObservableSettings.shared
     private let downloads = ModelDownloads.shared
-    @State private var onDeviceToneReady = AppleIntelligenceRewriter().isAvailable
 
     private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
     private var speechGateInstalled: Bool {
         _ = settings.revision
         return SileroSpeechDetector.isInstalled
     }
-    private var toneOnThisMac: Bool { provider != .gemini && settings.toneModel == .onDevice }
-    private var toneAvailable: Bool { toneOnThisMac ? onDeviceToneReady : settings.hasGeminiKey }
-    private var toneChoiceOffered: Bool { provider != .gemini && (onDeviceToneReady || settings.toneModel == .onDevice) }
 
     var body: some View {
         Form {
@@ -385,38 +381,11 @@ struct DictationPane: View {
                     .disabled(!provider.supportsSmart)
             } footer: {
                 if !provider.supportsSmart {
-                    Text("\(provider.displayName) transcribes word for word: it has no Smart transcription. Tone matching below can still tidy the text, with a Gemini key or on this Mac.")
+                    Text("\(provider.displayName) transcribes word for word: it has no Smart transcription.")
                 } else {
-                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken, unless tone matching below is on, which rewrites either way.")
+                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken.")
                     if provider == .gemini {
                         Text("Gemini also takes some sentences as instructions while this is on: say \"delete that\" or \"scratch the last part\" and it may edit the text instead of writing the words.")
-                    }
-                }
-            }
-
-            Section {
-                Toggle("Match tone to the app you're in", isOn: toneAvailable ? $settings.smartCleanupPassEnabled : .constant(false))
-                    .disabled(!toneAvailable)
-                if toneChoiceOffered {
-                    Picker("Tone matching runs on", selection: $settings.toneModel) {
-                        Text("Gemini").tag(SettingsStore.ToneModel.gemini)
-                        Text("This Mac").tag(SettingsStore.ToneModel.onDevice)
-                    }
-                }
-            } header: {
-                Text("Tone matching")
-            } footer: {
-                VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
-                    if toneOnThisMac, !onDeviceToneReady {
-                        Text("Tone matching on this Mac needs Apple Intelligence. Turn it on in System Settings, and give macOS time to download its model.")
-                    } else if !toneAvailable {
-                        Text(toneChoiceOffered
-                             ? "Tone matching needs a Gemini key. Add one in Transcription, or set \"Tone matching runs on\" to This Mac."
-                             : "Tone matching needs a Gemini key. Add one in Transcription; it works with every service.")
-                    }
-                    Text("A second model rewrites the transcript so email reads like email and chat like chat. On Gemini it adds about half a second and sends the transcript text once more. Off by default.")
-                    if toneChoiceOffered {
-                        Text("On this Mac it runs on Apple Intelligence: nothing is sent and no key is needed, but it takes a second or two, misses more spoken corrections than Gemini does, and leaves dictations over about 100 words as they are.")
                     }
                 }
             }
@@ -427,9 +396,9 @@ struct DictationPane: View {
             } footer: {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
                     Text("Fix a word \(AppIdentity.displayName) got wrong and it's added to your Dictionary: a capitalisation fix at once, a spelling change the second time you make it. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
-                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service (and tone matching, if on), so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
+                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service, so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
                     if provider == .parakeet {
-                        Text("Parakeet uses your Dictionary only and ignores words on screen (they still ride in tone matching if that's on).")
+                        Text("Parakeet uses your Dictionary only and ignores words on screen.")
                     }
                 }
             }
@@ -475,8 +444,6 @@ struct DictationPane: View {
                 }
             }
         }
-        // Apple Intelligence is toggled in System Settings, so refresh on appear.
-        .onAppear { onDeviceToneReady = AppleIntelligenceRewriter().isAvailable }
     }
 }
 
@@ -498,6 +465,7 @@ private struct SpokenLanguagesSection: View {
         let unheard = settings.spokenLanguages.unheard(by: provider, gguf: SettingsStore().ggufModel)
         guard !unheard.isEmpty else { return nil }
         let names = unheard.map(\.name).formatted(.list(type: .and))
+        if provider == .gemini { return "Gemini does not list language hints for \(names). These hints will be omitted." }
         return "\(settings.modelName(for: provider)) has no \(names). It will write something else instead: choose another service for \(unheard.count == 1 ? "it" : "them")."
     }
 
@@ -533,13 +501,6 @@ struct PrivacyPane: View {
     @Bindable private var settings = ObservableSettings.shared
 
     private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
-    private var toneUsesGemini: Bool {
-        settings.smartCleanupPassEnabled && (provider == .gemini || (settings.toneModel == .gemini && settings.hasGeminiKey))
-    }
-    private var toneUsesOnDevice: Bool {
-        settings.smartCleanupPassEnabled && provider != .gemini && settings.toneModel == .onDevice
-    }
-
     private var audioDestination: String {
         switch provider {
         case .gemini: "Sent to Google's Gemini API with your key"
@@ -553,24 +514,16 @@ struct PrivacyPane: View {
         }
     }
 
-    private var transcriptDestination: String {
-        if toneUsesGemini { return "Sent to Google (Gemini), once, for tone matching" }
-        if toneUsesOnDevice { return "Never leaves — tone matching runs on Apple Intelligence on this Mac" }
-        return "Never leaves this Mac"
-    }
-
     private var dictionaryDestination: String {
         if !provider.isOnDevice {
-            let alsoTone = toneUsesGemini && provider != .gemini ? ", and to Google (Gemini) for tone matching" : ""
-            return "Sent with the audio to \(provider.displayName), so names are spelled right as you speak" + alsoTone
+            return "Sent with the audio to \(provider.displayName), so names are spelled right as you speak"
         }
-        if toneUsesGemini { return "Sent to Google (Gemini) for tone matching; applied on this Mac otherwise" }
         return "Stay on this Mac, where they are applied"
     }
 
     private var screenTermsDestination: String {
         guard settings.useScreenContext else { return "Off — nothing from your windows is read" }
-        if !provider.isOnDevice || toneUsesGemini {
+        if !provider.isOnDevice {
             return "Up to 30 names and terms from the active window sent per dictation (secrets and links scrubbed)"
         }
         return "Up to 30 names and terms from the active window — used on this Mac only"
@@ -579,12 +532,10 @@ struct PrivacyPane: View {
     private var networkSummary: String {
         let never = "No middleman server, no account, no analytics, no screenshots, no keystroke logging. "
         if provider.isOnDevice {
-            return never + (toneUsesGemini
-                ? "Recordings stay on this Mac; only tone matching talks to Google (Gemini) with your key."
-                : "Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation.")
+            return never + "Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation."
         }
-        let alsoTone = toneUsesGemini && provider != .gemini ? ", and to Google (Gemini) for tone matching with your Gemini key" : ""
-        return never + "\(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key" + alsoTone + "."
+
+        return never + "\(AppIdentity.displayName) talks only to the service you picked in Transcription, with your own key."
     }
 
     var body: some View {
@@ -603,7 +554,7 @@ struct PrivacyPane: View {
 
             Section {
                 LabeledContent("Audio") { Text(audioDestination) }
-                LabeledContent("Transcript text") { Text(transcriptDestination) }
+                LabeledContent("Transcript text") { Text("No further upload after transcription") }
                 LabeledContent("Dictionary terms") { Text(dictionaryDestination) }
                 LabeledContent("Words on screen") { Text(screenTermsDestination) }
                 LabeledContent("History and settings") { Text("Stay on this Mac") }
@@ -790,18 +741,13 @@ private struct ProviderKeyRows: View {
 }
 
 private struct GeminiKeySection: View {
-    private let settings = ObservableSettings.shared
-    private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
-
     var body: some View {
         Section {
             ProviderKeyRows(provider: .gemini, account: .gemini)
         } header: {
-            Text(provider == .gemini ? "Gemini API key" : "Gemini API key — tone matching")
+            Text("Gemini API key")
         } footer: {
-            Text(provider == .gemini
-                 ? "Stored in your Mac's Keychain and only ever sent to Google."
-                 : "Optional while \(provider.displayName) transcribes: Gemini is then used only to match tone to the app you're in, when that is on in Dictation. Stored in your Mac's Keychain and only ever sent to Google.")
+            Text("Stored in your Mac’s Keychain and sent to the Gemini endpoint configured in Advanced.")
         }
     }
 }
@@ -818,17 +764,17 @@ struct AdvancedPane: View {
     // and only when valid so half-typed hosts/models never become live config.
     @State private var endpoint = SettingsStore().endpointOverride ?? ""
     @State private var transcribeModel = SettingsStore().transcribeModelOverride ?? ""
-    @State private var cleanupModel = SettingsStore().cleanupModelOverride ?? ""
+    @State private var geminiLiveModel = SettingsStore().geminiLiveModelOverride ?? ""
     @State private var appliedEndpoint = SettingsStore().endpointOverride
     @State private var appliedTranscribeModel = SettingsStore().transcribeModelOverride
-    @State private var appliedCleanupModel = SettingsStore().cleanupModelOverride
+    @State private var appliedGeminiLiveModel = SettingsStore().geminiLiveModelOverride
 
-    private enum OverrideField: Hashable { case endpoint, transcribeModel, cleanupModel }
+    private enum OverrideField: Hashable { case endpoint, transcribeModel, geminiLiveModel }
     @FocusState private var focusedOverride: OverrideField?
 
     private var endpointProblem: String? { GeminiConfig.endpointOverrideProblem(endpoint) }
     private var transcribeModelProblem: String? { GeminiConfig.modelOverrideProblem(transcribeModel) }
-    private var cleanupModelProblem: String? { GeminiConfig.modelOverrideProblem(cleanupModel) }
+    private var geminiLiveModelProblem: String? { GeminiConfig.modelOverrideProblem(geminiLiveModel) }
     private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
 
     private static func normalized(_ raw: String) -> String? {
@@ -839,7 +785,7 @@ struct AdvancedPane: View {
     private var overridesPending: Bool {
         Self.normalized(endpoint) != appliedEndpoint
             || Self.normalized(transcribeModel) != appliedTranscribeModel
-            || Self.normalized(cleanupModel) != appliedCleanupModel
+            || Self.normalized(geminiLiveModel) != appliedGeminiLiveModel
     }
 
     var body: some View {
@@ -848,29 +794,27 @@ struct AdvancedPane: View {
                 ServiceModelSection(provider: provider).id(provider)
             }
 
-            Section {
-                overrideField("Endpoint", text: $endpoint, prompt: Self.defaultConfig.endpoint.absoluteString,
-                              field: .endpoint, problem: endpointProblem, applied: appliedEndpoint)
-                if provider == .gemini {
+            if provider == .gemini {
+                Section {
+                    overrideField("Endpoint", text: $endpoint, prompt: Self.defaultConfig.endpoint.absoluteString,
+                                  field: .endpoint, problem: endpointProblem, applied: appliedEndpoint)
                     overrideField("Transcription model", text: $transcribeModel, prompt: Self.defaultConfig.transcribeModel,
                                   field: .transcribeModel, problem: transcribeModelProblem, applied: appliedTranscribeModel)
+                    overrideField("Live model", text: $geminiLiveModel, prompt: LiveSetup.defaultModel,
+                                  field: .geminiLiveModel, problem: geminiLiveModelProblem, applied: appliedGeminiLiveModel)
+                    HStack {
+                        if overridesPending { CaptionText("Not applied yet") }
+                        Spacer()
+                        Button("Apply", action: applyOverrides).disabled(!overridesPending)
+                    }
+                } header: {
+                    Text("Gemini")
+                } footer: {
+                    Text("The endpoint receives your key and audio for both uploads and Live transcription. Only use a gateway you trust. Leave blank for Google’s defaults.")
                 }
-                overrideField("Tone matching model", text: $cleanupModel, prompt: Self.defaultConfig.cleanupModel,
-                              field: .cleanupModel, problem: cleanupModelProblem, applied: appliedCleanupModel)
-                HStack {
-                    if overridesPending { CaptionText("Not applied yet") }
-                    Spacer()
-                    Button("Apply", action: applyOverrides).disabled(!overridesPending)
+                .onChange(of: focusedOverride) { previous, _ in
+                    if previous != nil { applyOverrides() }
                 }
-            } header: {
-                Text(provider == .gemini ? "Gemini" : "Gemini — tone matching")
-            } footer: {
-                Text(provider == .gemini
-                     ? "Override a model here if Google renames one and dictation starts failing. Leave blank for the defaults; changes apply on Return, on leaving the field, or with Apply."
-                     : "Used when tone matching runs on Gemini. Leave blank for the defaults; changes apply on Return, on leaving the field, or with Apply.")
-            }
-            .onChange(of: focusedOverride) { previous, _ in
-                if previous != nil { applyOverrides() }
             }
 
             Section {
@@ -916,9 +860,9 @@ struct AdvancedPane: View {
             appliedTranscribeModel = Self.normalized(transcribeModel)
             rawSettings.setTranscribeModelOverride(appliedTranscribeModel)
         }
-        if cleanupModelProblem == nil, Self.normalized(cleanupModel) != appliedCleanupModel {
-            appliedCleanupModel = Self.normalized(cleanupModel)
-            rawSettings.setCleanupModelOverride(appliedCleanupModel)
+        if geminiLiveModelProblem == nil, Self.normalized(geminiLiveModel) != appliedGeminiLiveModel {
+            appliedGeminiLiveModel = Self.normalized(geminiLiveModel)
+            rawSettings.setGeminiLiveModelOverride(appliedGeminiLiveModel)
         }
     }
 }
@@ -1035,7 +979,6 @@ struct TranscriptionPane: View {
             }
             serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
             if provider.isOnDevice { setupSection }
-            if provider != .gemini { GeminiKeySection() }
             SpokenLanguagesSection(settings: settings)
         }
         .onAppear {
@@ -1452,8 +1395,7 @@ struct TranscriptionPane: View {
         var notes: [String] = []
         if !provider.supportsSmart { notes.append("It transcribes word for word: Smart transcription isn't available.") }
         if !provider.supportsLive { notes.append("Live transcription isn't available.") }
-        notes.append("Tone matching, when it is on in Dictation, can still tidy the text: on Gemini with a Gemini key, or on this Mac.")
-        return " " + notes.joined(separator: " ")
+        return notes.isEmpty ? "" : " " + notes.joined(separator: " ")
     }
 }
 

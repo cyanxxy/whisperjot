@@ -19,13 +19,38 @@ import XCTest
 /// from the live API on 2026-08-20, not hand-written guesses.
 final class TranscriptionConfigTests: XCTestCase {
 
-    /// THE test in this file.
-    ///
-    /// `{"mode":"smart","language_codes":["en-US"]}` returns VERBATIM output with
-    /// HTTP 200 and no error — smart mode is silently disabled, and there is no
-    /// runtime signal of any kind. The published example pairs them, so this is
-    /// exactly how the regression would arrive: someone adds locale support, every
-    /// dictation quietly stops being cleaned up, and nothing anywhere reports it.
+    func testOnboardingOnlyWarnsAboutDefiniteModelRefusals() async {
+        let client = GeminiClient(apiKey: { "test" }, protocolClasses: [ScriptedReplies.self])
+        for status in [200, 403, 404, 408, 429, 503, URLError.timedOut.rawValue] {
+            ScriptedReplies.load([(status, [:], "{}")])
+            let denied = await client.modelAccessDenied(model: "m", endpoint: GeminiConfig().endpoint)
+            XCTAssertEqual(denied, status == 403 || status == 404)
+        }
+    }
+
+    func testEveryRoundIsStatelessAndCarriesVerbatimLocales() async throws {
+        let client = GeminiClient(apiKey: { "test" }, protocolClasses: [ScriptedReplies.self])
+        ScriptedReplies.load([
+            (200, [:], #"{"status":"requires_continuation","continuation_token":"opaque","steps":[{"type":"model_output","content":[{"type":"text","text":"hello"}]}]}"#),
+            (200, [:], #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"world"}]}]}"#),
+        ])
+        let result = try await client.transcribeInteraction(
+            audio: Data([255]), model: "m", endpoint: GeminiConfig().endpoint, mode: .verbatim,
+            customVocabulary: [], languageCodes: ["en", "fa", "no", "tl", "zh", "cy"], deadline: 30
+        )
+        XCTAssertEqual(result, EngineTranscript(text: "hello world"))
+        XCTAssertEqual(ScriptedReplies.served, 2)
+        for (index, body) in ScriptedReplies.bodies.enumerated() {
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            XCTAssertEqual(json["store"] as? Bool, false)
+            XCTAssertEqual(json["continuation_token"] as? String, index == 0 ? nil : "opaque")
+            let generation = try XCTUnwrap(json["generation_config"] as? [String: [String: Any]])
+            XCTAssertEqual(generation["transcription_config"]?["language_codes"] as? [String],
+                           ["en-US", "fa-IR", "nb-NO", "fil-PH", "cmn-Hans-CN"])
+        }
+    }
+
+    /// An earlier live probe silently reverted Smart to verbatim when hints were present.
     func testSmartModeNeverSendsLanguageCodes() {
         for mode in [GeminiClient.TranscriptionMode.smart] {
             for vocabulary in [[], ["Spanner"], ["Ammaar", "Kubernetes"]] {
@@ -51,7 +76,7 @@ final class TranscriptionConfigTests: XCTestCase {
 
     func testVerbatimCarriesTheLanguagesTheUserSpeaks() {
         let config = GeminiClient.transcriptionConfig(mode: .verbatim, customVocabulary: [], languageCodes: ["en", "fa"])
-        XCTAssertEqual(config?["language_codes"] as? [String], ["en", "fa"])
+        XCTAssertEqual(config?["language_codes"] as? [String], ["en-US", "fa-IR"])
     }
 
     /// Vocabulary must survive on the verbatim path too — it biases the

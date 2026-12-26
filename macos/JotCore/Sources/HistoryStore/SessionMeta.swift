@@ -91,6 +91,8 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     public var gapMarkers: [Double]
     public var rawTranscript: String?
     public var cleanedTranscript: String?
+    /// A later edit can restore the same text while a retry is running.
+    var correctionID: UUID?
     public var errorCode: String?
     /// Human-relevant API error detail (e.g. the 404 body naming the model).
     public var errorMessage: String?

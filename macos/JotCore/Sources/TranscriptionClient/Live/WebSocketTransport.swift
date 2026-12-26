@@ -26,12 +26,19 @@ import Foundation
 /// makes.
 public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
 
-    public static let endpoint =
-        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    // Gemini Live WebSocket reference, 2026-12-25. Keep a gateway's
+    // path prefix and port, just as the batch client does.
+    static func liveURL(endpoint: URL) -> URL? {
+        let path = "ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        guard var parts = URLComponents(url: endpoint.appendingPathComponent(path), resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https", parts.host != nil else { return nil }
+        parts.scheme = "wss"
+        return parts.url
+    }
 
     /// Built at connect time, so the key is read off the main actor and only
     /// when a session actually opens.
-    private let makeRequest: @Sendable () -> URLRequest
+    private let makeRequest: @Sendable () throws -> URLRequest
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
     /// Final. A transport is one socket for one dictation: once closed, its
@@ -40,16 +47,17 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     private let lock = NSLock()
 
     /// Gemini's Live API: the key in a header, never in the query string.
-    public convenience init(apiKey: @escaping @Sendable () -> String) {
+    public convenience init(endpoint: URL = GeminiConfig().endpoint, apiKey: @escaping @Sendable () -> String) {
         self.init(request: {
-            var request = URLRequest(url: URL(string: Self.endpoint)!)
+            guard let url = Self.liveURL(endpoint: endpoint) else { throw URLError(.badURL) }
+            var request = URLRequest(url: url)
             request.setValue(apiKey(), forHTTPHeaderField: "x-goog-api-key")
             return request
         })
     }
 
     /// Any other service: its URL and its auth headers, as the dialect needs.
-    public init(request: @escaping @Sendable () -> URLRequest) {
+    public init(request: @escaping @Sendable () throws -> URLRequest) {
         self.makeRequest = request
         let config = URLSessionConfiguration.ephemeral
         // Fail fast rather than parking. `waitsForConnectivity` would leave an
@@ -67,7 +75,7 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     /// later would stay open with nobody left to close it — and creating a task
     /// on an invalidated session is an exception, not an error.
     public func connect() async throws {
-        let request = makeRequest()
+        let request = try makeRequest()
         try lock.withLock {
             guard !closed else { throw URLError(.cancelled) }
             let task = session.webSocketTask(with: request)
@@ -91,7 +99,16 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     public func receive() async throws -> Data {
         let task = lock.withLock { self.task }
         guard let task else { throw LiveError.setupTimedOut }
-        switch try await task.receive() {
+        let message: URLSessionWebSocketTask.Message
+        do {
+            message = try await task.receive()
+        } catch {
+            // URLSessionWebSocketTask.closeCode and Gemini API errors,
+            // 2026-12-25. Never log the server's free-form close reason.
+            guard task.closeCode != .invalid else { throw error }
+            throw LiveError.socketClosed(task.closeCode.rawValue)
+        }
+        switch message {
         case .data(let data):
             return data
         case .string(let text):

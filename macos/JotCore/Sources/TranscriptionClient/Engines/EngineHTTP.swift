@@ -19,11 +19,11 @@ public enum AudioUpload {
     /// FLAC, in memory. The file FLACEncoder writes is derived data and is
     /// removed straight away, as on the Gemini path: the CAF is the only audio
     /// artifact that persists.
-    public static func flac(from cafURL: URL) throws -> Data {
-        let flacURL = cafURL.deletingLastPathComponent().appendingPathComponent("audio.engine.flac")
-        let encoded = try FLACEncoder.encode(cafURL: cafURL, flacURL: flacURL)
+    public static func flac(from cafURL: URL, frames: Range<Int64>? = nil) throws -> Data {
+        let flacURL = cafURL.deletingLastPathComponent().appendingPathComponent("audio.\(UUID().uuidString).flac")
+        defer { try? FileManager.default.removeItem(at: flacURL) }
+        let encoded = try FLACEncoder.encode(cafURL: cafURL, flacURL: flacURL, frames: frames)
         Log.transcription.info("FLAC \(encoded.byteCount) bytes in \(Int(encoded.encodeSeconds * 1000))ms")
-        defer { try? FileManager.default.removeItem(at: encoded.url) }
         return try Data(contentsOf: encoded.url)
     }
 }

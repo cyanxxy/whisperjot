@@ -50,8 +50,6 @@ import Foundation
 /// lists credits and nothing else for the same reason. Its localized credits
 /// are here too, because our Whisper models transcribe those languages.
 ///
-/// It runs on local models, where the raw text is the final text. The cloud
-/// services have their own cleanup pass and `ValidationGate` behind it.
 public enum LocalTranscriptHygiene {
 
     /// A credit as its publisher writes it. Matching is on letters and digits
@@ -103,10 +101,13 @@ public enum LocalTranscriptHygiene {
             // ordinary speech may be cut.
             guard credit.count >= shortestSuffix else { continue }
             let cut = spoken[spoken.count - credit.count].start
-            return String(trimmed[trimmed.startIndex..<cut])
-                // The punctuation that joined the credit on goes with it; a
-                // full stop is the user's sentence ending and stays.
-                .trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r,;:-–—"))
+            // Remove only the join before the credit. Leading punctuation
+            // can be significant (for example the sign in -17).
+            var prefix = trimmed[..<cut]
+            while let last = prefix.last, last.isWhitespace || ",;:-–—".contains(last) {
+                prefix.removeLast()
+            }
+            return String(prefix)
         }
         return trimmed
     }

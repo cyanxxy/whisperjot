@@ -136,6 +136,11 @@ public sealed class GeminiClient
                 }
                 throw;
             }
+            if (transcript.Length > 0 && response.Text.Length > 0
+                && char.IsAsciiLetter(transcript[^1]) && char.IsAsciiLetter(response.Text[0]))
+            {
+                transcript.Append(' ');
+            }
             transcript.Append(response.Text);
             if (response.ContinuationToken is not { } next)
             {
@@ -214,13 +219,32 @@ public sealed class GeminiClient
         TranscriptionMode mode, IReadOnlyList<string> customVocabulary, IReadOnlyList<string> languageCodes)
     {
         var vocabulary = customVocabulary.Count == 0 ? null : customVocabulary;
-        var languages = languageCodes.Count == 0 ? null : languageCodes;
+        var tags = languageCodes.Select(code => GeminiLocales.GetValueOrDefault(code)
+            ?? (GeminiLocales.ContainsValue(code) ? code : null)).OfType<string>().ToArray();
+        var languages = tags.Length == 0 ? null : tags;
         return mode switch
         {
             TranscriptionMode.Smart => new TranscriptionConfig("smart", vocabulary),
             _ => vocabulary is null && languages is null ? null : new TranscriptionConfig(null, vocabulary, languages),
         };
     }
+
+    // Gemini transcribe language table, checked 2026-12-25.
+    private static readonly Dictionary<string, string> GeminiLocales = new(StringComparer.Ordinal)
+    {
+        ["af"] = "af-ZA", ["ar"] = "ar-EG", ["az"] = "az-AZ", ["be"] = "be-BY", ["bg"] = "bg-BG",
+        ["bn"] = "bn-BD", ["bs"] = "bs-BA", ["ca"] = "ca-ES", ["cs"] = "cs-CZ", ["da"] = "da-DK",
+        ["de"] = "de-DE", ["el"] = "el-GR", ["en"] = "en-US", ["es"] = "es-419", ["et"] = "et-EE",
+        ["fa"] = "fa-IR", ["fi"] = "fi-FI", ["fr"] = "fr-FR", ["gl"] = "gl-ES", ["gu"] = "gu-IN",
+        ["he"] = "he-IL", ["hi"] = "hi-IN", ["hr"] = "hr-HR", ["hu"] = "hu-HU", ["hy"] = "hy-AM",
+        ["id"] = "id-ID", ["is"] = "is-IS", ["it"] = "it-IT", ["ja"] = "ja-JP", ["ka"] = "ka-GE",
+        ["kk"] = "kk-KZ", ["kn"] = "kn-IN", ["ko"] = "ko-KR", ["lt"] = "lt-LT", ["lv"] = "lv-LV",
+        ["mk"] = "mk-MK", ["ml"] = "ml-IN", ["mr"] = "mr-IN", ["ms"] = "ms-MY", ["mt"] = "mt-MT",
+        ["ne"] = "ne-NP", ["nl"] = "nl-NL", ["no"] = "nb-NO", ["pa"] = "pa-IN", ["pl"] = "pl-PL",
+        ["pt"] = "pt-BR", ["ro"] = "ro-RO", ["ru"] = "ru-RU", ["sk"] = "sk-SK", ["sl"] = "sl-SI",
+        ["sr"] = "sr-RS", ["sv"] = "sv-SE", ["sw"] = "sw-KE", ["te"] = "te-IN", ["th"] = "th-TH",
+        ["tl"] = "fil-PH", ["tr"] = "tr-TR", ["uk"] = "uk-UA", ["vi"] = "vi-VN", ["zh"] = "cmn-Hans-CN",
+    };
 
     internal static byte[] BuildCleanupBody(string prompt, string model)
     {

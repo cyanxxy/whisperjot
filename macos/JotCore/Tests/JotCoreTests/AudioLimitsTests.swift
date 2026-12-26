@@ -104,8 +104,7 @@ final class AudioLimitsTests: XCTestCase {
 
         let engine = CountingEngine()
         let service = EngineTranscriptionService(
-            engine: engine,
-            gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
+            engine: engine
         )
         do {
             _ = try await service.transcribe(

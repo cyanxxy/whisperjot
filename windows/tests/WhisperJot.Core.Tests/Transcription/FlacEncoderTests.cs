@@ -14,6 +14,7 @@
 
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using WhisperJot.Core.Audio;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Transcription;
@@ -45,6 +46,50 @@ public sealed class FlacEncoderTests
             phase += 2 * Math.PI * (180 + (60 * Math.Sin(i / 4000.0))) / 16_000;
             var envelope = 0.5 + (0.5 * Math.Sin(i / 1300.0));
             yield return (int)Math.Clamp((9000 * envelope * Math.Sin(phase)) + random.Next(-300, 300), short.MinValue, short.MaxValue);
+        }
+    }
+
+    [Fact]
+    public async Task Every_sample_value_survives_capture_and_each_upload_encoding()
+    {
+        var token = TestContext.Current.CancellationToken;
+        // An odd stride permutes all 16-bit values. The last sample also
+        // forces a one-sample FLAC block. Repeat around packet boundaries.
+        var samples = Enumerable.Range(0, 65_537).Select(i => unchecked((short)(i * 257))).ToArray();
+        var expected = Pcm(samples.Select(s => (int)s));
+        foreach (var size in new[] { 1600, 4095, 4096, 4097 })
+        {
+            var path = Path.Combine(Path.GetTempPath(), $"whisperjot-verify-{Guid.NewGuid():N}.pcm");
+            try
+            {
+                using (var writer = new PcmFileWriter(path))
+                using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    // .NET 10 Stream.ReadExactly, checked 2026-12-26. Observe
+                    // each committed prefix before the writer closes or flushes.
+                    var observed = new byte[expected.Length];
+                    for (var start = 0; start < samples.Length; start += size)
+                    {
+                        var count = Math.Min(size, samples.Length - start);
+                        writer.Write(samples.AsSpan(start, count));
+                        Assert.Equal(start + count, writer.FramesWritten);
+                        Assert.Equal(writer.FramesWritten * 2, reader.Length);
+                        reader.ReadExactly(observed.AsSpan(start * 2, count * 2));
+                    }
+                    Assert.Equal(expected, observed);
+                }
+                var raw = await new RawPcmEncoder().EncodeAsync(path, token);
+                var wav = await new WavEncoder().EncodeAsync(path, token);
+                var flac = await new FlacEncoder().EncodeAsync(path, token);
+                Assert.Equal(expected, raw.Data.ToArray());
+                Assert.Equal(expected.Length, BinaryPrimitives.ReadInt32LittleEndian(wav.Data.Span[40..]));
+                Assert.Equal(expected, wav.Data[44..].ToArray());
+                Assert.Equal(expected, MiniFlacDecoder.Decode(flac.Data.ToArray()));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
     }
 
@@ -107,7 +152,7 @@ public sealed class FlacEncoderTests
     /// <summary>A decoder for exactly what the encoder writes: mono, 16-bit, constant/verbatim/fixed, 4-bit Rice.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5351:Do not use broken cryptographic algorithms",
         Justification = "Verifies FLAC's format-defined MD5 checksum.")]
-    private static class MiniFlacDecoder
+    internal static class MiniFlacDecoder
     {
         public static byte[] Decode(byte[] flac)
         {

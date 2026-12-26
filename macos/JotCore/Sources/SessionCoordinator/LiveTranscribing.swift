@@ -37,7 +37,8 @@ public protocol LiveTranscribing: AnyObject, Sendable {
     /// handle and the waiter `stop()` parks on.
     nonisolated func enqueue(_ pcm: Data)
 
-    /// Ends the turn and returns a usable transcript, or nil.
+    /// Ends the turn and returns a usable transcript, or nil for upload.
+    /// An empty result represents an explicit SMART clear, never silence.
     ///
     /// `framesWritten` is the count the audio engine actually wrote to disk, and
     /// it is the reconciliation input: a stream may only be trusted when the
@@ -143,14 +144,31 @@ public final class LiveTranscriber: LiveTranscribing {
 
     public func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
         let text: String
-        switch await session.finish(deadline: deadline) {
+        // Gemini live-transcribe, 2026-12-25. The ten-minute limit
+        // includes finalization. Keep recording to disk through the cap,
+        // but don't wait for an impossible reply or penalize the connection.
+        let gemini = await session.isGemini
+        let remaining = 600 - Double(framesWritten) * 2 / Double(PCMRing.bytesPerSecond)
+        if gemini, remaining <= 0 {
+            await session.abort()
+            return nil
+        }
+        switch await session.finish(deadline: gemini ? min(remaining, deadline) : deadline) {
+        case .cleared:
+            guard await session.acceptedBytes == framesWritten * 2 else {
+                outcome.record { $0.recordFallback(.truncated) }
+                return nil
+            }
+            outcome.record { $0.recordSuccess() }
+            return TranscriptionResult(rawTranscript: "", cleanedTranscript: "", modelID: modelID)
         case .completed(let finished):
             text = finished
         case .cancelled:
             Log.transcription.info("live session ended by the user — not counted against live mode")
             return nil
         case .unusable(let why):
-            Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .public)")
+            Log.transcription.info("live session unusable, falling back to upload: \(why, privacy: .private)")
+            if gemini, remaining <= deadline { return nil }
             let setupCompleted = await session.setupCompleted
             outcome.record { $0.recordFallback(LiveStats.classify(why, setupCompleted: setupCompleted)) }
             return nil

@@ -19,14 +19,8 @@ public extension Notification.Name {
     /// with `object` = the key ("showIdleIndicator", "apiKey", …). Runtime
     /// surfaces that render a setting (pill, status line, hotkey engine) observe
     /// this so toggles take effect the moment they're flipped — never "on the
-    /// next unrelated transition". (gateTrips bookkeeping is exempt: nothing
-    /// renders it.)
+    /// next unrelated transition".
     static let gtSettingDidChange = Notification.Name("com.ammaar.jot.setting-changed")
-
-    /// Posted when the gate auto-disables the opt-in tone pass (3 trips in 24h)
-    /// so the app can tell the user instead of silently dropping it. Native smart
-    /// transcription is unaffected — the user loses an extra, not their words.
-    static let gtSmartFormattingAutoDegraded = Notification.Name("com.ammaar.jot.auto-degraded")
 }
 
 /// UserDefaults-backed settings (M3 minimal; the Settings UI lands at M7).
@@ -76,7 +70,6 @@ public struct SettingsStore: Sendable {
         var config = GeminiConfig()
         if let url = Self.usableEndpointURL(endpointOverride) { config.endpoint = url }
         if let model = transcribeModelOverride, !model.isEmpty { config.transcribeModel = model }
-        if let model = cleanupModelOverride, !model.isEmpty { config.cleanupModel = model }
         return config
     }
 
@@ -97,56 +90,9 @@ public struct SettingsStore: Sendable {
 
     // MARK: - Formatting policy
 
-    /// How a dictation gets formatted. Two independent flags rather than a
-    /// three-valued enum, because all four combinations are meaningful — in
-    /// particular (nativeSmart: false, cleanupPass: true) is the exact pipeline
-    /// Jot shipped before native smart existed, and that is the configuration you
-    /// want reachable if smart mode ever regresses server-side.
-    public struct FormattingPolicy: Equatable, Sendable {
-        public var nativeSmart: Bool
-        public var cleanupPass: Bool
-
-        public init(nativeSmart: Bool, cleanupPass: Bool) {
-            self.nativeSmart = nativeSmart
-            self.cleanupPass = cleanupPass
-        }
-
-        public var mode: GeminiClient.TranscriptionMode { nativeSmart ? .smart : .verbatim }
-    }
-
-    public var formattingPolicy: FormattingPolicy {
-        FormattingPolicy(nativeSmart: smartTranscriptionEnabled, cleanupPass: smartCleanupPassEnabled)
-    }
-
     /// Native `mode: "smart"` — the default transcription path.
     public var smartTranscriptionEnabled: Bool { Self.bool("smartTranscription", default: true) }
     public func setSmartTranscription(_ enabled: Bool) { Self.set(enabled, forKey: "smartTranscription") }
-
-    /// Which model runs the tone pass over a word-for-word transcript.
-    public enum ToneModel: String, Sendable, CaseIterable {
-        /// Gemini, with the user's Gemini key: the transcript text is sent to it.
-        case gemini
-        /// Apple Intelligence on this Mac (`AppleIntelligenceRewriter`).
-        /// Nothing is sent and no key is needed, and it is the weaker of the
-        /// two: 31 of the 40 scored cases in `shared/eval/cleanup.json` on
-        /// macOS 27.2 (2026-11-20), self-corrections the weakest at 2 of 5,
-        /// and about 0.7 s for a short dictation against Gemini's 0.3 s.
-        case onDevice
-    }
-
-    public var toneModel: ToneModel { Self.rawEnum("toneModel", default: .gemini) }
-    public func setToneModel(_ model: ToneModel) { Self.set(model.rawValue, forKey: "toneModel") }
-
-    /// Opt-in second pass through the cleanup model for per-app tone.
-    public var smartCleanupPassEnabled: Bool { Self.bool("smartCleanupPass") }
-
-    public func setSmartCleanupPass(_ enabled: Bool) {
-        if enabled {
-            // A deliberate re-enable clears the auto-degrade trip window.
-            Self.defaults.removeObject(forKey: "gateTrips")
-        }
-        Self.set(enabled, forKey: "smartCleanupPass")
-    }
 
     /// The languages the user dictates in; empty lets each service work it out.
     public var spokenLanguages: SpokenLanguages {
@@ -404,12 +350,12 @@ public struct SettingsStore: Sendable {
 
     // Raw override values for the Settings UI — panes must not duplicate defaults keys.
     public var endpointOverride: String? { Self.defaults.string(forKey: "endpointOverride") }
+    public var geminiLiveModelOverride: String? { Self.defaults.string(forKey: "geminiLiveModelOverride") }
+    public func setGeminiLiveModelOverride(_ raw: String?) { Self.set(raw, forKey: "geminiLiveModelOverride") }
     public var transcribeModelOverride: String? { Self.defaults.string(forKey: "transcribeModelOverride") }
-    public var cleanupModelOverride: String? { Self.defaults.string(forKey: "cleanupModelOverride") }
 
     public func setEndpointOverride(_ raw: String?) { Self.set(raw, forKey: "endpointOverride") }
     public func setTranscribeModelOverride(_ raw: String?) { Self.set(raw, forKey: "transcribeModelOverride") }
-    public func setCleanupModelOverride(_ raw: String?) { Self.set(raw, forKey: "cleanupModelOverride") }
 
     /// The model a service transcribes with, when the user pinned one in Advanced.
     public func modelOverride(for provider: TranscriptionProvider) -> String? {
@@ -446,13 +392,4 @@ public struct SettingsStore: Sendable {
     /// Days to keep audio files (transcripts are kept until deleted). 0 = forever.
     public var audioRetentionDays: Int { Self.defaults.object(forKey: "audioRetentionDays") as? Int ?? 7 }
     public func setAudioRetentionDays(_ days: Int) { Self.set(days, forKey: "audioRetentionDays") }
-
-    /// Auto-degrade bookkeeping (F11): ≥3 gate trips in 24h ⇒ verbatim by default.
-    public func recordGateTrip(now: Date = Date()) -> Int {
-        var trips = (Self.defaults.array(forKey: "gateTrips") as? [Date]) ?? []
-        trips = trips.filter { now.timeIntervalSince($0) < 86_400 }
-        trips.append(now)
-        Self.defaults.set(trips, forKey: "gateTrips")
-        return trips.count
-    }
 }

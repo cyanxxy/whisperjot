@@ -217,7 +217,14 @@ struct StuckInputDetector {
         for (x, y) in zip(left, right) {
             let size = Int(min(x.mDataByteSize, y.mDataByteSize))
             guard let p = x.mData, let q = y.mData, memcmp(p, q, size) == 0 else { return false }
-            heardSomething = heardSomething || UnsafeRawBufferPointer(start: p, count: size).contains { $0 != 0 }
+            let bytes = UnsafeRawBufferPointer(start: p, count: size)
+            // Float silence may carry the sign bit. Compare sample values
+            // only after the byte comparison found a repeated buffer.
+            if a.format.commonFormat == .pcmFormatFloat32 {
+                heardSomething = heardSomething || bytes.bindMemory(to: Float.self).contains { $0 != 0 }
+            } else {
+                heardSomething = heardSomething || bytes.contains { $0 != 0 }
+            }
         }
         return heardSomething
     }

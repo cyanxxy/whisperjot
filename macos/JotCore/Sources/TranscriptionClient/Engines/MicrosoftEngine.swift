@@ -77,13 +77,19 @@ public enum Microsoft {
         return definition
     }
 
-    /// Full text at `combinedPhrases[0].text`. No phrases at all is silence.
+    /// Azure Transcribe 2025-10-15, checked 2026-12-26. Every combined
+    /// phrase has string text. Only a genuinely empty list means no phrases.
     static func extractText(from data: Data) throws -> String {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let combined = json["combinedPhrases"] as? [[String: Any]] else {
             throw TranscriptionError.network("unparseable transcribe response")
         }
-        return combined.compactMap { $0["text"] as? String }.joined(separator: " ")
+        return try combined.map { phrase in
+            guard let text = phrase["text"] as? String else {
+                throw TranscriptionError.network("unparseable transcribe response")
+            }
+            return text
+        }.joined(separator: " ")
     }
 
     /// Azure's Error object — `code`, `message`, `innerError.code` — with or

@@ -59,8 +59,7 @@ public extension LiveDialect {
     func handshakeReply(to data: Data) -> [LiveFrame] { [] }
 }
 
-/// Gemini's Live API (`LiveProtocol`), exactly as it was sent before dialects
-/// existed: every frame binary JSON, setup acknowledged, manual activity.
+/// Gemini live-transcribe WebSocket examples, 2026-12-25. JSON text frames.
 public struct GeminiLiveDialect: LiveDialect {
     public let setup: LiveSetup
 
@@ -68,10 +67,10 @@ public struct GeminiLiveDialect: LiveDialect {
         self.setup = setup
     }
 
-    public func openingFrames() -> [LiveFrame] { [.binary(LiveProtocol.setupFrame(setup))] }
-    public func turnStartFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityStartFrame())] }
-    public func audioFrame(_ pcm: Data) -> LiveFrame { .binary(LiveProtocol.audioFrame(pcm)) }
-    public func turnEndFrames() -> [LiveFrame] { [.binary(LiveProtocol.activityEndFrame())] }
+    public func openingFrames() -> [LiveFrame] { [.text(String(decoding: LiveProtocol.setupFrame(setup), as: UTF8.self))] }
+    public func turnStartFrames() -> [LiveFrame] { [.text(String(decoding: LiveProtocol.activityStartFrame(), as: UTF8.self))] }
+    public func audioFrame(_ pcm: Data) -> LiveFrame { .text(String(decoding: LiveProtocol.audioFrame(pcm), as: UTF8.self)) }
+    public func turnEndFrames() -> [LiveFrame] { [.text(String(decoding: LiveProtocol.activityEndFrame(), as: UTF8.self))] }
     public func decode(_ data: Data) -> [LiveEvent] { LiveProtocol.decode(data, smart: setup.smart) }
 
     /// VERBATIM finals are one segment each and are joined. A SMART final is

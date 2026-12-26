@@ -77,7 +77,30 @@ final class LiveFallbackTests: XCTestCase {
          LiveTranscriptionSessionTests.turnCompleteFrame()]
     }
 
-    /// A clean stream whose bytes reconcile is usable.
+    func testGeminiDurationCapFallsBackWithoutTrippingBreaker() async throws {
+        let stats = scratchStats()
+        let (live, transport) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])], stats: stats)
+        try await live.begin()
+        let result = await live.finish(deadline: 8, framesWritten: 600 * 16_000)
+        XCTAssertNil(result)
+        XCTAssertEqual(stats.attempts, 0)
+        XCTAssertEqual(transport.closeCount, 1)
+    }
+
+    func testSmartClearIsAuthoritativeOnlyWithAllAudioAccountedFor() async throws {
+        for frames: Int64 in [1, 2] {
+            let stats = scratchStats()
+            let (live, _) = makeTranscriber(script: [frame(["setupComplete": [:] as [String: Any]])],
+                afterEnd: [frame(["serverContent": ["inputTranscription": [:] as [String: Any], "turnComplete": true]])],
+                stats: stats)
+            try await live.begin()
+            live.enqueue(Data([1, 2]))
+            let result = await live.finish(deadline: 1, framesWritten: frames)
+            XCTAssertEqual(result?.rawTranscript, frames == 1 ? "" : nil)
+            XCTAssertEqual(stats.consecutiveFailures, frames == 1 ? 0 : 1)
+        }
+    }
+
     func testCleanReconciledStreamIsUsable() async throws {
         let (transcriber, _) = makeTranscriber(script: [
             frame(["setupComplete": [:] as [String: Any]]),

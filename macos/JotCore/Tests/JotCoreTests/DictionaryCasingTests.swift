@@ -23,7 +23,6 @@ final class DictionaryCasingTests: XCTestCase {
 
     override func setUp() {
         UserDefaults.standard.removeObject(forKey: "dictionaryEntries")
-        UserDefaults.standard.removeObject(forKey: "smartCleanupPass")
     }
 
     override func tearDown() {
@@ -207,21 +206,12 @@ final class DictionaryCasingTests: XCTestCase {
     func testTheSharedEnginePathCorrectsCasing() async throws {
         store.add(term: "GitHub")
         let service = EngineTranscriptionService(
-            engine: FixedEngine(text: "push to github"),
-            gemini: GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
+            engine: FixedEngine(text: "push to github")
         )
         let result = try await service.transcribe(
             audioURL: URL(fileURLWithPath: "/dev/null"), durationSeconds: 3, context: DictationContext()
         )
         XCTAssertEqual(result.rawTranscript, "push to github")
         XCTAssertEqual(result.cleanedTranscript, "push to GitHub")
-    }
-
-    /// The tone pass falling back to the raw transcript still corrects it.
-    func testTheTonePassFallbackCorrectsCasing() async {
-        store.add(term: "GitHub")
-        let gemini = GeminiTranscriptionService(client: GeminiClient(apiKey: { nil }))
-        let text = await gemini.cleanupOrFallback(raw: "push to github", context: DictationContext(), config: GeminiConfig())
-        XCTAssertEqual(text, "push to GitHub")
     }
 }

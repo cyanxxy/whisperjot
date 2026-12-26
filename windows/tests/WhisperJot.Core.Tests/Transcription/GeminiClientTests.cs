@@ -44,7 +44,7 @@ public sealed class GeminiClientTests : IDisposable
         var body = JsonNode.Parse(GeminiClient.BuildInteractionsBody(FakeEncoder.Upload, "gemini-transcribe-1", TranscriptionMode.Smart, ["Kubernetes"], []));
 
         var expected = JsonNode.Parse("""
-            {"model":"gemini-transcribe-1",
+            {"model":"gemini-transcribe-1","store":false,
              "input":[{"type":"audio","mime_type":"audio/wav","data":"AQIDBA=="}],
              "generation_config":{"transcription_config":{"mode":"smart","custom_vocabulary":["Kubernetes"]}}}
             """);
@@ -110,6 +110,7 @@ public sealed class GeminiClientTests : IDisposable
         Assert.NotNull(resumed);
         Assert.Equal("tok-1", (string?)resumed["continuation_token"]);
         Assert.True(resumed.ContainsKey("input"));
+        Assert.False((bool?)resumed["store"]);
         // A first request never carries one, so those bodies stay as pinned.
         Assert.False(JsonNode.Parse(_handler.Requests[0].BodyText)?.AsObject().ContainsKey("continuation_token"));
     }
@@ -138,7 +139,7 @@ public sealed class GeminiClientTests : IDisposable
         var heard = await Client().TranscribeInteractionAsync(
             FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        Assert.Equal(new EngineTranscript("xxxxx", IsPartial: true), heard);
+        Assert.Equal(new EngineTranscript("x x x x x", IsPartial: true), heard);
         Assert.Equal(5, _handler.Requests.Count);
     }
 

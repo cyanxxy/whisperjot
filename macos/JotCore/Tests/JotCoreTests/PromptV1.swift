@@ -14,16 +14,7 @@
 
 import Foundation
 
-/// The cleanup steering prompt — a load-bearing source file. A change here needs
-/// the cleanup eval in `shared/eval/` run against the live model, and its table
-/// in the PR (CONTRIBUTING §4):
-///
-///     JOT_CLEANUP_EVAL=1 GEMINI_API_KEY=... ./scripts/test.sh macos
-///
-/// The corpus covers what this prompt is responsible for: self-correction
-/// collapse, spoken punctuation, question-shaped speech preserved,
-/// instruction-injection transcribed rather than obeyed, tone, and keeping
-/// non-English dictation in the language it was spoken in.
+/// Reference prompt for Windows shared vectors and offline evaluation.
 public enum PromptV1 {
     /// Per-app tone categories (fixed authored map — critic reconciliation #10).
     public enum ToneCategory: String, CaseIterable, Sendable {
@@ -46,28 +37,6 @@ public enum PromptV1 {
             case .neutral:
                 return ""
             }
-        }
-    }
-
-    /// Fixed authored bundle-id → tone map (v1: no editor UI; Other = neutral).
-    public static func toneCategory(forBundleID bundleID: String?) -> ToneCategory {
-        guard let bundleID else { return .neutral }
-        switch bundleID {
-        case "com.apple.mail", "com.google.Gmail", "com.readdle.smartemail-Mac",
-             "com.superhuman.electron", "com.microsoft.Outlook":
-            return .email
-        case "com.tinyspeck.slackmacgap", "com.microsoft.teams2", "com.hnc.Discord",
-             "ru.keepcoder.Telegram", "net.whatsapp.WhatsApp", "com.facebook.archon":
-            return .workChat
-        case "com.apple.MobileSMS":
-            return .personalChat
-        case "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92",
-             "com.googlecode.iterm2", "com.apple.Terminal", "dev.warp.Warp-Stable",
-             "com.exafunction.windsurf", "com.google.android.studio", "com.jetbrains.intellij",
-             "com.anthropic.claudefordesktop":
-            return .code
-        default:
-            return .neutral
         }
     }
 

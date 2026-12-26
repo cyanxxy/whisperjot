@@ -165,7 +165,8 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.info("HistoryStore: \(meta.id, privacy: .public) was deleted mid-flight — not re-indexing it")
             return false
         }
-        meta.write(to: folder)
+        // Reindex reads the file. Never publish an update only SQLite knows about.
+        guard meta.write(to: folder) else { return false }
         upsert(meta: meta, folder: folder)
         return true
     }
@@ -182,6 +183,7 @@ public final class HistoryStore: @unchecked Sendable {
         // The first transcript may have made it only to SQLite.
         meta.rawTranscript = meta.rawTranscript ?? record.rawTranscript
         meta.cleanedTranscript = text
+        meta.correctionID = UUID()
         guard meta.write(to: record.folderURL) else { return false }
         upsert(meta: meta, folder: record.folderURL)
         return true

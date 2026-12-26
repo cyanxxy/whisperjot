@@ -30,8 +30,8 @@
           "Kubernetes"
         ],
         "language_codes" : [
-          "en",
-          "fa"
+          "en-US",
+          "fa-IR"
         ]
       },
       "languages" : [
@@ -47,11 +47,33 @@
     {
       "config" : {
         "language_codes" : [
-          "en"
+          "en-US"
         ]
       },
       "languages" : [
         "en"
+      ],
+      "mode" : "verbatim",
+      "vocabulary" : [
+
+      ]
+    },
+    {
+      "config" : {
+        "language_codes" : [
+          "cmn-Hans-CN",
+          "fil-PH",
+          "nb-NO"
+        ]
+      },
+      "languages" : [
+        "zh",
+        "tl",
+        "no",
+        "cy",
+        "si",
+        "ta",
+        "ur"
       ],
       "mode" : "verbatim",
       "vocabulary" : [
@@ -109,6 +131,24 @@
       },
       "languages" : [
         "en"
+      ],
+      "mode" : "smart",
+      "vocabulary" : [
+
+      ]
+    },
+    {
+      "config" : {
+        "mode" : "smart"
+      },
+      "languages" : [
+        "zh",
+        "tl",
+        "no",
+        "cy",
+        "si",
+        "ta",
+        "ur"
       ],
       "mode" : "smart",
       "vocabulary" : [

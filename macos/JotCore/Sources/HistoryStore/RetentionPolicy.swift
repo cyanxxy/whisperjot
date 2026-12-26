@@ -20,8 +20,11 @@ import Foundation
 public struct RetentionPolicy: Sendable {
     public var audioRetentionDays: Int
 
-    public init(audioRetentionDays: Int = SettingsStore().audioRetentionDays) {
-        self.audioRetentionDays = audioRetentionDays
+    private let followsSettings: Bool
+
+    public init(audioRetentionDays: Int? = nil) {
+        followsSettings = audioRetentionDays == nil
+        self.audioRetentionDays = audioRetentionDays ?? SettingsStore().audioRetentionDays
     }
 
     /// "Never keep audio" for ONE session, the moment its transcript exists.
@@ -38,6 +41,8 @@ public struct RetentionPolicy: Sendable {
         // copy of them that survives a relaunch.
         guard audioRetentionDays < 0, isPurgeEligible(meta, audioRetentionDays: audioRetentionDays),
               let onDisk = SessionMeta.read(from: folder),
+              onDisk.id == meta.id, onDisk.rawTranscript == meta.rawTranscript,
+              onDisk.cleanedTranscript == meta.cleanedTranscript,
               isPurgeEligible(onDisk, audioRetentionDays: audioRetentionDays) else { return }
         _ = removeAudio(in: folder)
     }
@@ -78,6 +83,8 @@ public struct RetentionPolicy: Sendable {
                   meta.startedAt < cutoff,
                   Self.isPurgeEligible(meta, audioRetentionDays: audioRetentionDays)
             else { continue }
+            // Settings can change while a background sweep walks the folders.
+            if followsSettings && SettingsStore().audioRetentionDays != audioRetentionDays { return }
             purged += Self.removeAudio(in: folder)
         }
         if purged > 0 {
@@ -88,7 +95,7 @@ public struct RetentionPolicy: Sendable {
 
 extension HistoryStore {
     /// Persists `meta` and immediately purges audio under the "never keep" policy.
-    /// Returns `false` if the row was deleted mid-flight so it stays deleted.
+    /// A failed write leaves the audio available for another attempt.
     @discardableResult
     func persistAndPurge(meta: SessionMeta, folder: URL, audioRetentionDays: Int) -> Bool {
         guard persist(meta: meta, folder: folder) else { return false }

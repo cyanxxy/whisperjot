@@ -239,7 +239,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "pasteWaitsForRead": settings.setPasteWaitsForRead(value)
         case "submitsAfterInsert": settings.setSubmitsAfterInsert(value)
         case "smartTranscription": settings.setSmartTranscription(value)
-        case "smartCleanupPass": settings.setSmartCleanupPass(value)
         default: Log.session.warning("debug set: unknown key \(key, privacy: .public)")
         }
     }

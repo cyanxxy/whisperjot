@@ -50,9 +50,9 @@ public enum IdentityMigration {
             migratedFlag: "didMigrateFromGoogleTranscribe",
             defaultKeys: [
                 "smartFormatting", "doubleTapLock", "showIdleIndicator", "soundsEnabled",
-                "hotkeyKey", "endpointOverride", "transcribeModelOverride", "cleanupModelOverride",
+                "hotkeyKey", "endpointOverride", "transcribeModelOverride",
                 "audioRetentionDays", "gateTrips", "dictionaryEntries", "hasCompletedOnboarding",
-                "experimentalNoiseHandling", "smartTranscription", "smartCleanupPass",
+                "experimentalNoiseHandling", "smartTranscription",
                 "shouldAnnounceSmartRestored",
             ],
             dropOldDomain: true,
@@ -62,8 +62,14 @@ public enum IdentityMigration {
 
     public static func runIfNeeded() {
         let defaults = UserDefaults.standard
-        for identity in identities where !defaults.bool(forKey: identity.migratedFlag) {
-            migrateFolder(for: identity)
+        for identity in identities {
+            // Previous builds set the defaults flag even after a failed move.
+            // Reconcile folders once independently and retry only failed moves.
+            let folderFlag = identity.migratedFlag + "Recordings"
+            if !defaults.bool(forKey: folderFlag), migrateFolder(for: identity) {
+                defaults.set(true, forKey: folderFlag)
+            }
+            guard !defaults.bool(forKey: identity.migratedFlag) else { continue }
             migrateDefaults(for: identity, into: defaults)
             if let service = identity.legacyKeychainService {
                 migrateKeychainKey(service: service)
@@ -73,37 +79,39 @@ public enum IdentityMigration {
         }
     }
 
-    private static func migrateFolder(for identity: LegacyIdentity) {
+    private static func migrateFolder(for identity: LegacyIdentity) -> Bool {
         let fm = FileManager.default
-        guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return false }
         let old = base.appendingPathComponent(identity.folder, isDirectory: true)
         let new = FileLayout.appSupportRoot
-        guard old != new, fm.fileExists(atPath: old.path) else { return }
+        guard old != new, fm.fileExists(atPath: old.path) else { return true }
         guard !fm.fileExists(atPath: new.path) else {
             // Another migration or existing install already owns the folder:
             // adopt session folders individually so HistoryStore.reindex picks them up.
-            adoptRecordings(from: old, into: new, label: identity.label)
-            return
+            return adoptRecordings(from: old, into: new, label: identity.label)
         }
         do {
             try fm.moveItem(at: old, to: new)
             Log.session.info("\(identity.label, privacy: .public): moved Application Support folder")
+            return true
         } catch {
             Log.session.error("\(identity.label, privacy: .public): folder move failed: \(error)")
+            return false
         }
     }
 
-    private static func adoptRecordings(from oldRoot: URL, into newRoot: URL, label: String) {
+    private static func adoptRecordings(from oldRoot: URL, into newRoot: URL, label: String) -> Bool {
         let fm = FileManager.default
         let oldRecordings = oldRoot.appendingPathComponent("recordings", isDirectory: true)
-        guard fm.fileExists(atPath: oldRecordings.path) else { return }
+        guard fm.fileExists(atPath: oldRecordings.path) else { return true }
         let newRecordings = newRoot.appendingPathComponent("recordings", isDirectory: true)
         do {
             try fm.createDirectory(at: newRecordings, withIntermediateDirectories: true)
         } catch {
             Log.session.error("\(label, privacy: .public): cannot create recordings/ to adopt into: \(error)")
-            return
+            return false
         }
+        var complete = true
         var adopted = 0
         for folder in FileLayout.sessionFolders(in: oldRecordings) {
             let destination = newRecordings.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
@@ -112,12 +120,14 @@ public enum IdentityMigration {
                 try fm.moveItem(at: folder, to: destination)
                 adopted += 1
             } catch {
+                complete = false
                 Log.session.error("\(label, privacy: .public): could not adopt \(folder.lastPathComponent, privacy: .public): \(error)")
             }
         }
         if adopted > 0 {
             Log.session.info("\(label, privacy: .public): adopted \(adopted) recording(s) from legacy folder")
         }
+        return complete
     }
 
     private static func migrateDefaults(for identity: LegacyIdentity, into defaults: UserDefaults) {

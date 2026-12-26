@@ -34,7 +34,8 @@ internal sealed record InteractionsRequest(
     [property: JsonPropertyName("model")] string Model,
     [property: JsonPropertyName("input")] IReadOnlyList<InteractionsAudioInput> Input,
     [property: JsonPropertyName("generation_config")] InteractionsGenerationConfig? GenerationConfig,
-    [property: JsonPropertyName("continuation_token")] string? ContinuationToken = null);
+    [property: JsonPropertyName("continuation_token")] string? ContinuationToken = null,
+    [property: JsonPropertyName("store")] bool Store = false);
 
 internal sealed record InteractionsAudioInput(
     [property: JsonPropertyName("type")] string Type,

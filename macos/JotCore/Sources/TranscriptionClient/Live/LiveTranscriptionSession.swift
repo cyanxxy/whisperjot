@@ -47,6 +47,7 @@ public enum LiveOutcome: Equatable, Sendable {
     /// Clean: setup completed, nothing dropped, activityEnd flushed, and the
     /// server declared the turn complete before the deadline.
     case completed(String)
+    case cleared
     /// Anything else. The batch path over the CAF takes over; the words are on
     /// disk regardless. The string is for the log, never for the user.
     case unusable(String)
@@ -173,7 +174,25 @@ public actor LiveTranscriptionSession {
             self.dialect = built.dialect
         }
         do {
-            try await handshake(setupTimeout: setupTimeout)
+            do {
+                try await handshake(setupTimeout: setupTimeout)
+            } catch LiveError.socketClosed(1007) {
+                // Invalid setup (Gemini API errors, 2026-12-25). No PCM has
+                // left the ring yet. Retry only once, without optional hints.
+                guard !closed, !didSetup, let buildSession,
+                      let gemini = dialect as? GeminiLiveDialect,
+                      !gemini.setup.customVocabulary.isEmpty || (!gemini.setup.smart && !gemini.setup.languageCodes.isEmpty)
+                else { throw LiveError.socketClosed(1007) }
+                transport?.close()
+                let retry = await buildSession()
+                guard !closed else { retry.transport.close(); throw LiveError.abandoned }
+                transport = retry.transport
+                var setup = gemini.setup
+                setup.customVocabulary = []
+                setup.languageCodes = []
+                dialect = GeminiLiveDialect(setup: setup)
+                try await handshake(setupTimeout: setupTimeout)
+            }
         } catch {
             let ours = abandoned
             close()
@@ -324,6 +343,9 @@ public actor LiveTranscriptionSession {
                         // would accept the finals before the user stopped talking.
                         if activityEndSent { turnEnded = true }
                     case .goAway:
+                        // Live session management, 2026-12-25. A drain
+                        // warning can precede the final for our ended turn.
+                        if activityEndSent { continue }
                         recordFailure("server sent goAway")
                         return
                     case .failed(let why):
@@ -399,6 +421,9 @@ public actor LiveTranscriptionSession {
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
 
         let joined = dialect?.joinFinals(finals) ?? LiveProtocol.joinFinals(finals)
+        // An explicit empty SMART replacement clears the document. An
+        // absent final is still a broken stream (live-transcribe, 2026-12-25).
+        if (dialect as? GeminiLiveDialect)?.setup.smart == true, finals.last == "" { return .cleared }
         guard !joined.isEmpty else { return .unusable("final transcript was empty") }
         return .completed(joined)
     }
@@ -420,6 +445,8 @@ public actor LiveTranscriptionSession {
         transport?.close()
     }
 
+    var isGemini: Bool { dialect is GeminiLiveDialect }
+
     /// Whether the handshake ever completed — the line between "never opened"
     /// and "opened, then failed" for the Settings footer.
     public var setupCompleted: Bool { didSetup }
@@ -429,6 +456,7 @@ public actor LiveTranscriptionSession {
 }
 
 public enum LiveError: Error, Equatable {
+    case socketClosed(Int)
     case refused(String)
     case setupTimedOut
     /// The session was ended by us while still handshaking. Not a failure.

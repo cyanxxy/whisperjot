@@ -63,7 +63,7 @@ enum RetryDisposition: Equatable {
             return .accountWall(error, code: error.errorCode)
         case .modelUnavailable:
             return .configWall(message: error.errorDetail ?? "")
-        case .badRequest, .emptyTranscript, .safetyBlocked, .noSpeech:
+        case .badRequest, .emptyTranscript, .untranscribedSpeech, .safetyBlocked, .noSpeech:
             return .permanent(code: error.errorCode, message: error.errorDetail)
         }
     }
@@ -136,6 +136,20 @@ public final class RetryQueue {
     private var draining = false
     private(set) var connectionGeneration = 0
     private var lateArrivals: Set<String> = []
+    private var heldForWake: Set<String> = []
+
+    func holdForWake(_ id: UUID) {
+        heldForWake.insert(id.uuidString)
+    }
+
+    func releaseSleepRecordings() {
+        guard !heldForWake.isEmpty else { return }
+        // A wake is not a network transition. Retry just the interrupted
+        // sessions, coalescing with a drain that may already be running.
+        lateArrivals.formUnion(heldForWake)
+        heldForWake.removeAll()
+        Task { await runPending() }
+    }
     private var lastPathStatus = NWPath.Status.unsatisfied
     /// The monitor has reported at least once. Before that, `currentPath` is a
     /// placeholder that reads unsatisfied whatever the network is doing.
@@ -277,6 +291,7 @@ public final class RetryQueue {
         defer { if recoveredCount > 0 { onDrained?(recoveredCount) } }
 
         for record in retryable {
+            guard !heldForWake.contains(record.id) else { continue }
             if let prior = attempted[record.id] {
                 guard trigger == .launch || trigger == .networkRestored,
                       case .connection(let generation) = prior, generation != connectionGeneration else { continue }
@@ -327,6 +342,8 @@ public final class RetryQueue {
         case failed
         /// Re-transcription failed; the row's existing text is untouched.
         case failedKeptText
+        /// The row still exists but its metadata could not be replaced.
+        case saveFailed
         /// The user saved a fix while the retry ran; the fix stands.
         case keptCorrection
         /// No audio left to transcribe (retention, or never captured).
@@ -420,7 +437,7 @@ public final class RetryQueue {
             case .configWall(let message):
                 fail(&meta, folder: folder, code: "model", message: message)
                 return .blocked(error as? TranscriptionError ?? .modelUnavailable(model: "", detail: message))
-            case .permanent where error as? TranscriptionError == .emptyTranscript:
+            case .permanent(code: "empty", message: _):
                 // One silent answer is an attempt, not a verdict, and the row
                 // keeps the code that says what it waits for. A row from before
                 // `provider` was recorded may be answered by another service
@@ -492,6 +509,7 @@ public final class RetryQueue {
         attempt.provider = provider.rawValue
         do {
             try await transcribe(&attempt, cafURL: cafURL, provider: provider, askedForAgain: true)
+            guard FileManager.default.fileExists(atPath: folder.path) else { return .deleted }
             // `attempt` was built from meta read before the upload. Writing it
             // now would put back the text the user just corrected, and nothing
             // would say so.
@@ -506,9 +524,10 @@ public final class RetryQueue {
                 Log.history.info("RetryQueue: the retry of \(meta.id, privacy: .public) stopped early — original text kept")
                 return .failedKeptText
             }
-            guard finish(attempt, folder: folder) else { return .deleted }
+            guard finish(attempt, folder: folder) else { return writeFailure(in: folder) }
             return attempt.isPartial ? .recoveredPartly : .recovered
         } catch {
+            guard FileManager.default.fileExists(atPath: folder.path) else { return .deleted }
             let disposition = RetryDisposition.classify(error, online: isOnline)
             if hadText {
                 // Never-lose-words: a failed SECOND opinion must not cost the
@@ -528,7 +547,7 @@ public final class RetryQueue {
                 // Make the promise true: the row now drains on reconnect.
                 meta.status = .queuedForRetry
                 meta.errorCode = "offline"
-                guard store.persist(meta: meta, folder: folder) else { return .deleted }
+                guard store.persist(meta: meta, folder: folder) else { return writeFailure(in: folder) }
                 return meta.mayGo(to: provider) ? .queuedForNetwork : .waitingForOriginalService
             case .accountWall(let wall, let code):
                 // A row already queued keeps its promise; anything else (incl.
@@ -584,11 +603,14 @@ public final class RetryQueue {
     /// `finish` reports the delete.
     private func correctedMeanwhile(since before: SessionMeta, in folder: URL) -> Bool {
         guard let current = SessionMeta.read(from: folder) else { return false }
-        return current.cleanedTranscript != before.cleanedTranscript
+        return current.correctionID != before.correctionID || current.cleanedTranscript != before.cleanedTranscript
     }
 
-    /// Persists a successful transcription. False when the row was deleted
-    /// mid-flight — it stays deleted.
+    private func writeFailure(in folder: URL) -> RetryOutcome {
+        FileManager.default.fileExists(atPath: folder.path) ? .saveFailed : .deleted
+    }
+
+    /// A retry succeeds only when the words survive a reindex.
     private func finish(_ meta: SessionMeta, folder: URL) -> Bool {
         store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays())
     }

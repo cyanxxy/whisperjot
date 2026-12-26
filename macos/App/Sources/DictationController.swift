@@ -75,7 +75,7 @@ final class DictationController {
         let speechDetector = speechDetector
         let service = SpeechGatedTranscriptionService(
             wrapping: RoutingTranscriptionService(
-                gemini: gemini, others: ProviderServices.transcriptionServices(gemini: gemini)
+                gemini: gemini, others: ProviderServices.transcriptionServices()
             ),
             detector: speechDetector
         )
@@ -92,9 +92,6 @@ final class DictationController {
             shouldDiscardAsNoSpeech: { cafURL in
                 guard SettingsStore().speechGate else { return false }
                 return await speechDetector.containsSpeech(cafURL: cafURL) == false
-            },
-            postProcessLive: { result, context in
-                await TonePass.applyToLive(result, context: context, gemini: gemini)
             }
         )
     }
@@ -166,20 +163,6 @@ final class DictationController {
                 }
             }
         }
-        // Auto-degrade must never be silent: the user's next dictations arrive
-        // verbatim, and they deserve to know why and where to turn it back on.
-        NotificationCenter.default.addObserver(forName: .gtSmartFormattingAutoDegraded, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                // Deferred: this fires MID-SESSION (inside the cleanup call) and a
-                // direct notice would be stomped by the session's own transitions.
-                // Don't assert what we haven't read: with Smart transcription off,
-                // "still on" would be a lie.
-                let tail = SettingsStore().smartTranscriptionEnabled
-                    ? "Smart transcription is still on."
-                    : "Re-enable it in Settings → Dictation."
-                self?.showBackgroundNotice("Turned off tone matching — the second model kept misfiring. \(tail)", for: 5.0, sound: nil)
-            }
-        }
 
         // A prewarmed graph is bound to the device it was built for — rebuild it
         // the moment the input moves, so the first dictation on new AirPods is
@@ -210,17 +193,17 @@ final class DictationController {
             }
         }
 
-        // F15: finalize gracefully when the Mac sleeps mid-recording (audit L1).
+        // NSWorkspace willSleepNotification and didWakeNotification (Apple,
+        // checked 2026-12-26). Handle both on the main queue in delivery order.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if case .recording = self.coordinator.state {
-                    Log.session.info("system sleeping — finalizing active dictation")
-                    self.coordinator.handle(.finalize)
-                }
-            }
+            MainActor.assumeIsolated { self?.coordinator.prepareForSleep() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.coordinator.didWake() }
         }
 
         // Retention shouldn't depend on relaunches (audit L11): purge about
@@ -648,6 +631,7 @@ final class DictationController {
         case .busy: return ("Already retrying your queued dictations…", 2.5, nil)
         case .inFlight: return ("Still finishing this one — try again in a moment", 2.5, nil)
         case .failed: return ("Retry didn't work — the row has the details", 3.0, nil)
+        case .saveFailed: return ("Couldn't save the retry. Recording kept in History.", 3.0, nil)
         case .failedKeptText: return ("Retry didn't work — your original text is unchanged", 3.0, nil)
         case .keptCorrection: return ("Kept your fix — the retry finished after you edited it", 3.0, nil)
         case .audioGone(let hasText):
@@ -931,7 +915,10 @@ final class DictationController {
         case .heldForSecureField:
             showNotice("Secure input is on — saved to History", for: 4.0, sound: nil)
         case .queuedForRetry:
-            showNotice("You're offline — saved to History", for: 4.0, sound: nil)
+            let message = coordinator.queuedForSleep
+                ? "Your Mac slept — dictation saved to History"
+                : "You're offline — saved to History"
+            showNotice(message, for: 4.0, sound: nil)
         case .silent:
             consecutiveSilentSessions += 1
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
@@ -961,7 +948,10 @@ final class DictationController {
 
     private func setPill(_ state: PillState) {
         // "Only while dictating" preference: the resting dot becomes nothing.
-        if case .idleDot = state, !SettingsStore().showIdleIndicator {
+        if case .notice(let message, _) = state, coordinator.state == .recording(locked: true) {
+            // Coaching and headset startup can overlap a hands-free session.
+            hud.model.state = .notice(message, locked: true)
+        } else if case .idleDot = state, !SettingsStore().showIdleIndicator {
             hud.model.state = .hidden
         } else {
             hud.model.state = state
@@ -1142,7 +1132,10 @@ final class DictationController {
         case .badRequest: return "\(name) rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
         case .noMicrophone: return "No microphone found — connect one to dictate"
-        case .quotaExhausted: return "Out of quota or credit on your \(name) key — saved to History"
+        case .quotaExhausted:
+            return settings.transcriptionProvider == .gemini
+                ? "Check Gemini billing, account access and quota — saved to History"
+                : "Out of quota or credit on your \(name) key — saved to History"
         case .timeout: return "Timed out — saved to History"
         case .validation:
             // A local model has one fixed set of languages and answers anything

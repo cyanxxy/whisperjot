@@ -30,6 +30,26 @@ final class HotkeyProcessorTests: XCTestCase {
 
     // MARK: Hold (push-to-talk)
 
+    func testPendingTapRequiresAnUnexpiredUninterruptedBinding() {
+        for gap in [0.499, 0.500, 0.501] {
+            for toggle in [false, true] {
+                var key = HotkeyProcessor()
+                key.doubleTapLockEnabled = true
+                _ = key.handle(.hotkeyDown, at: 0)
+                _ = key.handle(.hotkeyUp, at: 0.125)
+                if toggle {
+                    key.doubleTapLockEnabled = false
+                    key.doubleTapLockEnabled = true
+                }
+                let down = key.handle(.hotkeyDown, at: 0.125 + gap)
+                let valid = !toggle && gap < 0.5
+                XCTAssertTrue(down.disarmTimer)
+                XCTAssertEqual(down.intents, valid ? [.lockIn] : [])
+                XCTAssertEqual(key.handle(.hotkeyUp, at: 1.5).intents, valid ? [] : [.finalize])
+            }
+        }
+    }
+
     func testHoldSpeakRelease() {
         XCTAssertEqual(send(.hotkeyDown, at: 0).intents, [.begin])
         let fx = send(.hotkeyUp, at: 2.5)

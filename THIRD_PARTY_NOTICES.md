@@ -69,6 +69,13 @@ Build and test only, not shipped:
 | [xUnit.net v3](https://github.com/xunit/xunit) | Apache 2.0 |
 | [Microsoft.Extensions.TimeProvider.Testing](https://github.com/dotnet/extensions) | MIT |
 
+## Formal verification
+
+The verification scripts use [Z3 4.16.0](https://github.com/Z3Prover/z3/tree/z3-4.16.0)
+through the Python package `z3-solver==4.16.0.0`
+([MIT license](https://github.com/Z3Prover/z3/blob/z3-4.16.0/LICENSE.txt),
+copyright Microsoft Corporation). Neither app includes Z3.
+
 ## On-device models
 
 Not bundled: downloaded from Hugging Face only when the user clicks Download in

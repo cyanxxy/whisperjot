@@ -1,0 +1,124 @@
+# Startup and settings verification
+
+Run the following checks separately or use [the full command](../../scripts/verify.sh).
+The probes use isolated test data. The Mac launch probe compiles Swift and
+requires XcodeGen. The Windows tests exercise portable Core on .NET 10.
+
+```bash
+python3 verification/startup/probe.py
+./macos/scripts/test.sh --filter StartupVerificationTests
+(cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
+  --filter-class '*StartupVerificationTests' --minimum-expected-tests 7)
+```
+
+## Windows provider selection
+
+The [native reproduction](../../windows/tests/WhisperJot.Core.Tests/Settings/StartupVerificationTests.cs)
+saves each of the nine providers, makes the settings file temporarily
+unreadable during construction, then releases the file before starting
+a new dictation. It connects the real coordinator and router to a separate
+scripted endpoint for every provider.
+
+[JsonDocumentFile.Load](../../windows/src/WhisperJot.Core/Settings/JsonDocumentFile.cs)
+returns defaults while the file is unavailable. Reading the current
+snapshot does not retry the load. The coordinator's provider callback
+uses that snapshot in [WhisperJotServices](../../windows/src/WhisperJot.Platform.Windows/WhisperJotServices.cs).
+All eight non-Gemini selections, including both local ones, went to the
+Gemini stub. The saved selection was still on disk. All nine controls
+with a readable file went to the intended service.
+
+This establishes the routing decision at the service boundary. A real
+request also depends on credentials, connectivity, speech detection and
+other setup. No real service, Credential Manager or microphone was used.
+
+## Windows deferred Dictionary edits
+
+1. Save an existing word. Reopen the Dictionary while its file is unreadable.
+2. Add a new word and retain its ID. Allow reads to succeed again.
+3. Edit or star the word by its ID, try a duplicate addition, or add an
+   unrelated word. Reopen the store and check its contents.
+
+[DictionaryStore.Add](../../windows/src/WhisperJot.Core/Settings/DictionaryStore.cs)
+creates an ID inside the function that the document store replays. The
+replayed addition had a new ID in all four cases. An edit or star using
+the original ID could no longer find the word. With those operations or
+a duplicate add, the triggering change returned the same document, so
+the save was skipped. Only the original existing word survived reopening.
+Adding an unrelated word persisted all three words, with the changed ID.
+
+## Mac legacy recordings
+
+[IdentityMigration](../../macos/JotCore/Sources/Support/IdentityMigration.swift)
+sets the completion flag after a failed move. The probe tries both legacy
+identities with and without a preexisting data folder, first with working
+moves and then with a single refused move. All four normal migrations
+succeeded. In each refusal case the next launch skipped migration even
+though moves were available again. The test audio survived under its old
+path, outside the new History scan. Existing destination audio was unchanged.
+
+[probe.py](probe.py) compiles the migration code up to the credential routine,
+substituting in-memory preference domains and an isolated legacy root.
+The credential routine is excluded. File enumeration and successful moves
+use real temporary directories. The refused move is an injected error.
+Eight combinations of existing and legacy retention settings also check
+destination precedence, old-domain disposition and a repeated launch.
+
+## Interruption during formatting migration
+
+[FormattingSettingsMigration](../../macos/JotCore/Sources/Support/FormattingSettingsMigration.swift)
+performs several separate writes. [MigrationProbe.swift](MigrationProbe.swift)
+saves the preference state after each write, then reruns the migration from
+that state. Seven of 49 prefixes disagreed with uninterrupted completion.
+
+- A user who deliberately chose verbatim has the old option removed
+  before the completion flag is written. Restarting there selects smart
+  mode because the old option is absent.
+- For an automatically disabled user, clearing the trip record before
+  completion can make a restart interpret the old value as deliberate.
+
+This models any prefix surviving. It does not show which intermediate
+states macOS actually flushes on a crash. With real isolated preference
+suites, the [Swift tests](../../macos/JotCore/Tests/JotCoreTests/StartupVerificationTests.swift)
+check 90 completed runs across old and new values, trip counts zero to
+four and both completion-flag states. Every later choice survived a rerun.
+
+## Updater and first launch
+
+The probe checks [project.yml](../../macos/project.yml) through XcodeGen
+and the generated [Info.plist](../../macos/App/Info.plist). Both must
+disable automatic checks by default. Source builds must have empty feed
+and public-key settings. The probe compiles the unchanged
+[AppUpdater](../../macos/App/Sources/AppUpdater.swift) with the actual
+UpdateFeed and a [Sparkle test double](Sparkle.swift). It runs five bundle
+configurations with absent, off and on saved choices in separate processes.
+Only a complete HTTPS configuration created the controller. Startup
+preserved the saved setting and issued no manual check. The enabled cases
+check 60 reminder transitions, including manual checks and user attention.
+
+The test double follows the [Sparkle customization guide](https://sparkle-project.org/documentation/customization/)
+and 2.10.1 headers reviewed on 2026-12-26. It records app calls. It does
+not prove what Sparkle schedules, execute real networking, install an
+update or test notification rendering.
+
+The Swift suite explores the 80 reachable onboarding states to a fixed
+point. Each includes the current screen, Back stack, selected key and
+Globe conflict. It checks ordered progress, Back navigation, optional
+screen visibility and the resume stack. It also checks 144 readiness
+combinations and all eight saved steps per combination. This covers the
+policy layer, without driving real permission dialogs or SwiftUI.
+
+## Windows settings concurrency
+
+The [live settings probes](../preferences/README.md) extend the successful
+write model through the subscribers. They also check what deferred
+handlers actually replay after the settings file becomes readable.
+
+[settings.py](../settings.py) explores 71 states and 100 edges for two
+independent assignments through the compare-and-exchange loop and the
+serialized file writer. Every maximal schedule ends with both changes
+in memory and on disk. Disabling compare-and-exchange or saving a stale
+snapshot yields a counterexample. The proof assumes successful storage,
+one shared store and no interruption. A separate native check exercises
+64 sequences of three switch assignments during read failure, then a
+fourth change after recovery. These preserve the provider and all changes
+when the fourth operation produces a new document.

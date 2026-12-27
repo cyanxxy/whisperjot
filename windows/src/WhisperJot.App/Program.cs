@@ -19,6 +19,11 @@ using Microsoft.Windows.AppLifecycle;
 using WhisperJot.Core.Identity;
 using WhisperJot.Platform.Windows;
 
+// Windows App SDK 2.7 includes its WinRT initializer in this assembly.
+// SafeDirectories includes the bundled runtime beside the executable
+// without searching the working directory (.NET 10 CA5392, 2026-12-27).
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+
 namespace WhisperJot.App;
 
 /// <summary>

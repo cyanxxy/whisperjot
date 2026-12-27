@@ -5,13 +5,20 @@ clean text lands at the cursor. It is a port of the macOS app, not a rewrite:
 the same session rules, hotkey grammar, failure handling and prompts, checked
 against the macOS implementation by shared test vectors.
 
-**Status: in development.** "Done" below means written
-and tested; "written" means only that. Only Core and
-the platform projects are built, and only Core is tested, on the Mac
-(`./scripts/test.sh windows`). The WinUI app was last built on Windows on
-2026-11-20, before the one-window redesign and the move to Windows App SDK
-2.7.0; the CI workflow that did it was removed to save cost
-(`git show 4669978:.github/workflows/windows.yml`).
+## Install
+
+On the [Releases page](https://github.com/cyanxxy/whisperjot/releases), choose
+the **x64** setup executable for Intel and AMD PCs or **Arm64** for Windows
+on Arm. The installer includes the runtime and installs for your account.
+Unsigned builds may trigger a Windows SmartScreen warning. Compare the
+installer's SHA-256 hash with the release checksums before running it.
+
+Open **Settings → Transcription** from the tray, choose a local model or
+enter a cloud service key, then hold **Right Ctrl** in a text field to dictate.
+
+The Windows release workflow checks installation, protocol registration
+and removal. On Mac, `./scripts/test.sh windows` tests Core and builds the
+portable projects. Interactive WinUI testing requires Windows.
 
 | Piece | State |
 |---|---|
@@ -22,7 +29,7 @@ the platform projects are built, and only Core is tested, on the Mac
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, vector-checked |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles |
 | Headless harness (`whisperjot-headless`) | Written, compiles |
-| WinUI 3 app: tray icon, pill, and one window with the macOS app's sections: History (by day, with totals; fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary, General, Dictation, Transcription (a card per service), Privacy & storage, Advanced, About | Written; not built since the redesign |
+| WinUI 3 app: tray icon, pill, and one window with the macOS app's sections: History (by day, with totals; fix, copy, retry, delete; a fix teaches the Dictionary, with undo), Dictionary, General, Dictation, Transcription (a card per service), Privacy & storage, Advanced, About | Windows release build |
 | Earcons, start at sign-in | Written |
 | Guided first-run setup, a signed package | Next |
 | FLAC uploads to Gemini (10-minute recordings, as on macOS) | Done, checked bit-exact against ffmpeg |

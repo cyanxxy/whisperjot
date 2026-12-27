@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:WhisperJot.App.Controls"
+    xmlns:speech="using:WhisperJot.Core.Transcription"
     xmlns:pages="using:WhisperJot.App.Pages">
   <ScrollViewer>
     <StackPanel Style="{StaticResource JotPageStackStyle}">
@@ -102,8 +103,15 @@
         <DropDownButton x:Name="SpokenButton" MinWidth="{StaticResource JotPickerMinWidth}" AutomationProperties.Name="Languages you speak">
           <DropDownButton.Flyout>
             <Flyout Placement="Bottom">
-              <ListView x:Name="SpokenList" SelectionMode="Multiple" DisplayMemberPath="Name" MaxHeight="{StaticResource JotLanguageListHeight}"
-                        SelectionChanged="OnSpokenChanged" AutomationProperties.Name="Languages you speak" />
+              <ListView x:Name="SpokenList" SelectionMode="Multiple" MaxHeight="{StaticResource JotLanguageListHeight}"
+                        SelectionChanged="OnSpokenChanged" AutomationProperties.Name="Languages you speak">
+                <!-- Keep Name reachable under Native AOT (WinUI x:Bind templates, 2026-12-27). -->
+                <ListView.ItemTemplate>
+                  <DataTemplate x:DataType="speech:SpokenLanguage">
+                    <TextBlock Text="{x:Bind Name}" />
+                  </DataTemplate>
+                </ListView.ItemTemplate>
+              </ListView>
             </Flyout>
           </DropDownButton.Flyout>
         </DropDownButton>

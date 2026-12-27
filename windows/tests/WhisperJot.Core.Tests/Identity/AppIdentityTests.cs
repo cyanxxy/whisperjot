@@ -78,6 +78,19 @@ public sealed class AppIdentityTests
     }
 
     [Fact]
+    public void The_language_picker_binds_names_without_reflection()
+    {
+        var page = System.Xml.Linq.XDocument.Load(
+            FindUp(Path.Combine("windows", "src", "WhisperJot.App", "Pages", "TranscriptionPage.xaml")));
+        System.Xml.Linq.XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var list = page.Descendants(ui + "ListView").Single(e => (string?)e.Attribute(x + "Name") == "SpokenList");
+        var template = list.Descendants(ui + "DataTemplate").Single();
+        Assert.Equal("speech:SpokenLanguage", (string?)template.Attribute(x + "DataType"));
+        Assert.Equal("{x:Bind Name}", (string?)template.Descendants(ui + "TextBlock").Single().Attribute("Text"));
+    }
+
+    [Fact]
     public void The_shared_identity_matches_the_Windows_installer()
     {
         var identity = AppIdentity.Parse(SharedIdentity());

@@ -4,13 +4,17 @@
 
 # WhisperJot
 
-**Hold <kbd>fn</kbd>, speak, and release to type at your cursor.**
+**Hold <kbd>fn</kbd> on Mac or <kbd>Right Ctrl</kbd> on Windows, speak, and release to type at your cursor.**
 
-Open-source dictation for the Mac menu bar. Run it on your Mac or bring your own cloud API key.
+Open-source dictation for macOS and Windows. Run it on your device or bring your own cloud API key.
 
 [**Download WhisperJot 0.1.0 for Mac**](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip) · [Release notes](https://github.com/cyanxxy/whisperjot/releases/tag/0.1.0)
 
 Apple silicon · macOS 26 or later · Signed and notarized
+
+[**Windows installers**](https://github.com/cyanxxy/whisperjot/releases) · [Windows setup](windows/README.md)
+
+Windows 10 version 1809 or later · x64 and Arm64
 
 <img src="docs/images/pill-listening.png" width="480" alt="WhisperJot recording hands-free, with a timer, audio level, and Stop button">
 
@@ -29,6 +33,10 @@ WhisperJot requires no account or subscription and collects no telemetry.
 Cloud providers may charge for usage.
 
 ## Get started
+
+**Windows** — Choose the x64 installer for an Intel or AMD PC, or Arm64 for a Snapdragon PC. Open **Settings → Transcription** and choose a service. Click in a text field and hold **Right Ctrl** while you speak.
+
+**Mac**
 
 1. [Download the Mac app](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip) and unzip it.
 2. Drag **WhisperJot.app** to **Applications** and open it.
@@ -164,7 +172,7 @@ copies it to `/Applications`, and opens it. To update a source build, run
 
 Read the [verification prerequisites](verification/README.md) before running
 the full suite. It exits with a nonzero status while known failures remain.
-The [Windows app](windows/README.md) is in development.
+See the [Windows guide](windows/README.md) for installer and build details.
 
 ## Help and contributions
 

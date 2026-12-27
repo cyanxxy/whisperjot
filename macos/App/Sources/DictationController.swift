@@ -189,7 +189,7 @@ final class DictationController {
         for (center, name) in activations {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.permissionPoll != nil else { return }
+                    guard let self, self.permissionPoll != nil || self.lastGap == .accessibilitySomeApps else { return }
                     self.recheckPermissions()
                 }
             }
@@ -234,11 +234,10 @@ final class DictationController {
 
     /// True once engine.start() has succeeded — status-line rewrites must never
     /// paint "Ready" over an unstarted engine's attention message.
-    private var engineActive = false
+    private var engineActive: Bool { engine.state == .running }
 
     private func activateEngine() {
         if engine.start() {
-            engineActive = true
             if SettingsStore().hasTranscriptionKey {
                 // A (possibly new) key is in place: clear a lingering auth /
                 // model-access attention icon. With no key, the derived status
@@ -312,7 +311,7 @@ final class DictationController {
     /// the dictation key dead until relaunch. Polls only while a permission is
     /// actually missing.
     private func watchPermissionsIfNeeded() {
-        let watching = lastGap?.isPermission == true
+        let watching = lastGap?.isPermission == true && lastGap != .accessibilitySomeApps
         if watching, permissionPoll == nil {
             let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.recheckPermissions() }
@@ -332,7 +331,8 @@ final class DictationController {
         // welcome screen just because a poll happened to tick.
         // Any grant, not only one for every app: a 27.3 "Choose Apps" grant
         // still runs the key, and the menu says what is missing.
-        if !engineActive, onboardingWindow == nil, AccessibilityTrust.grant != .none {
+        if !engineActive, onboardingWindow == nil, AccessibilityTrust.grant != .none,
+           engine.state != .permissionDenied || AccessibilityTrust.canPostEvents {
             Log.hotkey.info("Accessibility granted — starting the dictation key")
             activateEngine()
         } else {
@@ -343,10 +343,7 @@ final class DictationController {
     /// The menu's setup item: go straight to whatever is missing.
     func fixSetup() {
         switch currentSetupGap() {
-        case .accessibility:
-            Task { await AccessibilityTrust.clearStaleRecordAndRequest() }
-        case .accessibilitySomeApps:
-            // Not a reset: that would throw away the apps the user chose.
+        case .accessibility, .accessibilitySomeApps:
             AccessibilityTrust.openSettings()
         case .microphone:
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {

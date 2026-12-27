@@ -819,6 +819,17 @@ private struct MicScreen: View {
                             }
                         }
                     }
+                    if denied {
+                        Button("Already enabled? Reset microphone permission…") {
+                            Task {
+                                await AccessibilityTrust.Repair.microphone.perform()
+                                checkGrant(bringForward: false)
+                                denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .jotFont(.labelSmall)
+                    }
                     SecondaryButton(title: "Skip for now") { advance() }
                 }
             }
@@ -945,9 +956,7 @@ private struct AccessibilityScreen: View {
     @State private var grantRequested = false
     @State private var slowGrant = false
 
-    /// Dictation types wherever the cursor is, so a grant for some apps
-    /// (27.3's "Choose Apps") is not one.
-    private var granted: Bool { grant == .allApps }
+    private var granted: Bool { grant != .none }
 
     var body: some View {
         ScreenScaffold("Let it type for you.", "macOS needs your OK before \(AppIdentity.displayName) can place text at your cursor.") {
@@ -956,14 +965,14 @@ private struct AccessibilityScreen: View {
                     icon: "keyboard",
                     title: AccessibilityTrust.paneName,
                     granted: granted,
-                    actionTitle: grant == .someApps ? "Allow All Apps" : "Grant"
+                    actionTitle: "Grant"
                 ) {
                     onMakeRoom()
                     grantRequested = true
                     Task { await AccessibilityTrust.request() }
                 }
                 if grant == .someApps {
-                    CaptionText(AccessibilityTrust.allAppsSteps(appName: AppIdentity.displayName), alignment: .center)
+                    CaptionText("Typing is limited to the apps you chose. You can change that list in Privacy & Security.", alignment: .center)
                         .transition(.opacity)
                 } else if !granted, let steps = AccessibilityTrust.grantSteps(appName: AppIdentity.displayName) {
                     CaptionText(steps, alignment: .center)
@@ -982,9 +991,9 @@ private struct AccessibilityScreen: View {
                 }
                 if slowGrant, grant == .none {
                     VStack(spacing: JotUI.Spacing.xxs) {
-                        CaptionText("Already switched on? That switch is from an earlier copy of \(AppIdentity.displayName).", alignment: .center)
+                        CaptionText("Already switched on? That switch may belong to an earlier copy of \(AppIdentity.displayName).", alignment: .center)
                         Button("Clear it and grant again") {
-                            Task { await AccessibilityTrust.clearStaleRecordAndRequest() }
+                            Task { await AccessibilityTrust.Repair.typing.perform() }
                         }
                         .buttonStyle(.link)
                         .jotFont(.labelSmall)
@@ -1027,7 +1036,7 @@ private struct AccessibilityScreen: View {
         // A request since macOS 14 (cooperative activation), which the system
         // may refuse while System Settings is in front; the window floats, so
         // it stays in sight either way.
-        if now == .allApps, bringForward { NSApp.activate() }
+        if now != .none, bringForward { NSApp.activate() }
         grant = now
     }
 }

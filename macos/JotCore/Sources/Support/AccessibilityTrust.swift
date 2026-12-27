@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import AppKit
+import AVFoundation
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -35,19 +36,15 @@ import Foundation
 /// `UniversalAccessAuthWarn.app` — which used to host that dialog — is no
 /// longer in `/System/Library/CoreServices`. There the pane is the only route
 /// and the app may be missing from it entirely, which is what the **+** button
-/// is for. 26 still prompts, and so does 27.3 when asked about every app (see
-/// below). `promptAppears` is that difference, and the call stays either way:
-/// it is what files the app's row.
+/// is for. 26 still prompts. On 27.3 use the new list directly.
 ///
 /// **Scoped grants (27.3).** The list can now hold an app for only the apps
 /// the user picks ("Choose Apps", the button macOS highlights), and
 /// `AXIsProcessTrusted()` then "returns TRUE if the current process is trusted
 /// for all applications, or if the user may have allowed it to access at least
 /// one application" (AXUIElement.h, macOS 27.3 SDK, read 2026-12-17).
-/// Dictation types wherever the cursor is, so only a grant for every app
-/// counts as granted. `grant` tells the two apart with the SDK's new
-/// `kAXTrustedCheckTargetAllApplications`; with the prompt option, the same
-/// check means "the user is asked to allow it to control all applications".
+/// Apple’s macOS 27.3 release notes and AXUIElement.h (2026-12-27):
+/// respect a limited selection and check the all-apps flag only to describe scope.
 ///
 /// **The dictation key is a second service.** The event tap is a
 /// `.defaultTap` (it swallows Esc and a locking Space), which TCC gates as
@@ -63,14 +60,10 @@ import Foundation
 /// binary, tccd logs "Failed to match existing code requirement", and
 /// `AXIsProcessTrusted()` stays false. Toggling that row, or relaunching,
 /// changes nothing: the row is not this app. Only clearing the records fixes
-/// it, which is `clearStaleRecordAndRequest()`.
+/// it when switching between development and distribution builds.
 ///
-/// Which of the two a caller wants depends on what the user is most likely
-/// looking at. Setup is a first run, where a reset can only take away a row the
-/// user was about to switch on, so onboarding's card calls `request()`. The
-/// menu's "fix setup" is reached by someone whose app has been running for a
-/// while — overwhelmingly the rebuild case — so it calls
-/// `clearStaleRecordAndRequest()`, which is the one thing that unsticks it.
+/// Only an explicit repair action may clear a record. In particular, never
+/// discard a working per-app selection when the user opens Settings.
 public enum AccessibilityTrust {
     /// How much of the list's access this app holds.
     public enum Grant: Equatable, Sendable {
@@ -90,8 +83,7 @@ public enum AccessibilityTrust {
         return allApps == false ? .someApps : .allApps
     }
 
-    /// Trusted for every app: what dictation needs.
-    public static var isTrusted: Bool { grant == .allApps }
+    public static var isTrusted: Bool { grant != .none }
 
     /// Whether the process may post events, the service the dictation key's
     /// tap needs (see the type's note).
@@ -121,9 +113,8 @@ public enum AccessibilityTrust {
     /// so itself; nil on 26, whose own dialog carries the steps.
     public static func grantSteps(appName: String) -> String? {
         if #available(macOS 27.3, *) {
-            // Apple Support 149699 (read 2026-12-17): the dialog offers Choose
-            // Apps or the full override, and the list adds an app with +.
-            return "Let \(appName) control every app, not Choose Apps: dictation types wherever your cursor is. If macOS doesn't ask, open \(paneName) in Privacy & Security, click +, and choose \(appName)."
+            // Apple Support 149699, checked 2026-12-27.
+            return "In Privacy & Security, open \(paneName), click + and select \(appName). Choose the apps where you want to dictate."
         }
         if #available(macOS 27.0, *) {
             return "Switch \(appName) on in the list that opens. If it isn't listed, add it with the + button."
@@ -131,16 +122,9 @@ public enum AccessibilityTrust {
         return nil
     }
 
-    /// What to say when the grant covers only some apps (27.3).
-    public static func allAppsSteps(appName: String) -> String {
-        "\(appName) can type only into the apps you chose. Dictation types wherever your cursor is, so let it control every app in \(paneName)."
-    }
-
-    /// Whether macOS raises its own permission dialog: 26 does, 27.0–27.2 do
-    /// not, and 27.3 does again when asked about every app (see the type's
-    /// note). Decides whether `request()` opens the list itself.
+    // On 27.3 the targeted prompt requests control over every app. Open
+    // Settings instead so the user can choose the scope from the outset.
     public static var promptAppears: Bool {
-        if #available(macOS 27.3, *) { return allAppsOptions != nil }
         if #available(macOS 27.0, *) { return false }
         return true
     }
@@ -184,33 +168,64 @@ public enum AccessibilityTrust {
         NSWorkspace.shared.open(settingsURL)
     }
 
-    /// Asks for the grant: raises the system prompt where there is one,
-    /// files the app's row, and — only where there is no prompt — opens the
-    /// list so the user can switch it on or add it with **+**. Opening it
-    /// beside the prompt put two competing windows on screen; the prompt has
-    /// its own way there. A no-op once trusted for every app. For a first run;
-    /// the menu's fix uses `clearStaleRecordAndRequest()` (see the type's note).
     @MainActor
     public static func request() async {
         guard !isTrusted else { return }
-        fileRecord()
-        if !promptAppears { openSettings() }
+        if #available(macOS 27.3, *) {
+            openSettings()
+        } else {
+            fileRecord()
+            if !promptAppears { openSettings() }
+        }
     }
 
-    /// `request()`, but first clears this app's own records — the one repair
-    /// for a row left behind by an earlier build of the app — and always opens
-    /// the list, which is what the menu item says it does. For the menu's fix
-    /// and the user's explicit "it is already switched on": see the type's note.
-    @MainActor
-    public static func clearStaleRecordAndRequest() async {
-        guard !isTrusted else { return }
-        // Never without an id: a bare `tccutil reset Accessibility` clears the
-        // grant of every app on the Mac.
-        if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
-            await resetRecords(for: bundleID)
+    /// Apple, Resetting access to protected resources in macOS and
+    /// AVCaptureDevice.requestAccess (2026-12-27). Recheck at click time.
+    public enum Repair: Sendable {
+        case typing, microphone
+
+        public var title: String {
+            switch self {
+            case .typing: "Reset Typing Permission…"
+            case .microphone: "Reset Microphone Permission…"
+            }
         }
-        fileRecord()
-        openSettings()
+
+        func commands(bundleID: String?) -> [[String]] {
+            guard let bundleID, !bundleID.isEmpty else { return [] }
+            let services = self == .typing ? ["Accessibility", "PostEvent"] : ["Microphone"]
+            return services.map { ["reset", $0, bundleID] }
+        }
+
+        func available(grant: Grant, microphone: AVAuthorizationStatus) -> Bool {
+            switch self {
+            case .typing: grant == .none
+            case .microphone: microphone == .denied
+            }
+        }
+
+        public var isAvailable: Bool {
+            available(grant: AccessibilityTrust.grant, microphone: AVCaptureDevice.authorizationStatus(for: .audio))
+        }
+
+        @MainActor
+        public func perform() async {
+            guard isAvailable else { return }
+            let commands = commands(bundleID: Bundle.main.bundleIdentifier)
+            guard !commands.isEmpty else { return }
+            let success = await resetRecords(commands)
+            switch self {
+            case .typing:
+                if success { await AccessibilityTrust.request() }
+                else { openSettings() }
+            case .microphone:
+                if success, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                    _ = await AVCaptureDevice.requestAccess(for: .audio)
+                } else {
+                    openMicrophoneSettings()
+                }
+            }
+        }
     }
 
     /// For a process whose dictation key cannot start although the list says
@@ -228,8 +243,7 @@ public enum AccessibilityTrust {
         // as a mutable C global, which Swift 6 rejects. Its value is
         // "AXTrustedCheckOptionPrompt" (printed from the macOS 27.0 SDK on
         // 2026-10-31; AXUIElement.h documents the key under that same name).
-        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": true]
-        if let allAppsOptions { options[allAppsOptions.key] = allAppsOptions.value }
+        let options = ["AXTrustedCheckOptionPrompt": true]
         _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
@@ -256,35 +270,28 @@ public enum AccessibilityTrust {
         return address.assumingMemoryBound(to: CFString.self).pointee as String
     }
 
-    /// The two services an ad-hoc rebuild leaves stale: the list's own, and
-    /// the event posting the dictation key's tap needs (see the type's note).
-    static let resetServices = ["Accessibility", "PostEvent"]
-
-    /// `tccutil reset <service> <bundle id>` — scoped to this app only, and
-    /// needs no administrator rights for the user's own apps.
-    static func resetArguments(service: String, bundleID: String) -> [String] {
-        ["reset", service, bundleID]
-    }
-
-    /// Off the main actor (tccutil is a process launch), and awaited: nothing
-    /// may read the records until the stale ones are gone.
-    private static func resetRecords(for bundleID: String) async {
+    private static func resetRecords(_ commands: [[String]]) async -> Bool {
         await Task.detached {
-            for service in resetServices {
+            var success = true
+            for arguments in commands {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-                process.arguments = resetArguments(service: service, bundleID: bundleID)
+                process.arguments = arguments
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
                 do {
                     try process.run()
                     process.waitUntilExit()
-                    Log.permissions.info("AccessibilityTrust: cleared own \(service, privacy: .public) record (tccutil exit \(process.terminationStatus))")
+                    if process.terminationStatus != 0 {
+                        Log.permissions.error("Permission reset failed with status \(process.terminationStatus)")
+                        success = false
+                    }
                 } catch {
-                    // Not fatal: the list still works, and so does its + button.
-                    Log.permissions.error("AccessibilityTrust: tccutil failed: \(error.localizedDescription, privacy: .public)")
+                    Log.permissions.error("Permission reset failed: \(error.localizedDescription, privacy: .public)")
+                    success = false
                 }
             }
+            return success
         }.value
     }
 }

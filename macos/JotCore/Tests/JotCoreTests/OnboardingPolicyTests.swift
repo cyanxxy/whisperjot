@@ -240,19 +240,14 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertTrue(blocker?.contains("menu bar") == true)
     }
 
-    /// A 27.3 "Choose Apps" grant passes `AXIsProcessTrusted()`, and Try It
-    /// types into this app's own window, so without this the test dictation
-    /// succeeds while every other app refuses the text.
-    func testTryItBlockerCatchesAGrantForSomeApps() {
-        let blocker = OnboardingPolicy.tryItBlocker(
-            accessibility: .someApps,
-            accessibilityPaneName: "System & App Protection Override",
-            dictationKeyLive: true,
-            microphoneAccess: .authorized,
-            hasTranscriptionService: true
-        )
-        XCTAssertTrue(blocker?.contains("only in the apps you chose") == true)
-        XCTAssertTrue(blocker?.contains("System & App Protection Override") == true)
+    func testScopedAccessAllowsTryItAndDoesNotMaskMissingMic() {
+        for mic in [OnboardingPolicy.MicrophoneAccess.authorized, .notGranted, .restricted] {
+            let blocker = OnboardingPolicy.tryItBlocker(
+                accessibility: .someApps, accessibilityPaneName: "System & App Protection Override",
+                dictationKeyLive: true, microphoneAccess: mic, hasTranscriptionService: true
+            )
+            XCTAssertEqual(blocker == nil, mic == .authorized)
+        }
     }
 
     /// Granted, but the tap did not start: the key is dead, and the screen

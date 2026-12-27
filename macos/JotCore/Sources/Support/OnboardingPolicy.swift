@@ -180,9 +180,7 @@ public enum OnboardingPolicy {
         switch accessibility {
         case .none:
             return "The dictation key is off until \(accessibilityPaneName) is granted. Go back to grant it, or finish and grant it from the menu bar."
-        case .someApps:
-            return "Typing works only in the apps you chose in \(accessibilityPaneName). Go back and allow every app — dictation types wherever your cursor is."
-        case .allApps:
+        case .someApps, .allApps:
             break
         }
         if !dictationKeyLive {

@@ -113,14 +113,15 @@ final class MenuBarStatusTests: XCTestCase {
                                     microphoneAuthorized: true, hasAPIKey: true))
     }
 
-    /// A 27.3 "Choose Apps" grant is not a finished grant: the key starts, but
-    /// a dictation anywhere outside the chosen apps cannot type, so the menu
-    /// keeps pointing at the list until it covers every app.
-    func testAGrantForSomeAppsIsStillAGap() {
-        let gap = SetupGap.first(accessibility: .someApps, engineActive: true,
-                                 microphoneAuthorized: true, hasAPIKey: true)
-        XCTAssertEqual(gap, .accessibilitySomeApps)
-        XCTAssertEqual(gap?.isPermission, true, "granted in System Settings, so it must be polled")
+    func testScopedGrantIsInformationalAndNeverMasksSetup() {
+        let scoped = SetupGap.first(accessibility: .someApps, engineActive: true,
+                                    microphoneAuthorized: true, hasAPIKey: true)
+        XCTAssertEqual(scoped, .accessibilitySomeApps)
+        XCTAssertEqual(derive(.idle, gap: scoped).icon, .idle)
+        XCTAssertEqual(SetupGap.first(accessibility: .someApps, engineActive: true,
+                                      microphoneAuthorized: false, hasAPIKey: true), .microphone)
+        XCTAssertEqual(SetupGap.first(accessibility: .someApps, engineActive: false,
+                                      microphoneAuthorized: true, hasAPIKey: true), .keyInactive)
     }
 
     func testKeychainIsNotReadWhileAPermissionIsMissing() {

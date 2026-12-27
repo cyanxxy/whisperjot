@@ -64,10 +64,10 @@ final class PresentationVerificationTests: RetryFixture {
                         func availability() -> Bool { reads += 1; return ready }
                         let gap = SetupGap.first(accessibility: access, engineActive: active,
                                                  microphoneAuthorized: microphone, hasAPIKey: availability())
-                        let expected: SetupGap? = access == .none ? .accessibility : access == .someApps ? .accessibilitySomeApps
-                            : !microphone ? .microphone : !ready ? .apiKey : !active ? .keyInactive : nil
+                        let expected: SetupGap? = access == .none ? .accessibility
+                            : !microphone ? .microphone : !ready ? .apiKey : !active ? .keyInactive : access == .someApps ? .accessibilitySomeApps : nil
                         XCTAssertEqual(gap, expected)
-                        XCTAssertEqual(reads, access == .allApps && microphone ? 1 : 0)
+                        XCTAssertEqual(reads, access != .none && microphone ? 1 : 0)
                     }
                 }
             }
@@ -76,7 +76,7 @@ final class PresentationVerificationTests: RetryFixture {
             for gap in [nil, SetupGap.accessibility, .accessibilitySomeApps, .keyInactive, .microphone, .apiKey] {
                 for failure in [nil, DictationFailure.auth, .modelAccess, .timeout] {
                     let status = MenuBarStatus.derive(state: state, gap: gap, keyProblem: failure, keyName: "probe")
-                    let attention = gap != nil || failure == .auth || failure == .modelAccess
+                    let attention = gap.map { $0 != .accessibilitySomeApps } ?? (failure == .auth || failure == .modelAccess)
                     let icon: MenuBarStatus.Icon = switch state {
                     case .warming, .recording: .listening
                     case .finalizing, .transcribing, .inserting: .processing

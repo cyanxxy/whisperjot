@@ -124,7 +124,7 @@ final class StartupVerificationTests: XCTestCase {
                     let live = mask & 2 != 0
                     let completed = mask & 4 != 0
                     let downloading = mask & 8 != 0
-                    let granted = grant == .allApps && mic == .authorized
+                    let granted = grant != .none && mic == .authorized
                     let ready = granted && live && service
                     var lookups = 0
                     func hasService() -> Bool { lookups += 1; return service }
@@ -134,13 +134,13 @@ final class StartupVerificationTests: XCTestCase {
                         accessibility: grant, accessibilityPaneName: "Access", dictationKeyLive: live,
                         microphoneAccess: mic, hasTranscriptionService: service,
                         downloadingModelName: downloading ? "model" : nil)
-                    XCTAssertEqual(gap == nil, ready)
+                    XCTAssertEqual(gap == nil || gap == .accessibilitySomeApps, ready)
                     XCTAssertEqual(blocker == nil, ready)
                     XCTAssertEqual(lookups, granted ? 1 : 0)
                     for step in OnboardingStep.allCases {
                         let show = OnboardingPolicy.presentsAtLaunch(
                             completed: completed, savedStep: step, hasTranscriptionKey: service,
-                            microphoneAuthorized: mic == .authorized, accessibilityTrusted: grant == .allApps)
+                            microphoneAuthorized: mic == .authorized, accessibilityTrusted: grant != .none)
                         let passedPermissions = [.howTo, .globeKey, .tryIt, .done].contains(step)
                         XCTAssertEqual(show, !completed && !passedPermissions && (!granted || !service))
                     }

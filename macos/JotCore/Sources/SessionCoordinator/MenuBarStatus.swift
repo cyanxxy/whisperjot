@@ -35,7 +35,7 @@ public enum SetupGap: Equatable, Sendable {
         // renamed in macOS 27, and the point of the line is that the user can
         // find the row it is talking about.
         case .accessibility: return "Grant \(AccessibilityTrust.paneName) to enable the dictation key"
-        case .accessibilitySomeApps: return "Allow every app in \(AccessibilityTrust.paneName) so dictation can type anywhere"
+        case .accessibilitySomeApps: return "Dictation is limited to the apps you chose"
         case .keyInactive: return "Finish setup to enable the dictation key"
         case .microphone: return "Allow microphone access in System Settings to dictate"
         case .apiKey:
@@ -55,6 +55,14 @@ public enum SetupGap: Equatable, Sendable {
             case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:
                 return "Add your \(provider.displayName) API key in Settings → Transcription"
             }
+        }
+    }
+
+    public var repair: AccessibilityTrust.Repair? {
+        switch self {
+        case .accessibility: .typing
+        case .microphone: .microphone
+        default: nil
         }
     }
 
@@ -85,15 +93,11 @@ public enum SetupGap: Equatable, Sendable {
         microphoneAuthorized: Bool,
         hasAPIKey: @autoclosure () -> Bool
     ) -> SetupGap? {
-        switch accessibility {
-        case .none: return .accessibility
-        case .someApps: return .accessibilitySomeApps
-        case .allApps: break
-        }
+        guard accessibility != .none else { return .accessibility }
         if !microphoneAuthorized { return .microphone }
         if !hasAPIKey() { return .apiKey }
         if !engineActive { return .keyInactive }
-        return nil
+        return accessibility == .someApps ? .accessibilitySomeApps : nil
     }
 }
 
@@ -143,7 +147,7 @@ public struct MenuBarStatus: Equatable, Sendable {
             return MenuBarStatus(icon: .processing, line: "Transcribing…", canStop: false, gap: gap)
         case .idle, .done, .cancelled, .failed:
             if let gap {
-                return MenuBarStatus(icon: .attention, line: gap.message, canStop: false, gap: gap)
+                return MenuBarStatus(icon: gap == .accessibilitySomeApps ? .idle : .attention, line: gap.message, canStop: false, gap: gap)
             }
             switch keyProblem {
             case .auth:

@@ -23,19 +23,35 @@ final class AccessibilityTrustTests: XCTestCase {
     /// record too: the dictation key's tap needs it, and an ad-hoc rebuild
     /// leaves it as stale as the list's own.
     func testResetIsScopedToOneAppAndCoversTheKeysService() {
-        let commands = AccessibilityTrust.resetServices.map {
-            AccessibilityTrust.resetArguments(service: $0, bundleID: "com.ammaar.jot")
-        }
-        XCTAssertEqual(commands, [
-            ["reset", "Accessibility", "com.ammaar.jot"],
-            ["reset", "PostEvent", "com.ammaar.jot"],
+        let id = "com.ammaar.jot"
+        XCTAssertEqual(AccessibilityTrust.Repair.typing.commands(bundleID: id), [
+            ["reset", "Accessibility", id], ["reset", "PostEvent", id],
         ])
+        XCTAssertEqual(AccessibilityTrust.Repair.microphone.commands(bundleID: id), [
+            ["reset", "Microphone", id],
+        ])
+        for repair in [AccessibilityTrust.Repair.typing, .microphone] {
+            XCTAssertTrue(repair.commands(bundleID: nil).isEmpty)
+            XCTAssertTrue(repair.commands(bundleID: "").isEmpty)
+        }
     }
 
-    /// 27.3's `AXIsProcessTrusted()` is true for a grant that covers a single
-    /// app. Only a grant for every app is a grant; before 27.3 there is no
-    /// way to ask, and every grant covered every app.
-    func testOnlyAGrantForEveryAppCountsAsGranted() {
+    func testRepairRechecksTheCurrentGrantAndNeverResetsLimitedOrManagedAccess() {
+        for grant in [AccessibilityTrust.Grant.none, .someApps, .allApps] {
+            let typing = AccessibilityTrust.Repair.typing
+            let mic = AccessibilityTrust.Repair.microphone
+            XCTAssertEqual(typing.available(grant: grant, microphone: .authorized), grant == .none)
+            XCTAssertTrue(mic.available(grant: grant, microphone: .denied))
+            XCTAssertFalse(mic.available(grant: grant, microphone: .notDetermined))
+            XCTAssertFalse(mic.available(grant: grant, microphone: .restricted))
+            XCTAssertFalse(mic.available(grant: grant, microphone: .authorized))
+        }
+        XCTAssertNil(SetupGap.accessibilitySomeApps.repair)
+        XCTAssertNil(SetupGap.apiKey.repair)
+        XCTAssertNil(SetupGap.keyInactive.repair)
+    }
+
+    func testDistinguishesSelectedAppsFromUnrestrictedAccess() {
         XCTAssertEqual(AccessibilityTrust.grant(anyApp: false, allApps: nil), .none)
         XCTAssertEqual(AccessibilityTrust.grant(anyApp: false, allApps: false), .none)
         XCTAssertEqual(AccessibilityTrust.grant(anyApp: true, allApps: false), .someApps)

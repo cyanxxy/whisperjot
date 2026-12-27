@@ -56,6 +56,7 @@ final class StatusItemController: NSObject {
         statusItem.button?.image = Self.glyph(barHeights: Self.idleBars, dimmed: false)
         statusItem.button?.toolTip = AppIdentity.displayName
         statusItem.menu = makeMenu()
+        statusItem.menu?.delegate = self
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -161,6 +162,8 @@ final class StatusItemController: NSObject {
 
     private var statusLine: NSMenuItem?
     private var fixItem: NSMenuItem?
+    private var repairItem: NSMenuItem?
+    private var repair: AccessibilityTrust.Repair?
     private var handsFreeItem: NSMenuItem?
 
     /// The whole menu-bar picture in one call — icon, status line, the setup
@@ -174,6 +177,9 @@ final class StatusItemController: NSObject {
         } else {
             fixItem?.isHidden = true
         }
+        repair = status.canStop ? nil : status.gap?.repair
+        repairItem?.title = repair?.title ?? ""
+        repairItem?.isHidden = repair == nil
         handsFreeItem?.title = status.canStop ? "Stop Dictation" : "Start Hands-Free Dictation"
     }
 
@@ -190,6 +196,12 @@ final class StatusItemController: NSObject {
         fix.isHidden = true
         fixItem = fix
         menu.addItem(fix)
+
+        let reset = NSMenuItem(title: "", action: #selector(repairPermission), keyEquivalent: "")
+        reset.target = self
+        reset.isHidden = true
+        repairItem = reset
+        menu.addItem(reset)
 
         menu.addItem(.separator())
 
@@ -253,6 +265,11 @@ final class StatusItemController: NSObject {
     @objc private func checkForUpdates() { AppUpdater.shared?.checkNow() }
     @objc private func openHistory() { onOpenHistory() }
     @objc private func openSettings() { onOpenSettings() }
+    @objc private func repairPermission() {
+        guard let repair else { return }
+        Task { await repair.perform() }
+    }
+
     @objc private func fixSetup() { onFixSetup() }
     @objc private func pasteLastTranscript() { onPasteLast() }
     @objc private func openAbout() { onOpenAbout() }
@@ -267,6 +284,11 @@ extension StatusItemController: NSMenuDelegate {
     /// Rebuild the Microphone submenu each open — devices come and go
     /// (AirPods connect, headsets unplug) and the checkmark must be live.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === statusItem.menu {
+            // A denial can arrive after the initial menu status was rendered.
+            repairItem?.isHidden = repair?.isAvailable != true
+            return
+        }
         guard menu.title == "Microphone" else { return }
         menu.removeAllItems()
         let current = AudioInputDevices.currentDefaultID()

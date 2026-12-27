@@ -141,6 +141,7 @@ if env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_
     swift build --build-tests --package-path macos/JotCore; then
     python3 -m verification.replies.mac || result=1
     python3 -m verification.durability.processes mac || result=1
+    python3 -m verification.durability.delivery || result=1
 else
     result=1
 fi

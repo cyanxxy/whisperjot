@@ -10,10 +10,10 @@ They separate three questions.
 | --- | --- | --- |
 | Can a fresh process read all forwarded samples after abrupt exit? | Yes at 20 tested cuts | Yes at the same 20 cuts |
 | Does normal shutdown preserve them? | Yes at four tested lengths | Yes at the same four lengths |
-| Do batch encoders preserve those samples? | WAV passed all 24. FLAC contained no audio at eight short lengths. | All 24 FLAC results decoded to the original samples. |
+| Do batch encoders preserve those samples? | WAV and FLAC passed all 24 after the short-clip fix. | All 24 FLAC results decoded to the original samples. |
 
-The eight short FLAC results reproduce [an existing encoding finding](../encoding/README.md#short-mac-flacs-can-contain-no-audio).
-The master recording remained readable in each case.
+Eight short FLACs originally contained no frames, reproducing [an encoding finding](../encoding/README.md#short-mac-flacs-can-contain-no-audio).
+The master recording remained readable in each case. The [Mac regression run](../README.md#macos-priority-fixes) covers the fix.
 
 ## Stopping an isolated recording
 
@@ -99,6 +99,53 @@ This is fault injection in a separate compiled copy of the writer.
 The tests do not establish which prefix lengths a real Windows filesystem
 can retain after a failing write. No disk was filled or faulted.
 
+## Mac delivery and relaunch
+
+The [delivery driver](delivery.py) extends the process checks from capture
+through the point where History records an insertion outcome. It covers
+[F14, F25 and F28](../../docs/design/product-reliability.md) for a single
+interrupted session. Each of 12 exit points runs with complete or partial
+words, Never or Forever retention, and the original or a different service
+selected at relaunch. That gives 96 separate worker exits.
+
+| Exit point | Expected on relaunch |
+| --- | --- |
+| The batch endpoint has decoded the recording but has yet to reply | Recover once with the original service. With a different service, keep the recording for manual Retry. |
+| The transcript has reached the file, the index, or the inserter | Recover the stored words without a request, even when the index still says recorded or the audio has already gone. |
+| The user corrects or deletes the row inside the insertion call | Keep the correction and original raw words, or leave both the folder and index empty after deletion. |
+| Insertion returns one of four outcomes | Preserve the specific receipt for insertion, clipboard fallback, changed focus or secure input. |
+| After a refused first write and successful edit, the process exits just before or after the insertion receipt | Keep the corrected words and their partial flag. A partial response still needs its recording even under Never. |
+
+The [Swift worker](../../macos/JotCore/Tests/JotCoreTests/DeliveryExitWorker.swift)
+uses the production coordinator, capture engine and SQLite store. It checks
+one second of synthetic samples at the batch boundary. A scripted inserter
+stands in for OS input. The driver checks the order of the app's History
+callback against [DictationController](../../macos/App/Sources/DictationController.swift).
+The worker supplies the retention setting explicitly. The fault cases make
+only the temporary session folder read-only until insertion begins. Run
+as a regular user so the refusal takes effect.
+
+A fresh reader checks the file, SQLite row and remaining audio before any
+repair. It runs [recovery](../../macos/JotCore/Sources/HistoryStore/RecoveryScanner.swift)
+twice, changing service between scans, then invokes the launch drain with
+the original service online. Each step checks the expected texts, status,
+partial marker, audio samples and cumulative request count. A request
+interrupted before its answer was saved can be sent again. The request
+count covers recovery only. No exactly-once network delivery is assumed.
+
+### Partial transcript after a refused write
+
+Before the fix, the first answer could reach only SQLite. A successful
+History edit copied its raw text into the file and lost the partial marker.
+With “Never keep audio” selected, the app then deleted the recording at
+the insertion receipt or during recovery. The [correction path](../../macos/JotCore/Sources/HistoryStore/HistoryStore.swift)
+now copies the marker with the raw words. A newer file transcript still
+takes precedence over a stale row. Six [store cases](../../macos/JotCore/Tests/JotCoreTests/HistoryStoreTests.swift)
+cross absent, complete and partial file transcripts with both index flags.
+Removing the marker copy in a disposable build broke the store check and
+both partial exit points under Never with the same provider. Their two
+complete controls passed.
+
 ## Formal scope and controls
 
 [Eleven Z3 checks](prove.py) cover the visible frame count at exit, byte
@@ -111,6 +158,23 @@ OS-visible data survives process termination. The checks do not prove
 power-loss durability, behavior under device removal, recovery after
 arbitrary crashes, real network delivery or recognition accuracy.
 
+The [Mac delivery obligations](prove.py) add eleven Z3 checks and six negative
+controls. An integer revision counts successful edits, including edits
+that restore earlier wording. The induction step considers an accepted
+or refused correction. A receipt rereads the latest committed revision.
+The foreground model places an exit on either side of ordered file,
+index, correction, receipt and purge steps. It allows both transcript
+writes to fail. The recovery step assumes readable metadata, one previous
+session, a successful recovery save and an intact recording whenever
+words are missing. The controls break flag selection, edit precedence,
+purge authorization and the choice of file versus index for recovery.
+
+The Mac delivery checks assume atomic metadata replacement, a matching row identity,
+serialized edits, a stable retention choice and successful eligible file
+removal. They exclude interruptions inside SQLite or filesystem operations,
+an exit before an index-only answer can be corrected, parallel writers,
+AppKit termination timing and real paste or Return delivery.
+
 In a disposable copy, forwarding the Mac packet before writing it broke
 all 41 open-file comparisons. The process-exit check alone still passed
 for the master files because the delayed write could finish before the
@@ -122,12 +186,13 @@ These changes were confined to the scratch tree.
 
 Run `./scripts/verify.sh`, or run each of the following from the root on
 an Apple silicon Mac. Build the test bundle before launching the workers.
-Keep Swift test processes serial. The process checks currently exit
-unsuccessfully for the empty FLACs and injected partial writes.
+Keep Swift test processes serial. The Windows process check still reports
+the injected partial writes.
 
 ```bash
 swift build --build-tests --package-path macos/JotCore
 python3 -m verification.durability.processes mac
+python3 -m verification.durability.delivery
 python3 -m verification.durability.processes windows
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter DurabilityVerificationTests
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

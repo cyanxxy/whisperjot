@@ -28,18 +28,23 @@ def fixture(path):
     return path
 
 
-async def stop_at_sink(command, env):
+async def stop_at_sink(command, env, marker="AT_SINK"):
     # Python subprocess.kill on POSIX sends SIGKILL (reference checked
     # 2026-12-26). Never select a process by name or by an external PID.
     process = await asyncio.create_subprocess_exec(
         *command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT)
+    failures = []
     try:
         while True:
             line = await asyncio.wait_for(process.stdout.readline(), 15)
             if not line:
-                raise RuntimeError(f"worker stopped without the sink acknowledgement at {env['JOT_EXIT_FRAMES']}")
-            if line.strip() == f"AT_SINK {process.pid}".encode():
+                raise RuntimeError(f"worker stopped before {marker}: {failures}")
+            if b": error:" in line:
+                failures.append(line[:300].decode(errors="replace"))
+            if line.strip() == f"{marker} {process.pid}".encode():
+                if failures:
+                    raise RuntimeError(f"worker assertions before {marker}: {failures}")
                 process.kill()
                 code = await asyncio.wait_for(process.wait(), 10)
                 if code != -signal.SIGKILL:

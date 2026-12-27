@@ -29,7 +29,7 @@ private final class BoundarySink: LiveTranscribing {
 
 @MainActor
 final class CaptureExitWorker: XCTestCase {
-    private func root() throws -> URL {
+    func root() throws -> URL {
         let path = try XCTUnwrap(ProcessInfo.processInfo.environment["JOT_EXIT_ROOT"])
         let root = URL(fileURLWithPath: path, isDirectory: true)
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("fixture").path) else {
@@ -75,12 +75,18 @@ final class CaptureExitWorker: XCTestCase {
             // Keep the entire object graph live at the handoff. The driver
             // terminates only this child, after checking the matching PID.
             withExtendedLifetime((engine, coordinator)) {
-                let ready = "AT_SINK \(ProcessInfo.processInfo.processIdentifier)\n"
-                FileHandle.standardOutput.write(Data(ready.utf8))
-                _ = FileHandle.standardInput.readData(ofLength: 1)
+                Self.awaitExit("AT_SINK")
             }
-            XCTFail("driver returned before the process boundary")
         }
+    }
+
+    // Apple FileHandle.readData(ofLength:) (checked 2026-12-26). Block
+    // this worker at the exact callback until its parent stops it.
+    nonisolated static func awaitExit(_ marker: String) {
+        let ready = "\(marker) \(ProcessInfo.processInfo.processIdentifier)\n"
+        FileHandle.standardOutput.write(Data(ready.utf8))
+        _ = FileHandle.standardInput.readData(ofLength: 1)
+        XCTFail("driver returned before the process boundary")
     }
 
     func testRecover() async throws {

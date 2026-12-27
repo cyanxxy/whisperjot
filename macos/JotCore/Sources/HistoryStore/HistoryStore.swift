@@ -180,8 +180,12 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.error("HistoryStore: no meta for \(record.id, privacy: .public) — correction not saved")
             return false
         }
-        // The first transcript may have made it only to SQLite.
-        meta.rawTranscript = meta.rawTranscript ?? record.rawTranscript
+        // When only SQLite has the first transcript, take its completeness
+        // flag too. Otherwise Never can purge the missing words after a fix.
+        if meta.rawTranscript == nil {
+            meta.rawTranscript = record.rawTranscript
+            if record.isPartial { meta.errorCode = SessionMeta.partialTranscriptCode }
+        }
         meta.cleanedTranscript = text
         meta.correctionID = UUID()
         guard meta.write(to: record.folderURL) else { return false }

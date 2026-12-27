@@ -104,6 +104,29 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.allIDsForTesting(), [kept.id.uuidString])
     }
 
+    func testCorrectionTakesCompletenessFromTheSameSourceAsTheRawWords() throws {
+        for disk in [nil, false, true] as [Bool?] {
+            for indexedPartial in [false, true] {
+                var meta = try makeSession(status: .recorded, transcript: nil, onDisk: true)
+                let folder = root.appendingPathComponent("recordings/\(meta.id.uuidString)", isDirectory: true)
+                if let disk {
+                    meta.rawTranscript = "saved"
+                    meta.errorCode = disk ? SessionMeta.partialTranscriptCode : nil
+                    XCTAssertTrue(meta.write(to: folder))
+                }
+                var row = DictationRecord(meta: meta, folder: folder)
+                row.rawTranscript = "indexed"
+                row.errorCode = indexedPartial ? SessionMeta.partialTranscriptCode : nil
+                XCTAssertTrue(store.updateTranscript(of: row, to: "fixed"))
+                let saved = try XCTUnwrap(SessionMeta.read(from: folder))
+                XCTAssertEqual(saved.rawTranscript, disk == nil ? "indexed" : "saved")
+                XCTAssertEqual(saved.cleanedTranscript, "fixed")
+                XCTAssertEqual(saved.isPartial, disk ?? indexedPartial)
+                XCTAssertEqual(try store.record(id: row.id)?.isPartial, saved.isPartial)
+            }
+        }
+    }
+
     /// A fix lands in meta.json — what reindex rebuilds from — as well as the
     /// row, and the model's raw transcript is kept.
     func testUpdateTranscriptRewritesMetaAndRow() throws {

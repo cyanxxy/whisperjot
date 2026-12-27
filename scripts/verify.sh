@@ -51,6 +51,8 @@ export JOT_PILL_CASES
 python3 verification/presentation/check.py || result=1
 python3 verification/presentation/windows.py || result=1
 python3 verification/hud/controls.py || result=1
+python3 -m verification.hud.check_lean || result=1
+python3 -m verification.session.check_lean || result=1
 python3 -m verification.hud.mac || result=1
 python3 -m verification.hud.windows || result=1
 python3 verification/typing/windows.py || result=1

@@ -4,9 +4,10 @@ The [whole-app scope map](SCOPE.md) lists all six application targets,
 the evidence for each user action and the remaining work.
 
 Run `./scripts/verify.sh` from the repository root on an Apple silicon Mac
-with the [project toolchains](../AGENTS.md), Python 3.9 or newer and either
-uv or `z3-solver==4.16.0.0` installed for `python3`. The runner uses uv to
-fetch the pinned solver if needed. Z3 is only used for verification.
+with the [project toolchains](../AGENTS.md), Python 3.9 or newer,
+[Elan or Lean 4.37.1](hud/README.md#running-lean) and either uv or
+`z3-solver==4.16.0.0` installed for `python3`. The runner uses uv to
+fetch the pinned solver if needed. Lean and Z3 are only used for verification.
 The [process-exit checks](durability/README.md) stop isolated child
 recorders with SIGKILL and read the files in fresh processes.
 The tests use synthetic input, temporary History stores and scripted
@@ -73,7 +74,7 @@ Both clients can accept an answer if the sender
 A delayed playback callback
 can [clear a later Mac player](playback/README.md#conditional-risk-from-a-delayed-completion)
 if its predecessor’s identifier is reused. Adjusting the Mac
-wall clock can [change the displayed recording duration](hud/README.md#conditional-mac-risk-from-clock-changes).
+wall clock could [change the displayed recording duration](hud/README.md#mac-recording-clock) before the timer fix.
 On Windows,
 a delayed capture worker can [open the microphone after cancellation](reopen/README.md#conditional-risks-at-the-stop-deadline).
 A packet delayed beyond stop can [lose the tail without a warning](reopen/README.md#conditional-risks-at-the-stop-deadline).
@@ -104,13 +105,16 @@ does not close those across the repository.
 | Area | Behavior checked after the fix |
 | --- | --- |
 | [Sleep](sleep/README.md) | Capture interrupted by sleep queues for History. The 24 sleep cases issue no batch request before wake and never paste or submit. The 24 ordinary releases still follow the normal insertion rules. |
-| [Hotkeys](#hotkeys-and-unexpected-recording) and [Stop](hud/README.md) | Elapsed time, a changed binding and a disabled lock invalidate a pending double tap. Stop remains available during headset startup and coaching. The offscreen probe checks 50 display transitions. |
+| [Hotkeys](#hotkeys-and-unexpected-recording) and [Stop](hud/README.md) | Elapsed time, a changed binding and a disabled lock invalidate a pending double tap. Stop remains available during headset startup and coaching. The offscreen probe checks 145 display transitions. |
+| [Processing, timing and Undo](hud/README.md#mac-processing-and-controls) | Live previews and corrections preserve “Still working…”. The recording timer, cancel cue and correction hold ignore wall-clock changes. Undo labels match all 100 batches, including repeated entries. |
+| [Missing words](hud/README.md#mac-warning-order) | Distinct warnings wait in arrival order ahead of learning and background notices. Both idle preferences pass the 499-edge SwiftUI replay. |
 | [Retention](preferences/README.md) and [migration](startup/README.md) | Delayed cleanup respects newer settings in 60 schedules. All eight folder migrations keep their audio, including a failed move followed by relaunch. |
 | [Capture](mixing/README.md) and [gaps](capture/README.md) | The writer flushes buffered samples at stop. All nine 400 ms clips reach the recognizer. Negative floating-point zero counts as silence. Losing the first buffer now warns and suppresses automatic Return. |
 | [Speech decisions](speech/README.md) | A second chance begins at 8,000 frames. Detected speech and rejected language responses survive a quiet peak. The 44 end-to-end cases include genuine silence controls. |
 | [Encoding](encoding/README.md) | All 96 FLAC ranges decode sample for sample, including sub-block lengths. Four interrupted recordings reach the test endpoint with audio. |
 | [Text](text/README.md), [Microsoft replies](replies/README.md) and [Gemini](hints/README.md) | Removing a final credit preserves leading signs. Malformed phrases fail the whole reply. Gemini validates all parts against the initial language selection. |
 | [Retry](audio/README.md) and [editing](deletion/README.md) | Retry cannot claim success or purge on a refused metadata write. A saved edit retains precedence even after reverting its wording. Deletion suppresses stale retry feedback. |
+| [Mac delivery and relaunch](durability/README.md#mac-delivery-and-relaunch) | A correction after a refused first write keeps the partial marker with the raw transcript. With “Never keep audio” selected, incomplete transcripts keep their recordings through insertion and recovery. |
 
 The tests use temporary stores, scripted input and intercepted requests.
 They do not measure actual device timing, service behavior or the
@@ -359,9 +363,9 @@ are small enough to visit every edge without imposing a maximum trace length.
 
 | Relation | Claim and limits |
 | --- | --- |
-| Session | All 28 named states are reachable. Across 43 events per state, only a new begin restarts a terminal session. Cancellation through transcription prevents late completion from reviving that session. Recording failure goes through finalization. Insertion requires a ready transcript. Secure blocking has a distinct terminal result. Accepted events strictly increase rank within a session. Ignored events can repeat forever. |
+| [Session](session/README.md) | Fifteen Lean theorems cover the session reducer and its connection to the recording pill. All 28 named states are reachable. Across 43 events per state, only a new begin restarts a terminal session. Cancellation through transcription prevents late completion from reviving that session. Recording failure goes through finalization. Insertion requires a ready transcript. Secure blocking has a distinct terminal result. Accepted events strictly increase rank within a session. Ignored events can repeat forever. |
 | [Windows microphone recovery](reopen/README.md#model-and-symbolic-checks) | A model checks 1,052 callback and command orders. Ten Z3 checks cover retry budgets, notification ordering, stalling and channel closure. |
-| [Recording display and controls](hud/README.md#evidence-and-bounds) | A 16-state model checks 48 Mac transitions. Seventeen symbolic checks cover time, screen placement, smoothing and Undo effects. |
+| [Recording display and controls](hud/README.md#evidence-and-bounds) | A 29-state model checks 145 Mac transitions. Twenty-nine symbolic checks cover processing, timing, placement, smoothing and Undo. A separate [105-state warning model](hud/README.md#mac-warning-order) checks 499 edges with six symbolic obligations for accounting and progress. [Nine Lean theorems](hud/README.md#lean-proofs) cover Stop, slow feedback and warning order. Lean checks both models against the definitions used in the proofs. |
 | [Live settings](preferences/README.md#formal-evidence-and-limits) | The settings model follows three updates through 1,136 states and 2,332 edges. Sixteen symbolic checks cover notification order, switch replay, tap eligibility and retention. |
 | [Microphone restarts](watchdog/README.md#bounds-on-restarts) | A 72-state model checks timeout and route-change sequences. Nine symbolic checks cover timer ownership and a 24-start bound when a buffer is credited to its own graph. |
 | [Mixing and sample timing](mixing/README.md#formal-scope-and-controls) | Z3 checks 21 properties of sample positions, gain, cancellation, signed zero, restart limits, a rational sample clock, the 400 ms threshold and dropout markers. |
@@ -389,7 +393,7 @@ are small enough to visit every edge without imposing a maximum trace length.
 | [Model files](models/README.md#what-was-checked) | Seventeen symbolic checks cover copy and header arithmetic, publication, selection and label length. A separate model compares all ten interleavings of a duplicate import and removal with the compiled implementation. |
 | [Last transcript and search](repaste/README.md#evidence-and-bounds) | Twelve symbolic checks cover cache timing, manual submission, delivery guards, stale query publication and literal LIKE escaping. |
 | [Learning limits](evidence/README.md#evidence-and-bounds) | Fifteen symbolic checks cover expiry, eviction, repeated observations, refusal retention and persistence of a reset. |
-| [Recording durability](durability/README.md#formal-scope-and-controls) | Eleven symbolic checks cover the visible frame deficit, partial append offsets, byte alignment and progress when reads return fewer frames than requested. |
+| [Recording durability](durability/README.md#formal-scope-and-controls) | Eleven symbolic checks cover frame deficits, partial appends, byte alignment and short reads. Eleven more cover correction precedence, retention across process exits and recovery routing on Mac. |
 | Retry signals | All 16 sets of pending signals and 79 enqueue/take edges. Repeated signals coalesce. Every take consumes the highest-priority pending signal. No scheduling fairness or concurrent storage guarantee follows. |
 | Recovery and retention | All eight Boolean triage inputs. Seven row shapes × three ages × three policies × two deletion paths × two recency values. Stored words take priority, manual retry audio survives, and immediate removal spares partial transcripts. This composes pure decisions. It does not assert that every row is scanned on launch. |
 | Failure routing | Twelve service error classes plus two local retry errors, each tested online and offline. Check retry dispositions, terminal failure classification, and the four trigger allowlists. Actual error payloads use the shared fixtures. |
@@ -608,7 +612,7 @@ operations, or the failed writes in the cancellation finding above.
 | [Windows command line](headless/README.md#dispatch-and-command-coverage) | The portable probe replays startup and quit, 96 dispatch schedules, 382 invalid argument lists, synthetic setup input, folder contention and local commands. Core checks 7,774 ordered model selections. |
 | [Sleep and insertion](sleep/README.md) | 24 Mac sleep cases and 24 ordinary release controls check saved samples, live and batch replies, History and Return. Windows checks 132 message combinations and 504 dictations across all seven bindings. |
 | [History and Dictionary actions](history/README.md#bindings-and-limits) | Each core checks 26 Retry decisions after retention and 32 automatic drains. The Windows tests cover 1,317,161 list updates, 48 overlapping read schedules and action lookup after row changes. |
-| [Recording controls and timers](hud/README.md) | Offscreen SwiftUI checks include 32 listening layouts, 48 cancelled callbacks and 84 Undo batches. The Windows window code checks 19,200 elapsed times, 16 level gaps and 16 tap schedules. Placement covers 432 Mac and 180 Windows configurations. |
+| [Recording controls and timers](hud/README.md) | Offscreen SwiftUI checks include 32 listening layouts, 48 cancelled callbacks, nine cancel cue cases, 72 correction schedules and 100 Undo batches. The Windows window code checks 19,200 elapsed times, 16 level gaps and 16 tap schedules. Placement covers 432 Mac and 180 Windows configurations. |
 | [Preferences](preferences/README.md) | Both apps check 60 sweep schedules. Mac checks 4,096 switch combinations, 256 idle limits and 32 tap cases. Windows checks 4,608 display combinations, 98 individual edits, 98 tap cases, 40 notification schedules, four worker interleavings, 12 deferred edits, eight startup results and 72 Advanced forms plus six failed saves. |
 | [Delivery and presentation](presentation/README.md#formal-scope-and-controls) | 12 Mac and 20 Windows delivery cases check saved status and receipt. Twelve notice schedules per platform exercise missing words and competing background work. The state checks cover 672 Mac menu cases, 2,016 Windows pill and tray combinations and 2,352 Windows cue selections. |
 | Automatic requests | Each saved provider, legacy missing provider and one unknown string × each selected provider × queued retry or recovery. 240 Mac and 198 Windows runs use a real store, queue, scanner and router with scripted endpoints. A known mismatch or unknown ID must produce zero calls. A missing ID uses the current selection. Separate [metadata-loss checks](reconciliation/README.md) found an exception to the automatic routing promise. |
@@ -637,7 +641,7 @@ operations, or the failed writes in the cancellation finding above.
 | [Instance and folder handoff](ownership/README.md) | Real .NET workers replay 132 lock transitions and nine late replies. Compiled probes check 300 Windows activation schedules and 300 Mac URL pairs with platform substitutes. |
 | [GGUF files and picker](models/README.md) | Both cores check 42 headers and 92 cuts. The Mac replays 63 model settings transitions. Windows checks 36 supported imports, cancellation, re-import, manifest failures, picker labels and removal. |
 | [Learning stores](evidence/README.md) | Each core checks 160 near-capacity batches and 15 persisted age cases. Both exercise 201 distinct refusals. The Windows privacy probe covers 28 deletion schedules. |
-| [Process-exit recovery](durability/README.md) | Each platform recovers 20 interrupted recordings and four closed controls in another process. The Mac also checks 41 open-file prefixes. Windows simulates 12 partial write outcomes and compares the decoded batch input. |
+| [Process-exit recovery](durability/README.md) | Each platform recovers 20 interrupted recordings and four closed controls in another process. The Mac also checks 41 open-file prefixes and [96 exits during transcription, insertion and History updates](durability/README.md#mac-delivery-and-relaunch). Windows simulates 12 partial write outcomes and compares the decoded batch input. |
 | [Paste Last and History Copy](repaste/README.md) | Both cores check 96 last-result histories and 252 literal searches. The Mac adds 480 delivery cases. The Windows page checks Copy and 16 debounce schedules. |
 
 ## Whole-app coverage still open
@@ -649,7 +653,7 @@ work should connect these boundaries.
 
 | Area | Remaining obligation |
 | --- | --- |
-| Capture, session and History | Resolve the [playback and cached action problems](playback/README.md), [History recovery and retry problems](reconciliation/README.md), [Windows startup and stop failures](reopen/README.md), [microphone findings](mixing/README.md), [capture gaps](capture/README.md), [speech discards](speech/README.md), [sleep and lock failures](sleep/README.md), refused cancellation marker, [retry durability failure](audio/README.md) and [History edit races](deletion/README.md). Extend the [process-exit tests](durability/README.md) to device delivery, real partial writes, late network completions, cancellation of B, repeated suspensions, quit while inserting and overlapping background writes. Establish persistence before every transfer. |
+| Capture, session and History | Resolve the [playback and cached action problems](playback/README.md), [History recovery and retry problems](reconciliation/README.md), [Windows startup and stop failures](reopen/README.md), [microphone findings](mixing/README.md), [capture gaps](capture/README.md), [speech discards](speech/README.md), [sleep and lock failures](sleep/README.md), refused cancellation marker, [retry durability failure](audio/README.md) and [History edit races](deletion/README.md). Extend the [process-exit tests](durability/README.md) to device delivery, real partial writes, late network completions, cancellation of B, repeated suspensions, graceful quit during OS input and overlapping background writes. Establish persistence before every transfer. |
 | Network and local models | Resolve [retry timing](timing/README.md), [buffered reply issues](replies/README.md), Gemini completion ordering, [continuation deadlines and spacing](continuation/README.md), [language hints and retries](hints/README.md), [encoding discrepancies](encoding/README.md), [download failures](downloads/README.md), [import inconsistencies](models/README.md) and [runtime ownership](runtime/README.md). Extend to connection setup, reconnection, real transports, provider configuration, other codec inputs, partial disk writes, actual model activation and native inference. The stream checks end at the scripted endpoint. |
 | Text and learning | Resolve the [learning-store findings](evidence/README.md), [Dictionary restore and import issues](portability/README.md), [screen reader budget](screen/README.md), [cleanup and display findings](text/README.md), stale Undo and inconsistent Unicode identity. Extend to arbitrary scripts, live Accessibility reads, concurrent evidence updates, interrupted preference writes, vocabulary extraction, model output and preservation of meaning across audio cuts. |
 | Insertion and platform code | Resolve the hotkey, clipboard, [Paste Last and History Copy](repaste/README.md), foreground and [typing findings](typing/README.md). Extend to overlapping settings changes, platform timer and hook delivery, native open failures, delayed reads, actual Windows input acceptance and UI Automation. |

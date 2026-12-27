@@ -76,6 +76,10 @@ through the Python package `z3-solver==4.16.0.0`
 ([MIT license](https://github.com/Z3Prover/z3/blob/z3-4.16.0/LICENSE.txt),
 copyright Microsoft Corporation). Neither app includes Z3.
 
+The dictation session and macOS pill proofs use [Lean 4.37.1](https://github.com/leanprover/lean4/tree/v4.37.1)
+([Apache License 2.0](https://github.com/leanprover/lean4/blob/v4.37.1/LICENSE)).
+Lean is a verification tool only. Neither app bundles it.
+
 ## On-device models
 
 Not bundled: downloaded from Hugging Face only when the user clicks Download in

@@ -29,7 +29,7 @@ enum PillState: Equatable {
     /// Error styling: errorContainer surface + "saved to History" framing.
     case error(String)
     /// "Learned 'Kubernetes'" with an Undo button (§4.3). `more` counts the
-    /// other words the same check learned; Undo removes them all.
+    /// other entries affected by the same Undo action.
     case learned(term: String, more: Int)
 }
 
@@ -43,7 +43,7 @@ enum PillState: Equatable {
 final class PillModel {
     var state: PillState = .idleDot
     var level: Float = 0
-    var elapsed: TimeInterval = 0
+    var elapsed: Duration = .zero
     /// Still-working slow state (>3s in processing — TimeoutPolicy.slowStateUI).
     var slow = false
     /// Live mode's speculative transcript, shown while the user speaks. Display

@@ -3,6 +3,8 @@
 from collections import deque
 from dataclasses import dataclass, replace
 
+PROCESSING = ("finalizing", "transcribing", "inserting")
+
 
 @dataclass(frozen=True)
 class Frame:
@@ -10,23 +12,24 @@ class Frame:
     waiting: bool = False
     notice: bool = False
     slow: bool = False
+    preview: str = "empty"
 
     def display(self):
         if self.notice or self.waiting:
             return "lockedNotice" if self.session == "locked" else "notice"
         if self.session in ("warming", "held"):
             return "held"
-        if self.session in ("finalizing", "transcribing", "inserting"):
+        if self.session in PROCESSING:
             return "slow" if self.slow else "processing"
         return self.session
 
 
 def transitions(frame):
     stage = frame.session
-    if stage in ("rest", "success"):
+    if stage in ("rest", "success", "error"):
         yield "A", Frame("warming")
         yield "B", Frame("warming", waiting=True)
-    if stage == "success":
+    if stage in ("success", "error"):
         yield "D", Frame()
     if stage == "warming":
         yield "R", replace(frame, session="held")
@@ -45,8 +48,14 @@ def transitions(frame):
             yield "X", Frame("finalizing")
     if stage in ("warming", "held", "locked", "finalizing", "transcribing"):
         yield "C", Frame()
-    if stage in ("finalizing", "transcribing", "inserting") and not frame.slow:
-        yield "S", replace(frame, slow=True)
+    if stage in PROCESSING:
+        if not frame.slow:
+            yield "S", replace(frame, slow=True)
+        # A late preview, a correction and a clear can race the slow callback.
+        for event, preview in (("V", "live"), ("K", "correction"), ("E", "empty")):
+            yield event, replace(frame, preview=preview)
+    if stage in ("finalizing", "transcribing"):
+        yield "Z", Frame("error")
     if stage == "finalizing":
         yield "T", replace(frame, session="transcribing")
     if stage == "transcribing":
@@ -66,10 +75,12 @@ def enumerate_edges():
             missing.append(paths[origin])
         for action, target in transitions(origin):
             trace = paths[origin] + action
-            cases.append((trace, target.display()))
+            cases.append((origin, trace, target))
             if target not in paths:
                 paths[target] = trace
                 queue.append(target)
+    if (len(paths), len(cases)) != (29, 145):
+        raise AssertionError("review the reachable control graph and trace set")
     return paths, cases, missing
 
 

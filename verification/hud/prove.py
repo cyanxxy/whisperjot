@@ -1,8 +1,10 @@
-"""Exact-arithmetic invariants for the HUD clocks, placement, meter and Undo."""
+"""HUD clocks, placement, meter, Undo and deferred warning invariants."""
 
-from z3 import And, Bools, If, Implies, Ints, Not, Or, Real, Reals, ToInt
+from z3 import And, Bools, If, Implies, Int, Ints, Not, Or, Real, Reals, ToInt
 
 from verification.audio.prove import verify
+from verification.hud.controls import PROCESSING, enumerate_edges
+from verification.hud.notices import graph
 
 
 def display_time():
@@ -25,6 +27,18 @@ def display_time():
     verify("backward wall adjustment can produce a negative duration",
            And(valid, now - start == 30_000_000, step == -60_000_000),
            now + step - start >= 0, negative=True)
+    # ContinuousClock has its own arbitrary epoch. Duration.components
+    # splits whole seconds from the residual fraction before formatting.
+    epoch, seconds, fraction = Ints("epoch seconds fraction")
+    delta = (now + epoch) - (start + epoch)
+    split = And(valid, delta == seconds * 1_000_000 + fraction, fraction >= 0, fraction < 1_000_000)
+    verify("continuous duration components give the displayed seconds at any epoch",
+           split, seconds == elapsed)
+    verify("cancel cue uses the full duration even inside second zero", split,
+           (delta > 500_000) == Or(seconds > 0, fraction > 500_000))
+    verify("a wall-clock step can turn an accidental tap into an audible cancel",
+           And(valid, now - start <= 500_000, step > 0), now + step - start <= 500_000,
+           negative=True)
     animated, level, hint, tick = Bools("animated level hint tick")
     # OnCoordinatorChanged also draws when a hint changes, even with no meter.
     redraw = Or(hint, And(animated, tick), And(Not(animated), level))
@@ -34,6 +48,61 @@ def display_time():
     verify("unchanged reduced-motion display misses a second boundary",
            And(valid, Not(animated), Not(level), Not(hint), now - last == 1_100_000),
            shown == elapsed, negative=True)
+
+
+def processing():
+    # Project every reachable transition onto the two display decisions.
+    # Count callbacks independently, resetting the count on exit. This
+    # checks the visible status even if Frame.slow and display() disagree.
+    paths, edges, _ = enumerate_edges()
+    enabled = {a for a, trace, _ in edges if trace[-1] == "S"}
+    busy, old, available = Bools("busy old available")
+    states = Or(*[And(busy == (a.session in PROCESSING), old == (a.display() == "slow"),
+                      available == (a in enabled)) for a in paths])
+    verify("every processing layout permits the timer exactly until first display",
+           states, available == And(busy, Not(old)))
+    rows = {(a.display() == "slow", b.display() == "slow", b.session in PROCESSING,
+             trace[-1] == "S", b.preview != "empty", trace[-1] in "VKE")
+            for a, trace, b in edges}
+    new, fired, preview, edit = Bools("new fired preview edit")
+    relation = Or(*[And(old == a, new == b, busy == c, fired == d, preview == e, edit == f)
+                    for a, b, c, d, e, f in rows])
+    # At rest the count and the visible bit both start at zero.
+    count = Int("count")
+    step = And(relation, count == If(old, 1, 0))
+    updated = If(busy, count + If(fired, 1, 0), 0)
+    verify("at most one slow callback per processing run and none hidden",
+           step, updated == If(new, 1, 0))
+    verify("changing or clearing a preview preserves the processing status",
+           And(relation, edit), And(busy, old == new))
+    verify("advancing processing cannot hide a delivered slow status",
+           And(relation, old, busy, Not(edit)), new)
+    verify("leaving processing clears the slow status",
+           And(relation, old, Not(busy)), Not(new))
+    verify("a compact-only status loses a slow callback behind a preview",
+           And(step, preview, fired), updated == If(And(new, Not(preview)), 1, 0), negative=True)
+    verify("restarting the timer on a stage change breaks the display invariant",
+           And(step, old, busy, Not(edit)), updated == 0, negative=True)
+
+
+def correction_hold():
+    # Exact microseconds on the continuous clock. A later dismissal may
+    # be delayed arbitrarily. No new correction supersedes this one.
+    start, hold, done, dismiss, step = Ints("start hold done dismiss step")
+    valid = And(hold >= 0, done >= start)
+    deadline = start + hold
+    delay = If(done < deadline, deadline - done, 0)
+    result = done + delay
+    verify("a correction defers the result by at most its original hold",
+           valid, And(delay >= 0, delay <= hold, result == If(done >= deadline, done, deadline)))
+    verify("an empty preview is ignored exactly while the result must wait",
+           valid, (done < deadline) == (delay > 0))
+    verify("the hold cannot block a pending warning at result dismissal",
+           And(valid, dismiss >= result), dismiss >= deadline)
+    verify("a backward wall step before completion can extend the whole hold",
+           And(valid, step < 0, done < deadline), deadline - (done + step) <= hold, negative=True)
+    verify("a backward wall step after completion can strand a pending warning",
+           And(valid, step < 0, dismiss > result), dismiss + step >= deadline, negative=True)
 
 
 def placement():
@@ -94,10 +163,73 @@ def undo():
            And(inserted == 1, actions == 1) == And(n == 1, inserted == 1))
     verify("an existing learned entry can survive Undo", And(valid, n == 1, casing == 1),
            inserted == 1, negative=True)
+    # The label names the headline and counts other IDs, even when an
+    # existing ID has two field edits or is included in both batches.
+    other, shared = Ints("other shared")
+    merge = And(valid, other > 0, shared >= 0, shared <= n, shared <= other)
+    more = (n - 1) + (other - shared)
+    verify("a merged Undo names one term only for two matching singleton batches",
+           merge, (more == 0) == And(n == 1, other == 1, shared == 1))
+    verify("Undo label counts the union of affected IDs, including edits to both fields",
+           And(merge, more > 0), more + 1 == actions - both + other - shared)
+    verify("counting operations instead of IDs overstates a two-field Undo",
+           And(valid, both > 0), actions == n, negative=True)
+
+
+def notices():
+    # Project each reachable edge onto one arbitrarily chosen warning.
+    # Position zero means absent, position one is next to display.
+    positions = set()
+    for before, trace, after in graph():
+        event = trace[-1]
+        for reason in "MG":
+            opportunity = event in "CD"
+            positions.add((before.warnings.find(reason) + 1, after.warnings.find(reason) + 1,
+                           event.upper() == reason, opportunity, opportunity and after.visible == reason))
+
+    def edge(old, new, offered, ready, shown):
+        return Or(*[And(old == a, new == b, offered == int(c), ready == int(d), shown == int(e))
+                    for a, b, c, d, e in sorted(positions)])
+
+    old, new, offered, ready, shown = Ints("old new offered ready shown")
+    relation = edge(old, new, offered, ready, shown)
+    # Ghost counters count distinct admissions, not repeated offers while
+    # already pending. Both start at zero with the empty queue.
+    admitted, displayed = Ints("admitted displayed")
+    owed = If(old > 0, 1, 0)
+    admit = If(And(offered == 1, old == 0), 1, 0)
+    balance = admitted - displayed + admit - shown
+    induction = And(relation, displayed >= 0, admitted - displayed == owed)
+    verify("HUD warning balance is initially zero", And(old == 0, admitted == 0, displayed == 0),
+           admitted - displayed == owed)
+    verify("each accepted warning is either displayed once or still pending",
+           induction, balance == If(new > 0, 1, 0))
+    verify("both warning kinds fit in two queue positions", relation,
+           And(old >= 0, old <= 2, new >= 0, new <= 2))
+    verify("new offers and intervening recordings never move a warning back",
+           And(relation, old > 0, ready == 0), And(new == old, shown == 0))
+    verify("each eligible dismissal or cancel advances the oldest warning first",
+           And(relation, old > 0, ready == 1), And(new == old - 1, (shown == 1) == (old == 1)))
+    # With no deadline on the next eligible dismissal, the bound is on
+    # opportunities, not seconds. Intervening steps preserve the rank.
+    final, offered_again, shown_again = Ints("final offered_again shown_again")
+    verify("two display opportunities suffice despite intervening offers",
+           And(relation, old > 0, ready == 1, edge(new, final, offered_again, 1, shown_again)),
+           And(shown + shown_again == 1, final == 0))
+    verify("dropping a waiting warning on an unrelated offer breaks balance",
+           And(induction, old > 0, ready == 0, offered == 0), balance == 0, negative=True)
+    verify("letting a learned toast bypass a warning breaks progress",
+           And(relation, old == 2, ready == 1), If(ready == 1, old, new) < old, negative=True)
+    verify("counting a duplicate offer as a second admission breaks balance",
+           And(induction, old > 0, offered == 1), admitted + 1 - displayed == If(new > 0, 1, 0),
+           negative=True)
 
 
 if __name__ == "__main__":
     display_time()
+    processing()
+    correction_hold()
     placement()
     meter()
     undo()
+    notices()

@@ -15,7 +15,10 @@ struct EarconPlayer {
 }
 
 enum JotMotion {
-    enum Dwell { static let learnedToast = 3.0 }
+    enum Dwell {
+        static let learnedToast = 3.0
+        static let missingWords = 5.0
+    }
 }
 
 @main
@@ -39,7 +42,8 @@ final class Pill {
     private var isAtRest = true
     private var consecutiveSilentSessions = 0
     private var pillIsResting = true
-    private var correctionHoldUntil = Date.distantPast
+    private var correctionHoldUntil = ContinuousClock.now
+    private var pendingWarnings: [String] = []
     private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
     private var pendingLearned: Learned?
     private var shownLearned: Learned?

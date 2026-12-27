@@ -137,7 +137,10 @@ enum JotUI {
         static let checkSize: CGFloat = 20
         static let checkStroke: CGFloat = 2.5
         /// The timer fades in once a hold-to-talk dictation has run this long.
-        static let timerAppearsAfter: TimeInterval = 10
+        static let timerAppearsAfter: Duration = .seconds(10)
+        static let previewWidth: CGFloat = 520
+        static let processingWidth: CGFloat = 132
+        static let slowProcessingWidth: CGFloat = 220
     }
 
     // MARK: - Settings window

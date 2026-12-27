@@ -50,6 +50,7 @@ final class EditLearningCoordinator {
 }
 
 @MainActor enum Clock {
+    static var instant = ContinuousClock.now
     static var now = Date(timeIntervalSinceReferenceDate: 1_000_000)
 }
 
@@ -64,13 +65,15 @@ final class EditLearningCoordinator {
 
 @MainActor enum Observed {
     static var parts = Set<String>()
+    static var message: String?
+    static func notice(_ text: String) -> String { message = text; return text }
     static var undo: (() -> Void)?
     static var stop: (() -> Void)?
     static var undoLabel = ""
     static func observeUndo(_ action: @escaping () -> Void) -> () -> Void { undo = action; return action }
     static func observeStop(_ action: @escaping () -> Void) -> () -> Void { stop = action; return action }
     static func action(_ label: String) -> String { undoLabel = label; return label }
-    static func reset() { parts = []; stop = nil; undo = nil; undoLabel = "" }
+    static func reset() { parts = []; message = nil; stop = nil; undo = nil; undoLabel = "" }
 }
 
 @main @MainActor
@@ -79,6 +82,10 @@ final class HUD {
     var model = PillModel()
     private var hud: HUD { self }
     private var coordinator: HUD { self }
+    private var queue: HUD { self }
+    enum Missing { case modelStoppedEarly, microphoneDroppedOut }
+    var onWordsMissing: ((Missing) -> Void)?
+    var onDrained: ((Int) -> Void)?
     private var warmEngines: HUD { self }
     var previousState = DictationState.idle
     var state = DictationState.idle
@@ -87,13 +94,14 @@ final class HUD {
     var headset = false, waitingForMicrophone = false, idleEnabled = true
     var keyProblem: DictationFailure?
     var pendingLearned: Learned?, shownLearned: Learned?
+    var pendingWarnings: [String] = []
     var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
     var lastResult: String? = "two words"
     var consecutiveSilentSessions = 0
     var queuedForSleep = false
     var lastSilenceReason = SilenceReason.noSpeech
-    var sessionStartedAt: Date?
-    var correctionHoldUntil = Date.distantPast
+    var sessionStartedAt: ContinuousClock.Instant?
+    var correctionHoldUntil = Clock.instant
     var elapsedTask: Alarm?, dismissTask: Alarm?, slowTask: Alarm?, correctionClear: Alarm?, correctionDeferral: Alarm?
     func repositionToActiveScreen() {}
     func refreshStatus(for state: DictationState = .idle) {}
@@ -149,7 +157,7 @@ final class HUD {
                     let p = recording(locked: locked, headset: true)
                     p.microphoneIsHearing()
                     if live { p.model.partial = "a temporary guess" }
-                    Clock.now.addTimeInterval(elapsed)
+                    Clock.instant += .seconds(elapsed)
                     p.elapsedTask?.fire()
                     let view = p.draw()
                     precondition(view.interactive == locked && (Observed.stop != nil) == locked)
@@ -166,7 +174,7 @@ final class HUD {
             for hint in hints {
                 let p = recording(locked: true)
                 if live { p.model.partial = "a temporary guess" }
-                Clock.now.addTimeInterval(hint == hints[1] ? 540 : 12)
+                Clock.instant += .seconds(hint == hints[1] ? 540 : 12)
                 p.elapsedTask?.fire()
                 p.coach(hint)
                 let v = p.draw()
@@ -185,9 +193,9 @@ final class HUD {
 
     static func clockAndSlow() {
         let p = recording(locked: true)
-        let origin = Clock.now
+        let origin = Clock.instant
         for half in 0...1200 {
-            Clock.now = origin.addingTimeInterval(Double(half) / 2)
+            Clock.instant = origin + .milliseconds(500 * half)
             p.elapsedTask?.fire()
             let seconds = half / 2
             let expected = "\(seconds / 60):" + (seconds % 60 < 10 ? "0" : "") + "\(seconds % 60)"
@@ -196,11 +204,24 @@ final class HUD {
         var jumps = 0
         for jump in [-120, -60, -1, 0, 1, 60, 120] {
             let probe = recording(locked: true)
+            Clock.instant += .seconds(30)
             Clock.now.addTimeInterval(Double(30 + jump))
             probe.elapsedTask?.fire()
             if probe.draw().probeTime != "0:30" { jumps += 1 }
         }
         check("elapsed duration after a wall-clock adjustment", jumps, of: 7)
+
+        var wrongCue = 0
+        for jump in [-120, 0, 120] {
+            for ms in [499, 500, 501] {
+                let probe = recording(locked: false)
+                Clock.instant += .milliseconds(ms)
+                Clock.now.addTimeInterval(Double(jump) + Double(ms) / 1000)
+                probe.handle(.cancel)
+                if probe.earcons.cues.contains(.cancel) != (ms > 500) { wrongCue += 1 }
+            }
+        }
+        check("cancel cue at the half-second boundary", wrongCue, of: 9)
 
         var missing = 0
         for stage in 0...2 {
@@ -212,7 +233,7 @@ final class HUD {
                 if stage == 2 { probe.handle(.transcriptReady) }
                 _ = probe.draw()
                 precondition(!Observed.parts.contains("slow"))
-                Clock.now.addTimeInterval(3)
+                Clock.instant += .seconds(3)
                 probe.slowTask?.fire()
                 precondition(probe.slowTask?.interval == .seconds(3) && probe.model.slow)
                 _ = probe.draw()
@@ -223,41 +244,47 @@ final class HUD {
     }
 
     static func undo() {
-        var bad = 0
-        for count in 1...3 {
+        var bad = 0, cases = 0
+        // The extra two-offer run uses the same ID twice. Creation wins
+        // over later field edits, otherwise both edits apply to that ID.
+        for (count, repeatFirst) in [(1, false), (2, false), (3, false), (2, true)] {
             for code in 0..<(1 << (count * 2)) {
+                cases += 1
                 let p = recording(locked: true)
                 let entries = (0..<count).map { DictionaryEntry(term: "Example\($0)") }
-                var learned = Learned(entries: entries)
-                var remove = Set<UUID>()
-                for (i, entry) in entries.enumerated() {
+                var remove = Set<UUID>(), casing = Set<UUID>(), spelling = Set<UUID>()
+                for i in 0..<count {
+                    let entry = entries[repeatFirst ? 0 : i]
                     let action = (code >> (2 * i)) & 3
+                    let turnsOnCasing = action & 1 != 0
+                    let addsSpelling = action & 2 != 0
                     if action == 0 { remove.insert(entry.id) }
-                    if action & 1 != 0 { learned.casingTurnedOn.insert(entry.id) }
-                    if action & 2 != 0 { learned.misspellingAdded.insert(entry.id) }
-                }
-                for entry in entries {
-                    let ids: Set<UUID> = [entry.id]
+                    if turnsOnCasing { casing.insert(entry.id) }
+                    if addsSpelling { spelling.insert(entry.id) }
                     p.showLearned(Learned(entries: [entry],
-                                          casingTurnedOn: learned.casingTurnedOn.intersection(ids),
-                                          misspellingAdded: learned.misspellingAdded.intersection(ids)))
+                                          casingTurnedOn: turnsOnCasing ? [entry.id] : [],
+                                          misspellingAdded: addsSpelling ? [entry.id] : []))
                     precondition(p.model.state == .listening(locked: true))
                 }
                 p.handle(.cancel)
-                precondition(p.shownLearned == learned)
+                let unique = repeatFirst ? [entries[0]] : entries
+                precondition(p.shownLearned?.entries == unique)
                 let v = p.draw()
                 precondition(v.interactive && !Observed.undoLabel.isEmpty && Observed.undo != nil)
-                let claim = Observed.undoLabel
+                let claim = Observed.undoLabel, announcement = v.probeLabel
                 Observed.undo?()
-                precondition(p.learning.removed == remove && p.learning.casing == learned.casingTurnedOn
-                             && p.learning.spelling == learned.misspellingAdded)
-                // A label promising only the removal of one word must describe
-                // exactly that effect, even when the visible toast merged edits.
-                if claim == "Undo — remove Example0 from your dictionary"
-                    && (remove != [entries[0].id] || count != 1) { bad += 1 }
+                precondition(p.learning.removed == remove && p.learning.casing == casing.subtracting(remove)
+                             && p.learning.spelling == spelling.subtracting(remove))
+                let affected = p.learning.removed.union(p.learning.casing).union(p.learning.spelling)
+                let expected = affected.count == 1
+                    ? "Undo dictionary changes for Example0"
+                    : "Undo changes to \(affected.count) dictionary entries"
+                let headline = unique.count == 1
+                    ? "Learned Example0" : "Learned Example0 and \(unique.count - 1) more"
+                if claim != expected || announcement != headline { bad += 1 }
             }
         }
-        check("Undo action matches its accessibility label", bad, of: 84)
+        check("Undo action matches its accessibility label", bad, of: cases)
     }
 
     static func oldCallbacks() {
@@ -275,7 +302,7 @@ final class HUD {
                         if kind == 3 {
                             p.handle(.audioFinalized)
                             p.handle(.transcriptReady)
-                            p.correctionHoldUntil = Clock.now.addingTimeInterval(1.5)
+                            p.holdCorrection(1.5)
                             p.handle(.inserted)
                             old = p.correctionDeferral
                         }
@@ -288,9 +315,10 @@ final class HUD {
                     }
                     let before = p.model.state
                     let cues = p.earcons.cues
+                    Clock.instant += .seconds(4)
                     Clock.now.addTimeInterval(4)
                     old?.fire()
-                    if p.model.state != before || p.model.slow || p.model.elapsed != 0 || p.earcons.cues != cues {
+                    if p.model.state != before || p.model.slow || p.model.elapsed != .zero || p.earcons.cues != cues {
                         lost += 1
                     }
                     cases += 1
@@ -300,14 +328,56 @@ final class HUD {
         check("cancelled timers across a new recording", lost, of: cases)
     }
 
+    // Warming and held can look alike, as can all three processing stages.
+    // Dismissal returns the display to rest while the core stays terminal.
+    private var session: String {
+        let headsetSuffix = waitingForMicrophone ? "+headset" : ""
+        switch state {
+        case .idle, .cancelled: return "rest"
+        case .warming: return "warming" + headsetSuffix
+        case .recording(let locked): return (locked ? "locked" : "held") + headsetSuffix
+        case .finalizing: return "finalizing"
+        case .transcribing: return "transcribing"
+        case .inserting: return "inserting"
+        case .done(.inserted): return pillIsResting ? "rest" : "success"
+        case .failed: return pillIsResting ? "rest" : "error"
+        case .done: return "unexpected outcome"
+        }
+    }
+
+    private func matches(_ phase: Substring, _ expected: Substring, _ preview: Substring) -> Bool {
+        let view = draw()
+        let output: String
+        switch model.state {
+        case .idleDot: output = "rest"
+        case .listening(let locked): output = locked ? "locked" : "held"
+        case .processing:
+            output = Observed.parts.contains("slow") ? "slow" : "processing"
+            guard view.probeLabel == (expected == "slow" ? "Still working…" : "Processing"),
+                  slowTask != nil, slowTask?.cancelled == false else { return false }
+        case .notice(_, let locked): output = locked ? "lockedNotice" : "notice"
+        case .success: output = "success"
+        case .error: output = "error"
+        default: return false
+        }
+        let needsStop = expected == "locked" || expected == "lockedNotice"
+        return session == phase && output == expected && model.slow == (expected == "slow")
+            && (Observed.stop != nil) == needsStop && (!needsStop || view.interactive)
+            && Observed.parts.contains("live") == (preview == "live")
+            && Observed.parts.contains("correction") == (preview == "correction")
+    }
+
     static func edges() {
-        var count = 0
+        var count = 0, lost = 0
         while let row = readLine() {
             let pair = row.split(separator: " ")
-            precondition(pair.count == 2)
+            precondition(pair.count == 7)
             let p = HUD()
             p.bind()
-            for event in pair[0] {
+            var matches = true
+            for (index, event) in pair[0].enumerated() {
+                if index == pair[0].count - 1 { matches = p.matches(pair[1], pair[2], pair[3]) }
+                let timer = p.slowTask
                 switch event {
                 case "A", "B": p.headset = event == "B"; p.handle(.hotkeyBegin)
                 case "R": p.handle(.engineStarted)
@@ -315,44 +385,197 @@ final class HUD {
                 case "L": p.handle(.lockIn)
                 case "N": p.coach("Mic changed — kept recording")
                 case "D": p.dismissTask?.fire()
-                case "S": p.slowTask?.fire()
+                case "S": Clock.instant += .seconds(3); timer?.fire()
                 case "C": p.handle(.cancel)
                 case "F": p.handle(.finalize)
                 case "T": p.handle(.audioFinalized)
                 case "I": p.handle(.transcriptReady)
                 case "U": p.handle(.inserted)
+                case "Z": p.handle(p.state == .finalizing ? .noAudioCaptured : .transcriptFailed(.network))
+                case "V", "K":
+                    p.clearCorrection()
+                    p.model.partial = "a temporary guess"
+                    if event == "K" {
+                        p.model.corrected = "a guess"
+                        p.model.correction = TranscriptDiff.segments(verbatim: p.model.partial, cleaned: p.model.corrected)
+                    }
+                case "E": p.clearCorrection()
                 case "X":
                     _ = p.draw()
                     precondition(Observed.stop != nil)
                     Observed.stop?()
                 default: preconditionFailure("unscripted event")
                 }
+                if let timer {
+                    if p.state.isTerminal {
+                        precondition(timer.cancelled && p.slowTask == nil, row)
+                        timer.fire() // a late wake must not resurrect the status
+                    } else {
+                        precondition(timer === p.slowTask, row)
+                    }
+                }
             }
-            _ = p.draw()
-            let output: String
-            switch p.model.state {
-            case .idleDot: output = "rest"
-            case .listening(let locked): output = locked ? "locked" : "held"
-            case .processing: output = Observed.parts.contains("slow") ? "slow" : "processing"
-            case .notice(_, let locked): output = locked ? "lockedNotice" : "notice"
-            case .success: output = "success"
-            default: preconditionFailure(row)
+            if !matches || !p.matches(pair[4], pair[5], pair[6]) {
+                if lost == 0 { print("First control mismatch: \(row)") }
+                lost += 1
             }
-            precondition(output == pair[1] && (Observed.stop != nil) == (output == "locked" || output == "lockedNotice"), row)
             count += 1
         }
         precondition(count > 0)
-        print("PASS Mac HUD state and controls on \(count) model edges")
+        check("state and controls on model edges", lost, of: count)
     }
 
     static func main() {
+        if CommandLine.arguments.contains("--notices") {
+            notices()
+            if failures > 0 { exit(1) }
+            return
+        }
         edges()
         Placement.check()
         controls()
         clockAndSlow()
+        correctionDeadlines()
         undo()
         oldCallbacks()
         print("Mac HUD: 1201 half-second positions and 32 listening layouts")
         if failures > 0 { exit(1) }
+    }
+}
+
+extension HUD {
+    private func send(_ action: Character) {
+        switch action {
+        case "B":
+            let stale = [dismissTask, correctionDeferral]
+            startHandsFree()
+            for alarm in stale { alarm?.fire() }
+        case "F":
+            handle(.finalize)
+            handle(.audioFinalized)
+            handle(.transcriptReady)
+        case "P", "M", "G", "p", "m", "g":
+            if action.isLowercase { holdCorrection(1) }
+            // The coordinator has finished but its queued UI transition has
+            // not yet run when the missing-words callback is delivered.
+            guard let next = DictationStateMachine.transition(state, on: .inserted) else {
+                preconditionFailure("result outside insertion")
+            }
+            state = next
+            if action.uppercased() == "M" { onWordsMissing?(.modelStoppedEarly) }
+            if action.uppercased() == "G" { onWordsMissing?(.microphoneDroppedOut) }
+            transition(to: state)
+        case "H": Clock.instant += .seconds(1); correctionDeferral?.fire()
+        case "C": handle(.cancel)
+        case "L": showLearned(Learned(entries: [DictionaryEntry(term: "Example")]))
+        case "N": onDrained?(1)
+        case "D": dismissTask?.fire()
+        default: preconditionFailure("unknown notice event")
+        }
+    }
+
+    // Apple SwiftUI ImageRenderer.cgImage and accessibilityLabel(_:)
+    // checked 2026-12-27. Compare the constructed Text and the supplied
+    // accessibility description independently of the pending slots.
+    private func displayed() -> String {
+        let view = draw()
+        switch model.state {
+        case .idleDot where idleEnabled, .hidden where !idleEnabled: return "idle"
+        case .listening(true) where Observed.stop != nil && view.interactive: return "locked"
+        case .processing: return state.isTerminal ? "hold" : "inserting"
+        case .success: return "result"
+        case .learned where Observed.undo != nil && view.interactive: return "learned"
+        case .notice(let message, false):
+            guard Observed.message == message, view.probeLabel == message else { return "label mismatch" }
+            return Self.kind(message)
+        default: return "wrong controls"
+        }
+    }
+
+    private static func kind(_ message: String) -> String {
+        switch message {
+        case "Some words may be missing — the recording is in History": return "M"
+        case "The mic dropped out for a moment — check the text": return "G"
+        case "Your queued dictation is ready — it's in History": return "background"
+        default: return "unknown notice"
+        }
+    }
+
+    private func snapshot(_ visible: String) -> String {
+        var fields = [visible] + pendingWarnings.map { Self.kind($0) }
+        if pendingLearned != nil { fields.append("learned") }
+        if let notice = pendingNotice { fields.append(Self.kind(notice.message)) }
+        return fields.joined(separator: ",")
+    }
+
+    static func correctionDeadlines() {
+        var cases = 0, wrongDelay = 0, lost = 0, wrongPreview = 0
+        for reason: Character in ["M", "G"] {
+            for elapsed in [0, 500, 1500, 2000] {
+                for before in [-120, 0, 120] {
+                    for after in [-120, 0, 120] {
+                        let p = recording(locked: true)
+                        p.send("F")
+                        p.preview("temporary words")
+                        p.holdCorrection(1.5)
+                        Clock.instant += .milliseconds(elapsed)
+                        Clock.now.addTimeInterval(Double(elapsed) / 1000 + Double(before))
+                        let remaining = max(0, 1500 - elapsed)
+                        p.preview("")
+                        if p.model.partial.isEmpty != (remaining == 0) { wrongPreview += 1 }
+                        p.send(reason)
+                        let deferred = p.correctionDeferral
+                        let frame = p.displayed()
+                        Clock.instant += .milliseconds(remaining)
+                        Clock.now.addTimeInterval(Double(remaining) / 1000 + Double(after))
+                        deferred?.fire()
+                        if frame != (remaining > 0 ? "hold" : "result")
+                            || (deferred?.interval ?? .zero) != .milliseconds(remaining) {
+                            wrongDelay += 1
+                        }
+                        Clock.instant += .milliseconds(700)
+                        Clock.now.addTimeInterval(0.7)
+                        p.send("D")
+                        if p.displayed() != String(reason) || !p.pendingWarnings.isEmpty { lost += 1 }
+                        cases += 1
+                    }
+                }
+            }
+        }
+        check("preview clear across clock changes", wrongPreview, of: cases)
+        check("correction delay across clock changes", wrongDelay, of: cases)
+        check("warning delivered after correction and dismissal", lost, of: cases)
+    }
+
+    static func notices() {
+        var count = 0, failed = 0
+        while let row = readLine() {
+            let parts = row.split(separator: " ")
+            precondition(parts.count == 5)
+            guard let edge = parts[0].last else { preconditionFailure("empty trace") }
+            for enabled in [false, true] {
+                let p = HUD()
+                p.idleEnabled = enabled
+                p.bind()
+                p.transition(to: .idle)
+                for event in parts[0].dropLast() { p.send(event) }
+                let before = p.snapshot(p.displayed())
+                p.send(edge)
+                let visible = p.displayed()
+                let after = p.snapshot(visible)
+                var seen = [visible]
+                for event in parts[3] where event != "-" {
+                    p.send(event)
+                    seen.append(p.displayed())
+                }
+                if before != parts[1] || after != parts[2] || seen.joined(separator: ",") != parts[4] {
+                    if failed == 0 { print("First notice mismatch: \(row), got \(before) → \(after), \(seen)") }
+                    failed += 1
+                }
+                count += 1
+            }
+        }
+        precondition(count > 0)
+        check("warning order and accessibility", failed, of: count)
     }
 }

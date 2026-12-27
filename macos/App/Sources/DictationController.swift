@@ -42,7 +42,9 @@ final class DictationController {
     private var cancellables: Set<AnyCancellable> = []
 
     private var previousState: DictationState = .idle
-    private var sessionStartedAt: Date?
+    // Apple ContinuousClock and Instant.duration(to:), checked 2026-12-27.
+    // The timer and cancel cue must agree even if the wall clock changes.
+    private var sessionStartedAt: ContinuousClock.Instant?
     /// Bluetooth: the key is down but the headset's mic is not open yet.
     private var waitingForMicrophone = false
     private var elapsedTask: Task<Void, Never>?
@@ -515,7 +517,8 @@ final class DictationController {
             case .modelStoppedEarly: "Some words may be missing — the recording is in History"
             case .microphoneDroppedOut: "The mic dropped out for a moment — check the text"
             }
-            self?.pendingNotice = (message, 5.0, nil)
+            guard let self, !pendingWarnings.contains(message) else { return }
+            pendingWarnings.append(message)
         }
 
         let scanner = RecoveryScanner(store: historyStore, transcription: transcriptionService)
@@ -713,7 +716,9 @@ final class DictationController {
     /// Matches GeminiSweep's duration — the finished sentence stays up exactly
     /// as long as the sweep across it takes.
     private static let correctionHold: TimeInterval = 1.5
-    private var correctionHoldUntil = Date.distantPast
+    // Keep the hold and the warning queue on the same clock as Task.sleep.
+    // Apple ContinuousClock.Instant.advanced(by:) and Task.sleep(for:), 2026-12-27.
+    private var correctionHoldUntil = ContinuousClock.now
     private var correctionDeferral: Task<Void, Never>?
     private var correctionClear: Task<Void, Never>?
 
@@ -754,7 +759,7 @@ final class DictationController {
                 // whole treatment exists for is never actually seen. How long the
                 // finished sentence stays on screen is a display decision, so the
                 // display layer makes it: ignore the clear until the sweep is done.
-                if text.isEmpty, Date() < self.correctionHoldUntil { return }
+                if text.isEmpty, ContinuousClock.now < self.correctionHoldUntil { return }
                 self.hud.model.partial = text
             }
             .store(in: &cancellables)
@@ -775,7 +780,7 @@ final class DictationController {
                 } else {
                     CorrectionView.total + 0.35
                 }
-                self.correctionHoldUntil = Date().addingTimeInterval(hold)
+                self.correctionHoldUntil = ContinuousClock.now.advanced(by: .seconds(hold))
                 // Clear it ourselves once the sweep has run, so the pill does not
                 // carry the last dictation's words into the next one.
                 self.correctionClear?.cancel()
@@ -832,12 +837,12 @@ final class DictationController {
             learning.dictationWillBegin()
             correctionDeferral?.cancel()
             correctionDeferral = nil
-            correctionHoldUntil = .distantPast
+            correctionHoldUntil = ContinuousClock.now
             // The last dictation's words must not wait out their hold in this one.
             correctionClear?.cancel()
             correctionClear = nil
             clearCorrection()
-            sessionStartedAt = Date()
+            sessionStartedAt = ContinuousClock.now
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
             waitingForMicrophone = FirstBufferWatchdog.cueWaitsForAudio()
@@ -870,11 +875,11 @@ final class DictationController {
             }
             // The text has already landed; only defer the pill if a live
             // correction sweep is still playing across it.
-            let remaining = correctionHoldUntil.timeIntervalSinceNow
-            if remaining > 0 {
+            let remaining = ContinuousClock.now.duration(to: correctionHoldUntil)
+            if remaining > .zero {
                 correctionDeferral?.cancel()
                 correctionDeferral = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(remaining))
+                    try? await Task.sleep(for: remaining)
                     guard !Task.isCancelled else { return }
                     self?.handleOutcome(outcome)
                 }
@@ -886,7 +891,7 @@ final class DictationController {
             clearSlowTimer()
             stopElapsedTimer()
             // Short accidental taps stay silent; deliberate cancels get the soft damp.
-            if let startedAt = sessionStartedAt, Date().timeIntervalSince(startedAt) > 0.5 {
+            if let startedAt = sessionStartedAt, startedAt.duration(to: ContinuousClock.now) > JotMotion.silentCancelWindow {
                 earcons.play(.cancel)
             }
             setPill(.idleDot)
@@ -961,12 +966,12 @@ final class DictationController {
         }
     }
 
-    /// Notices and learned-word toasts about background events wait until the
-    /// pill returns to rest (`.idleDot` / `.hidden`), never overwriting a live
-    /// session, terminal check, error chip, or visible Undo toast.
+    // Keep one of each missing-words warning in arrival order. A background
+    // completion or another quick dictation must not erase the first warning.
+    private var pendingWarnings: [String] = []
     private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
     private var pendingLearned: EditLearningCoordinator.Learned?
-    /// What Undo on the visible toast would remove.
+    /// The batch targeted by Undo on the visible toast.
     private var shownLearned: EditLearningCoordinator.Learned?
 
     private var pillIsResting: Bool {
@@ -991,11 +996,12 @@ final class DictationController {
         drainDeferredPill()
     }
 
-    /// Shows the next queued learned toast (first) or background notice once
-    /// both the session and the pill are quiet.
+    /// Warn about incomplete text before learning or background updates.
     private func drainDeferredPill() {
-        guard coordinator.state.isAtRest, pillIsResting, Date() >= correctionHoldUntil else { return }
-        if let learned = pendingLearned {
+        guard coordinator.state.isAtRest, pillIsResting, ContinuousClock.now >= correctionHoldUntil else { return }
+        if !pendingWarnings.isEmpty {
+            showNotice(pendingWarnings.removeFirst(), for: JotMotion.Dwell.missingWords, sound: nil)
+        } else if let learned = pendingLearned {
             pendingLearned = nil
             shownLearned = learned
             setPill(.learned(term: learned.headline, more: learned.entries.count - 1))
@@ -1085,13 +1091,13 @@ final class DictationController {
     // MARK: - Timers
 
     private func startElapsedTimer() {
-        hud.model.elapsed = 0
+        hud.model.elapsed = .zero
         elapsedTask?.cancel()
         elapsedTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self, let startedAt = self.sessionStartedAt else { return }
-                self.hud.model.elapsed = Date().timeIntervalSince(startedAt)
+                self.hud.model.elapsed = startedAt.duration(to: ContinuousClock.now)
             }
         }
     }

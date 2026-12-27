@@ -1,8 +1,9 @@
 # Delivery messages and missing words
 
 Two messages can leave the user with the wrong impression. Both apps can
-report a successful copy after a refused clipboard write. They can also
-lose a warning about missing words when another recording finishes.
+report a successful copy after a refused clipboard write. Windows can also
+lose a warning about missing words when another recording finishes. The
+[Mac warning queue](../hud/README.md#mac-warning-order) now preserves it.
 
 ## A failed copy can look successful
 
@@ -83,7 +84,7 @@ recording can finish while the current dictation's result is still visible.
    Two more dismissals do not produce the missing-words warning.
 
 The [Mac controller](../../macos/App/Sources/DictationController.swift)
-uses a single pending notice. The
+originally used a single pending notice. The
 [Windows holder](../../windows/src/WhisperJot.Core/Presentation/BackgroundNotices.cs)
 explicitly gives the newest notice priority. That policy conflicts with
 the warning requirement when the newer message concerns another recording.
@@ -98,8 +99,10 @@ with a [controlled dispatcher and renderer](PillTests.cs). Each uses
 two loss reasons, three outcomes (inserted, copied or held for a secure
 field), and either no competing completion or one successful drain.
 All six isolated cases per platform displayed the warning once. All
-six competing cases per platform lost it. The initial result remained
-visible until dismissed.
+six competing cases per platform originally lost it. The initial result
+remained visible until dismissed. With the Mac fix, all twelve Mac cases
+display the warning once. Each competing case then displays the queued
+result. Windows still loses the warning in the six competing cases.
 
 The [recording display checks](../hud/README.md) follow timers and Stop
 actions into the SwiftUI view and the Windows window code. They also

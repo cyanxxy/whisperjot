@@ -58,8 +58,12 @@ enum JotMotion {
     /// Onboarding celebration (§5 S7): how long the confetti flies.
     static let confettiDuration: TimeInterval = 1.4
 
+    /// Accidental taps shorter than this (or exactly as long) cancel silently.
+    static let silentCancelWindow: Swift.Duration = .milliseconds(500)
+
     /// How long a transient pill message stays up, in seconds.
     enum Dwell {
+        static let missingWords: TimeInterval = 5.0
         /// "Learned 'X' · Undo": long enough to reach the button, short enough
         /// not to sit over the user's work.
         static let learnedToast: TimeInterval = 3.0

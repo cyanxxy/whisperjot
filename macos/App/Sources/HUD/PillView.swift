@@ -46,7 +46,16 @@ struct PillView: View {
             default: AccessibilityNotification.Announcement(accessibilityDescription).post()
             }
         }
+        // SwiftUI onChange and AccessibilityNotification.Announcement, checked
+        // 2026-12-27. The slow threshold doesn't change the processing state.
+        .onChange(of: model.slow) { _, slow in
+            if slow, model.state == .processing {
+                AccessibilityNotification.Announcement(Self.slowMessage).post()
+            }
+        }
     }
+
+    private static let slowMessage = "Still working…"
 
     private var hasInteractiveControls: Bool {
         switch model.state {
@@ -95,7 +104,7 @@ struct PillView: View {
                 .padding(.vertical, 20) // stable panel hit area
 
         case .listening(let locked):
-            pillSurface(width: model.partial.isEmpty ? (locked ? 268 : 200) : 520) {
+            pillSurface(width: model.partial.isEmpty ? (locked ? 268 : 200) : JotUI.Pill.previewWidth) {
                 HStack(spacing: JotUI.Spacing.s) {
                     if locked {
                         Image(systemName: "lock.fill")
@@ -118,24 +127,19 @@ struct PillView: View {
             .animation(withinState, value: model.partial.isEmpty)
 
         case .processing:
-            if model.partial.isEmpty {
-                pillSurface(width: model.slow ? 220 : 132) {
-                    HStack(spacing: JotUI.Spacing.s) {
-                        WaveformView(level: 0, processing: true)
-                        if model.slow {
-                            Text("Still working…")
-                                .font(JotUI.TypeScale.label())
-                                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                                .transition(.opacity)
-                        }
+            let compactWidth = model.slow ? JotUI.Pill.slowProcessingWidth : JotUI.Pill.processingWidth
+            pillSurface(width: model.partial.isEmpty ? compactWidth : JotUI.Pill.previewWidth) {
+                HStack(spacing: JotUI.Spacing.s) {
+                    WaveformView(level: 0, processing: true)
+                    if model.slow {
+                        // Reserve space for the status even with a long live preview.
+                        Text(Self.slowMessage)
+                            .font(JotUI.TypeScale.label())
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                            .fixedSize()
+                            .transition(.opacity)
                     }
-                }
-                .animation(withinState, value: model.slow)
-            } else {
-                pillSurface(width: 520) {
-                    HStack(spacing: JotUI.Spacing.s) {
-                        WaveformView(level: 0, processing: true)
-                            .frame(width: 34)
+                    if !model.partial.isEmpty {
                         if model.correction.isEmpty {
                             partialText
                         } else {
@@ -146,6 +150,7 @@ struct PillView: View {
                     }
                 }
             }
+            .animation(withinState, value: model.slow)
 
         case .success(let words):
             successBadge(words: words)
@@ -289,7 +294,9 @@ struct PillView: View {
                 .foregroundStyle(JotUI.Colors.primary)
                 .fixedSize()
                 .layoutPriority(1)
-                .accessibilityLabel("Undo — remove \(term) from your dictionary")
+                .accessibilityLabel(more == 0
+                    ? "Undo dictionary changes for \(term)"
+                    : "Undo changes to \(more + 1) dictionary entries")
             }
             .padding(.horizontal, JotUI.Spacing.xxs)
         }
@@ -313,7 +320,7 @@ struct PillView: View {
     }
 
     private var timerText: String {
-        let seconds = Int(model.elapsed)
+        let seconds = Int(model.elapsed.components.seconds)
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
@@ -322,11 +329,12 @@ struct PillView: View {
         case .hidden, .idleDot: return "\(AppIdentity.displayName) — ready"
         case .listening(true): return "Listening — hands-free locked"
         case .listening(false): return "Listening"
-        case .processing: return "Processing"
+        case .processing: return model.slow ? Self.slowMessage : "Processing"
         case .success(let words): return "Inserted\(words.map { " \($0) words" } ?? "")"
         case .notice(let message, _): return message
         case .error(let message): return "Error — \(message)"
-        case .learned(let term, _): return "Learned \(term) — added to your dictionary"
+        case .learned(let term, let more):
+            return more == 0 ? "Learned \(term)" : "Learned \(term) and \(more) more"
         }
     }
 }

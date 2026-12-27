@@ -2,10 +2,12 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
-from verification.presentation.mac import MAC, method
+from verification.presentation.mac import MAC, method, notice_bindings
 from verification.hud.controls import enumerate_edges
+from verification.hud.notices import replay
 
 HERE = Path(__file__).resolve().parent
 APP = MAC / "App/Sources"
@@ -29,7 +31,7 @@ def controller():
     app = (APP / "DictationController.swift").read_text()
     decisions = ["transition", "handleOutcome", "setPill", "clearCorrection",
                  "microphoneIsHearing", "listeningPill", "restingPill", "showNotice", "showError",
-                 "showLearned", "drainDeferredPill", "undoLearned", "dismissAfter",
+                 "showLearned", "showBackgroundNotice", "drainDeferredPill", "undoLearned", "dismissAfter",
                  "startElapsedTimer", "stopElapsedTimer", "armSlowTimer", "clearSlowTimer"]
     s = "\n".join(method(app, name) for name in decisions)
     s += "\n" + block(app, "    private var pillIsResting:")
@@ -39,17 +41,25 @@ def controller():
     for key in ["onStop", "onDotTap", "onUndoLearned"]:
         if sum("hud.model." + key in line for line in actions) != 1:
             raise ValueError("review HUD button wiring")
-    s += "\n    func bind() {\n" + "\n".join(actions) + "\n    }"
+    s += "\n    func bind() {\n" + "\n".join(actions) + "\n" + notice_bindings(app) + "\n    }"
     hint = next(line for line in app.splitlines() if "self?.showNotice(hint, for:" in line)
     s += "\n    func coach(_ hint: String) { " + hint.strip().replace("self?.", "self.") + " }"
+    # Drive the two publisher decisions without subscribing to real speech.
+    hold = next(line for line in app.splitlines() if "self.correctionHoldUntil =" in line)
+    start = app.index("                if text.isEmpty,", app.index("coordinator.$partialTranscript"))
+    end = app.index("\n            }", start)
+    s += "\n    func holdCorrection(_ hold: TimeInterval) { " + hold.strip() + " }"
+    s += "\n    func preview(_ text: String) {\n" + app[start:end] + "\n    }"
     if s.count("Task { @MainActor [weak self] in") != 4 or s.count("try? await Task.sleep(") != 4:
         raise ValueError("review controller timers")
     s = s.replace("Task { @MainActor [weak self] in", "Alarm { [weak self] alarm in")
     s = s.replace("Task.isCancelled", "alarm.cancelled")
     s = once(s, "while !alarm.cancelled", "if !alarm.cancelled")
     s = s.replace("try? await Task.sleep(for:", "alarm.interval = (")
-    s = s.replace("Date()", "Clock.now").replace("correctionHoldUntil.timeIntervalSinceNow",
-                                                 "correctionHoldUntil.timeIntervalSince(Clock.now)")
+    if s.count("ContinuousClock.now") != 8:
+        raise ValueError("review session clock reads")
+    s = s.replace("ContinuousClock.now", "Clock.instant")
+    s = s.replace("Date()", "Clock.now")
     s = once(s, "FirstBufferWatchdog.cueWaitsForAudio()", "headset")
     s = once(s, "SettingsStore().showIdleIndicator", "idleEnabled")
     s = once(s, "NSWorkspace.shared.frontmostApplication", "nil as NSRunningApplication?")
@@ -61,10 +71,16 @@ def view():
     for marker, key in [('                        stopButton\n', 'stop'),
                         ('                        timer\n', 'locked timer'),
                         ('                        timer.transition(.opacity)', 'held timer'),
-                        ('                            Text("Still working…")', 'slow')]:
+                        ('                        Text(Self.slowMessage)', 'slow'),
+                        ('                            partialText\n', 'live'),
+                        ('                            CorrectionView(segments: model.correction)', 'correction')]:
         s = once(s, marker, "                        let _ = Observed.parts.insert(\"" + key + "\")\n" + marker)
-    label = next(line.strip() for line in s.splitlines() if '.accessibilityLabel("Undo' in line)
-    s = once(s, label, '.accessibilityLabel(Observed.action(' + label[len('.accessibilityLabel('):] + ')')
+    s = once(s, '                    Text(message)\n                        .font',
+             '                    Text(Observed.notice(message))\n                        .font')
+    start = s.index(".accessibilityLabel(", s.index('Button("Undo")'))
+    end = s.index("\n            }", start)
+    label = s[start:end]
+    s = once(s, label, label.replace(".accessibilityLabel(", ".accessibilityLabel(Observed.action(") + ")")
     s = once(s, 'Button("Undo") {\n                    model.onUndoLearned?()\n                }',
              'Button("Undo", action: Observed.observeUndo { model.onUndoLearned?() })')
     s = once(s, 'Button {\n            model.onStop?()\n        } label: {',
@@ -106,6 +122,11 @@ def position():
     return (HERE / "Screens.swift").read_text().replace("/* positioning */", methods)
 
 
+def observation(frame):
+    session = frame.session + ("+headset" if frame.waiting else "")
+    return f"{session} {frame.display()} {frame.preview}"
+
+
 def run(tmp):
     files = [APP / "DesignSystem/DesignTokens.swift", APP / "DesignSystem/MotionTokens.swift",
              CORE / "SessionCoordinator/DictationStateMachine.swift", CORE / "TranscriptionClient/TimeoutPolicy.swift",
@@ -121,8 +142,13 @@ def run(tmp):
     binary = tmp / "HUD"
     subprocess.run(["swiftc", "-swift-version", "6", "-parse-as-library", *files, "-o", binary], check=True)
     _, edges, _ = enumerate_edges()
-    cases = "".join(f"{trace} {kind}\n" for trace, kind in edges)
-    return subprocess.run([binary], input=cases, text=True, timeout=120).returncode
+    cases = "".join(f"{trace} {observation(before)} {observation(after)}\n"
+                    for before, trace, after in edges)
+    notices = "\n".join(replay()) + "\n"
+    result = subprocess.run([binary, "--notices"], input=notices, text=True, timeout=120).returncode
+    if "--notices" in sys.argv:
+        return result
+    return subprocess.run([binary], input=cases, text=True, timeout=120).returncode or result
 
 
 if __name__ == "__main__":

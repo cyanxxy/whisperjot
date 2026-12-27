@@ -16,13 +16,17 @@ def method(text, name):
     return text[start:text.index("\n    }", start) + len("\n    }")]
 
 
+def notice_bindings(app):
+    missing = app[app.index("        coordinator.onWordsMissing = "):app.index("        let scanner = RecoveryScanner")]
+    drain = app[app.index("        queue.onDrained = "):app.index("        queue.onTranscriptionSucceeded = ")]
+    return missing + drain
+
+
 def source():
     app = (MAC / "App/Sources/DictationController.swift").read_text()
     state = (MAC / "JotCore/Sources/SessionCoordinator/DictationStateMachine.swift").read_text()
     start = state.index("public enum DictationOutcome:")
     outcome = state[start:state.index("\n}", start) + 2]
-    missing = app[app.index("        coordinator.onWordsMissing = "):app.index("        let scanner = RecoveryScanner")]
-    drain = app[app.index("        queue.onDrained = "):app.index("        queue.onTranscriptionSucceeded = ")]
     adapter = (MAC / "JotCore/Sources/InsertionEngine/PasteInserter.swift").read_text()
     system = adapter.split("final class SystemPasteboard: PasteboardStore {")[1].split("\n}")[0]
     writes = system[system.index("    func replaceContents("):]
@@ -32,7 +36,7 @@ def source():
     methods = ["handleOutcome", "showBackgroundNotice", "drainDeferredPill", "showNotice"]
     return ((HERE / "Pill.swift").read_text()
             .replace("/* outcome type */", outcome + "\n" + board)
-            .replace("/* bind */", missing + drain)
+            .replace("/* bind */", notice_bindings(app))
             .replace("/* decisions */", "\n".join(method(app, name) for name in methods)))
 
 

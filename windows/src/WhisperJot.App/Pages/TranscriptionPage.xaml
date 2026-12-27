@@ -15,7 +15,9 @@
       <InfoBar x:Name="MissingBar" Severity="Warning" IsClosable="False" IsOpen="False" />
 
       <TextBlock Text="Cloud" Style="{StaticResource JotSectionStyle}" />
-      <GridView x:Name="ServicePicker" Padding="{StaticResource JotNoPadding}" SelectionMode="Single" SelectionFollowsFocus="False" SelectionChanged="OnServiceChanged"
+      <!-- Keep arrow-key navigation from changing the service or model until selection
+           (WinUI ListViewBase.SingleSelectionFollowsFocus, Microsoft Learn, 2026-12-27). -->
+      <GridView x:Name="ServicePicker" Padding="{StaticResource JotNoPadding}" SelectionMode="Single" SingleSelectionFollowsFocus="False" SelectionChanged="OnServiceChanged"
                 SizeChanged="OnServicesSizeChanged" Loaded="OnServicesLoaded" AutomationProperties.Name="Transcription service"
                 ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
         <GridView.Resources>
@@ -119,7 +121,7 @@
         </controls:SettingCard>
 
         <!-- Arrow keys only move: passing a model on the way to another must not choose, load and re-send to it. -->
-        <ListView x:Name="LocalPicker" SelectionMode="Single" SelectionFollowsFocus="False" SelectionChanged="OnLocalChanged"
+        <ListView x:Name="LocalPicker" SelectionMode="Single" SingleSelectionFollowsFocus="False" SelectionChanged="OnLocalChanged"
                   ItemContainerStyle="{StaticResource JotChoiceRowStyle}" AutomationProperties.Name="Models on this PC"
                   ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
           <ListView.ItemTemplate>

@@ -62,6 +62,21 @@ public sealed class AppIdentityTests
         Assert.Equal(identity.UrlScheme, (string?)manifest.Descendants(uap + "Protocol").Single().Attribute("Name"));
     }
 
+    [Theory]
+    [InlineData("GridView", "ServicePicker")]
+    [InlineData("ListView", "LocalPicker")]
+    public void Moving_focus_does_not_change_the_transcription_destination(string control, string name)
+    {
+        var page = System.Xml.Linq.XDocument.Load(
+            FindUp(Path.Combine("windows", "src", "WhisperJot.App", "Pages", "TranscriptionPage.xaml")));
+        System.Xml.Linq.XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var picker = page.Descendants(ui + control).Single(e => (string?)e.Attribute(x + "Name") == name);
+        Assert.Equal("Single", (string?)picker.Attribute("SelectionMode"));
+        Assert.Equal("False", (string?)picker.Attribute("SingleSelectionFollowsFocus"));
+        Assert.Null(picker.Attribute("SelectionFollowsFocus"));
+    }
+
     [Fact]
     public void The_shared_identity_matches_the_Windows_installer()
     {

@@ -280,6 +280,27 @@ jobs:
             if ($certFile -and (Test-Path $certFile)) { Remove-Item -Force $certFile }
           }
 
+      # On the disposable runner, exercise the installed app without starting
+      # dictation. Inno Setup command-line parameters, checked 2026-12-27.
+      - name: Install, check protocol registration, and uninstall
+        if: github.event_name == 'push' || inputs.windows_format != 'Msix'
+        timeout-minutes: 4
+        run: |
+          $setup = @(Get-ChildItem artifacts/release -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer.' }
+          $target = Join-Path $env:RUNNER_TEMP 'WhisperJot-install-test'
+          $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $install = Start-Process $setup[0].FullName -ArgumentList "$silent /SP- /DIR=`"$target`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup failed ($($install.ExitCode))." }
+          $app = Join-Path $target 'WhisperJot.exe'
+          foreach ($file in 'WhisperJot.exe', 'transcribe.dll', 'msvcp140.dll', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed file: $file" }
+          }
+          $check = Start-Process $app -ArgumentList '--register-protocol' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "Installed app failed ($($check.ExitCode))." }
+          $remove = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList $silent -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $app)) { throw 'Uninstall failed.' }
+
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:

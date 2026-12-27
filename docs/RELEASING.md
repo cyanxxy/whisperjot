@@ -4,14 +4,12 @@ The public [WhisperJot releases](https://github.com/cyanxxy/whisperjot/releases)
 start with tag `0.1.0` (Mac build 11). The earlier `v0.1.0` tag refers to
 build 10 and has no published release.
 
-Use `macos/scripts/release.sh` to build locally. When only cloud signing
-is available, distribute the signed, notarized and stapled app in a ZIP
-created with `ditto -c -k --keepParent`. Verify the extracted app with
-`xcrun stapler validate` and `spctl -a -t exec -vv` before publishing.
+The direct download and the [Homebrew cask](../Casks/whisperjot.rb) use the
+same signed and notarized app. Homebrew consumes the ZIP. Direct downloads
+use a signed macOS Installer package inside a signed disk image.
 
-`.github/workflows/release.yml` runs on `v*` tags (and `workflow_dispatch`)
-to build macOS `.dmg` and Windows x64/Arm64 `.exe` installers — see "CI releases"
-below for the required GitHub secrets.
+`.github/workflows/release.yml` runs on `v*` tags and by hand. A bare tag
+such as `0.2.0` does not trigger it. See “CI releases” for signing secrets.
 
 ## Gates before anyone else gets a build
 
@@ -29,14 +27,13 @@ below for the required GitHub secrets.
    decide deliberately before a public release; the README credits Jot and
    says neither app is an official Google product.
 
-## The DMG needs a LOCAL Developer ID certificate
+## Signing the installer and disk image
 
-Xcode's automatic signing gives you a **cloud-managed** Developer ID certificate:
-it signs the .app during `xcodebuild -exportArchive`, but the private key stays
-with Apple, so `codesign` cannot use it (`security find-identity` will not even
-list it). That is fine for the app — and not enough for the DMG, which Gatekeeper
-assesses *before* anything mounts. An unsigned DMG reports
-`rejected: no usable signature` and warns the person opening it.
+Xcode can sign the app during export with a cloud-managed certificate.
+The private key stays with Apple, so `codesign` cannot use it to sign the
+disk image. For a public DMG, follow [Apple’s packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+and use two local identities for the same team. **Developer ID Application**
+signs the app and disk image. **Developer ID Installer** signs the package.
 
 To get a certificate with a local private key (once, ~2 minutes):
 
@@ -46,11 +43,12 @@ To get a certificate with a local private key (once, ~2 minutes):
 2. **[developer.apple.com/account/resources/certificates](https://developer.apple.com/account/resources/certificates)
    → + → Developer ID Application**, upload the CSR, download the `.cer`.
 3. **Double-click the `.cer`** to install it.
-4. Confirm: `security find-identity -v -p codesigning` now lists
-   *Developer ID Application: Mansour Damanpak (WB8643V34A)*.
+4. Repeat with a separate request for **Developer ID Installer**. Use
+   `security find-identity -v` to confirm both are present. Filtering by
+   `-p codesigning` hides the installer identity.
 
-`macos/scripts/release.sh` finds it automatically and signs the DMG; without it the
-script still builds and notarizes, but warns that the container is unsigned.
+The Account Holder can issue both certificates. With cloud signing alone
+the release script produces a verified ZIP only.
 
 ## One-time setup (personal Apple Developer Program account)
 
@@ -67,8 +65,8 @@ and accept the agreement. Nothing below can be issued until that is done.
 
 
 1. In [developer.apple.com](https://developer.apple.com/account) → Certificates:
-   create a **Developer ID Application** certificate. Export from Keychain Access
-   as `.p12` with a password.
+   create the identities above. For CI, export both with their private keys
+   in a single password-protected `.p12` from Keychain Access.
 2. In [App Store Connect](https://appstoreconnect.apple.com) → Users and Access →
    Integrations: create an **API key** (Developer role). Note key ID + issuer ID,
    download the `.p8` once.
@@ -85,25 +83,59 @@ and accept the agreement. Nothing below can be issued until that is done.
 
 ## Local release build
 
+From the repository root, include the pinned GGUF runtime in the download.
+
 ```bash
+./macos/scripts/build-transcribe.sh
 ./macos/scripts/release.sh
 ```
 
-Produces `build/release/WhisperJot-<version>.dmg`, notarized + stapled when the
-`jot-notary` profile exists. Verify with `spctl -a -t exec -vv` on the app.
+Look in `macos/build/release/` for the current version. The script keeps
+earlier downloads. Use the filenames and SHA-256 values printed by this run.
 
-No identity variable: signing is cloud-managed through the Apple account Xcode is
-signed into, so `release.sh` archives and exports rather than calling `codesign`
-with a local identity. Override the team with `JOT_TEAM_ID` if you need to.
+- `WhisperJot-<version>-macOS-arm64.zip` contains the stapled app. The script
+  extracts a fresh copy, validates its ticket and checks Gatekeeper.
+- `WhisperJot-<version>.pkg` is a script-free installer for /Applications.
+  Its component uses the upgrade action, strict bundle ID matching, version
+  checks and no relocation. Installer asks the running app to quit.
+- `WhisperJot-<version>.dmg` contains that same package. Run
+  `./macos/scripts/verify-dmg.sh path/to/image.dmg path/to/installer.pkg`
+  to check signatures, notarization, the embedded package, upgrade rules
+  and extracted app without modifying Applications.
+- Keep everything under `work-<version>/` private. When the notary profile
+  is unavailable, `JOT_ALLOW_UNNOTARIZED=1` permits a local test package
+  only. Never distribute a file marked `-LOCAL-ONLY`.
 
-For a build only you will ever run, skip notarization:
+Test on a clean Mac and one with the previous release running. Finish any
+dictation, run the package, accept the prompt to quit and reopen the app.
+Check the menu, microphone, shortcut, typing into an allowed app and existing
+History. Repeat with limited app access on macOS 27.3. Test a denied
+permission, the ordinary Settings action and the separate reset action.
+
+## Homebrew
+
+This repository doubles as a [third-party tap](https://docs.brew.sh/Taps).
+The explicit URL lets us use the existing repository name. Homebrew installs
+the app from the ZIP and manages upgrades independently of Sparkle.
+
+1. Upload the verified ZIP to the matching GitHub release. When adding a Mac
+   download to a Windows release, preserve the Windows checksums and add the
+   ZIP, package and signed DMG to `SHA256SUMS.txt`.
+2. Set `version` and `sha256` in `Casks/whisperjot.rb` using the final ZIP.
+   Match the URL to the actual tag, including any leading `v`. Confirm that
+   the download is public and the checksum matches before publishing the
+   cask and updating the README download links.
+3. On a clean Apple silicon Mac running macOS 26 or later, test the tap.
 
 ```bash
-JOT_ALLOW_UNNOTARIZED=1 ./macos/scripts/release.sh
+brew tap cyanxxy/whisperjot https://github.com/cyanxxy/whisperjot.git
+brew install --cask cyanxxy/whisperjot/whisperjot
+spctl -a -t exec -vv /Applications/WhisperJot.app
 ```
 
-It marks the output `-UNNOTARIZED-DO-NOT-SHARE` so it cannot be mistaken for a
-shippable artifact.
+For the next release, run `brew update` and
+`brew upgrade --cask cyanxxy/whisperjot/whisperjot`. Check first launch and
+dictation on a clean account and after an upgrade.
 
 ## CI releases (GitHub)
 
@@ -115,7 +147,7 @@ On a `v*` tag it runs in parallel:
 
 - **macOS (`macos-latest`)**: builds/caches `TranscribeCpp.xcframework`, runs
   `macos/scripts/release.sh` using manual Developer ID signing from
-  `SIGNING_CERT_P12`, notarizes and staples the `.app` and `.dmg`.
+  `SIGNING_CERT_P12`, notarizes and staples the `.app`, `.pkg` and `.dmg`, and packages the app for Homebrew.
 - **Windows (`windows-latest` x64 + `windows-11-arm` Arm64)**: builds/caches
   `transcribe.cpp`, publishes `WhisperJot.App` as unpackaged Native AOT with
   `WindowsAppSDKSelfContained=true`, and packages `WhisperJot-<version>-<arch>-setup.exe`
@@ -127,7 +159,7 @@ Add these repository secrets for CI signing:
 
 | Secret | Platform | Contents |
 |---|---|---|
-| `SIGNING_CERT_P12` | macOS (required) | base64 of a local-CSR Developer ID `.p12` (`base64 -i cert.p12`) |
+| `SIGNING_CERT_P12` | macOS (required) | base64 of both Developer ID identities in one `.p12` (`base64 -i cert.p12`) |
 | `SIGNING_CERT_PASSWORD` | macOS (required) | password for the `.p12` |
 | `NOTARY_API_KEY` | macOS (required) | contents of the App Store Connect `.p8` |
 | `NOTARY_API_KEY_ID` | macOS (required) | key ID |
@@ -140,16 +172,8 @@ first step says so in a warning on the run and the rest are skipped, in under
 a minute, rather than emitting an unsigned/unnotarized DMG that hits a
 Gatekeeper wall. The Windows job still finishes and publishes its `.exe`
 installers (unsigned, with a SmartScreen warning, when `WIN_SIGNING_CERT_PFX`
-is absent). The DMG is then built on the Mac and attached by hand:
-
-```bash
-./macos/scripts/build-transcribe.sh        # once per engine pin; release.sh ships what is in macos/build
-./macos/scripts/release.sh
-gh release upload v<version> macos/build/release/WhisperJot-<version>.dmg
-```
-
-`SHA256SUMS.txt` on the release was written before that upload, so add the
-DMG's line to it (`shasum -a 256`) and upload it again with `--clobber`.
+is absent). Follow the local release and Homebrew steps above to add the
+Mac downloads to that release.
 
 A tag's run can restore a cache only from `main`, and what it saves is scoped
 to the tag, so no later release finds it. Each tag therefore rebuilds
@@ -230,7 +254,7 @@ with the DMG and the feed. Upload both.
 1. `./scripts/test.sh` green; magic checklist pass (docs/design/product-reliability.md §8).
 2. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in `macos/project.yml`, `<Version>` in `windows/Directory.Build.props`, `Identity/@Version` in `windows/src/WhisperJot.App/Package.appxmanifest`, and `AppVersion` in `windows/installer/WhisperJot.iss` (`AppIdentityTests` checks they match).
 3. Tag + push, or run `macos/scripts/release.sh` locally for the macOS DMG.
-4. Smoke the DMG on a clean account: onboarding → key → permissions → first dictation.
+4. Test the DMG and Homebrew install on a clean account through first dictation.
 
 ## Windows installer (`.exe` and `.msix`)
 

@@ -13,29 +13,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Packages a built WhisperJot.app into a drag-to-install DMG with custom art.
-#
-#   scripts/make-dmg.sh <path-to-WhisperJot.app> [output.dmg]
+# Present just the package. Dragging over an existing bundle can fail in
+# Finder with dupFNErr before it even offers to replace the app.
 #
 # Layout is set through Finder (AppleScript), which is how every Mac installer
 # DMG is made. The first run may ask for permission to control Finder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP_PATH="${1:?usage: make-dmg.sh <WhisperJot.app> [output.dmg]}"
-VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist")
-OUT_DMG="${2:-build/WhisperJot-$VERSION.dmg}"
-VOLUME_NAME="WhisperJot"
+PKG="${1:?usage: make-dmg.sh path/to/installer.pkg output.dmg}"
+OUT_DMG="${2:?missing output.dmg}"
+VOLUME_NAME="Install WhisperJot"
 STAGING="build/dmg-staging"
 RW_DMG="build/jot-rw.dmg"
 
 # Icon coordinates MUST match scripts/make-dmg-background.swift — but Finder's
 # origin is TOP-left while the art is drawn bottom-left, so Y is flipped here.
 WIN_W=700; WIN_H=460
-APP_X=190;  APP_Y=$((WIN_H - 215))
-LINK_X=510; LINK_Y=$((WIN_H - 215))
+PKG_X=$((WIN_W / 2)); PKG_Y=$((WIN_H - 235))
 # Finder's window bounds include the title bar; the CONTENT must equal the art.
 TITLEBAR=28
+
+# Finder addresses disks by name. Never detach or decorate a user's open installer.
+if [ -e "/Volumes/$VOLUME_NAME" ]; then
+  echo "error: eject /Volumes/$VOLUME_NAME before building the installer." >&2
+  exit 1
+fi
 
 echo "▸ Rendering background art"
 swift scripts/make-dmg-background.swift >/dev/null
@@ -47,28 +50,17 @@ tiffutil -cathidpicheck build/dmg-background.png build/dmg-background@2x.png \
 echo "▸ Staging"
 rm -rf "$STAGING" "$RW_DMG" "$OUT_DMG"
 mkdir -p "$STAGING/.background"
-cp -R "$APP_PATH" "$STAGING/"
-ln -s /Applications "$STAGING/Applications"
+cp "$PKG" "$STAGING/Install WhisperJot.pkg"
 cp build/dmg-background.tiff "$STAGING/.background/background.tiff"
 
 echo "▸ Creating read/write image"
 hdiutil create -srcfolder "$STAGING" -volname "$VOLUME_NAME" -fs HFS+ \
   -format UDRW -ov "$RW_DMG" >/dev/null
 
-# A previous failed run can leave /Volumes/WhisperJot mounted, in which case the new
-# image lands on "/Volumes/WhisperJot 1" — the script then decorates the WRONG volume
-# and hdiutil convert fails with "Resource temporarily unavailable" because the
-# real one is still attached. Detach leftovers, then trust hdiutil's reported
-# mount point instead of assuming the name.
-for stale in "/Volumes/$VOLUME_NAME"*; do
-  [ -d "$stale" ] || continue
-  echo "▸ Detaching leftover volume: $stale"
-  hdiutil detach "$stale" -force >/dev/null 2>&1 || true
-done
-
 MOUNT_DIR=$(hdiutil attach "$RW_DMG" -noautoopen -nobrowse \
   | tr '\t' '\n' | grep '^/Volumes/' | tail -1)
 [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ] || { echo "attach produced no mount point"; exit 1; }
+trap 'hdiutil detach "$MOUNT_DIR" -quiet' EXIT
 echo "▸ Mounted at $MOUNT_DIR"
 
 echo "▸ Arranging the window"
@@ -86,8 +78,7 @@ tell application "Finder"
     set icon size of viewOptions to 96
     set text size of viewOptions to 12
     set background picture of viewOptions to file ".background:background.tiff"
-    set position of item "WhisperJot.app" of theWindow to {$APP_X, $APP_Y}
-    set position of item "Applications" of theWindow to {$LINK_X, $LINK_Y}
+    set position of item "Install WhisperJot.pkg" of theWindow to {$PKG_X, $PKG_Y}
     -- Anything not part of the pitch goes off-canvas (only reachable when the
     -- user has "show hidden files" on, but then it would sit on the artwork).
     try
@@ -115,13 +106,13 @@ SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
 chflags hidden "$MOUNT_DIR/.background" 2>/dev/null || true
 sync
 hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet
+trap - EXIT
 
 echo "▸ Compressing"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$OUT_DMG" >/dev/null
 rm -f "$RW_DMG"
 rm -rf "$STAGING"
 
-# The container is signed by notarizing + stapling it in scripts/release.sh;
-# there is no local Developer ID key to codesign with (cloud-managed signing).
+# release.sh signs the finished container when a local Developer ID is available.
 
 echo "✓ $OUT_DMG ($(du -h "$OUT_DMG" | cut -f1))"

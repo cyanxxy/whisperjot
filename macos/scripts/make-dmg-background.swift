@@ -17,16 +17,10 @@ import AppKit
 import Foundation
 
 // Draws the installer window's backdrop: build/dmg-background.png (+ @2x).
-// Finder places the app and the Applications alias ON TOP of this, at the
-// coordinates scripts/make-dmg.sh sets — so this art deliberately leaves the
-// two icon spots EMPTY. Nothing decorative goes behind an icon; plinths and
-// glows only muddy them.
-
+// The single package sits in the middle so installation and upgrades
+// take the same path through macOS Installer.
 let width: CGFloat = 700
 let height: CGFloat = 460
-// Icon centres, in drawing coordinates (origin bottom-left).
-let appSpot = CGPoint(x: 190, y: 215)
-let folderSpot = CGPoint(x: 510, y: 215)
 
 func render(scale: CGFloat) -> Data? {
     guard let rep = NSBitmapImageRep(
@@ -61,19 +55,7 @@ func render(scale: CGFloat) -> Data? {
         .paragraphStyle: centered,
     ]).draw(in: CGRect(x: 0, y: height - 124, width: width, height: 24))
 
-    // A single chevron between the two icons: the whole instruction, no clutter.
-    let midX = (appSpot.x + folderSpot.x) / 2
-    let chevron = NSBezierPath()
-    chevron.move(to: CGPoint(x: midX - 9, y: appSpot.y + 13))
-    chevron.line(to: CGPoint(x: midX + 8, y: appSpot.y))
-    chevron.line(to: CGPoint(x: midX - 9, y: appSpot.y - 13))
-    chevron.lineWidth = 4
-    chevron.lineCapStyle = .round
-    chevron.lineJoinStyle = .round
-    NSColor(srgbRed: 0.55, green: 0.61, blue: 0.75, alpha: 1).setStroke()
-    chevron.stroke()
-
-    NSAttributedString(string: "Drag WhisperJot into your Applications folder", attributes: [
+    NSAttributedString(string: "Double-click the package to install or update WhisperJot.", attributes: [
         .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         .foregroundColor: NSColor(srgbRed: 0.30, green: 0.36, blue: 0.48, alpha: 1),
         .paragraphStyle: centered,

@@ -26,6 +26,13 @@ package pins, optional native libraries, downloaded models, OS services
 and vendor endpoints. Treat their behavior as assumptions wherever a
 check uses a script or a test double.
 
+The [Mac disk image check](../macos/scripts/verify-dmg.sh) validates the
+image and its embedded package. The [package check](../macos/scripts/verify-pkg.sh)
+checks Installer’s selection, destination, upgrade mode, identity and version
+guards, quit request, platform requirements, payload signature and ticket.
+These run separately from the whole-app suite. Real installation, quitting
+a running copy and granting permissions on each supported OS remain manual.
+
 ## Obligations by user action
 
 | Action | Evidence so far | What still needs to be established |

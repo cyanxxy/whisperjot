@@ -68,15 +68,40 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private int _disposed;
     private DictationState _lastState = new DictationState.Idle();
 
-    private WhisperJotServices(SynchronizationContext owner, ILoggerFactory loggers, TimeProvider time)
+    /// <summary>Wait for the saved provider before wiring anything that can dispatch audio.</summary>
+    public static async Task<WhisperJotServices> CreateAsync(SynchronizationContext owner, ILoggerFactory loggers,
+        CancellationToken cancellationToken)
+    {
+        var identity = LoadIdentity();
+        var layout = new FileLayout(AppFolders.DataRoot(identity));
+        var held = DataFolderLock.TryAcquire(layout) ?? throw new DataFolderInUseException(layout.Root);
+        SettingsStore? store = null;
+        try
+        {
+            store = new SettingsStore(layout, TimeProvider.System, loggers.CreateLogger<SettingsStore>());
+            if (!await store.WaitForSettingsAsync(cancellationToken))
+            {
+                throw new IOException("Could not read settings.json. Check file access or restore a valid settings file and reopen the app. No audio was sent.");
+            }
+            return new WhisperJotServices(owner, loggers, TimeProvider.System, identity, layout, held, store);
+        }
+        catch
+        {
+            store?.Dispose();
+            held.Dispose();
+            throw;
+        }
+    }
+
+    private WhisperJotServices(SynchronizationContext owner, ILoggerFactory loggers, TimeProvider time,
+        AppIdentity identity, FileLayout layout, DataFolderLock held, SettingsStore store)
     {
         _owner = owner;
         _log = loggers.CreateLogger<WhisperJotServices>();
-        Identity = LoadIdentity();
-        Layout = new FileLayout(AppFolders.DataRoot(Identity));
-        // Taken before anything reads or writes the folder.
-        _folderLock = DataFolderLock.TryAcquire(Layout) ?? throw new DataFolderInUseException(Layout.Root);
-        Settings = new SettingsStore(Layout, time, loggers.CreateLogger<SettingsStore>());
+        Identity = identity;
+        Layout = layout;
+        _folderLock = held;
+        Settings = store;
         Dictionary = new DictionaryStore(Layout, time, loggers.CreateLogger<DictionaryStore>());
         History = new HistoryStore(Layout, loggers.CreateLogger<HistoryStore>(), time);
         LearningEvidence = new LearningStore(Layout, time, loggers.CreateLogger<LearningStore>());
@@ -206,10 +231,6 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <summary>The system-wide dictation key.</summary>
     public KeyboardHook Hook { get; }
 
-    /// <summary>Builds the services on the calling thread, which becomes the coordinator's owner.</summary>
-    public static WhisperJotServices Create(SynchronizationContext owner, ILoggerFactory loggers, TimeProvider? time = null) =>
-        new(owner, loggers, time ?? TimeProvider.System);
-
     /// <summary>
     /// Arms the hotkey, then finishes what earlier runs left: interrupted
     /// sessions first, then the retry queue. The hotkey comes first so the user
@@ -308,7 +329,8 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <exception cref="Win32Exception">Credential Manager could not be read.</exception>
     public bool IsServiceReady(TranscriptionProvider provider) =>
         provider.SecretAccount() is { } account
-            ? Secrets.Has(account)
+            ? (provider != TranscriptionProvider.Microsoft || MicrosoftApi.ResourceNameProblem(Settings.Current.MicrosoftResource) is null)
+                && Secrets.Has(account)
             : GgufRuntime.IsPresent && ChosenLocalModel(provider) is { } model && IsInstalled(model);
 
     /// <summary>
@@ -671,7 +693,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             _switchDrain.ServiceChanged();
         }
         else if (DrainTriggerRules.ForConfigChange(before, e.Settings) is { } trigger
-            && (!e.Settings.TranscriptionProvider.RunsOnThisPc() || IsServiceReadyOrUnknown(e.Settings.TranscriptionProvider)))
+            && IsServiceReadyOrUnknown(e.Settings.TranscriptionProvider))
         {
             // (A local model still to be downloaded drains when it arrives.)
             // Rows waiting on the service's model or endpoint: this is what they waited for.

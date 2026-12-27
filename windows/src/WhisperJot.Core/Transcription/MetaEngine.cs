@@ -59,8 +59,9 @@ public static class MetaApi
             400 when message is not null && IsKeyProblem(message) => new TranscriptionException(TranscriptionErrorKind.Auth),
             // Insufficient balance or no billing set up: does not clear by waiting.
             402 => new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
-            // Permanent for this audio: retrying the same bytes cannot help.
-            400 or 406 or 413 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
+            // Unsupported media and unprocessable content are request errors
+            // (RFC 9110 §§15.5.16, 15.5.21, checked 2026-12-27).
+            400 or 406 or 413 or 415 or 422 => new TranscriptionException(TranscriptionErrorKind.BadRequest, message ?? $"http_{status}"),
             404 => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
             // Concurrency and per-hour session caps, both of which clear on their own.
             429 => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),

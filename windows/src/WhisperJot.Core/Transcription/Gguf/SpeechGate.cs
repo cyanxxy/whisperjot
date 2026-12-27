@@ -53,14 +53,22 @@ public sealed class SpeechGatedTranscriptionService : ITranscriptionService
     public async Task<TranscriptionResult> TranscribeAsync(
         string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
     {
-        if (_enabled() && await SilentAsync(pcmPath, cancellationToken).ConfigureAwait(false))
+        var verdict = _enabled() ? await DetectAsync(pcmPath, cancellationToken).ConfigureAwait(false) : null;
+        if (verdict == false)
         {
             throw new TranscriptionException(TranscriptionErrorKind.NoSpeech);
         }
-        return await _service.TranscribeAsync(pcmPath, duration, context, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await _service.TranscribeAsync(pcmPath, duration, context, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException error) when (verdict == true && error.Kind == TranscriptionErrorKind.EmptyTranscript)
+        {
+            throw new TranscriptionException(error.Kind, innerException: error) { HasSpeechEvidence = true };
+        }
     }
 
-    private async Task<bool> SilentAsync(string pcmPath, CancellationToken cancellationToken)
+    private async Task<bool?> DetectAsync(string pcmPath, CancellationToken cancellationToken)
     {
         byte[] pcm;
         try
@@ -69,10 +77,10 @@ public sealed class SpeechGatedTranscriptionService : ITranscriptionService
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return false; // the service reads the same file, and reports it properly
+            return null; // the service reads the same file, and reports it properly
         }
         var samples = LocalModelEngine.Unpadded(pcm);
-        return samples.Length > 0
-            && await _detector.ContainsSpeechAsync(samples, cancellationToken).ConfigureAwait(false) == false;
+        return samples.Length == 0 ? null
+            : await _detector.ContainsSpeechAsync(samples, cancellationToken).ConfigureAwait(false);
     }
 }

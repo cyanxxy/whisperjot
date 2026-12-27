@@ -99,7 +99,10 @@ def edits(entry):
         # selects the same value the learner had set.
         yield "choose casing off then on", replace(entry, chosen_case=True)
     if entry.notice:
-        # EditLearningCoordinator.undo uses the notice flags and entry id.
+        # A manual edit invalidates the learned entry snapshot.
+        if entry.chosen_spelling or entry.chosen_case:
+            yield "keep later edits", replace(entry, notice=frozenset(), undone=True)
+            return
         yield "Undo", replace(entry, notice=frozenset(), undone=True,
                               spelling="" if "spelling" in entry.notice else entry.spelling,
                               casing=False if "casing" in entry.notice else entry.casing)

@@ -368,11 +368,7 @@ struct HistoryPane: View {
     private func statusChip(_ record: DictationRecord) -> some View {
         switch SessionMeta.Status(rawValue: record.status) {
         case .awaitingChip:
-            if Date().timeIntervalSince(record.startedAt) < 300 {
-                PillChip(text: "Ready to paste", color: JotUI.Colors.primary)
-            } else {
-                PillChip(text: "Wasn't pasted", color: .secondary)
-            }
+            PillChip(text: "Wasn't pasted", color: .secondary)
         case .recovered:
             PillChip(text: "Recovered", color: JotUI.Colors.primary)
         case .heldSecure:
@@ -394,7 +390,7 @@ struct HistoryPane: View {
         switch SessionMeta.Status(rawValue: record.status) {
         case .inserted: return "Inserted at the cursor"
         case .copiedToClipboard: return "Copied to the clipboard"
-        case .awaitingChip: return "Ready to paste"
+        case .awaitingChip: return "Wasn't pasted"
         case .recovered: return "Recovered — use Copy to grab the text"
         case .heldSecure: return "Kept — secure field blocked insertion"
         case .queuedForRetry: return "Queued — retries automatically"

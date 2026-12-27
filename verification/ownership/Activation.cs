@@ -141,6 +141,7 @@ internal sealed class App
 {
     internal static App Latest = null!;
     private readonly AppInstance _instance;
+    /* pending redirects */
     private readonly Services _services = new(), _loggers = new();
     private MainWindow? _main;
     private object? _lastWindowBounds;
@@ -232,7 +233,11 @@ internal static class Activation
             {
                 if (step == 'S') { app.CompleteStartup(); }
                 if (step == 'R') { Redirect(later); }
-                if (step == 'D') { DispatcherQueue.Active.Deliver(); }
+                if (step == 'D')
+                {
+                    DispatcherQueue.Active.Deliver();
+                    if (order == "RDS") { Require(app.Shown == 0, "redirect before services were ready"); }
+                }
             }
             string expected = later ?? initial ?? "history";
             if (expected == "unknown") { expected = "general"; }
@@ -243,6 +248,13 @@ internal static class Activation
             }
             pairs++;
         }
+        var waiting = Start("history");
+        Redirect("dictionary");
+        Redirect("privacy");
+        DispatcherQueue.Active.Deliver();
+        Require(waiting.Shown == 0, "early redirects touched an uninitialized service");
+        waiting.CompleteStartup();
+        Require(waiting.Shown == 3 && waiting.Selected == "privacy", "redirect order");
         foreach (string page in MainWindow.Tags)
         {
             var app = Start(page);

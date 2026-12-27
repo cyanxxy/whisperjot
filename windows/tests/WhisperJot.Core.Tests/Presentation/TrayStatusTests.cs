@@ -37,6 +37,13 @@ public sealed class TrayStatusTests
     }
 
     [Fact]
+    public void A_build_without_a_runtime_does_not_offer_a_download()
+    {
+        Assert.Contains("choose another service", TrayStatus.For("app", new Idle(), TranscriptionProvider.Parakeet,
+            serviceReady: false, localEnginePresent: false), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void An_on_device_service_asks_for_its_download_never_for_a_key()
     {
         Assert.Equal("WhisperJot — Download Parakeet in Settings",

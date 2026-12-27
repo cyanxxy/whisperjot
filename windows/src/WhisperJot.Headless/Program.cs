@@ -47,7 +47,12 @@ using var owner = new SerialSynchronizationContext();
 var exitCode = 0;
 owner.Run(async () =>
 {
-    await using var services = WhisperJotServices.Create(owner, loggers);
+    await using var services = await OpenServicesAsync(CancellationToken.None);
+    if (services is null)
+    {
+        exitCode = 1;
+        return;
+    }
     if (args is ["local"])
     {
         ListModels(services);
@@ -77,10 +82,9 @@ owner.Run(async () =>
         }
         services.Settings.Update(s => LocalModels.Choose(s, model));
     }
-    else if (!services.IsServiceReady(services.Settings.Current.TranscriptionProvider)
-        && !services.Secrets.Has(SecretAccount.Gemini) && !services.Secrets.Has(SecretAccount.OpenAI))
+    else if (!services.IsServiceReady(services.Settings.Current.TranscriptionProvider))
     {
-        await Console.Error.WriteLineAsync("No API key yet. Save one first: whisperjot-headless key gemini");
+        await Console.Error.WriteLineAsync("The selected service needs setup. Check its API key, Azure resource or local model in Settings.");
         exitCode = 1;
         return;
     }
@@ -101,6 +105,19 @@ owner.Run(async () =>
     Console.WriteLine("Saving any recording in progress…");
 });
 return exitCode;
+
+async Task<WhisperJotServices?> OpenServicesAsync(CancellationToken cancellationToken)
+{
+    try
+    {
+        return await WhisperJotServices.CreateAsync(owner, loggers, cancellationToken);
+    }
+    catch (IOException e)
+    {
+        await Console.Error.WriteLineAsync(e.Message);
+        return null;
+    }
+}
 
 static void Report(DictationCoordinator coordinator)
 {

@@ -16,6 +16,7 @@ using Microsoft.Extensions.Time.Testing;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Session;
+using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Tests.Settings;
@@ -25,6 +26,21 @@ namespace PreferenceChecks;
 
 public sealed class PreferenceTests
 {
+    [Fact]
+    public void Settings_do_not_prompt_for_a_new_key_when_credential_access_is_unknown()
+    {
+        using var root = new Sandbox();
+        using var store = root.Open();
+        var services = new WhisperJotServices(store);
+        Assert.False(services.HasKeyOrUnknown(SecretAccount.Gemini));
+        services.RefuseCredentialRead = true;
+        Assert.True(services.HasKeyOrUnknown(SecretAccount.Gemini));
+        services.RefuseCredentialRead = false;
+        Assert.False(services.HasKeyOrUnknown(SecretAccount.Gemini));
+        services.HasGemini = true;
+        Assert.True(services.HasKeyOrUnknown(SecretAccount.Gemini));
+    }
+
     private sealed class Sandbox : IDisposable
     {
         internal readonly FakeTimeProvider Clock = new();

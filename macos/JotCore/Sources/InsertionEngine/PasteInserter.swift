@@ -25,13 +25,14 @@ protocol PasteboardStore: AnyObject {
     /// Every item, every type, as raw data.
     func readItems() -> [PasteInserter.ItemData]
     /// clearContents + write; an empty array leaves the pasteboard empty.
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?)
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool
     /// clearContents + one item whose `.string` is a promise: `text` is handed
     /// over only when some process asks for it, and `onRead` fires then. Once,
     /// at most — the pasteboard keeps the answer, so later readers are silent.
-    /// False when the text had to be written outright instead: it is on the
+    /// Nil if writing failed. False when the text had to be written outright instead: it is on the
     /// pasteboard all the same, and `onRead` will never fire.
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool?
 }
 
 extension PasteboardStore {
@@ -62,7 +63,7 @@ final class SystemPasteboard: PasteboardStore {
             // `setData(nil, forType:)`), and reading `.string` would copy secret
             // bytes into memory or fulfill a password manager's promise.
             if let marker = PasteInserter.nonRestorableTypes.first(where: { item.types.contains($0) }) {
-                return [marker: Data()]
+                return [marker: marker == PasteInserter.sessionMarker ? item.data(forType: marker) ?? Data() : Data()]
             }
             var entry: PasteInserter.ItemData = [:]
             for type in item.types {
@@ -74,39 +75,46 @@ final class SystemPasteboard: PasteboardStore {
         }
     }
 
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
         // AppKit NSPasteboard.changeCount / clearContents (2026-12-25)
         // are separate operations. Another process can still copy between them.
-        if let expected, pasteboard.changeCount != expected { return }
-        pasteboard.clearContents()
-        promise = nil
-        guard !items.isEmpty else { return }
-        pasteboard.writeObjects(items.map { entry -> NSPasteboardItem in
+        var prepared: [NSPasteboardItem] = []
+        for entry in items {
             let item = NSPasteboardItem()
             for (type, data) in entry {
-                item.setData(data, forType: type)
+                guard item.setData(data, forType: type) else { return false }
             }
-            return item
-        })
+            prepared.append(item)
+        }
+        if let expected, pasteboard.changeCount != expected { return false }
+        pasteboard.clearContents()
+        promise = nil
+        // NSPasteboard.writeObjects reports acceptance separately from preparing
+        // the item or registering a provider (AppKit reference, 2026-12-27).
+        return prepared.isEmpty || pasteboard.writeObjects(prepared)
     }
 
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool {
-        pasteboard.clearContents()
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool? {
+        let expected = pasteboard.changeCount
         let promise = PromisedText(text, onRead: onRead)
         let promised = NSPasteboardItem()
         for (type, data) in item {
-            promised.setData(data, forType: type)
+            guard promised.setData(data, forType: type) else { return nil }
         }
         let isPromise = promised.setDataProvider(promise, forTypes: [.string])
-        if isPromise {
-            self.promise = promise
-        } else {
+        if !isPromise {
             // Never a clipboard with our marker and no words.
             Log.insertion.error("the pasteboard refused the promise — writing the text outright")
-            promised.setString(text, forType: .string)
-            self.promise = nil
+            guard promised.setString(text, forType: .string) else { return nil }
         }
-        pasteboard.writeObjects([promised])
+        guard pasteboard.changeCount == expected else { return nil }
+        pasteboard.clearContents()
+        self.promise = isPromise ? promise : nil
+        guard pasteboard.writeObjects([promised]) else {
+            self.promise = nil
+            return nil
+        }
         return isPromise
     }
 }
@@ -183,6 +191,8 @@ public final class PasteInserter {
         case unread
         /// ⌘V could not be posted. The text is on the clipboard.
         case notPosted
+        /// The clipboard changed or refused the write. Leave it alone.
+        case interrupted
     }
 
     public static let restoreDelay: TimeInterval = 1.0
@@ -262,6 +272,7 @@ public final class PasteInserter {
     /// read, and spends the delay only on a paste that nothing took.
     public func paste(_ text: String) async -> Result {
         cancelPendingWork()
+        let expected = pasteboard.changeCount
         let snapshot: [ItemData]
         if let pending, pasteboard.changeCount == pending.changeCount {
             // Our previous transcript is still what's on the clipboard and its
@@ -277,11 +288,12 @@ public final class PasteInserter {
         item[Self.transientType] = Data()
         item[Self.autoGeneratedType] = Data()
         if waitsForRead() {
+            guard pasteboard.changeCount == expected else { return .interrupted }
             return await pasteAwaitingRead(text, markers: item, snapshot: snapshot)
         }
         item[.string] = Data(text.utf8)
-        pasteboard.replaceContents(with: [item])
-        let ourChangeCount = pasteboard.changeCount
+        guard pasteboard.replaceContents(with: [item], ifUnchangedSince: expected),
+              let ourChangeCount = ownedRevision(item) else { return .interrupted }
 
         // No settle sleep: writeObjects commits synchronously (changeCount has
         // already advanced above) and ⌘V is posted only after, so no reader can
@@ -303,8 +315,8 @@ public final class PasteInserter {
     /// off whether anything asked for it.
     private func pasteAwaitingRead(_ text: String, markers: ItemData, snapshot: [ItemData]) async -> Result {
         let read = ReadWait()
-        let promised = pasteboard.replaceContents(with: markers, promising: text) { read.settle(.read) }
-        let ourChangeCount = pasteboard.changeCount
+        guard let promised = pasteboard.replaceContents(with: markers, promising: text, onRead: { read.settle(.read) }),
+              let ourChangeCount = ownedRevision(markers) else { return .interrupted }
         awaitedRead = read
 
         // Nothing can have read it yet: a promise is kept on this actor, which
@@ -353,8 +365,9 @@ public final class PasteInserter {
             // and restores it, and `restoreNow` gives it back at quit.
             var item = markers
             item[.string] = Data(text.utf8)
-            pasteboard.replaceContents(with: [item])
-            self.pending = PendingRestore(snapshot: pending.snapshot, changeCount: pasteboard.changeCount)
+            guard pasteboard.replaceContents(with: [item], ifUnchangedSince: ourChangeCount),
+                  let revision = ownedRevision(item) else { return .interrupted }
+            self.pending = PendingRestore(snapshot: pending.snapshot, changeCount: revision)
             return .unread
         case .superseded:
             return .posted
@@ -378,6 +391,13 @@ public final class PasteInserter {
             self.pending = nil
             self.restoreIfStillOurs(pending)
         }
+    }
+
+    private func ownedRevision(_ item: ItemData) -> Int? {
+        let revision = pasteboard.changeCount
+        guard pasteboard.readItems().first?[Self.sessionMarker] == item[Self.sessionMarker],
+              pasteboard.changeCount == revision else { return nil }
+        return revision
     }
 
     private func cancelPendingWork() {
@@ -411,13 +431,16 @@ public final class PasteInserter {
     /// Puts text on the clipboard WITHOUT restore — the tier-3 floor and the
     /// focus-changed path ("Copied — press ⌘V"). Marked transient so clipboard
     /// managers don't archive transcripts (audit L22).
-    public func copyOnly(_ text: String) {
+    @discardableResult
+    public func copyOnly(_ text: String, replacingPending: Bool = false) -> Bool {
+        let revision = pasteboard.changeCount
+        if replacingPending && pending?.changeCount != revision { return false }
         cancelPendingWork()
         pending = nil
         var item: ItemData = [:]
         item[.string] = Data(text.utf8)
         item[Self.transientType] = Data()
-        pasteboard.replaceContents(with: [item])
+        return pasteboard.replaceContents(with: [item], ifUnchangedSince: revision)
     }
 
     // MARK: - Plumbing

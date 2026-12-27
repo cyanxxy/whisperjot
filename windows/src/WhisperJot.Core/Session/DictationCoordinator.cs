@@ -188,9 +188,6 @@ public sealed partial class DictationCoordinator : IDisposable
     /// <summary>See <see cref="FlatSeparationDb"/>.</summary>
     internal const double FlatPeakDbfs = -40;
 
-    /// <summary>The empty-transcript duration escape hatch only covers true blips.</summary>
-    internal static readonly TimeSpan EmptyTranscriptBlip = TimeSpan.FromSeconds(0.6);
-
     /// <summary>
     /// F20: hard stop and transcribe, as on macOS. Gemini uploads are FLAC, which
     /// keeps ten minutes inside its inline-request limit; OpenAI takes WAV, and
@@ -562,6 +559,7 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             Id = id,
             RunId = SessionMeta.CurrentRunId,
+            RequiresRecoveryPermit = true,
             StartedAt = startedAt,
             Status = SessionStatus.Recording,
             TargetProcessName = context.TargetProcessName,
@@ -570,6 +568,7 @@ public sealed partial class DictationCoordinator : IDisposable
         };
         _session = new ActiveSession(id, folder, startedAt, context, meta);
         // Written, not announced: History lists a session once it has audio.
+        SetRecoveryPermit(_session, true);
         WriteMeta(_session);
         GatherScreenTerms(id, context);
         ProbeSecureField(id, context);
@@ -1244,11 +1243,9 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         catch (Exception e)
         {
-            // Inserters do not throw (the ladder copies to the clipboard before
-            // reporting a fallback); this guards a bug. History has the text, so
-            // the "copied" outcome is the closest honest state.
+            // An exception provides no receipt for the clipboard write.
             Log.InsertionFailed(_log, e);
-            outcome = InsertionOutcome.FellBackToClipboard;
+            outcome = InsertionOutcome.FrontmostChanged;
         }
         var pipelineSeconds = _deps.Time.GetElapsedTime(startedAt).TotalSeconds;
         var (status, @event) = outcome switch
@@ -1307,7 +1304,8 @@ public sealed partial class DictationCoordinator : IDisposable
             EndSilently(session);
             return;
         }
-        if (kind == TranscriptionErrorKind.EmptyTranscript && HandleEmptyTranscript(session))
+        if (error is TranscriptionException { Kind: TranscriptionErrorKind.EmptyTranscript, HasSpeechEvidence: false }
+            && HandleEmptyTranscript(session))
         {
             return;
         }
@@ -1348,7 +1346,7 @@ public sealed partial class DictationCoordinator : IDisposable
         // rose above the room, or because its loudness was never measured, is
         // speech we failed to transcribe.
         var quietByEnergy = session.PeakIsTrustworthy && session.PeakLevel < SilencePeakThreshold && !session.RoseAboveRoom;
-        if (quietByEnergy || duration < EmptyTranscriptBlip)
+        if (quietByEnergy || duration < TranscriptionRetry.SecondChanceMinimum)
         {
             EndSilently(session);
             return true;
@@ -1530,7 +1528,10 @@ public sealed partial class DictationCoordinator : IDisposable
         if (@event is Cancel && _session is { } session)
         {
             var code = session.InSecureField ? SessionMetaFile.DiscardedCode : "cancel_pending";
-            WriteMeta(session with { Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = code } });
+            if (!WriteMeta(session with { Meta = session.Meta with { Status = SessionStatus.Cancelled, ErrorCode = code } }))
+            {
+                SetRecoveryPermit(session, false);
+            }
         }
         var ended = HotkeySessionSync.ShouldEndGrammarSession(_state, next, next);
         HotkeySession = new HotkeySession(HotkeySessionSync.EscCancels(next) ? _externalPress : null,
@@ -1561,17 +1562,31 @@ public sealed partial class DictationCoordinator : IDisposable
         Raise(SessionUpdated, new SessionUpdatedEventArgs(session.Meta, session.Folder));
     }
 
-    private void WriteMeta(ActiveSession session)
+    private void SetRecoveryPermit(ActiveSession session, bool permitted)
+    {
+        try
+        {
+            SessionMetaFile.SetRecoveryPermit(session.Folder, permitted);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.MetaWriteFailed(_log, session.Id, e);
+        }
+    }
+
+    private bool WriteMeta(ActiveSession session)
     {
         try
         {
             SessionMetaFile.Write(session.Meta, session.Folder);
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // The audio is the asset and is written separately; History still
             // gets the update in memory.
             Log.MetaWriteFailed(_log, session.Id, e);
+            return false;
         }
     }
 

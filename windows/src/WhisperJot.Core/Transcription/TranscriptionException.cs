@@ -96,6 +96,9 @@ public sealed class TranscriptionException : Exception
     /// <summary>The failure class.</summary>
     public TranscriptionErrorKind Kind { get; }
 
+    /// <summary>Speech detection or rejected words rule out treating this empty result as silence.</summary>
+    internal bool HasSpeechEvidence { get; init; }
+
     /// <summary>The service's message or a short code; private.</summary>
     public string? Detail { get; }
 

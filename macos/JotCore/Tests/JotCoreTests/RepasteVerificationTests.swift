@@ -45,6 +45,7 @@ final class RepasteVerificationTests: RetryFixture {
             XCTAssertEqual(row[3], "false")
             if row[0] == "-" { XCTAssertTrue(row[4].contains("Nothing to paste")) }
             else if row[1] == "blockedSecureField" { XCTAssertTrue(row[4].contains("Secure input")) }
+            else if row[1] == "frontmostChanged" { XCTAssertTrue(row[4].contains("History")) }
             else if row[1] == "inserted" { XCTAssertEqual(row[4], "-") }
             else { XCTAssertTrue(row[4].contains("Copied")) }
         }

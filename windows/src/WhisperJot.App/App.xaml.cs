@@ -40,6 +40,7 @@ public partial class App : Application
     private static readonly TimeSpan QuitDeadline = TimeSpan.FromSeconds(5);
 
     private readonly AppInstance _instance;
+    private Queue<AppActivationArguments>? _startupRedirects = new();
     private FileLoggerFactory? _loggers;
     private ILogger _log = NullLogger.Instance;
     private WhisperJotServices? _services;
@@ -78,7 +79,20 @@ public partial class App : Application
         // A second launch was redirected here by Program.Main; Activated runs on a
         // background thread, so the window opens on the UI thread.
         var queue = DispatcherQueue.GetForCurrentThread();
-        _instance.Activated += (_, activation) => queue.TryEnqueue(() => Open(activation));
+        // AppInstance.Activated delivers redirects only. Serialize them with
+        // the initial link while settings or recovery are pending (Windows App
+        // SDK Activated and DispatcherQueue.TryEnqueue docs, 2026-12-27).
+        _instance.Activated += (_, activation) => queue.TryEnqueue(() =>
+        {
+            if (_startupRedirects is { } pending)
+            {
+                pending.Enqueue(activation);
+            }
+            else
+            {
+                Open(activation);
+            }
+        });
 
         var identity = WhisperJotServices.LoadIdentity();
         try
@@ -96,7 +110,7 @@ public partial class App : Application
             }
             var owner = SynchronizationContext.Current
                 ?? throw new InvalidOperationException("The UI thread has no synchronization context.");
-            _services = WhisperJotServices.Create(owner, _loggers);
+            _services = await WhisperJotServices.CreateAsync(owner, _loggers, CancellationToken.None);
             _pill = new PillWindow(_services);
             _earcons = new EarconPlayer(Path.Combine(AppContext.BaseDirectory, "Sounds"));
             // Silence, so it is harmless with sounds off, and it means turning
@@ -139,6 +153,14 @@ public partial class App : Application
             {
                 Open(link);
             }
+            if (_startupRedirects is { } pending)
+            {
+                while (pending.TryDequeue(out var activation))
+                {
+                    Open(activation);
+                }
+                _startupRedirects = null;
+            }
         }
         catch (Exception e)
         {
@@ -178,7 +200,8 @@ public partial class App : Application
         if (_services is { } services && _tray is { } tray)
         {
             tray.SetTooltip(TrayStatus.For(
-                services.Identity.DisplayName, _lastState, services.Settings.Current.TranscriptionProvider, HasKey(services)));
+                services.Identity.DisplayName, _lastState, services.Settings.Current.TranscriptionProvider, HasKey(services),
+                WhisperJotServices.HasLocalEngine));
         }
     }
 

@@ -27,15 +27,17 @@ final class FakePasteboard: PasteboardStore {
 
     func readItems() -> [PasteInserter.ItemData] { items }
 
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
-        if let expected, expected != changeCount { return }
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+        if let expected, expected != changeCount { return false }
         // clearContents and writeObjects each bump the real changeCount.
         changeCount += items.isEmpty ? 1 : 2
         self.items = items
         unreadPromise = nil
+        return true
     }
 
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool {
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool? {
         var written = item
         // What a reader would be handed, which is all `string` below reports.
         written[.string] = Data(text.utf8)
@@ -385,7 +387,7 @@ final class SystemPasteboardPromiseTests: XCTestCase {
         store.replaceContents(
             with: [PasteInserter.sessionMarker: Data("marker".utf8)], promising: text,
             onRead: { [weak self] in self?.reads += 1 }
-        )
+        ) ?? false
     }
 
     func testThePromiseIsKeptOnceWhenTheTextIsAskedFor() {

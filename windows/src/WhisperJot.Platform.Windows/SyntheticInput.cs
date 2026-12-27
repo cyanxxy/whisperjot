@@ -53,6 +53,10 @@ internal static class SyntheticInput
     };
 
     /// <summary>Sends <paramref name="inputs"/> and returns whether all of them were accepted.</summary>
-    public static unsafe bool Send(ReadOnlySpan<INPUT> inputs) =>
-        PInvoke.SendInput(inputs, sizeof(INPUT)) == inputs.Length;
+    public static bool Send(ReadOnlySpan<INPUT> inputs) => SendCount(inputs) == inputs.Length;
+
+    // SendInput returns the number of events inserted in serial order
+    // (Win32 SendInput reference, 2026-12-27). Do not replay an accepted prefix.
+    public static unsafe int SendCount(ReadOnlySpan<INPUT> inputs) =>
+        checked((int)PInvoke.SendInput(inputs, sizeof(INPUT)));
 }

@@ -23,16 +23,17 @@ import XCTest
     var race = false
     var changeCount: Int { store.changeCount }
     func readItems() -> [PasteInserter.ItemData] { store.readItems() }
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
         if race {
             race = false
             store.replaceContents(with: [[.string: Data("new copy".utf8)]])
             XCTAssertEqual(board.string(forType: .string), "new copy")
         }
-        store.replaceContents(with: items, ifUnchangedSince: expected)
+        return store.replaceContents(with: items, ifUnchangedSince: expected)
     }
     func replaceContents(with item: PasteInserter.ItemData, promising text: String,
-                         onRead: @escaping @MainActor () -> Void) -> Bool {
+                         onRead: @escaping @MainActor () -> Void) -> Bool? {
         store.replaceContents(with: item, promising: text, onRead: onRead)
     }
 }

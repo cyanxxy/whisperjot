@@ -42,6 +42,20 @@ final class SettingsLiveUpdateTests: XCTestCase {
         NotificationCenter.default.removeObserver(observer)
     }
 
+    func testEveryChangedUsableMicrosoftResourceReopensWaitingRows() {
+        let saved = settings.microsoftResource
+        let service = settings.transcriptionProvider
+        defer {
+            settings.setMicrosoftResource(saved)
+            settings.setTranscriptionProvider(service)
+        }
+        settings.setTranscriptionProvider(.microsoft)
+        settings.setMicrosoftResource("")
+        expectChange(forKey: "microsoftResource") { settings.setMicrosoftResource("-invalid") }
+        expectChange(forKey: "microsoftResourceReady") { settings.setMicrosoftResource(" first ") }
+        expectChange(forKey: "microsoftResourceReady") { settings.setMicrosoftResource("second") }
+    }
+
     func testEverySetterPostsItsKey() {
         expectChange(forKey: "showIdleIndicator") { settings.setShowIdleIndicator(false) }
         expectChange(forKey: "soundsEnabled") { settings.setSoundsEnabled(false) }

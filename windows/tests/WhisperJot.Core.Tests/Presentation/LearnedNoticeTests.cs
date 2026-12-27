@@ -37,6 +37,10 @@ public sealed class LearnedNoticeTests
     }
 
     [Fact]
+    public void A_skipped_undo_claims_no_removal() =>
+        Assert.Equal("No learned changes left to undo", LearnedNotice.Undone(new LearnedWords([], new HashSet<Guid>(), new HashSet<Guid>())));
+
+    [Fact]
     public void A_batch_that_updated_any_word_in_place_does_not_claim_they_were_all_removed()
     {
         var (added, updated) = (Entry("Mansour"), Entry("gRPC"));

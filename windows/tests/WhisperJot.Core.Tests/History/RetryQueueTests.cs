@@ -27,6 +27,57 @@ public sealed class RetryQueueTests : RetryFixture
     private static TranscriptionException Error(TranscriptionErrorKind kind, string? detail = null, string? model = null) =>
         new(kind, detail, model);
 
+    [Fact]
+    public async Task Switching_service_stops_the_current_drain()
+    {
+        var first = MakeRow(SessionStatus.QueuedForRetry, "offline", ageSeconds: 900);
+        var second = MakeRow(SessionStatus.QueuedForRetry, "offline", ageSeconds: 60);
+        Chosen = TranscriptionProvider.Gemini;
+        Stub.Answer(first, () =>
+        {
+            Chosen = TranscriptionProvider.OpenAI;
+            throw Error(TranscriptionErrorKind.Timeout);
+        });
+        using var queue = MakeQueue();
+        await queue.DrainAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, Stub.CallCount);
+        Assert.Equal(SessionStatus.QueuedForRetry, Meta(second).Status);
+    }
+
+    [Fact]
+    public async Task Switching_service_resets_transient_failures_for_legacy_rows()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Chosen = TranscriptionProvider.Gemini;
+        using var queue = MakeQueue();
+        var row = MakeRow(SessionStatus.QueuedForRetry, "offline");
+        Stub.Answer(row, () =>
+        {
+            Chosen = TranscriptionProvider.OpenAI;
+            Stub.Answer(row, () => new TranscriptionResult("x", "x", "x"));
+            Assert.True(queue.DrainAsync(DrainTrigger.ApiKeyChanged, token).IsCompletedSuccessfully);
+            throw Error(TranscriptionErrorKind.Network, "http_500");
+        });
+        await queue.StartAsync(token);
+        Assert.Equal(2, Stub.CallCount);
+        Assert.Equal(TranscriptionProvider.OpenAI, Stub.SeenContext?.Provider);
+        Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
+    }
+
+    [Fact]
+    public async Task Correcting_a_valid_Azure_name_reopens_auth_failures()
+    {
+        Chosen = TranscriptionProvider.Microsoft;
+        var row = MakeRow(SessionStatus.Failed, "auth", madeFor: Chosen);
+        var before = new SettingsSnapshot { TranscriptionProvider = Chosen, MicrosoftResource = "wrong" };
+        var trigger = DrainTriggerRules.ForConfigChange(before, before with { MicrosoftResource = "correct" });
+        Assert.NotNull(trigger);
+        using var queue = MakeQueue();
+        await queue.DrainAsync(trigger.Value, TestContext.Current.CancellationToken);
+        Assert.Equal(1, Stub.CallCount);
+        Assert.Equal(SessionStatus.Recovered, Meta(row).Status);
+    }
+
     // MARK: Head-of-line blocking
 
     [Fact]
@@ -718,6 +769,41 @@ public sealed class RetryQueueTests : RetryFixture
 public sealed class RecoveryScannerTests : RetryFixture
 {
     private RecoveryScanner Scanner() => new(Store, Stub, () => RetentionDays, () => Chosen);
+
+    [Theory]
+    [InlineData(SessionStatus.Transcribing, false)]
+    [InlineData(SessionStatus.Transcribing, true)]
+    [InlineData(SessionStatus.QueuedForRetry, false)]
+    [InlineData(SessionStatus.QueuedForRetry, true)]
+    public async Task First_words_survive_a_refused_recovery_write(SessionStatus status, bool partial)
+    {
+        var token = TestContext.Current.CancellationToken;
+        RetentionDays = RetentionPolicy.NeverKeep;
+        var folder = MakeRow(status);
+        var blocked = FileLayout.MetaJson(folder) + ".tmp";
+        Directory.CreateDirectory(blocked);
+        Stub.Answer(folder, () => new TranscriptionResult("first", "First.", "test", partial));
+        using var queue = MakeQueue();
+        await Scanner().ScanAndRecoverAsync(token);
+        await queue.StartAsync(token);
+
+        var visible = Assert.Single(Store.Records());
+        Assert.Equal("First.", visible.DisplayText);
+        Assert.Equal(SessionStatus.Recovered, visible.Status);
+        Assert.Equal(partial, visible.IsPartial);
+        Assert.Null(Meta(folder).RawTranscript);
+        Assert.True(File.Exists(FileLayout.AudioPcm(folder)));
+
+        var reopened = new HistoryStore(Layout);
+        reopened.Reindex();
+        Assert.Equal("First.", Assert.Single(reopened.Records()).DisplayText);
+        await queue.DrainAsync(cancellationToken: token);
+        Assert.Equal(1, Stub.CallCount);
+        Directory.Delete(blocked);
+        reopened.Reindex();
+        Assert.Equal("First.", Meta(folder).CleanedTranscript);
+        Assert.Equal(partial, Meta(folder).IsPartial);
+    }
 
     [Fact]
     public async Task An_auth_failure_is_not_waiting_for_network()

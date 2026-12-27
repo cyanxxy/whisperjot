@@ -23,7 +23,7 @@ namespace WhisperJot.Core.Settings;
 
 /// <summary>
 /// The user's settings, persisted as settings.json in the app's data folder.
-/// Thread-safe; reads never block.
+/// Thread-safe; reads retry an unavailable startup file until it opens.
 /// </summary>
 public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
 {
@@ -40,7 +40,7 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
             SettingsJsonContext.Default.SettingsSnapshot,
             static () => new SettingsSnapshot(),
             (ILogger?)logger ?? NullLogger.Instance,
-            _time);
+            _time, quarantineCorrupt: false);
     }
 
     /// <summary>
@@ -51,7 +51,34 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
     public event EventHandler<SettingsChangedEventArgs>? Changed;
 
     /// <summary>The settings now.</summary>
-    public SettingsSnapshot Current => _file.Current;
+    public SettingsSnapshot Current
+    {
+        get
+        {
+            _file.TryReload();
+            return _file.Current;
+        }
+    }
+
+    /// <summary>Do not start a provider with placeholder settings.</summary>
+    public bool TryLoadSettings() => _file.TryReload();
+
+    /// <summary>Allow a transient file lock at login to clear before starting any services.</summary>
+    public async Task<bool> WaitForSettingsAsync(CancellationToken cancellationToken)
+    {
+        // Four short intervals bound startup delay to one second. Task.Delay with
+        // TimeProvider supports cancellation and a virtual clock (.NET 10, 2026-12-27).
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryLoadSettings())
+            {
+                return true;
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(250), _time, cancellationToken).ConfigureAwait(false);
+        }
+        return TryLoadSettings();
+    }
 
     /// <summary>Changes settings, e.g. <c>store.Update(s =&gt; s with { SoundsEnabled = false })</c>.</summary>
     /// <returns>The settings after the change.</returns>

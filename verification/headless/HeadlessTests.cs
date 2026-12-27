@@ -21,57 +21,65 @@ using WhisperJot.Platform.Windows;
 
 public sealed class HeadlessTests
 {
+    [Theory]
+    [InlineData("""{"transcriptionProvider":"parakeet","soundsEnabled":}""")]
+    [InlineData("""{"transcriptionProvider":"future-local-service"}""")]
+    public void Unusable_settings_never_authorize_an_available_Gemini_key(string contents)
+    {
+        using var run = new Scenario();
+        run.Available.Add(SecretAccount.Gemini);
+        var path = Path.Combine(run.Layout.Root, "settings.json");
+        File.WriteAllText(path, contents);
+        Assert.Equal(1, run.Run());
+        Assert.False(run.Created);
+        Assert.False(run.Started);
+        Assert.Empty(run.Requests);
+        Assert.Contains("settings.json", run.Errors.ToString(), StringComparison.Ordinal);
+        Assert.Equal(contents, File.ReadAllText(path));
+        using var next = DataFolderLock.TryAcquire(run.Layout);
+        Assert.NotNull(next);
+    }
+
     [Fact]
     public void Only_the_requested_service_can_authorize_startup()
     {
-        int cases = 0;
+        var cases = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "admission.txt"));
+        Assert.Equal(176, cases.Distinct().Count());
         var failures = new List<string>();
-        foreach (var provider in Enum.GetValues<TranscriptionProvider>())
+        foreach (var line in cases)
         {
-            foreach (bool verbose in new[] { false, true })
+            var fields = line.Split(' ');
+            var provider = Enum.Parse<TranscriptionProvider>(fields[0]);
+            var verbose = bool.Parse(fields[1]);
+            var mask = int.Parse(fields[2], System.Globalization.CultureInfo.InvariantCulture);
+            var ready = bool.Parse(fields[3]);
+            using var run = new Scenario { Runtime = (mask & 4) != 0, Installed = (mask & 8) != 0 };
+            using (var settings = new SettingsStore(run.Layout, run.Clock))
             {
-                int combinations = provider.RunsOnThisPc() ? 16
-                    : provider is TranscriptionProvider.Gemini or TranscriptionProvider.OpenAI ? 4 : 8;
-                for (int mask = 0; mask < combinations; mask++)
-                {
-                    using var run = new Scenario { Runtime = (mask & 4) != 0, Installed = (mask & 8) != 0 };
-                    using (var settings = new SettingsStore(run.Layout, run.Clock))
-                    {
-                        settings.Update(s => s with { TranscriptionProvider = provider });
-                    }
-                    if ((mask & 1) != 0) { run.Available.Add(SecretAccount.Gemini); }
-                    if ((mask & 2) != 0) { run.Available.Add(SecretAccount.OpenAI); }
-                    if ((mask & 4) != 0 && provider.SecretAccount() is { } account) { run.Available.Add(account); }
-                    bool ready = provider switch
-                    {
-                        TranscriptionProvider.Gemini => (mask & 1) != 0,
-                        TranscriptionProvider.OpenAI => (mask & 2) != 0,
-                        TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf => (mask & 12) == 12,
-                        _ => (mask & 4) != 0,
-                    };
-                    int code = run.Run(verbose ? ["--verbose"] : []);
-                    Assert.Equal(verbose, run.Errors.ToString().Contains("dbug Crash", StringComparison.Ordinal));
-                    if (run.Started)
-                    {
-                        Assert.Equal(provider, run.Chosen);
-                        Assert.Equal(ready, run.Ready);
-                        if (provider.RunsOnThisPc() && !run.Runtime) { Assert.Empty(run.Requests); }
-                        else { Assert.Equal([provider], run.Requests); }
-                        Assert.Equal(ready ? "spoken" : null, run.Inserter.InsertedText);
-                        var saved = SessionMetaFile.TryRead(run.Folder!)!;
-                        Assert.Equal(provider.StableId(), saved.Provider);
-                        Assert.Equal(ready ? SessionStatus.Inserted : SessionStatus.Failed, saved.Status);
-                    }
-                    if (run.Started != ready || code != (ready ? 0 : 1))
-                    {
-                        failures.Add($"{provider} mask={mask}, verbose={verbose}, ready={ready}, started={run.Started}, code={code}");
-                    }
-                    cases++;
-                }
+                settings.Update(s => s with { TranscriptionProvider = provider, MicrosoftResource = (mask & 8) != 0 ? "fixture" : "" });
+            }
+            if ((mask & 1) != 0) { run.Available.Add(SecretAccount.Gemini); }
+            if ((mask & 2) != 0) { run.Available.Add(SecretAccount.OpenAI); }
+            if ((mask & 4) != 0 && provider.SecretAccount() is { } account) { run.Available.Add(account); }
+            int code = run.Run(verbose ? ["--verbose"] : []);
+            Assert.Equal(verbose, run.Errors.ToString().Contains("dbug Crash", StringComparison.Ordinal));
+            if (run.Started)
+            {
+                Assert.Equal(provider, run.Chosen);
+                Assert.Equal(ready, run.Ready);
+                if (provider.RunsOnThisPc() && !run.Runtime) { Assert.Empty(run.Requests); }
+                else { Assert.Equal([provider], run.Requests); }
+                Assert.Equal(ready ? "spoken" : null, run.Inserter.InsertedText);
+                var saved = SessionMetaFile.TryRead(run.Folder!)!;
+                Assert.Equal(provider.StableId(), saved.Provider);
+                Assert.Equal(ready ? SessionStatus.Inserted : SessionStatus.Failed, saved.Status);
+            }
+            if (run.Started != ready || code != (ready ? 0 : 1))
+            {
+                failures.Add($"{provider} mask={mask}, verbose={verbose}, ready={ready}, started={run.Started}, code={code}");
             }
         }
-        Assert.Equal(160, cases);
-        Assert.True(failures.Count == 0, $"{failures.Count} of {cases}. " + string.Join(" | ", failures.Take(4)));
+        Assert.True(failures.Count == 0, $"{failures.Count} of {cases.Length}. " + string.Join(" | ", failures.Take(4)));
     }
 
     [Fact]
@@ -252,7 +260,8 @@ public sealed class HeadlessTests
         {
             Assert.NotNull(held);
             var prior = SynchronizationContext.Current;
-            Assert.Throws<DataFolderInUseException>(() => run.Run("local"));
+            Assert.Equal(1, run.Run("local"));
+            Assert.Contains(new DataFolderInUseException(run.Layout.Root).Message, run.Errors.ToString(), StringComparison.Ordinal);
             Assert.Same(prior, SynchronizationContext.Current);
             Assert.False(run.Created);
             Assert.False(run.Started);

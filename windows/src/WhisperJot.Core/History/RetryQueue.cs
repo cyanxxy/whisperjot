@@ -70,6 +70,8 @@ public enum RetryOutcome
     InFlight,
     /// <summary>The row's details could not be opened just now (another program has them); the audio is still there.</summary>
     TryAgainLater,
+    /// <summary>The replacement transcript could not be saved.</summary>
+    SaveFailed,
     /// <summary>A newer version of the app wrote the row's details; this one leaves them, and the audio, alone.</summary>
     FromNewerVersion,
 }
@@ -113,14 +115,21 @@ public static class DrainTriggerRules
         {
             return null;
         }
-        var changed = !string.Equals(before.ModelOverride(provider), after.ModelOverride(provider), StringComparison.Ordinal)
-            || provider switch
+        if (provider == TranscriptionProvider.Microsoft)
+        {
+            if (MicrosoftApi.ResourceNameProblem(after.MicrosoftResource) is not null)
             {
-                TranscriptionProvider.Gemini => before.UsableEndpoint != after.UsableEndpoint,
-                TranscriptionProvider.Microsoft =>
-                    !string.Equals(before.MicrosoftResource, after.MicrosoftResource, StringComparison.Ordinal),
-                _ => false,
-            };
+                return null;
+            }
+            // The key is scoped to the resource, even when both names are valid
+            // (Microsoft Learn, Authenticate requests, checked 2026-12-27).
+            if (!string.Equals(before.MicrosoftResource, after.MicrosoftResource, StringComparison.Ordinal))
+            {
+                return DrainTrigger.ApiKeyChanged;
+            }
+        }
+        var changed = !string.Equals(before.ModelOverride(provider), after.ModelOverride(provider), StringComparison.Ordinal)
+            || (provider == TranscriptionProvider.Gemini && before.UsableEndpoint != after.UsableEndpoint);
         return changed ? DrainTrigger.TranscriptionConfigChanged : null;
     }
 
@@ -172,7 +181,7 @@ public sealed class RetryQueue : IDisposable
     private readonly Func<TranscriptionProvider> _currentProvider;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _busy;
     private readonly CancellationTokenSource _lifetime = new();
 
     /// <summary>Bit per <see cref="DrainTrigger"/> waiting to run.</summary>
@@ -304,7 +313,7 @@ public sealed class RetryQueue : IDisposable
     public async Task<RetryOutcome> RetrySingleAsync(DictationRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (!_gate.Wait(0, cancellationToken))
+        if (!TryEnter(cancellationToken))
         {
             return RetryOutcome.Busy;
         }
@@ -319,7 +328,7 @@ public sealed class RetryQueue : IDisposable
         }
         finally
         {
-            _gate.Release();
+            Volatile.Write(ref _busy, 0);
             // The caller can cancel its retry, never a pending reconnect.
             if (HasPending)
             {
@@ -345,7 +354,14 @@ public sealed class RetryQueue : IDisposable
         _network.StatusChanged -= OnNetworkStatusChanged;
         _lifetime.Cancel();
         _lifetime.Dispose();
-        _gate.Dispose();
+    }
+
+    // Late completions still release admission after shutdown. There is no waiter
+    // to wake and no semaphore that can be disposed underneath them.
+    private bool TryEnter(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return !_lifetime.IsCancellationRequested && Interlocked.CompareExchange(ref _busy, 1, 0) == 0;
     }
 
     // MARK: - Draining
@@ -355,13 +371,14 @@ public sealed class RetryQueue : IDisposable
         // Whoever wins the gate drains everything pending, then re-checks after
         // releasing it, so a trigger added between the last take and the release
         // is never stranded.
-        while (_gate.Wait(0, cancellationToken))
+        while (TryEnter(cancellationToken))
         {
             try
             {
                 // A new path can retry a connection failure in the same cycle.
                 // Null marks an unrelated failure, suppressed for the whole cycle.
                 var attempted = new Dictionary<string, int?>(StringComparer.Ordinal);
+                TranscriptionProvider? previous = null;
                 while (HasPending)
                 {
                     HashSet<string>? late = null;
@@ -370,13 +387,19 @@ public sealed class RetryQueue : IDisposable
                         (late ??= new(StringComparer.Ordinal)).Add(id);
                     }
                     var trigger = TakePending();
-                    await RunDrainAsync(trigger ?? DrainTrigger.NetworkRestored, trigger is null ? late : null,
+                    var provider = _currentProvider();
+                    if (previous != provider)
+                    {
+                        attempted.Clear();
+                    }
+                    previous = provider;
+                    await RunDrainAsync(trigger ?? DrainTrigger.NetworkRestored, trigger is null ? late : null, provider,
                         attempted, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
             {
-                _gate.Release();
+                Volatile.Write(ref _busy, 0);
             }
             if (!HasPending)
             {
@@ -401,7 +424,7 @@ public sealed class RetryQueue : IDisposable
         }
     }
 
-    private async Task RunDrainAsync(DrainTrigger trigger, HashSet<string>? only,
+    private async Task RunDrainAsync(DrainTrigger trigger, HashSet<string>? only, TranscriptionProvider provider,
         Dictionary<string, int?> attempted, CancellationToken cancellationToken)
     {
         // "quota" rows are always fetched; ProcessQueued decides whether this
@@ -417,13 +440,18 @@ public sealed class RetryQueue : IDisposable
         {
             foreach (var record in retryable)
             {
+                if (provider != _currentProvider())
+                {
+                    SwitchDrain?.Skipped(provider.StableId());
+                    return;
+                }
                 if (attempted.TryGetValue(record.Id, out var prior)
                     && (trigger is not (DrainTrigger.Launch or DrainTrigger.NetworkRestored)
                         || prior is null || prior == ConnectionGeneration))
                 {
                     continue;
                 }
-                var result = await ProcessQueuedAsync(record, trigger, cancellationToken).ConfigureAwait(false);
+                var result = await ProcessQueuedAsync(record, trigger, provider, codes, cancellationToken).ConfigureAwait(false);
                 switch (result.Kind)
                 {
                     case QueuedKind.Recovered:
@@ -487,12 +515,15 @@ public sealed class RetryQueue : IDisposable
     }
 
     /// <summary>The automatic drain's handling of one row.</summary>
-    private async Task<QueuedResult> ProcessQueuedAsync(DictationRecord record, DrainTrigger trigger, CancellationToken cancellationToken)
+    private async Task<QueuedResult> ProcessQueuedAsync(DictationRecord record, DrainTrigger trigger,
+        TranscriptionProvider provider, SortedSet<string> codes, CancellationToken cancellationToken)
     {
         var folder = record.Folder;
         var meta = SessionMetaFile.TryRead(folder);
-        // Re-read from disk: a concurrent path may have finished the row already.
-        if (meta is null || meta.Status is SessionStatus.AwaitingChip or SessionStatus.Inserted or SessionStatus.Recovered)
+        // The index can still describe a previous occupant of a salvaged folder.
+        if (meta is null || DictationRecord.RecordId(meta.Id) != record.Id || meta.RetryAttempts >= MaxAttempts
+            || !((meta.Status == SessionStatus.QueuedForRetry && meta.ErrorCode != "recovered")
+                || (meta.Status == SessionStatus.Failed && meta.ErrorCode is { } code && codes.Contains(code))))
         {
             return QueuedResult.Skipped;
         }
@@ -512,7 +543,7 @@ public sealed class RetryQueue : IDisposable
             {
                 return QueuedResult.Skipped;
             }
-            RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
+            _store.PurgeIfOwned(recovered, folder, _audioRetentionDays());
             return QueuedResult.Recovered;
         }
         if (!File.Exists(FileLayout.AudioPcm(folder)))
@@ -522,8 +553,7 @@ public sealed class RetryQueue : IDisposable
         }
         // Waits, promise intact, for the service it was made for; Retry in
         // History sends it to the one chosen now.
-        var provider = _currentProvider();
-        if (!meta.MayGoTo(provider))
+        if (!meta.MayGoTo(provider) || _currentProvider() != provider)
         {
             SwitchDrain?.Skipped(meta.Provider);
             return QueuedResult.Skipped;
@@ -663,10 +693,12 @@ public sealed class RetryQueue : IDisposable
                 case RetryWrite.Corrected:
                     _logger.ManualRetryKeptCorrection(meta.Id);
                     return RetryOutcome.KeptCorrection;
+                case RetryWrite.WriteFailed:
+                    return RetryOutcome.SaveFailed;
                 case RetryWrite.Deleted:
                     return RetryOutcome.Deleted;
                 default:
-                    RetentionPolicy.PurgeAudioIfNeverKeep(transcribed, folder, _audioRetentionDays(), _logger);
+                    _store.PurgeIfOwned(transcribed, folder, _audioRetentionDays());
                     return transcribed.IsPartial ? RetryOutcome.RecoveredPartly : RetryOutcome.Recovered;
             }
         }
@@ -784,7 +816,7 @@ public sealed class RetryQueue : IDisposable
         {
             return false;
         }
-        RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, _audioRetentionDays(), _logger);
+        _store.PurgeIfOwned(meta, folder, _audioRetentionDays());
         return true;
     }
 

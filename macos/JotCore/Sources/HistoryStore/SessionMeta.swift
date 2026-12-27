@@ -81,6 +81,18 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     // Wall time can jump backwards, and ISO-8601 drops fractional seconds.
     static let currentRunID = UUID()
     public var runID: UUID?
+    public var requiresRecoveryPermit: Bool?
+
+    // Pre-create this file so Esc can revoke automatic recovery even when the
+    // folder refuses atomic replacements (Foundation Data.write, 2026-12-27).
+    static func setRecoveryPermit(_ permitted: Bool, in folder: URL) {
+        do {
+            try Data(permitted ? [1] : []).write(to: folder.appendingPathComponent("auto-recover"))
+        } catch {
+            Log.history.error("Could not update automatic recovery permission: \(error)")
+        }
+    }
+
     public var id: UUID
     public var startedAt: Date
     public var status: Status
@@ -214,7 +226,14 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         do {
             // A newer file that still decodes is read as far as this build's
             // fields go, so its session stays visible.
-            return .success(try decoder.decode(SessionMeta.self, from: data))
+            var meta = try decoder.decode(SessionMeta.self, from: data)
+            if meta.requiresRecoveryPermit == true,
+               [.recording, .recorded, .transcribing].contains(meta.status),
+               (try? Data(contentsOf: folder.appendingPathComponent("auto-recover"))) != Data([1]) {
+                meta.status = .cancelled
+                meta.errorCode = "cancel_pending"
+            }
+            return .success(meta)
         } catch {
             if let reason = newerShape(data) {
                 return .failure(unrecognized(reason, in: folder))

@@ -66,7 +66,7 @@ public sealed class PillPresenterTests
 
     [Theory]
     [InlineData(DictationOutcome.CopiedToClipboard, "Copied — press Ctrl+V to paste")]
-    [InlineData(DictationOutcome.AwaitingChip, "You switched apps — press Ctrl+V to paste")]
+    [InlineData(DictationOutcome.AwaitingChip, "Delivery interrupted — copy the full text from History")]
     [InlineData(DictationOutcome.HeldForSecureField, "A password field had focus — saved to History")]
     [InlineData(DictationOutcome.QueuedForRetry, "You're offline — saved to History")]
     public void Fallbacks_say_where_the_text_went(DictationOutcome outcome, string text)

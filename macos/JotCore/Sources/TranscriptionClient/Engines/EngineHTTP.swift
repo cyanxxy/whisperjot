@@ -148,10 +148,8 @@ public final class EngineHTTP: Sendable {
            let wait = Self.inlineWait(retryAfter: hint,
                                       elapsed: (ContinuousClock.now - started) / .seconds(1), deadline: deadline) {
             Log.transcription.info("\(label, privacy: .public): HTTP \(http.statusCode), Retry-After \(wait, format: .fixed(precision: 1))s — waiting once")
-            // `try?`, as the Gemini path waits: a cancelled wait goes on to a
-            // send that fails as a transport error, which the retry queue
-            // keeps retryable, where a bare CancellationError fails the row.
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            // Task.sleep throws on cancellation (Swift Task reference, 2026-12-27).
+            try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             let remaining = deadline - (ContinuousClock.now - started) / .seconds(1)
             let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: max(remaining, 0))
             if retriedHTTP.statusCode == 200 { return retried }
@@ -186,6 +184,7 @@ public final class EngineHTTP: Sendable {
     }
 
     private func send(_ url: URL, body: Data, contentType: String, deadline: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -199,7 +198,8 @@ public final class EngineHTTP: Sendable {
         do {
             // URLRequest.timeoutInterval is an IDLE timer; enforce the overall deadline.
             (data, response) = try await TimeoutPolicy.withDeadline(seconds: deadline) { [session, request] in
-                try await session.data(for: request)
+                try Task.checkCancellation()
+                return try await session.data(for: request)
             }
         } catch is TimeoutPolicy.DeadlineExceeded {
             throw TranscriptionError.timeout

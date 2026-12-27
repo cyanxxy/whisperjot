@@ -42,6 +42,10 @@ public static class LearnedNotice
     public static string Undone(LearnedWords learned)
     {
         ArgumentNullException.ThrowIfNull(learned);
+        if (learned.Entries.Count == 0)
+        {
+            return "No learned changes left to undo";
+        }
         if (learned.Entries is not [var entry])
         {
             return learned.Entries.Any(learned.UpdatedInPlace)

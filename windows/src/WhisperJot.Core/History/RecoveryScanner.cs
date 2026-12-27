@@ -122,7 +122,7 @@ public sealed class RecoveryScanner
                     {
                         continue;
                     }
-                    RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
+                    _store.PurgeIfOwned(recovered, folder, _audioRetentionDays());
                     if (isMostRecent)
                     {
                         RecoveredLastDictation?.Invoke(this, new RecoveredDictationEventArgs(recovered.IsPartial));
@@ -182,7 +182,7 @@ public sealed class RecoveryScanner
             {
                 return;
             }
-            RetentionPolicy.PurgeAudioIfNeverKeep(recovered, folder, _audioRetentionDays(), _logger);
+            _store.PurgeIfOwned(recovered, folder, _audioRetentionDays());
             RecoveredLastDictation?.Invoke(this, new RecoveredDictationEventArgs(recovered.IsPartial));
             _logger.Recovered(record.Id);
         }

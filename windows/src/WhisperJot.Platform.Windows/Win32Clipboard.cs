@@ -102,6 +102,21 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
         WithClipboardAsync<ClipboardContents?>(ReadOpen, whenLocked: null, cancellationToken);
 
     /// <inheritdoc/>
+    public Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+        ClipboardContents snapshot, CancellationToken cancellationToken) =>
+        // OpenClipboard excludes competing writers. Capture the revision before
+        // CloseClipboard lets a listener open it (Win32 clipboard docs, 2026-12-27).
+        WithClipboardAsync<ClipboardWrite?>(() =>
+        {
+            if (SequenceNumber != expected)
+            {
+                return null;
+            }
+            var written = WriteTextOpen(text, marker, snapshot);
+            return new ClipboardWrite(written, SequenceNumber);
+        }, whenLocked: null, cancellationToken);
+
+    /// <inheritdoc/>
     public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default) =>
         WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false, cancellationToken);
 
@@ -127,25 +142,32 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
                 formats.Add(new ClipboardFormatData(format, data));
             }
         }
-        return new ClipboardContents(formats, marker);
+        // Delayed formats can render during the read. Bind the snapshot to
+        // the resulting revision (GetClipboardSequenceNumber, 2026-12-27).
+        return new ClipboardContents(formats, marker, SequenceNumber);
     }
 
-    private static bool WriteTextOpen(string text, string? sessionMarker)
+    private static bool WriteTextOpen(string text, string? sessionMarker, ClipboardContents? rollback = null)
     {
-        if (!PInvoke.EmptyClipboard() || !SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
+        if (!PInvoke.EmptyClipboard())
         {
             return false;
         }
         // Transcripts must not be archived by clipboard history, synced to
         // other devices, or captured by clipboard managers.
-        SetBytes(s_excludeFromMonitors, [0]);
-        SetBytes(s_allowHistory, BitConverter.GetBytes(0));
-        SetBytes(s_allowCloud, BitConverter.GetBytes(0));
-        if (sessionMarker is not null)
+        var excluded = SetBytes(s_excludeFromMonitors, [0]);
+        var privateHistory = SetBytes(s_allowHistory, BitConverter.GetBytes(0));
+        var local = SetBytes(s_allowCloud, BitConverter.GetBytes(0));
+        var marked = sessionMarker is null || SetString(s_markerFormat, sessionMarker);
+        if (excluded && privateHistory && local && marked && SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
         {
-            SetString(s_markerFormat, sessionMarker);
+            return true;
         }
-        return true;
+        if (rollback is not null)
+        {
+            RestoreOpen(rollback);
+        }
+        return false;
     }
 
     private static bool RestoreOpen(ClipboardContents contents)

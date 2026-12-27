@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.ComponentModel;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Secrets;
@@ -95,7 +96,10 @@ internal sealed class WhisperJotServices(SettingsStore settings)
 {
     internal static bool HasLocalEngine => true;
     internal bool HasSpeechDetector, HasGemini;
-    internal bool HasKeyOrUnknown(SecretAccount account) => account == SecretAccount.Gemini && HasGemini;
+    internal bool RefuseCredentialRead;
+    internal bool Has(SecretAccount account) => RefuseCredentialRead
+        ? throw new Win32Exception(1312) : account == SecretAccount.Gemini && HasGemini;
+    /* key presence */
     internal WhisperJotServices Identity => this;
     internal string DisplayName => "Test";
     internal SettingsStore Settings => settings;

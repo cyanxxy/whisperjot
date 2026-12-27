@@ -263,11 +263,15 @@ public final class RetryQueue {
         // Only a new path can retry a connection failure in the same cycle.
         // Walled rows stay eligible for a trigger that can lift their wall.
         var attempted: [String: Attempt] = [:]
+        var previous: SettingsStore.TranscriptionProvider?
         while !pendingTriggers.isEmpty || !lateArrivals.isEmpty {
             let trigger = takeNextPendingTrigger()
             let only = trigger == nil ? lateArrivals : nil
             lateArrivals.removeAll()
-            await runDrain(trigger ?? .networkRestored, only: only, attempted: &attempted)
+            let provider = currentProvider()
+            if previous != provider { attempted.removeAll() }
+            previous = provider
+            await runDrain(trigger ?? .networkRestored, only: only, provider: provider, attempted: &attempted)
         }
         draining = false
     }
@@ -280,7 +284,8 @@ public final class RetryQueue {
 
     private enum Attempt { case connection(Int), other }
 
-    private func runDrain(_ trigger: DrainTrigger, only: Set<String>?, attempted: inout [String: Attempt]) async {
+    private func runDrain(_ trigger: DrainTrigger, only: Set<String>?,
+                          provider: SettingsStore.TranscriptionProvider, attempted: inout [String: Attempt]) async {
         // "quota" rows are always fetched; process() decides whether this
         // trigger or a new quota day lets them go.
         let codes = trigger.failedCodes.union(["quota"])
@@ -291,12 +296,13 @@ public final class RetryQueue {
         defer { if recoveredCount > 0 { onDrained?(recoveredCount) } }
 
         for record in retryable {
+            guard currentProvider() == provider else { return }
             guard !heldForWake.contains(record.id) else { continue }
             if let prior = attempted[record.id] {
                 guard trigger == .launch || trigger == .networkRestored,
                       case .connection(let generation) = prior, generation != connectionGeneration else { continue }
             }
-            switch await processQueued(record, trigger: trigger) {
+            switch await processQueued(record, trigger: trigger, provider: provider) {
             case .recovered:
                 recoveredCount += 1
             case .failed, .skipped:
@@ -382,13 +388,15 @@ public final class RetryQueue {
     private enum ProcessResult { case recovered, failed, skipped, transient(Attempt), offline, throttled, blocked(TranscriptionError) }
 
     /// The automatic drain's handling of one row.
-    private func processQueued(_ record: DictationRecord, trigger: DrainTrigger) async -> ProcessResult {
+    private func processQueued(_ record: DictationRecord, trigger: DrainTrigger,
+                               provider: SettingsStore.TranscriptionProvider) async -> ProcessResult {
         let folder = record.folderURL
-        guard var meta = SessionMeta.read(from: folder) else { return .skipped }
-        // Re-read status from disk: a concurrent path may have finished it already.
-        if meta.status == .awaitingChip || meta.status == .inserted || meta.status == .recovered {
-            return .skipped
-        }
+        // The index can still describe a previous occupant of a salvaged folder.
+        guard var meta = SessionMeta.read(from: folder), meta.id.uuidString == record.id,
+              (meta.retryAttempts ?? 0) < Self.maxAttempts,
+              (meta.status == .queuedForRetry && meta.errorCode != "recovered") ||
+              (meta.status == .failed && (meta.errorCode == "quota" || trigger.failedCodes.contains(meta.errorCode ?? "")))
+        else { return .skipped }
         // A spent daily quota stays spent until the quota day turns over —
         // re-sending on every network flap just re-hits the wall.
         if meta.status == .failed, meta.errorCode == "quota", !trigger.mayLiftQuota,
@@ -411,7 +419,6 @@ public final class RetryQueue {
         }
         // Waits, promise intact, for the service it was made for; Retry in
         // History sends it to the one chosen now.
-        let provider = currentProvider()
         guard meta.mayGo(to: provider) else { return .skipped }
         if let first = meta.firstRetryAt, now().timeIntervalSince(first) >= Self.retryWindow {
             fail(&meta, folder: folder, code: "retry_exhausted",

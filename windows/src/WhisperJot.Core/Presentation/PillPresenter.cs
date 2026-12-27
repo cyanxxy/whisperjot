@@ -127,7 +127,7 @@ public sealed class PillPresenter
             case DictationOutcome.CopiedToClipboard:
                 return new(PillKind.Notice, "Copied — press Ctrl+V to paste", Notice);
             case DictationOutcome.AwaitingChip:
-                return new(PillKind.Notice, "You switched apps — press Ctrl+V to paste", LongNotice);
+                return new(PillKind.Notice, "Delivery interrupted — copy the full text from History", LongNotice);
             case DictationOutcome.HeldForSecureField:
                 return new(PillKind.Notice, "A password field had focus — saved to History", Notice);
             case DictationOutcome.QueuedForRetry:

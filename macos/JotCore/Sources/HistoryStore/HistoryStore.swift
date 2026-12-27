@@ -315,7 +315,7 @@ public final class HistoryStore: @unchecked Sendable {
                         if meta.runID == SessionMeta.currentRunID && meta.errorCode == "cancel_pending" { return }
                         try DictationRecord(meta: meta, folder: folder).save(db)
                     case .failure(let reason):
-                        try salvage(folder: folder, reason: reason)?.save(db)
+                        try salvage(folder: folder, reason: reason, db: db)?.save(db)
                     }
                 }
             }
@@ -361,7 +361,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// transcribe, retry nor delete. The words are recoverable from the audio
     /// alone, so a minimal row is synthesized and written back; the user sees a
     /// failed dictation with a working Retry instead of nothing at all.
-    private func salvage(folder: URL, reason: SessionMeta.ReadFailure) -> DictationRecord? {
+    private func salvage(folder: URL, reason: SessionMeta.ReadFailure, db: Database) throws -> DictationRecord? {
         guard reason.mayReplaceFile else {
             // The bytes are still on disk and may be the user's transcript.
             // Replacing them would be the data loss this method exists to
@@ -383,13 +383,25 @@ public final class HistoryStore: @unchecked Sendable {
             }
             return nil
         }
-        let meta = SessionMeta.salvaged(fromFolder: folder, audio: audio)
+        var meta = SessionMeta.salvaged(fromFolder: folder, audio: audio)
+        // Keep the existing identity and any surviving words, never the old
+        // queue membership (GRDB 7.12.1 fetchAll, checked 2026-12-27).
+        let candidates = try DictationRecord.fetchAll(db, sql: "SELECT * FROM dictation WHERE folder LIKE ?",
+                                                        arguments: ["%/" + folder.lastPathComponent])
+        let canonical = folder.resolvingSymlinksInPath().path
+        if let row = candidates.first(where: { $0.folderURL.resolvingSymlinksInPath().path == canonical }),
+           let id = UUID(uuidString: row.id) {
+            meta.id = id
+            meta.rawTranscript = row.rawTranscript
+            meta.cleanedTranscript = row.cleanedTranscript
+            if row.isPartial { meta.errorCode = SessionMeta.partialTranscriptCode }
+        }
         Log.history.error(
             "reindex: salvaging \(folder.lastPathComponent, privacy: .public) (meta \(String(describing: reason), privacy: .public)) as \(meta.id, privacy: .public) — audio kept, row retryable"
         )
         // Written back so the next reindex reads a real meta rather than
-        // salvaging again; the id is derived from the folder name, so even if
-        // this write fails the row stays the same row.
+        // salvaging again. The indexed or folder-derived ID stays stable even
+        // if the replacement fails.
         meta.write(to: folder)
         return DictationRecord(meta: meta, folder: folder)
     }

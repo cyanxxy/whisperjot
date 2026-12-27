@@ -17,6 +17,7 @@ using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Secrets;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
+using WhisperJot.Core.Tests.Transcription;
 
 namespace WhisperJot.Core.Tests.Settings;
 
@@ -81,10 +82,10 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public void Unknown_values_from_a_newer_build_fall_back_instead_of_failing()
+    public void Unknown_hotkeys_fall_back_without_changing_the_provider()
     {
         Directory.CreateDirectory(_temp.Layout.Root);
-        File.WriteAllText(SettingsPath, """{"transcriptionProvider":"someday","hotkeyKey":"leftFoot","soundsEnabled":false,"brandNewSetting":42}""");
+        File.WriteAllText(SettingsPath, """{"transcriptionProvider":"gemini","hotkeyKey":"leftFoot","soundsEnabled":false,"brandNewSetting":42}""");
 
         using var store = Open();
 
@@ -93,16 +94,52 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.False(store.Current.SoundsEnabled, "known keys still load");
     }
 
-    [Fact]
-    public void A_corrupt_file_is_kept_aside_and_defaults_load()
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"transcriptionProvider":"parakeet","soundsEnabled":}""")]
+    [InlineData("""{"transcriptionProvider":"someday"}""")]
+    [InlineData("""{"transcriptionProvider":null}""")]
+    public void An_unusable_provider_blocks_startup_across_relaunches(string document)
     {
         Directory.CreateDirectory(_temp.Layout.Root);
-        File.WriteAllText(SettingsPath, "{ not json");
+        File.WriteAllText(SettingsPath, document);
+        for (var launch = 0; launch < 2; launch++)
+        {
+            using var store = Open();
+            Assert.False(store.TryLoadSettings());
+            store.Update(s => s with { SoundsEnabled = false });
+            Assert.Equal(document, File.ReadAllText(SettingsPath));
+        }
+        File.WriteAllText(SettingsPath, """{"transcriptionProvider":"parakeet"}""");
+        using var repaired = Open();
+        Assert.True(repaired.TryLoadSettings());
+        Assert.Equal(TranscriptionProvider.Parakeet, repaired.Current.TranscriptionProvider);
+    }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Startup_waits_for_a_temporary_lock_but_never_uses_a_placeholder(bool unlock)
+    {
+        using (var seed = Open())
+        {
+            seed.Update(s => s with { TranscriptionProvider = TranscriptionProvider.Parakeet });
+        }
+        using var hold = Unreadable.Hold(SettingsPath);
         using var store = Open();
-
-        Assert.True(store.Current.SoundsEnabled);
-        Assert.Single(Directory.GetFiles(_temp.Layout.Root, "settings.corrupt-*.json"));
+        var pending = store.WaitForSettingsAsync(TestContext.Current.CancellationToken);
+        Assert.False(pending.IsCompleted);
+        if (unlock)
+        {
+            hold.Dispose();
+        }
+        Assert.Equal(unlock, await Clock.DriveAsync(pending, _clock, TimeSpan.FromMilliseconds(250)));
+        if (unlock)
+        {
+            Assert.Equal(TranscriptionProvider.Parakeet, store.Current.TranscriptionProvider);
+        }
     }
 
     [Fact]

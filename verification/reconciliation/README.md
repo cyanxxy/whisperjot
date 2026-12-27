@@ -1,9 +1,8 @@
 # Recovery, retention and queued recordings
 
-A recording with missing or malformed metadata can appear twice in
-History. An automatic retry can then use a service other than the one
-that originally owned the recording, including when the original choice
-was on-device. Repeated timeouts can also exceed the five-attempt limit.
+The original failures below occurred when the app salvaged a recording
+under a second ID. Both implementations now reuse the indexed ID and
+preserve existing words while making the salvaged row manual-only.
 
 The tests use temporary SQLite databases, real session directories,
 synthetic audio and local transcription doubles. The Mac fixture uses
@@ -130,7 +129,8 @@ The one-day setting expires even a partial result. Never keep spares it.
 
 ## Formal evidence and limits
 
-[check.py](check.py) explores 180 states and 381 edges for one recording
+[check.py](check.py) explores a reference model with eight states and
+18 edges. Its original failure control explores 180 states and 381 edges for one recording
 and two possible IDs, including both query orders on tied timestamps,
 a pending queue snapshot, reindexing, deletion, success and timeouts.
 Counts above five share one state once failure is marked exhausted.
@@ -138,7 +138,8 @@ The comparison model requires a unique folder association and checks
 the current ID and eligibility at use. Together these rules remove all
 five invariant violations. Enforcing only unique membership leaves the
 already-selected case. Rechecking the candidate alone leaves duplicate
-and leftover rows. These are comparison rules, not product changes.
+and leftover rows. The model assumes those guards. Separate native tests
+check the saved ID, words, dispatch and deletion against production code.
 
 [prove.py](prove.py) checks 18 symbolic obligations and six negative
 controls. An array indexed by arbitrary integer IDs represents the
@@ -161,8 +162,7 @@ explicit-retry controls on both platforms.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run the commands below from the root with
-the project toolchains. The state model and native probes report the
-open findings. The Z3 obligations pass.
+the project toolchains. Run both native suites to check implementation behavior.
 
 ```bash
 python3 verification/reconciliation/check.py

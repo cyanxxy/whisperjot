@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from xml.sax.saxutils import escape
 
-from check import schedules
+from check import admission, schedules
 
 HERE = Path(__file__).resolve().parent
 WIN = HERE.parents[1] / "windows"
@@ -32,7 +32,21 @@ def entry():
 
 def readiness():
     source = (PLATFORM / "WhisperJotServices.cs").read_text()
-    methods = []
+    # Exercise the actual startup gate and cleanup. Substitute the fixture
+    # root, virtual clock and the platform services that follow admission.
+    factory = source[source.index("    public static async Task<WhisperJotServices> CreateAsync"):
+                     source.index("    private WhisperJotServices(")]
+    for original, substitute in [
+        ("new FileLayout(AppFolders.DataRoot(identity))", "Scenario.Current.Layout"),
+        ("new SettingsStore(layout, TimeProvider.System,", "new SettingsStore(layout, Scenario.Current.Clock,"),
+        ("await store.WaitForSettingsAsync(cancellationToken)", "await DriveLoadAsync(store, cancellationToken)"),
+        ("new WhisperJotServices(owner, loggers, TimeProvider.System, identity, layout, held, store)",
+         "new WhisperJotServices(owner, held, store)"),
+    ]:
+        if factory.count(original) != 1:
+            raise ValueError(f"review service construction at {original}")
+        factory = factory.replace(original, substitute)
+    methods = [factory]
     for signature in ["bool IsServiceReady(", "GgufModel? ChosenLocalModel(", "string DictationLanguage =>"]:
         marker = "    public " + signature
         if source.count(marker) != 1:
@@ -59,7 +73,7 @@ def readiness():
     released = "\n".join(keep).replace("await _lifetime.CancelAsync();", "await Task.Yield();")
     methods.append("public async ValueTask DisposeAsync() {\nAssert.Same(_owner, SynchronizationContext.Current);\n"
                    + released.replace("_folderLock.Dispose();", "_held.Dispose();") + "\n_run.Disposed = true;\n}")
-    return ("using WhisperJot.Core.Settings;\nusing WhisperJot.Core.Transcription.Gguf;\n"
+    return ("using Microsoft.Extensions.Logging;\nusing WhisperJot.Core.Storage;\nusing WhisperJot.Core.Settings;\nusing WhisperJot.Core.Transcription;\nusing WhisperJot.Core.Transcription.Gguf;\n"
             + "namespace WhisperJot.Platform.Windows;\ninternal sealed partial class WhisperJotServices {\n"
             + "\n".join(methods) + "\n}\n")
 
@@ -75,11 +89,12 @@ def run(directory):
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="{core}" /><None Update="identity.json;schedules.txt" CopyToOutputDirectory="Always" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="{core}" /><None Update="identity.json;schedules.txt;admission.txt" CopyToOutputDirectory="Always" /></ItemGroup>
 </Project>"""
     path = directory / "WhisperJot.Core.Tests.csproj"
     path.write_text(project)
     (directory / "schedules.txt").write_text("\n".join(schedules()))
+    (directory / "admission.txt").write_text("\n".join(admission()))
     (directory / "Entry.cs").write_text(entry())
     (directory / "Readiness.cs").write_text(readiness())
     (directory / "StderrLogger.cs").write_text("using Console = ProbeConsole;\n" + (CLI / "StderrLogger.cs").read_text())
@@ -88,7 +103,7 @@ def run(directory):
                  PLATFORM / "SerialSynchronizationContext.cs", HERE / "Fixtures.cs", HERE / "HeadlessTests.cs"]:
         shutil.copy(item, directory)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "9"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "11"],
                           cwd=directory, timeout=120).returncode
 
 

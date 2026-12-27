@@ -33,9 +33,6 @@ public sealed record HistoryRowView(string Status, string Detail, bool CanRetry,
 /// </summary>
 public static class HistoryRowPresenter
 {
-    /// <summary>How long "Ready to paste" stays true: the clipboard moves on.</summary>
-    public static readonly TimeSpan ReadyToPasteWindow = TimeSpan.FromMinutes(5);
-
     /// <summary>Only a queued recording for the selected service will automatically retry on reconnect.</summary>
     public static string OfflineNotice(RetryOutcome outcome) => outcome switch
     {
@@ -48,7 +45,7 @@ public static class HistoryRowPresenter
     /// <summary>The row for <paramref name="record"/>.</summary>
     /// <param name="record">The History row.</param>
     /// <param name="audioExists">Whether its recording is still on disk.</param>
-    /// <param name="now">For the age of a "ready to paste" row.</param>
+    /// <param name="now">The presentation time.</param>
     /// <param name="madeFor">The service the recording was made for (<see cref="SessionMeta.Provider"/>), if known.</param>
     /// <param name="chosen">The service chosen now.</param>
     public static HistoryRowView For(
@@ -65,7 +62,7 @@ public static class HistoryRowPresenter
         // a transcript to clean up again. Neither is a dead-end button.
         var canRetry = audioExists || record.RawTranscript is not null;
         return new HistoryRowView(
-            StatusLine(record, audioExists, now), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
+            StatusLine(record, audioExists), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
     }
 
     /// <summary>Whether the retry queue picks this row up on its own once what it waits for is there.</summary>
@@ -127,9 +124,9 @@ public static class HistoryRowPresenter
     private static string Detail(DictationRecord record) =>
         record.Status == SessionStatus.Failed ? record.ErrorMessage ?? "" : "";
 
-    private static string StatusLine(DictationRecord record, bool audioExists, DateTimeOffset now)
+    private static string StatusLine(DictationRecord record, bool audioExists)
     {
-        var status = Status(record, audioExists, now);
+        var status = Status(record, audioExists);
         return (record.IsPartial, status.Length) switch
         {
             (false, _) => status,
@@ -138,11 +135,11 @@ public static class HistoryRowPresenter
         };
     }
 
-    private static string Status(DictationRecord record, bool audioExists, DateTimeOffset now) => record.Status switch
+    private static string Status(DictationRecord record, bool audioExists) => record.Status switch
     {
         SessionStatus.Inserted => "",
         SessionStatus.CopiedToClipboard => "Copied to the clipboard",
-        SessionStatus.AwaitingChip => now - record.StartedAt < ReadyToPasteWindow ? "Ready to paste" : "Wasn't pasted",
+        SessionStatus.AwaitingChip => "Wasn't pasted",
         SessionStatus.Recovered => "Recovered — use Copy to grab the text",
         SessionStatus.HeldSecure => "Kept — a password field blocked insertion",
         // Older crash interruptions are never sent on their own (RecoveryScanner).

@@ -116,6 +116,19 @@ class RetryFixture: XCTestCase {
 @MainActor
 final class RetryQueueTests: RetryFixture {
 
+    func testSwitchingServiceStopsTheCurrentDrain() async throws {
+        let first = try makeRow(.queuedForRetry, code: "offline", age: 900)
+        let second = try makeRow(.queuedForRetry, code: "offline", age: 60)
+        stub.answer(first) { _ in throw TranscriptionError.timeout }
+        let queue = RetryQueue(store: store, transcription: stub, isOnline: { true },
+                               audioRetentionDays: { 0 }, currentProvider: { [stub] in
+            stub?.callCount == 0 ? .gemini : .openAI
+        })
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(meta(second).status, .queuedForRetry)
+    }
+
     // MARK: Head-of-line blocking (bug 2)
 
     /// The oldest row failing on every drain (a 5xx, a clip that always times
@@ -869,6 +882,22 @@ final class WaitingRecordingsTests: RetryFixture {
         XCTAssertEqual(outcome, .recovered)
         XCTAssertEqual(stub.callCount, 0)
         XCTAssertEqual(meta(folder).provider, "parakeet")
+    }
+
+    func testSwitchResetsTransientFailuresForLegacyRows() async throws {
+        let folder = try makeRow(.queuedForRetry, code: "offline")
+        let service = InterruptedRequest { [unowned self] in
+            self.calls += 1
+            guard self.calls == 1 else { return nil }
+            await self.running?.drain(trigger: .apiKeyChanged)
+            return .network("http_500")
+        }
+        running = RetryQueue(store: store, transcription: service, isOnline: { true },
+                             currentProvider: { [unowned self] in self.calls == 0 ? .gemini : .openAI })
+        await running?.drain()
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(meta(folder).status, .recovered)
+        running = nil
     }
 
     func testOnlyConnectionFailuresGetAnotherTryOnReconnectOrLaunch() async throws {

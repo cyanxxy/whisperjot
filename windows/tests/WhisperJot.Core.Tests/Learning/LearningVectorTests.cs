@@ -138,6 +138,10 @@ public sealed class LearningVectorTests
                 last = coordinator.LearnFromFix(step.Original!, step.Corrected!);
                 headline = last?.Headline;
             }
+            else if (step.Action == "edit")
+            {
+                Assert.True(dictionary.Update(Assert.Single(last!.Entries).Id, step.Original!, step.Corrected));
+            }
             else if (last is not null)
             {
                 coordinator.Undo(last);

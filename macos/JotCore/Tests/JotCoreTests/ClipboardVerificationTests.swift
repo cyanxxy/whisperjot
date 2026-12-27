@@ -48,14 +48,17 @@ private final class InterleavedBoard: PasteboardStore {
         return snapshot
     }
 
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
-        if expected != nil { compete(at: .beforeRestore) }
-        system.replaceContents(with: items, ifUnchangedSince: expected)
-        if expected == nil { compete(at: .afterWrite) }
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+        let posting = items.first?[PasteInserter.sessionMarker] != nil
+        if !posting { compete(at: .beforeRestore) }
+        let accepted = system.replaceContents(with: items, ifUnchangedSince: expected)
+        if posting { compete(at: .afterWrite) }
+        return accepted
     }
 
     func replaceContents(with item: PasteInserter.ItemData, promising text: String,
-                         onRead: @escaping @MainActor () -> Void) -> Bool {
+                         onRead: @escaping @MainActor () -> Void) -> Bool? {
         let promised = system.replaceContents(with: item, promising: text, onRead: onRead)
         compete(at: .afterWrite)
         return promised
@@ -220,6 +223,11 @@ final class ClipboardVerificationTests: XCTestCase {
         let result = await paster.paste("A")
         paster.restoreNow()
         XCTAssertEqual(store.board.string(forType: .string), "new copy", trace)
-        if result != .notPosted { XCTAssertEqual(atKeyDown, ["A"], trace) }
+        if point == .beforeRestore {
+            XCTAssertEqual(atKeyDown, ["A"], trace)
+        } else {
+            XCTAssertEqual(result, .interrupted, trace)
+            XCTAssertTrue(atKeyDown.isEmpty, trace)
+        }
     }
 }

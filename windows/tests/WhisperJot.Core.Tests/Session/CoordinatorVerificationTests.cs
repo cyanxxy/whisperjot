@@ -71,6 +71,7 @@ public sealed class CoordinatorVerificationTests : RetryFixture
             {
                 var copy = Directory.CreateDirectory(Path.Combine(Layout.RecordingsRoot, Path.GetFileName(folder))).FullName;
                 File.Copy(FileLayout.AudioPcm(folder), FileLayout.AudioPcm(copy));
+                File.Copy(Path.Combine(folder, "auto-recover"), Path.Combine(copy, "auto-recover"));
                 SessionMetaFile.Write(Meta(folder) with { RunId = run }, copy);
             }
             Chosen = switched ? TranscriptionProvider.OpenAI : TranscriptionProvider.Gemini;
@@ -132,6 +133,7 @@ public sealed class CoordinatorVerificationTests : RetryFixture
                 {
                     var copy = Directory.CreateDirectory(Path.Combine(Layout.RecordingsRoot, Path.GetFileName(folder))).FullName;
                     File.Copy(FileLayout.AudioPcm(folder), FileLayout.AudioPcm(copy));
+                    File.Copy(Path.Combine(folder, "auto-recover"), Path.Combine(copy, "auto-recover"));
                     SessionMetaFile.Write(snapshot with { RunId = Guid.NewGuid() }, copy);
                     var before = Stub.CallCount;
                     await new RecoveryScanner(Store, Stub, () => 0, () => Chosen).ScanAndRecoverAsync(token);

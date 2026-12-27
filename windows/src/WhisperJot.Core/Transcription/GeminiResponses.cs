@@ -347,7 +347,7 @@ internal static partial class GeminiResponses
     /// <summary>The error envelope's fields, tolerating both envelopes.</summary>
     public static ErrorInfo ReadErrorInfo(ReadOnlySpan<byte> body)
     {
-        using var document = TryParse(body);
+        using var document = EngineJson.Parse(body);
         if (document is null || !TryGetErrorObject(document.RootElement, out var error))
         {
             return new ErrorInfo(null, null, []);
@@ -423,7 +423,7 @@ internal static partial class GeminiResponses
     /// <summary>The human-readable message from either envelope, or null.</summary>
     public static string? ErrorMessage(ReadOnlySpan<byte> body)
     {
-        using var document = TryParse(body);
+        using var document = EngineJson.Parse(body);
         return document is not null && TryGetErrorObject(document.RootElement, out var error)
             ? GetString(error, "message")
             : null;
@@ -437,7 +437,7 @@ internal static partial class GeminiResponses
     /// </summary>
     public static string ExtractText(ReadOnlySpan<byte> body)
     {
-        using var document = TryParse(body);
+        using var document = EngineJson.Parse(body);
         if (document is null || document.RootElement.ValueKind != JsonValueKind.Object)
         {
             throw new TranscriptionException(TranscriptionErrorKind.Network, "unparseable_response");
@@ -505,7 +505,7 @@ internal static partial class GeminiResponses
     /// </summary>
     public static InteractionResponse ParseInteraction(ReadOnlySpan<byte> body, string modelLabel = "")
     {
-        using var document = TryParse(body);
+        using var document = EngineJson.Parse(body);
         if (document is null || document.RootElement.ValueKind != JsonValueKind.Object)
         {
             throw new TranscriptionException(TranscriptionErrorKind.Network, "unparseable_response");
@@ -652,19 +652,6 @@ internal static partial class GeminiResponses
             && double.TryParse(match.Groups[1].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
             ? seconds
             : null;
-    }
-
-    private static JsonDocument? TryParse(ReadOnlySpan<byte> body)
-    {
-        try
-        {
-            var reader = new Utf8JsonReader(body);
-            return JsonDocument.TryParseValue(ref reader, out var document) ? document : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
     }
 
     private static bool TryGetErrorObject(JsonElement root, out JsonElement error)

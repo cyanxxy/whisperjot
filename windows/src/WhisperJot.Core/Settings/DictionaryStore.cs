@@ -241,12 +241,13 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             return false;
         }
         var added = false;
+        // A replay after a refused read must keep the ID that subsequent edits refer to.
+        var entry = NewEntry(trimmed, UsableMisspelling(misspelling, trimmed), DictionarySource.Manual,
+            enforceCasing ?? DictionaryEntry.DefaultEnforcesCasing(trimmed));
         Mutate(entries =>
         {
             added = !entries.Any(e => SameTerm(e.Term, trimmed));
-            return added
-                ? [.. entries, NewEntry(trimmed, UsableMisspelling(misspelling, trimmed), DictionarySource.Manual, enforceCasing ?? DictionaryEntry.DefaultEnforcesCasing(trimmed))]
-                : entries;
+            return added ? [.. entries, entry] : entries;
         });
         return added;
     }
@@ -348,6 +349,31 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             return [.. entries, added];
         });
         return added;
+    }
+
+    // Check and revert in one document update, including on a concurrent retry.
+    internal bool UndoIfUnchanged(DictionaryEntry learned, bool casing, bool spelling)
+    {
+        var changed = false;
+        Mutate(entries =>
+        {
+            changed = entries.Contains(learned) && (casing || spelling || learned.Source == DictionarySource.Auto);
+            if (!changed)
+            {
+                return entries;
+            }
+            if (!casing && !spelling)
+            {
+                return [.. entries.Where(e => e.Id != learned.Id)];
+            }
+            var restored = casing ? learned with { EnforceCasing = false } : learned;
+            if (spelling)
+            {
+                restored = restored with { Misspelling = null, MisspellingIsLearned = false };
+            }
+            return [.. entries.Select(e => e.Id == learned.Id ? restored : e)];
+        });
+        return changed;
     }
 
     /// <summary>Sets whether an entry's casing is enforced, storing the answer explicitly.</summary>

@@ -56,6 +56,9 @@ public interface IForegroundWindow
     /// <summary>The foreground window's process, or null when there is none (a secure desktop, a lock screen).</summary>
     int? ProcessId { get; }
 
+    /// <summary>Identity of the foreground window, including changes within one process.</summary>
+    long WindowId { get; }
+
     /// <summary>The app in front now, as a dictation context; empty when there is none.</summary>
     DictationContext Current { get; }
 
@@ -82,7 +85,7 @@ public interface IKeyboardOutput
     /// characters the OS accepted: fewer than the whole string means that many
     /// are already in the app, so the caller must not insert the text again.
     /// </summary>
-    Task<int> TypeTextAsync(string text, CancellationToken cancellationToken);
+    Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken);
 
     /// <summary>
     /// Presses <paramref name="chord"/>. Returns whether the keystroke reached the OS, not whether
@@ -104,11 +107,15 @@ public sealed record ClipboardFormatData(uint Format, ReadOnlyMemory<byte> Data)
 /// The marker this app stamps on transcripts it pastes, if the contents are one
 /// of ours: never snapshot our own transcript as "the user's clipboard".
 /// </param>
-public sealed record ClipboardContents(IReadOnlyList<ClipboardFormatData> Formats, string? SessionMarker = null)
+/// <param name="Sequence">Revision after reading all formats, before closing the clipboard.</param>
+public sealed record ClipboardContents(IReadOnlyList<ClipboardFormatData> Formats, string? SessionMarker = null, uint Sequence = 0)
 {
     /// <summary>An empty clipboard: restoring it empties the clipboard, which is what the user had.</summary>
     public static ClipboardContents Empty { get; } = new([]);
 }
+
+/// <summary>The result and revision observed before releasing the clipboard.</summary>
+public readonly record struct ClipboardWrite(bool Written, uint Sequence);
 
 /// <summary>The system clipboard.</summary>
 public interface IClipboard
@@ -128,6 +135,11 @@ public interface IClipboard
     /// tags a transcript that is only there for a paste and will be restored.
     /// </summary>
     Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default);
+
+    /// <summary>Write only over the expected revision. Return null if busy or changed.
+    /// A partial write is rolled back to the snapshot before closing the clipboard.</summary>
+    Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+        ClipboardContents snapshot, CancellationToken cancellationToken);
 
     /// <summary>Restores only if the sequence and marker still match, checked within the same open.</summary>
     Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default);

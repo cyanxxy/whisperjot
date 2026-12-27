@@ -30,6 +30,18 @@ namespace WhisperJot.Core.Storage;
 public sealed class DataFolderLock : IDisposable
 {
     private readonly FileStream _held;
+    private readonly Lock _gate = new();
+    private bool _released;
+
+    // Serialize only the local commit with release, never the network wait.
+    // System.Threading.Lock, .NET 10 reference checked 2026-12-27.
+    internal bool WhileHeld(Func<bool> commit)
+    {
+        lock (_gate)
+        {
+            return !_released && commit();
+        }
+    }
 
     private DataFolderLock(FileStream held) => _held = held;
 
@@ -40,7 +52,7 @@ public sealed class DataFolderLock : IDisposable
         Directory.CreateDirectory(layout.Root);
         try
         {
-            return new DataFolderLock(new FileStream(layout.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+            return layout.Owner = new DataFolderLock(new FileStream(layout.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
         }
         catch (IOException)
         {
@@ -49,7 +61,14 @@ public sealed class DataFolderLock : IDisposable
     }
 
     /// <inheritdoc/>
-    public void Dispose() => _held.Dispose();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _released = true;
+            _held.Dispose();
+        }
+    }
 }
 
 /// <summary>Another process is already using the app's data folder.</summary>

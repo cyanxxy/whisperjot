@@ -33,7 +33,7 @@ public enum Microsoft {
     public static let defaultStreamingDeployment = "MAI-Transcribe-2-Streaming"
     static let apiVersion = "2025-10-15"
     /// Where MAI-Transcribe is served for batch, per the Learn regions table
-    /// as of 2026-12-04.
+    /// as of 2026-12-27.
     public static let batchRegions = [
         "centralindia", "centralus", "eastus", "northeurope",
         "southeastasia", "swedencentral", "westeurope", "westus", "westus2",

@@ -55,6 +55,16 @@ public sealed class VendorEngineTests
     // Microsoft
 
     [Fact]
+    public void Microsoft_requires_every_phrase_and_one_complete_document()
+    {
+        Assert.Equal("one", MicrosoftApi.ExtractText("{\"combinedPhrases\":[{\"text\":\"one\"}]} \n"u8));
+        Assert.Throws<TranscriptionException>(() => MicrosoftApi.ExtractText(
+            """{"combinedPhrases":[{"text":"one"},{},{"text":"two"}]}"""u8));
+        Assert.Throws<TranscriptionException>(() => MicrosoftApi.ExtractText(
+            """{"combinedPhrases":[{"text":"one"}]}{}"""u8));
+    }
+
+    [Fact]
     public async Task Microsoft_posts_the_definition_and_audio_to_the_users_resource()
     {
         var handler = new RecordingHandler().Respond(HttpStatusCode.OK, """{"durationMilliseconds":900,"combinedPhrases":[{"text":"Ship it."}]}""");

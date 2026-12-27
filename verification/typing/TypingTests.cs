@@ -167,7 +167,7 @@ public sealed class TypingTests
     private static async Task RoundTripAsync(string text, CancellationToken token)
     {
         using var run = new Run();
-        int units = await run.DriveAsync(() => run.Keyboard.TypeTextAsync(text, token), token);
+        int units = await run.DriveAsync(() => run.Keyboard.TypeTextAsync(text, static () => true, token), token);
         Assert.Equal(text.Length, units);
         Assert.Equal(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'), run.Text.ToString());
         Assert.Empty(run.Held);

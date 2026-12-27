@@ -1060,6 +1060,52 @@
     },
     {
       "existing" : [
+        "Mansour"
+      ],
+      "name" : "undo preserves a later spelling",
+      "steps" : [
+        {
+          "action" : "fix",
+          "corrected" : "ask Mansour today",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "misspelling" : "Mansur",
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ],
+          "expectHeadline" : "Mansour",
+          "original" : "ask Mansur today"
+        },
+        {
+          "action" : "edit",
+          "corrected" : "Mansoor",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "misspelling" : "Mansoor",
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ],
+          "original" : "Mansour"
+        },
+        {
+          "action" : "undo",
+          "expectDictionary" : [
+            {
+              "enforceCasing" : false,
+              "misspelling" : "Mansoor",
+              "source" : "manual",
+              "term" : "Mansour"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "existing" : [
 
       ],
       "name" : "undo declines",

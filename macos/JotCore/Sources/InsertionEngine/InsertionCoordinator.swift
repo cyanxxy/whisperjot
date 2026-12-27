@@ -173,8 +173,7 @@ public struct InsertionCoordinator: TextInserting {
         // left for "press ⌘V": macOS itself forbids the paste.
         guard canPostKeystrokes() else {
             Log.insertion.warning("not allowed to post keystrokes (Accessibility) — clipboard, no ⌘V")
-            paster.copyOnly(text)
-            return .fellBackToClipboard
+            return paster.copyOnly(text) ? .fellBackToClipboard : .frontmostChanged
         }
 
         // Tier 2: paste. `.posted` means only that the ⌘V went out — there is
@@ -196,12 +195,10 @@ public struct InsertionCoordinator: TextInserting {
             Log.insertion.warning("⌘V posted but nothing read the clipboard — leaving the text there until the next paste")
             return .fellBackToClipboard
         case .notPosted:
-            break
+            return paster.copyOnly(text, replacingPending: true) ? .fellBackToClipboard : .frontmostChanged
+        case .interrupted:
+            return .frontmostChanged
         }
-
-        // Tier 3: clipboard floor.
-        paster.copyOnly(text)
-        return .fellBackToClipboard
     }
 
     /// Presses Return in `target` if the user asked for that. The app and

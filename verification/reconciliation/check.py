@@ -24,7 +24,8 @@ class Folder:
 
     def save(self, status, unique):
         rows = {} if unique else dict(self.index)
-        rows[self.identity] = status
+        key = self.index[0][0] if unique and self.index else self.identity
+        rows[key] = status
         return replace(self, meta=status, index=tuple(sorted(rows.items())))
 
 
@@ -57,7 +58,7 @@ def steps(s, *, unique, revalidate, queue_manual=False):
     # A missing document can't be read. An intact one belongs to a
     # different provider. A successful answer is skipped by both queues.
     if s.meta in ("waiting", "missing", "deleted", "success") or (
-            revalidate and (key != s.identity or s.meta not in eligible_after_read(queue_manual))):
+            revalidate and (key != (s.index[0][0] if unique else s.identity) or s.meta not in eligible_after_read(queue_manual))):
         yield "skip " + key, after
         return
     sent = replace(after, calls=s.calls + 1)
@@ -101,12 +102,12 @@ def explore(unique=False, revalidate=False, queue_manual=False):
 
 
 def main():
-    count, edges, violations = explore()
-    print(f"History reconciliation: {count} states, {edges} edges")
+    count, edges, violations = explore(unique=True, revalidate=True)
+    print(f"Reconciliation reference model: {count} states, {edges} edges. See native ReconciliationVerificationTests for implementation checks.")
     for rule, trace in violations.items():
         print(f"FAIL reconciliation {rule}: " + " -> ".join(trace))
-    if explore(unique=True, revalidate=True)[2]:
-        raise AssertionError("replacement and revalidation reference disagrees")
+    if "exceeded retry budget" not in explore()[2]:
+        raise AssertionError("missed repeated attempts from stale rows")
     if "manual-only audio selected" not in explore(unique=True)[2]:
         raise AssertionError("missed candidate selected before reindex")
     if "manual-only audio selected" not in explore(unique=True, revalidate=True, queue_manual=True)[2]:

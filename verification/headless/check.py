@@ -5,19 +5,15 @@ from itertools import permutations, product
 
 
 def admission():
-    # Key presence, never key contents. Collapse every unrelated account
-    # because the launch expression cannot observe it. Preserve identity
-    # when the selected service is Gemini or OpenAI.
-    cases = []
+    """Expected admission for the extracted command in probe.py."""
     for service in ("Gemini", "OpenAI", "Meta", "Microsoft", "ElevenLabs", "Xai", "OpenRouter", "Parakeet", "Gguf"):
-        bits = 2 if service in ("Gemini", "OpenAI") else 4 if service in ("Parakeet", "Gguf") else 3
+        bits = 2 if service in ("Gemini", "OpenAI") else 4 if service in ("Parakeet", "Gguf", "Microsoft") else 3
         for verbose in (False, True):
             for values in product((False, True), repeat=bits):
                 gemini, openai = values[:2]
                 ready = gemini if service == "Gemini" else openai if service == "OpenAI" else all(values[2:])
-                launched = ready or gemini or openai
-                cases.append((service, verbose, values, ready, launched))
-    return cases
+                mask = sum(bit << i for i, bit in enumerate(values))
+                yield f"{service} {verbose} {mask} {ready}"
 
 
 def schedules():
@@ -87,12 +83,8 @@ def main():
     if not ok or dispatch(lifo=True)[0] or dispatch(drain=False)[0]:
         raise RuntimeError(f"review owner dispatch or controls: {counts}")
     print(f"PASS owner dispatch: {counts[0]} states, {counts[1]} edges, {counts[2]} terminal states and two controls")
-    cases = admission()
-    unsafe = [row for row in cases if row[3] != row[4]]
-    if any(ready and not launched for *_, ready, launched in cases):
-        raise RuntimeError("a ready service could not start")
-    if unsafe:
-        print(f"FAIL headless readiness: {len(unsafe)} of {len(cases)} admitted without selected service")
+    if len(set(admission())) != 176:
+        raise RuntimeError("review service readiness inputs")
     failed = []
     for order in schedules():
         expected = "idle" if order.index("Q") < order.index("H") else "recorded" if order.index("Q") < order.index("U") else "inserted"
@@ -102,7 +94,7 @@ def main():
         if observed != expected:
             failed.append(order)
             print(f"FAIL headless shutdown: {order} expected {expected}, observed {observed}")
-    return int(bool(unsafe or failed))
+    return int(bool(failed))
 
 
 if __name__ == "__main__":

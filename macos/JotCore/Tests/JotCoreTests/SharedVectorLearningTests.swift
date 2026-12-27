@@ -61,7 +61,7 @@ final class SharedVectorLearningTests: XCTestCase {
             var enforceCasing: Bool?
         }
         struct FixStep: Codable, Equatable {
-            /// "fix" (save a corrected transcript) or "undo" (the last thing learned).
+            /// "fix" (save a corrected transcript), "edit" (change the spelling) or "undo" (the last thing learned).
             var action: String
             var original: String?
             var corrected: String?
@@ -176,6 +176,11 @@ final class SharedVectorLearningTests: XCTestCase {
     /// (name, existing manual terms, [(action, original, corrected)])
     private static let fixInputs: [(String, [String], [(String, String?, String?)])] = [
         ("spelling fix learns with its rule", [], [("fix", "ask Mansur about the release", "ask Mansour about the release")]),
+        ("undo preserves a later spelling", ["Mansour"], [
+            ("fix", "ask Mansur today", "ask Mansour today"),
+            ("edit", "Mansour", "Mansoor"),
+            ("undo", nil, nil),
+        ]),
         ("undo declines", [], [
             ("fix", "ask Mansur today", "ask Mansour today"),
             ("undo", nil, nil),
@@ -260,6 +265,8 @@ final class SharedVectorLearningTests: XCTestCase {
             if action == "fix", let original, let corrected {
                 last = coordinator.learnFromFix(original: original, corrected: corrected)
                 headline = last?.headline
+            } else if action == "edit", let entry = last?.entries.first, let original {
+                XCTAssertTrue(dictionary.update(id: entry.id, term: original, misspelling: corrected))
             } else if let learned = last {
                 coordinator.undo(learned)
                 last = nil

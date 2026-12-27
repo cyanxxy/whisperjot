@@ -39,7 +39,7 @@ internal sealed class FakeClipboard : IClipboard
     public Exception? ReadThrows { get; set; }
 
     public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
-        ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error) : Task.FromResult(Locked ? null : _contents);
+        ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error) : Task.FromResult(Locked ? null : _contents with { Sequence = SequenceNumber });
 
     /// <summary>Writes are refused while reads still answer (another app opened the clipboard between the two).</summary>
     public bool WritesRefused { get; set; }
@@ -53,6 +53,17 @@ internal sealed class FakeClipboard : IClipboard
         _contents = Text(text) with { SessionMarker = sessionMarker };
         SequenceNumber++;
         return Task.FromResult(true);
+    }
+
+    public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+        ClipboardContents snapshot, CancellationToken cancellationToken)
+    {
+        if (SequenceNumber != expected || Locked)
+        {
+            return null;
+        }
+        var written = await WriteTextAsync(text, marker, cancellationToken);
+        return new ClipboardWrite(written, SequenceNumber);
     }
 
     public Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default)
@@ -101,7 +112,7 @@ internal sealed class FakeKeyboard : IKeyboardOutput
 
     public int Pastes { get; private set; }
 
-    public Task<int> TypeTextAsync(string text, CancellationToken cancellationToken)
+    public Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken)
     {
         if (!TypingWorks)
         {
@@ -177,6 +188,8 @@ internal sealed class FakeForeground : IForegroundWindow
 {
     public int? ProcessId { get; set; } = 42;
 
+    public long WindowId { get; set; } = 1;
+
     public string ProcessName { get; set; } = "notepad";
 
     public DictationContext Current =>
@@ -207,6 +220,16 @@ public sealed class InsertionCoordinatorTests : IDisposable
     }
 
     public void Dispose() => _paster.Dispose();
+
+    [Fact]
+    public async Task Repeated_window_changes_within_one_process_stop_delivery()
+    {
+        _focus.DuringInspection = () => _foreground.WindowId++;
+        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("words"));
+        Assert.Null(_keyboard.Typed);
+        Assert.Equal(0, _keyboard.Pastes);
+        Assert.Equal(1u, _clipboard.SequenceNumber);
+    }
 
     private Task<InsertionOutcome> Insert(string text, DictationContext? context = null) =>
         _ladder.InsertAsync(text, context ?? Target, CancellationToken.None);

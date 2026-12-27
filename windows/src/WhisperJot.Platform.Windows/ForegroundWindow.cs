@@ -32,6 +32,10 @@ public sealed class ForegroundWindow : IForegroundWindow
     public int? ProcessId => ForegroundProcessId();
 
     /// <inheritdoc/>
+    // GetForegroundWindow may return null during a switch (Win32 reference, 2026-12-27).
+    public long WindowId => (nint)PInvoke.GetForegroundWindow();
+
+    /// <inheritdoc/>
     public DictationContext Current => CaptureContext();
 
     /// <inheritdoc/>

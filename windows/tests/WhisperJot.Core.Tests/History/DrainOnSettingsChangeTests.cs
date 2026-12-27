@@ -95,7 +95,12 @@ public sealed class DrainOnSettingsChangeTests : IDisposable
         Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(Gemini, Gemini with { TranscribeModelOverride = "gemini-4" }));
         Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(Gemini, Gemini with { EndpointOverride = "https://example.com" }));
         var azure = Gemini with { TranscriptionProvider = TranscriptionProvider.Microsoft };
-        Assert.Equal(DrainTrigger.TranscriptionConfigChanged, Change(azure, azure with { MicrosoftResource = "mine" }));
+        var ready = azure with { MicrosoftResource = "mine" };
+        Assert.Equal(DrainTrigger.ApiKeyChanged, Change(azure, ready));
+        Assert.Null(Change(ready, azure));
+        Assert.Null(Change(ready, azure with { MicrosoftResource = "-invalid" }));
+        Assert.Equal(DrainTrigger.ApiKeyChanged, Change(ready, ready with { MicrosoftResource = "other" }));
+        Assert.Null(Change(ready, ready));
     }
 
     /// <summary>Toggles fire this on every flip; none may cost an upload.</summary>

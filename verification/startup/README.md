@@ -19,13 +19,18 @@ unreadable during construction, then releases the file before starting
 a new dictation. It connects the real coordinator and router to a separate
 scripted endpoint for every provider.
 
-[JsonDocumentFile.Load](../../windows/src/WhisperJot.Core/Settings/JsonDocumentFile.cs)
-returns defaults while the file is unavailable. Reading the current
-snapshot does not retry the load. The coordinator's provider callback
-uses that snapshot in [WhisperJotServices](../../windows/src/WhisperJot.Platform.Windows/WhisperJotServices.cs).
-All eight non-Gemini selections, including both local ones, went to the
-Gemini stub. The saved selection was still on disk. All nine controls
-with a readable file went to the intended service.
+The original startup path used temporary defaults and sent all eight
+non-Gemini selections to the Gemini stub. The current service factory
+waits for the saved provider before constructing the coordinator or
+recovery queue. The [settings tests](../../windows/tests/WhisperJot.Core.Tests/Settings/SettingsStoreTests.cs)
+cover four 250 ms waits on a virtual clock, a read that succeeds after
+the lock clears, persistent refusal, and invalid settings across launches.
+A malformed file, missing provider or unsupported service stays in place,
+so restarting again cannot turn the error into a fresh installation.
+
+The [headless probe](../headless/probe.py) also runs the startup check
+with a Gemini key available and corrupt or unsupported local settings.
+It checks that no service starts and the data folder lock is released.
 
 This establishes the routing decision at the service boundary. A real
 request also depends on credentials, connectivity, speech detection and

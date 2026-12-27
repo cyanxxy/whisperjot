@@ -218,7 +218,8 @@ public sealed class LearningVerificationTests
                 {
                     Assert.True(beforeUndo.EnforcesCasing && beforeUndo.CasingIsChosen);
                 }
-                coordinator.Undo(notice);
+                var undone = coordinator.Undo(notice);
+                Assert.Equal(laterEdits ? 0 : 1, undone.Entries.Count);
                 using var reopened = new DictionaryStore(temp.Layout, time);
                 var saved = Assert.Single(reopened.Entries);
                 Assert.Equal(entry.Id, saved.Id);

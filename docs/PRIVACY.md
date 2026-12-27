@@ -56,9 +56,8 @@ The app does not check for updates unless you turn that on. See
    services while you speak takes effect on the next dictation.
 
    Automatic retries and crash recovery normally use the original service.
-   If a recording's metadata is missing or damaged but its old History entry
-   remains, [automatic recovery can use the current service](../verification/reconciliation/README.md#automatic-retry-after-metadata-loss),
-   even for a recording originally made with an on-device model. Pressing
+   If a recording loses its metadata, recovery keeps the audio for manual
+   Retry. An older History entry cannot authorize an automatic upload. Pressing
    **Retry** in History sends that recording to the service selected when you
    pressed the button. If that request fails, automatic retries still wait for
    the original service. Older recordings without a saved service use the
@@ -114,7 +113,9 @@ The app does not check for updates unless you turn that on. See
   Delete all history spares the active recording.
 - Esc marks the recording as cancelled before showing feedback. If the app
   closes before it can measure the final duration, the recording stays in
-  History for manual Retry. Recovery never sends it automatically.
+  History for manual Retry. If saving the cancellation fails, the app tries
+  to revoke a separate recovery permission in the recording folder. If the
+  disk refuses both writes, the previous recording state can survive a restart.
 - Local files are protected by FileVault if enabled; they are not separately
   encrypted (stated honestly).
 
@@ -242,13 +243,18 @@ uses `huggingface.co` and its download CDN for model downloads you start.
   with your logon credentials, never in files or settings. Unlike the macOS
   Keychain, Credential Manager has no per-app access list: any program running
   under your Windows account can read them.
+- **Service selection.** If Windows cannot read the saved settings, startup
+  retries for up to one second. A corrupt file or unrecognized service blocks
+  dictation and automatic recovery. The original file stays in place. Check
+  file access or restore a valid settings file before reopening the app.
 - **Recordings and History** live in `%LOCALAPPDATA%\WhisperJot` (an installed
   app uses its package's local folder instead). They are local only and never
   roam with your profile.
 - **The clipboard.** A transcript placed on the clipboard (for a paste, or as
   the "press Ctrl+V" fallback) is marked so that Windows clipboard history,
   the cloud clipboard and clipboard managers that honour the standard markers
-  do not keep it. After a paste, your previous clipboard is put back.
+  do not keep it. After a paste, the app restores your previous clipboard
+  only while it still owns the copy. If delivery stops, check History for the full text.
 - **Keystrokes.** A low-level keyboard hook replaces the macOS event tap and
   follows the same rules: it reacts to your dictation key, and only while a
   dictation is active to Esc, Space and the fact that another key was pressed.

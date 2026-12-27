@@ -248,8 +248,14 @@ final class ReconciliationVerificationTests: RetryFixture {
             for damage in 0...2 {
                 for indexed in [false, true] {
                     let folder = try seed(audio, shape: shape, indexed: indexed, damage: damage)
+                    let prior = store.records().first
                     store.reindex()
                     let once = store.records().map(\.id).sorted()
+                    if let prior {
+                        XCTAssertEqual(once, [prior.id])
+                        XCTAssertEqual(meta(folder).rawTranscript, prior.rawTranscript)
+                        XCTAssertEqual(meta(folder).cleanedTranscript, prior.cleanedTranscript)
+                    }
                     store.reindex()
                     let rows = store.records()
                     XCTAssertFalse(rows.isEmpty)

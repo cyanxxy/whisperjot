@@ -18,6 +18,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace WhisperJot.Core.Insertion;
 
+internal enum PasteResult { Posted, Unavailable, Interrupted }
+
 /// <summary>
 /// Pastes through the clipboard and then gives the user their clipboard back.
 /// One per process: the pending restore is the only copy of the user's real
@@ -63,14 +65,19 @@ public sealed partial class ClipboardPaster : IDisposable
     /// True means the keystroke was sent; there is no receipt that the app pasted,
     /// and the text stays recoverable from History.
     /// </summary>
-    public async Task<bool> PasteAsync(string text, PasteChord chord, CancellationToken cancellationToken)
+    public async Task<bool> PasteAsync(string text, PasteChord chord, CancellationToken cancellationToken) =>
+        await TryPasteAsync(text, chord, static () => true, cancellationToken) == PasteResult.Posted;
+
+    internal async Task<PasteResult> TryPasteAsync(string text, PasteChord chord, Func<bool> stillTarget, CancellationToken cancellationToken)
     {
+        uint expected;
         var carried = CarriedRestore();
         CancelRestore();
         ClipboardContents snapshot;
         if (carried is not null)
         {
             snapshot = carried.Snapshot;
+            expected = carried.Sequence;
         }
         else
         {
@@ -79,25 +86,39 @@ public sealed partial class ClipboardPaster : IDisposable
             {
                 // The clipboard is locked by another app. Pasting would destroy
                 // contents we could not save; leave the decision to the caller.
-                return false;
+                return PasteResult.Unavailable;
             }
+            expected = current.Sequence;
             snapshot = current.SessionMarker is null ? current : ClipboardContents.Empty;
         }
 
         var marker = Guid.NewGuid().ToString("N");
-        if (!await _clipboard.WriteTextAsync(text, marker, cancellationToken))
+        var result = await _clipboard.WriteIfCurrentAsync(text, marker, expected, snapshot, cancellationToken);
+        if (result is not { Written: true, Sequence: var ours })
         {
             KeepRestoring(carried);
-            return false;
+            // A rollback changes the sequence too. Only a competing write
+            // should suppress the typing fallback.
+            return (result?.Sequence ?? expected) == _clipboard.SequenceNumber
+                ? PasteResult.Unavailable : PasteResult.Interrupted;
         }
-        var ours = _clipboard.SequenceNumber;
+        if (ours == 0 || _clipboard.SequenceNumber != ours)
+        {
+            _pending = null;
+            return PasteResult.Interrupted;
+        }
+        if (!stillTarget())
+        {
+            ScheduleRestore(new PendingRestore(snapshot, ours, marker));
+            return PasteResult.Interrupted;
+        }
         var pressed = await _keyboard.PressPasteAsync(chord, cancellationToken);
         // The restore is scheduled whether or not the keystroke went out: the
         // transcript is on the clipboard either way, and the user's own contents
         // must come back however the words end up reaching the app. If nothing
         // else works, the ladder's last rung re-copies the transcript to stay.
         ScheduleRestore(new PendingRestore(snapshot, ours, marker));
-        return pressed;
+        return pressed ? PasteResult.Posted : PasteResult.Unavailable;
     }
 
     /// <summary>
@@ -157,8 +178,11 @@ public sealed partial class ClipboardPaster : IDisposable
             {
                 return;
             }
-            _pending = null;
             await _clipboard.RestoreAsync(pending.Snapshot, ours, marker, token);
+            if (_pending == pending && !token.IsCancellationRequested)
+            {
+                _pending = null;
+            }
         }
         catch (OperationCanceledException)
         {

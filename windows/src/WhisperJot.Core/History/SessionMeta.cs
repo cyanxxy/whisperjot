@@ -37,7 +37,7 @@ public enum SessionStatus
     [JsonStringEnumMemberName("inserted")] Inserted,
     /// <summary>Text left on the clipboard with a hint.</summary>
     [JsonStringEnumMemberName("copiedToClipboard")] CopiedToClipboard,
-    /// <summary>Focus moved; the user was offered a chip.</summary>
+    /// <summary>Delivery stopped. The transcript is available from History.</summary>
     [JsonStringEnumMemberName("awaitingChip")] AwaitingChip,
     /// <summary>A secure field had focus; text in History only.</summary>
     [JsonStringEnumMemberName("heldSecure")] HeldSecure,
@@ -95,6 +95,9 @@ public sealed record SessionMeta
     /// <summary>The process that recorded this session. Absent in older files.</summary>
     [JsonPropertyName("runID")]
     public Guid? RunId { get; init; }
+
+    /// <summary>New recordings need affirmative permission for crash recovery.</summary>
+    public bool? RequiresRecoveryPermit { get; init; }
 
     /// <summary>The session id.</summary>
     public required Guid Id { get; init; }
@@ -246,6 +249,23 @@ public static class SessionMetaFile
     /// <summary>The meta in <paramref name="folder"/>, or null if it is missing or unreadable.</summary>
     public static SessionMeta? TryRead(string folder) => Read(folder).Meta;
 
+    // File.WriteAllBytes truncates an existing file in place (.NET 10 docs,
+    // 2026-12-27), independent of the temporary file for meta.json.
+    internal static void SetRecoveryPermit(string folder, bool permitted) =>
+        File.WriteAllBytes(Path.Combine(folder, "auto-recover"), permitted ? new byte[] { 1 } : Array.Empty<byte>());
+
+    private static bool Permitted(string folder)
+    {
+        try
+        {
+            return File.ReadAllBytes(Path.Combine(folder, "auto-recover")) is [1];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// <see cref="TryRead"/>, but saying what went wrong — and SAYING it: a
     /// decode failure used to be swallowed with no log at any level, so a
@@ -281,6 +301,9 @@ public static class SessionMetaFile
                 // A newer file that still decodes is read as far as this
                 // build's fields go, as the Swift reader does, so its session
                 // stays visible.
+                { RequiresRecoveryPermit: true, Status: SessionStatus.Recording or SessionStatus.Recorded
+                    or SessionStatus.Transcribing } meta when !Permitted(folder) =>
+                    (meta with { Status = SessionStatus.Cancelled, ErrorCode = "cancel_pending" }, null),
                 var meta => (meta, null),
             };
         }

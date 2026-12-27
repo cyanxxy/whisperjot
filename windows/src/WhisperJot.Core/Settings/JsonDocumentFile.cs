@@ -32,6 +32,7 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     where T : class
 {
     private readonly string _path;
+    private readonly bool _quarantineCorrupt;
     private readonly JsonTypeInfo<T> _typeInfo;
     private readonly Func<T> _defaults;
     private readonly ILogger _logger;
@@ -50,15 +51,19 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     // file's document once it reads. Guarded by _writeGate.
     private readonly List<Func<T, T>> _unwrittenChanges = [];
 
-    public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time)
+    public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time,
+        bool quarantineCorrupt = true)
     {
         _path = Path.GetFullPath(path);
+        _quarantineCorrupt = quarantineCorrupt;
         _typeInfo = typeInfo;
         _defaults = defaults;
         _logger = logger;
         _time = time;
         (_current, _diskUnread) = Load();
     }
+
+    public bool TryReload() => !_diskUnread || UpdateWhileUnread(static value => value) is null;
 
     public T Current => Volatile.Read(ref _current);
 
@@ -118,11 +123,17 @@ internal sealed class JsonDocumentFile<T> : IDisposable
             {
                 loaded = kept(loaded);
             }
+            var replayed = _unwrittenChanges.Count > 0;
             _unwrittenChanges.Clear();
             // The value goes in before the flag clears, so an update that sees
             // the flag clear works on the replayed document, never the stand-in.
             Volatile.Write(ref _current, loaded);
             _diskUnread = false;
+            if (replayed)
+            {
+                // The operation that reopened the file can itself be a no-op.
+                PersistCurrent();
+            }
             return null;
         }
         finally
@@ -134,6 +145,18 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     private void Persist()
     {
         _writeGate.Wait();
+        try
+        {
+            PersistCurrent();
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private void PersistCurrent()
+    {
         try
         {
             var latest = Volatile.Read(ref _current);
@@ -149,10 +172,6 @@ internal sealed class JsonDocumentFile<T> : IDisposable
             // The new value stays in effect for this run; the next change tries the disk again.
             _logger.DocumentWriteFailed(Path.GetFileName(_path), e);
         }
-        finally
-        {
-            _writeGate.Release();
-        }
     }
 
     /// <summary>The document on disk, or the defaults; Unread when the file is there but could not be read.</summary>
@@ -161,11 +180,12 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         byte[] bytes;
         try
         {
-            if (!File.Exists(_path))
-            {
-                return (_defaults(), false);
-            }
             bytes = File.ReadAllBytes(_path);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Only a genuinely new installation can start with defaults.
+            return (_defaults(), _diskUnread && !_quarantineCorrupt);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -174,10 +194,17 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         }
         try
         {
-            return (JsonSerializer.Deserialize(bytes, _typeInfo) ?? _defaults(), false);
+            return (JsonSerializer.Deserialize(bytes, _typeInfo) ?? throw new JsonException("Missing document."), false);
         }
         catch (JsonException e)
         {
+            // Moving settings aside would make the next launch look like a fresh
+            // install and silently authorize a different service.
+            if (!_quarantineCorrupt)
+            {
+                _logger.DocumentReadFailed(Path.GetFileName(_path), e);
+                return (_defaults(), true);
+            }
             // Keep the undecodable file for the user (or a newer build) rather
             // than overwriting it with defaults on the next change.
             var quarantine = Path.ChangeExtension(_path,
@@ -225,8 +252,17 @@ internal abstract class StableIdJsonConverter<TEnum> : JsonConverter<TEnum>
         writer.WriteStringValue(_toId(value));
 }
 
-internal sealed class TranscriptionProviderJsonConverter() : StableIdJsonConverter<TranscriptionProvider>(
-    TranscriptionProviderInfo.StableId, TranscriptionProviderInfo.TryParse, TranscriptionProvider.Gemini);
+// This value selects where audio goes. Reject missing or unsupported values
+// (System.Text.Json required properties and converters, checked 2026-12-27).
+internal sealed class TranscriptionProviderJsonConverter : JsonConverter<TranscriptionProvider>
+{
+    public override TranscriptionProvider Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String && TranscriptionProviderInfo.TryParse(reader.GetString(), out var provider)
+            ? provider : throw new JsonException("Unknown transcription service.");
+
+    public override void Write(Utf8JsonWriter writer, TranscriptionProvider value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.StableId());
+}
 
 internal sealed class HotkeyKeyJsonConverter() : StableIdJsonConverter<Hotkey.HotkeyKey>(
     HotkeyKeyIds.StableId, HotkeyKeyIds.TryParse, Hotkey.HotkeyKeyPolicy.Default);

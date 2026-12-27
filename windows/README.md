@@ -200,9 +200,9 @@ architecture.
   answer too slowly; UI Automation only checks for password fields. Short
   single-line text is typed with `SendInput` and leaves the clipboard alone;
   longer text is pasted, and typed (line breaks as Shift+Enter, never a send)
-  when the clipboard is busy. An open menu gets a moment to close first. The
-  clipboard is only used when Windows makes inserting impossible: no window
-  in front (the lock screen), or a window running as administrator.
+  when the clipboard is busy and the app accepts typing. An open menu gets a
+  moment to close first. If focus moves between batches, typing stops. The
+  full transcript stays in History. A copy notice requires a successful write.
 - **The coordinator** runs on one owner `SynchronizationContext` (the UI
   thread), as the macOS one runs on `@MainActor`. Audio and hook threads post to
   it; nothing locks.

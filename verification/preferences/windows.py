@@ -97,6 +97,14 @@ def run(tmp):
     for name in ("DictationPage", "GeneralPage", "AdvancedPage"):
         code = replace_once(code, f"/* {name} */", page(name))
     code = replace_once(code, "/* retention */", retention())
+    service = (PLATFORM / "WhisperJotServices.cs").read_text()
+    guarded = between(service, "    public bool HasKeyOrUnknown(", "    /// <summary>The files the user imported.")
+    guarded = replace_once(guarded, "Log.KeyCheckFailed(_log, e);", "Assert.Equal(1312, e.NativeErrorCode);")
+    for caller in ("PrivacyPage", "TranscriptionPage"):
+        page_source = (PAGES / (caller + ".xaml.cs")).read_text()
+        if ".HasKeyOrUnknown(" not in page_source or ".Secrets.Has(" in page_source:
+            raise ValueError(f"review credential reads in {caller}")
+    code = replace_once(code, "/* key presence */", guarded)
     (tmp / "Adapters.cs").write_text(replace_once(code, "/* subscriber */", subscriber()))
     shutil.copy(HERE / "PreferenceTests.cs", tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"

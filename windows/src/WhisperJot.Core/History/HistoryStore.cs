@@ -39,6 +39,8 @@ public enum RetryWrite
     Persisted,
     /// <summary>The user corrected the row while the retry ran; their fix is kept and nothing was written.</summary>
     Corrected,
+    /// <summary>The new words could not be saved to the recording folder.</summary>
+    WriteFailed,
     /// <summary>The row was deleted while the retry ran; it stays deleted.</summary>
     Deleted,
 }
@@ -104,6 +106,7 @@ public sealed class HistoryStore
         """,
     ];
 
+    private readonly DataFolderLock? _owner;
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
@@ -118,6 +121,7 @@ public sealed class HistoryStore
     {
         ArgumentNullException.ThrowIfNull(layout);
         Layout = layout;
+        _owner = layout.Owner;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         Directory.CreateDirectory(layout.Root);
         _connectionString = new SqliteConnectionStringBuilder
@@ -145,10 +149,22 @@ public sealed class HistoryStore
     /// started; if the user deleted the row meanwhile, indexing would re-insert
     /// it as a ghost row with no audio and no meta behind it.
     /// </summary>
-    /// <returns>False when the folder no longer exists.</returns>
+    /// <returns>False when the folder is missing or ownership has ended.</returns>
     public bool Persist(SessionMeta meta, string folder) => Persist(meta, folder, requireFile: false);
 
-    private bool Persist(SessionMeta meta, string folder, bool requireFile)
+    private bool WhileOwned(Func<bool> commit) => _owner?.WhileHeld(commit) ?? commit();
+
+    internal void PurgeIfOwned(SessionMeta meta, string folder, int days) =>
+        WhileOwned(() =>
+        {
+            RetentionPolicy.PurgeAudioIfNeverKeep(meta, folder, days, _logger);
+            return true;
+        });
+
+    private bool Persist(SessionMeta meta, string folder, bool requireFile) =>
+        WhileOwned(() => PersistOwned(meta, folder, requireFile));
+
+    private bool PersistOwned(SessionMeta meta, string folder, bool requireFile)
     {
         ArgumentNullException.ThrowIfNull(meta);
         if (!Directory.Exists(folder))
@@ -229,7 +245,10 @@ public sealed class HistoryStore
             {
                 return RetryWrite.Corrected;
             }
-            return Persist(meta, folder) ? RetryWrite.Persisted : RetryWrite.Deleted;
+            // A manual replacement must survive reindex even when the file
+            // still contains older words. Only first results can rely on RepairMeta.
+            return Persist(meta, folder, requireFile: true) ? RetryWrite.Persisted
+                : Directory.Exists(folder) ? RetryWrite.WriteFailed : RetryWrite.Deleted;
         });
     }
 
@@ -240,7 +259,7 @@ public sealed class HistoryStore
         var deleted = false;
         // A delete moves the folder first, then takes this same writer. It
         // either wins before the check or drops our row after the commit.
-        if (Execute(nameof(IndexIfPresent), connection =>
+        var indexed = Execute(nameof(IndexIfPresent), connection =>
         {
             using var transaction = BeginWrite(connection);
             deleted = !Directory.Exists(folder);
@@ -249,11 +268,12 @@ public sealed class HistoryStore
                 UpsertRow(connection, transaction, DictationRecord.From(meta, folder));
             }
             transaction.Commit();
-        }) && !deleted)
+        });
+        if (indexed && !deleted)
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
-        return !deleted;
+        return indexed && !deleted;
     }
 
     /// <summary>Indexes <paramref name="meta"/> without touching meta.json.</summary>
@@ -392,7 +412,7 @@ public sealed class HistoryStore
     private void ReindexFolder(SqliteConnection connection, SqliteTransaction transaction, string folder)
     {
         var (meta, failure) = SessionMetaFile.Read(folder);
-        meta ??= Salvage(folder, failure);
+        meta ??= Salvage(folder, failure, connection, transaction);
         if (meta is null)
         {
             return;
@@ -477,7 +497,7 @@ public sealed class HistoryStore
     /// dictation with a working Retry instead of nothing at all.
     /// </para>
     /// </summary>
-    private SessionMeta? Salvage(string folder, MetaReadFailure? failure)
+    private SessionMeta? Salvage(string folder, MetaReadFailure? failure, SqliteConnection connection, SqliteTransaction transaction)
     {
         if (failure is { MayReplaceFile: false })
         {
@@ -508,6 +528,19 @@ public sealed class HistoryStore
             return null;
         }
         var meta = SessionMetaFile.Salvaged(folder, audio, _time);
+        // Keep the existing identity and any surviving words, never the old queue membership.
+        var existing = ReadRows(connection, transaction, $"SELECT {Columns} FROM dictation WHERE folder = $folder",
+            [("$folder", folder)]).FirstOrDefault();
+        if (existing is not null && Guid.TryParse(existing.Id, out var id))
+        {
+            meta = meta with
+            {
+                Id = id,
+                RawTranscript = existing.RawTranscript,
+                CleanedTranscript = existing.CleanedTranscript,
+                ErrorCode = existing.IsPartial ? SessionMeta.PartialTranscriptCode : meta.ErrorCode,
+            };
+        }
         _logger.SalvagingSession(Path.GetFileName(folder), meta.Id);
         // Written back so the next reindex reads a real meta rather than
         // salvaging again; the id is derived from the folder name, so even if this

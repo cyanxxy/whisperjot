@@ -155,14 +155,23 @@ namespace WhisperJot.Platform.Windows
         public static AppIdentity LoadIdentity() =>
             AppIdentity.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "identity.json")));
 
-        public static WhisperJotServices Create(SynchronizationContext owner, ILoggerFactory loggers) => new(owner);
+        private static async Task<bool> DriveLoadAsync(SettingsStore store, CancellationToken cancellationToken)
+        {
+            var pending = store.WaitForSettingsAsync(cancellationToken);
+            while (!pending.IsCompleted)
+            {
+                Scenario.Current.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                await Task.Yield();
+            }
+            return await pending;
+        }
 
-        private WhisperJotServices(SynchronizationContext owner)
+        private WhisperJotServices(SynchronizationContext owner, DataFolderLock held, SettingsStore store)
         {
             _owner = owner;
             Assert.Same(owner, SynchronizationContext.Current);
-            _held = DataFolderLock.TryAcquire(Layout) ?? throw new DataFolderInUseException(Layout.Root);
-            Settings = new SettingsStore(Layout, _run.Clock);
+            _held = held;
+            Settings = store;
             var endpoints = Enum.GetValues<TranscriptionProvider>()
                 .Where(p => !p.RunsOnThisPc() || HasLocalEngine)
                 .ToDictionary(p => p, p => (ITranscriptionService)new Endpoint(this, p));

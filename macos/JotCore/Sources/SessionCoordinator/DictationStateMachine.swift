@@ -52,7 +52,7 @@ public enum DictationFailure: Equatable, Sendable {
 public enum DictationOutcome: Equatable, Sendable {
     /// Text landed at the cursor via the insertion ladder.
     case inserted
-    /// Focus changed mid-flight; user was offered a chip instead of a blind paste (F17).
+    /// Delivery stopped. The user can copy the transcript from History (F17).
     case awaitingChip
     /// Ladder exhausted; text left on the clipboard with a visible hint (F16).
     case copiedToClipboard

@@ -109,8 +109,10 @@ public sealed class ClipboardVerificationTests
     private sealed class Board(FakeTimeProvider time) : IClipboard, IKeyboardOutput
     {
         internal FakeClipboard Contents { get; } = new("original");
+        internal bool RenderOnRead { get; init; }
         internal bool CopyAfterRead { get; init; }
         internal bool CopyAfterWrite { get; init; }
+        internal bool LockAfterWrite { get; init; }
         internal bool DelayFirstRestore { get; init; }
         internal TaskCompletionSource<bool> Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<string?> AtKeyDown { get; } = [];
@@ -118,6 +120,10 @@ public sealed class ClipboardVerificationTests
 
         public async Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken)
         {
+            if (RenderOnRead)
+            {
+                Contents.UserCopies("rendered");
+            }
             var result = await Contents.ReadAsync(cancellationToken);
             if (CopyAfterRead)
             {
@@ -126,9 +132,17 @@ public sealed class ClipboardVerificationTests
             return result;
         }
 
-        public async Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken)
+        public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken) =>
+            Contents.WriteTextAsync(text, sessionMarker, cancellationToken);
+
+        public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+            ClipboardContents snapshot, CancellationToken cancellationToken)
         {
-            var written = await Contents.WriteTextAsync(text, sessionMarker, cancellationToken);
+            var written = await Contents.WriteIfCurrentAsync(text, marker, expected, snapshot, cancellationToken);
+            if (LockAfterWrite)
+            {
+                Contents.Locked = true;
+            }
             if (CopyAfterWrite)
             {
                 Contents.UserCopies("new copy");
@@ -153,7 +167,7 @@ public sealed class ClipboardVerificationTests
             return Task.FromResult(true);
         }
 
-        public Task<int> TypeTextAsync(string text, CancellationToken cancellationToken) =>
+        public Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("The paste layer must not type");
     }
 
@@ -189,6 +203,33 @@ public sealed class ClipboardVerificationTests
         Assert.Equal("new copy", board.Contents.CurrentText);
     }
 
+    [Fact]
+    public async Task Rendering_a_delayed_format_during_snapshot_is_not_a_competing_copy()
+    {
+        var time = new FakeTimeProvider();
+        var board = new Board(time) { RenderOnRead = true };
+        using var paster = new ClipboardPaster(board, board, time);
+        Assert.True(await paster.PasteAsync("A", PasteChord.CtrlV, TestContext.Current.CancellationToken));
+        time.Advance(ClipboardPaster.RestoreDelay);
+        await paster.RestoreTask;
+        Assert.Equal(["A"], board.AtKeyDown);
+        Assert.Equal("rendered", board.Contents.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_reader_opening_after_the_write_does_not_cost_the_original_clipboard()
+    {
+        var time = new FakeTimeProvider();
+        var board = new Board(time) { LockAfterWrite = true };
+        using var paster = new ClipboardPaster(board, board, time);
+        Assert.True(await paster.PasteAsync("A", PasteChord.CtrlV, TestContext.Current.CancellationToken));
+        board.Contents.Locked = false;
+        time.Advance(ClipboardPaster.RestoreDelay);
+        await paster.RestoreTask;
+        Assert.Equal(["A"], board.AtKeyDown);
+        Assert.Equal("original", board.Contents.CurrentText);
+    }
+
     [Fact(Explicit = true)]
     public async Task Paste_key_is_only_pressed_for_the_transcript()
     {
@@ -199,6 +240,6 @@ public sealed class ClipboardVerificationTests
         time.Advance(ClipboardPaster.RestoreDelay);
         await paster.RestoreTask;
         Assert.Equal("new copy", board.Contents.CurrentText);
-        Assert.All(board.AtKeyDown, payload => Assert.Equal("A", payload));
+        Assert.Empty(board.AtKeyDown);
     }
 }

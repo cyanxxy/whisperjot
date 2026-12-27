@@ -17,8 +17,7 @@ import XCTest
 @testable import JotCore
 
 // Model an unsuccessful NSPasteboard.writeObjects after clearContents.
-// SystemPasteboard ignores that Boolean on both paths. The promise return
-// reports provider registration, which can succeed before writing fails.
+// The system can refuse the write after accepting provider registration.
 // AppKit writeObjects and clearContents reference, checked 2026-12-26.
 @MainActor
 private final class RefusingBoard: PasteboardStore {
@@ -34,17 +33,18 @@ private final class RefusingBoard: PasteboardStore {
     var changeCount: Int { board.changeCount }
     func readItems() -> [PasteInserter.ItemData] { board.readItems() }
 
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) {
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
         writes += 1
-        board.replaceContents(with: refusal ? [] : items, ifUnchangedSince: expected)
+        return board.replaceContents(with: refusal ? [] : items, ifUnchangedSince: expected) && !refusal
     }
 
     func replaceContents(with item: PasteInserter.ItemData, promising text: String,
-                         onRead: @escaping @MainActor () -> Void) -> Bool {
+                         onRead: @escaping @MainActor () -> Void) -> Bool? {
         writes += 1
         if refusal {
             board.replaceContents(with: [])
-            return true
+            return nil
         }
         return board.replaceContents(with: item, promising: text, onRead: onRead)
     }
@@ -97,8 +97,8 @@ final class PresentationVerificationTests: RetryFixture {
         try XCTSkipIf(env["JOT_VERIFY"] != "1", "Run scripts/verify.sh for clipboard refusal")
         let outcomes = try XCTUnwrap(env["JOT_PILL_CASES"]).split(separator: "\n")
         XCTAssertTrue(outcomes.contains("board|false|false|false|0|1"))
-        XCTAssertTrue(outcomes.contains("board|false|true|true|0|1"))
-        XCTAssertTrue(outcomes.contains("board|true|false|false|1|1"))
+        XCTAssertTrue(outcomes.contains("board|false|true|false|0|1"))
+        XCTAssertTrue(outcomes.contains("board|true|false|true|1|1"))
         XCTAssertTrue(outcomes.contains("board|true|true|true|1|1"))
         XCTAssertTrue(outcomes.contains { $0.hasPrefix("copied|success|Copied") })
         XCTAssertTrue(outcomes.contains("inserted|success|success"))
@@ -159,6 +159,11 @@ final class PresentationVerificationTests: RetryFixture {
         case .done(.copiedToClipboard):
             XCTAssertEqual(row.status, "copiedToClipboard")
             XCTAssertEqual(text, "clean", trace)
+        case .done(.awaitingChip):
+            XCTAssertTrue(refuse)
+            XCTAssertEqual(row.status, "awaitingChip")
+            XCTAssertEqual(posted, 0)
+            XCTAssertNil(delivered)
         case .done(.heldForSecureField):
             XCTAssertEqual(route, .secure)
             XCTAssertEqual(text, "before")

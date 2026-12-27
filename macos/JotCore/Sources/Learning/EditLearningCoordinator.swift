@@ -219,9 +219,16 @@ public final class EditLearningCoordinator {
     /// Undo from the toast: remove the words — or, for a word that was
     /// already there, revert the learned casing or misspelling — and never
     /// learn them again.
-    public func undo(_ learned: Learned) {
+    @discardableResult
+    public func undo(_ learned: Learned) -> Learned {
         var handled: Set<UUID> = []
+        var undone: [DictionaryEntry] = []
         for entry in learned.entries where handled.insert(entry.id).inserted {
+            // A notice can outlive a manual edit, even a casing toggle back to the same value.
+            guard dictionary.entries().contains(entry) else {
+                evidence.decline(term: entry.term)
+                continue
+            }
             let turnedOnCasing = learned.casingTurnedOn.contains(entry.id)
             let addedMisspelling = learned.misspellingAdded.contains(entry.id)
             if turnedOnCasing || addedMisspelling {
@@ -232,11 +239,15 @@ public final class EditLearningCoordinator {
                     dictionary.setMisspelling(id: entry.id, misspelling: nil)
                 }
                 evidence.decline(term: entry.term)
-            } else {
-                dictionary.undoLearned(id: entry.id, evidence: evidence)
+            } else if !dictionary.undoLearned(id: entry.id, evidence: evidence) {
+                continue
             }
+            undone.append(entry)
         }
-        Log.learning.info("undid \(learned.entries.count) learned word(s)")
+        Log.learning.info("undid \(undone.count) learned word(s)")
+        let ids = Set(undone.map(\.id))
+        return Learned(entries: undone, casingTurnedOn: learned.casingTurnedOn.intersection(ids),
+                       misspellingAdded: learned.misspellingAdded.intersection(ids))
     }
 
     /// Drop the watched insertion (setting turned off, history wiped).

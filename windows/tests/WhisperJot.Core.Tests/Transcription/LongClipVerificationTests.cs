@@ -256,6 +256,10 @@ public sealed class PartialHistoryVerificationTests : RetryFixture
                     {
                         Directory.Delete(blocked);
                     }
+                    if (refuseWrite && !(partial && old == "complete"))
+                    {
+                        Assert.Equal(RetryOutcome.SaveFailed, outcome);
+                    }
                     var accepted = outcome is RetryOutcome.Recovered or RetryOutcome.RecoveredPartly;
                     if (!refuseWrite)
                     {

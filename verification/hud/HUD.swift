@@ -42,7 +42,9 @@ final class EditLearningCoordinator {
     private var evidence: EditLearningCoordinator { self }
     func dictationWillBegin() {}
     func didInsert(_ text: String, targetPID: pid_t?, bundleID: String?) {}
-    func undoLearned(id: UUID, evidence: EditLearningCoordinator) { removed.insert(id) }
+    var stored: [DictionaryEntry] = []
+    func entries() -> [DictionaryEntry] { stored }
+    func undoLearned(id: UUID, evidence: EditLearningCoordinator) -> Bool { removed.insert(id).inserted }
     func setCasing(id: UUID, enforced: Bool) { precondition(!enforced); casing.insert(id) }
     func setMisspelling(id: UUID, misspelling: String?) { precondition(misspelling == nil); spelling.insert(id) }
     func decline(term: String) {}
@@ -268,6 +270,7 @@ final class HUD {
                 }
                 p.handle(.cancel)
                 let unique = repeatFirst ? [entries[0]] : entries
+                p.learning.stored = unique
                 precondition(p.shownLearned?.entries == unique)
                 let v = p.draw()
                 precondition(v.interactive && !Observed.undoLabel.isEmpty && Observed.undo != nil)

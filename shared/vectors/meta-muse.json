@@ -100,6 +100,22 @@
       "status" : 413
     },
     {
+      "body" : "",
+      "error" : {
+        "detail" : "http_415",
+        "kind" : "badRequest"
+      },
+      "status" : 415
+    },
+    {
+      "body" : "",
+      "error" : {
+        "detail" : "http_422",
+        "kind" : "badRequest"
+      },
+      "status" : 422
+    },
+    {
       "body" : "{\"message\":\"unknown model\"}",
       "error" : {
         "detail" : "unknown model",

@@ -19,7 +19,7 @@ def isolate():
     for original, model in [
         ("PInvoke.SendInput(inputs, sizeof(INPUT))", "Recorder.Accept(inputs)"),
         ("PInvoke.MapVirtualKey((uint)key, MAP_VIRTUAL_KEY_TYPE.MAPVK_VK_TO_VSC)", "key"),
-        ("static unsafe bool Send", "static bool Send"),
+        ("static unsafe int SendCount", "static int SendCount"),
     ]:
         if adapter.count(original) != 1:
             raise ValueError(f"review typing adapter boundary at {original}")
@@ -28,6 +28,28 @@ def isolate():
     if any(token in adapter + keyboard for token in ("PInvoke", "DllImport", "LibraryImport", "unsafe", "extern ")):
         raise ValueError("review event isolation before compiling")
     return adapter, keyboard
+
+
+def clipboard_source():
+    source = (PLATFORM / "Win32Clipboard.cs").read_text()
+    methods = source[source.index("    public uint SequenceNumber"):source.index("    /// <summary>Destroys the owner window")]
+    # Preserve the read, conditional write and restore logic. The fixture
+    # supplies an isolated clipboard per test in place of the native calls.
+    for original, model in [
+        ("PInvoke.GetClipboardSequenceNumber()", "Revision"),
+        ("PInvoke.EnumClipboardFormats", "NextFormat"),
+        ("PInvoke.EmptyClipboard()", "Clear()"),
+        ("(uint)CLIPBOARD_FORMAT.CF_UNICODETEXT", "TextFormat"),
+        ("private unsafe ClipboardContents", "private ClipboardContents"),
+        ("private static bool WriteTextOpen", "private bool WriteTextOpen"),
+        ("private static bool RestoreOpen", "private bool RestoreOpen"),
+    ]:
+        if original not in methods:
+            raise ValueError(f"review clipboard boundary at {original}")
+        methods = methods.replace(original, model)
+    if any(token in methods for token in ("PInvoke", "DllImport", "LibraryImport", "unsafe", "extern ")):
+        raise ValueError("review clipboard isolation before compiling")
+    return (HERE / "ClipboardTests.cs").read_text().replace("/* clipboard methods */", methods)
 
 
 def run(tmp):
@@ -43,6 +65,7 @@ def run(tmp):
   <ItemGroup><ProjectReference Include="{core}" /></ItemGroup>
 </Project>""")
     adapter, keyboard = isolate()
+    (tmp / "ClipboardTests.cs").write_text(clipboard_source())
     (tmp / "SyntheticInput.cs").write_text(adapter)
     (tmp / "SendInputKeyboard.cs").write_text(keyboard)
     fakes = (TESTS / "Insertion/InsertionTests.cs").read_text()
@@ -52,7 +75,7 @@ def run(tmp):
                  HERE / "Recorder.cs", HERE / "TypingTests.cs"]:
         shutil.copy(item, tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "7"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "12"],
                           cwd=tmp, timeout=120).returncode
 
 

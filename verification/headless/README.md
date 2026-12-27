@@ -1,42 +1,27 @@
 # Windows headless dictation
 
-The [command](../../windows/src/WhisperJot.Headless/Program.cs) can start
-without a usable selected service. It can also keep accepting hotkey input
-after Ctrl+C while startup recovery is pending. These findings concern
-the command-line host. The WinUI app has a different entry point.
+The [command](../../windows/src/WhisperJot.Headless/Program.cs) checks the
+selected service before starting. Ctrl+C during startup recovery remains
+a separate issue.
 
 ## A saved key for a different service
 
-Select Gemini and provide only an OpenAI key in the test fixture. Run the
-default command. The readiness check for Gemini returns false, but the
-separate OpenAI presence check lets startup continue. The command displays
-dictation instructions. The real [router](../../windows/src/WhisperJot.Core/Transcription/RoutingTranscriptionService.cs)
-still picks Gemini. In the probe, its scripted endpoint reports that the
-selected service is unavailable. The row fails, no words are inserted and
-the command returns zero on a later normal quit.
+The original command could start with a key for another service. The
+[reference cases](check.py) now supply 176 expected outcomes to the
+[entry-point tests](HeadlessTests.cs). The tests run the command and
+the production readiness check against each configuration, using
+simulated credentials and local files. They compare startup, the chosen
+service, the destination of any request and the command exit code.
 
-This is a mismatch between the startup check and the configured destination.
-The tests observed no switch to a different provider. A local provider
-without an installed runtime has no registered endpoint. In that case the
-router rejects the request before calling an engine.
+The inputs include all nine providers, normal and verbose startup, the
+presence of Gemini and OpenAI keys, and each other selected service's
+own key. Microsoft also needs a valid resource name. Local providers
+need both a runtime and an installed model.
 
-The [model](check.py) and [entry-point tests](HeadlessTests.cs) cover all
-nine Windows providers, normal and verbose startup, both key-presence
-checks in the command and the remaining inputs to the selected service's
-readiness check. The two special providers reuse their own presence bit.
-Local models have separate runtime and installation bits.
-
-| Selected service | Configurations | Started despite being unavailable |
-| --- | ---: | ---: |
-| Gemini and OpenAI | 16 | 4 |
-| Other five cloud providers | 80 | 30 |
-| Parakeet and GGUF | 64 | 36 |
-| Total | 160 | 70 |
-
-All 64 ready configurations started. The command refused 26 unready
-configurations. These are counts of distinct inputs, not estimates of
-real-world frequency. Presence is a Boolean fixture. No key is read from
-Credential Manager or sent to a service.
+Two further cases give the command an available Gemini key and unusable
+settings. Both must fail before capture or dispatch and release the lock.
+In a disposable copy, allowing a Gemini key to authorize another selected
+service produced 54 mismatches in the 176 cases.
 
 ## Ctrl+C while recovery is running
 
@@ -130,7 +115,7 @@ It compiles the production owner dispatcher, links Core and uses the
 repository's existing test dispatcher fixtures for capture and insertion.
 
 [Fixtures.cs](Fixtures.cs) supplies the Windows-facing service boundary.
-The probe extracts the readiness and model-choice methods, keeps the
+The probe extracts the service factory, readiness and model-choice methods, keeps the
 order of the four startup awaits, and keeps the coordinator and folder
 steps of disposal. It substitutes controlled tasks for the actual hook,
 workstation, recovery and retry operations. The settings file, folder

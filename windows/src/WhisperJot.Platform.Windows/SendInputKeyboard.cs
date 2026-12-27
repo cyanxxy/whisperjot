@@ -37,9 +37,10 @@ public sealed class SendInputKeyboard : IKeyboardOutput
     }
 
     /// <inheritdoc/>
-    public async Task<int> TypeTextAsync(string text, CancellationToken cancellationToken)
+    public async Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(stillTarget);
         foreach (var chunk in TypingChunks.Split(text, ChunkCharacters))
         {
             var (start, length) = chunk.GetOffsetAndLength(text.Length);
@@ -47,12 +48,42 @@ public sealed class SendInputKeyboard : IKeyboardOutput
             {
                 await Task.Delay(ChunkGap, _time, cancellationToken);
             }
-            if (!SyntheticInput.Send(UnicodeInputs(text.AsSpan(start, length))))
+            if (!stillTarget())
             {
-                return start; // the batches before this one are already in the app
+                return start;
+            }
+            var inputs = UnicodeInputs(text.AsSpan(start, length));
+            var sent = SyntheticInput.SendCount(inputs);
+            if (sent != inputs.Length)
+            {
+                return start + AcceptedCharacters(text.AsSpan(start, length), inputs, sent);
             }
         }
         return text.Length;
+    }
+
+    // A character lands on key-down. Finish only outstanding releases,
+    // leaving the coordinator to decide whether the suffix is still safe.
+    private static int AcceptedCharacters(ReadOnlySpan<char> text, ReadOnlySpan<INPUT> inputs, int sent)
+    {
+        int count = 0, offset = 0;
+        while (offset < sent)
+        {
+            var newline = text[count] is '\r' or '\n';
+            var end = offset + (newline ? 4 : 2);
+            if (newline && sent == offset + 1)
+            {
+                SyntheticInput.Send(inputs[(end - 1)..end]); // Shift alone
+                break;
+            }
+            count += text[count..].StartsWith("\r\n", StringComparison.Ordinal) ? 2 : 1;
+            if (sent < end)
+            {
+                SyntheticInput.Send(inputs[sent..end]);
+            }
+            offset = end;
+        }
+        return count;
     }
 
     /// <inheritdoc/>
@@ -61,8 +92,13 @@ public sealed class SendInputKeyboard : IKeyboardOutput
         var (modifiers, key, extended) = Keys(chord);
         var presses = modifiers.Select(m => SyntheticInput.Key(m, up: false))
             .Append(SyntheticInput.Key(key, up: false, extended)).ToArray();
-        if (!SyntheticInput.Send(presses))
+        var accepted = SyntheticInput.SendCount(presses);
+        if (accepted != presses.Length)
         {
+            if (accepted > 0)
+            {
+                SyntheticInput.Send(modifiers.Take(accepted).Reverse().Select(m => SyntheticInput.Key(m, up: true)).ToArray());
+            }
             return false;
         }
         await Task.Delay(PasteKeyGap, _time, CancellationToken.None); // the releases must always follow

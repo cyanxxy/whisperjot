@@ -1,7 +1,8 @@
 # Long recordings and retry durability
 
-**Both apps can report a successful retry, delete its audio and then revert
-to an older transcript.** The shortest reproducer needs one existing row,
+The original queues could report a successful retry, delete its audio
+and then revert to an older transcript. Both now require a successful
+file write before replacing existing words. The shortest reproducer needs one existing row,
 one failed metadata replacement and one reindex. It does not depend on
 speech recognition quality or a particular model.
 
@@ -18,17 +19,11 @@ speech recognition quality or a particular model.
 4. Allow writes again and reindex. History now reads `old` and there is no
    recording left to retry.
 
-The [Swift queue](../../macos/JotCore/Sources/HistoryStore/RetryQueue.swift)
-uses [persist](../../macos/JotCore/Sources/HistoryStore/HistoryStore.swift),
-which can update the index after a failed write. The
-[Windows queue](../../windows/src/WhisperJot.Core/History/RetryQueue.cs)
-uses [PersistUnlessCorrected](../../windows/src/WhisperJot.Core/History/HistoryStore.cs),
-which also permits this on an I/O failure. Both immediate retention checks
-([Swift](../../macos/JotCore/Sources/HistoryStore/RetentionPolicy.swift),
-[C#](../../windows/src/WhisperJot.Core/History/RetentionPolicy.cs)) test
-eligibility separately for each copy. Neither checks which version was saved.
+These steps describe the original behavior. The [Swift queue](../../macos/JotCore/Sources/HistoryStore/RetryQueue.swift)
+and [Windows queue](../../windows/src/WhisperJot.Core/History/RetryQueue.cs)
+now preserve the original words and audio when the replacement fails.
 
-### Native fault matrix
+### Original native fault matrix
 
 Each core runs 12 cases with working storage and the same 12 with replacement
 refused. Start with no transcript, an older partial or an older complete
@@ -48,6 +43,15 @@ implementations rejected the two partial retries of a complete transcript.
 With the fault, Windows repaired metadata from the index only if the
 metadata had no words. In one case per core the loss included the audio,
 as described above. These counts describe the fixture, not real-world rates.
+
+## First transcripts on Windows
+
+The [recovery and retry tests](../../windows/tests/WhisperJot.Core.Tests/History/RetryQueueTests.cs)
+block the metadata replacement for partial and complete first results.
+History keeps the words in SQLite and retains the recording. Reopening
+the store and draining again must not issue another upload. A subsequent
+reindex repairs the file when access returns. Manual replacement of an
+existing transcript still requires the file write.
 
 ## Symbolic checks
 
@@ -110,8 +114,7 @@ Windows Core runs under .NET on the Mac. Native Windows capture and the
 native inference libraries remain outside this check.
 
 Run `./scripts/verify.sh` from the root for all checks. To isolate this area
-with uv and dotnet on PATH, run the following commands in order. The two
-refused-write tests currently fail on the app behavior described above.
+with uv and dotnet on PATH, run the following commands in order.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

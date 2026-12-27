@@ -82,6 +82,16 @@ public sealed class EditLearningCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void Undo_keeps_a_new_word_that_the_user_has_since_edited()
+    {
+        var coordinator = Coordinator();
+        var learned = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+        Assert.True(_dictionary.Update(Assert.Single(learned.Entries).Id, "Mansour", "Mansoor"));
+        Assert.Empty(coordinator.Undo(learned).Entries);
+        Assert.Equal("Mansoor", Assert.Single(_dictionary.Entries).Misspelling);
+    }
+
+    [Fact]
     public void AnUndoSurvivesARelaunch()
     {
         _evidence.Decline("Ammaar");

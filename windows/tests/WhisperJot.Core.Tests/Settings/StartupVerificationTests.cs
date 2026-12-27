@@ -49,6 +49,7 @@ public sealed class StartupVerificationTests
             using (unreadable ? Unreadable.Hold(path) : null)
             {
                 store = new SettingsStore(temp.Layout, time);
+                Assert.Equal(!unreadable, store.TryLoadSettings());
             }
             using (store)
             {
@@ -67,11 +68,8 @@ public sealed class StartupVerificationTests
                 {
                     violations.Add($"saved {selected}, received by {string.Join(", ", called)}");
                 }
-                if (!unreadable)
-                {
-                    Assert.Equal(1, endpoints[selected].CallCount);
-                    Assert.Equal(selected.StableId(), h.Updates[^1].Provider);
-                }
+                Assert.Equal(1, endpoints[selected].CallCount);
+                Assert.Equal(selected.StableId(), h.Updates[^1].Provider);
             }
             using var reopened = new SettingsStore(temp.Layout, time);
             Assert.Equal(selected, reopened.Current.TranscriptionProvider);

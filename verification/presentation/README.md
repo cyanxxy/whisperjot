@@ -1,75 +1,26 @@
 # Delivery messages and missing words
 
-Two messages can leave the user with the wrong impression. Both apps can
-report a successful copy after a refused clipboard write. Windows can also
-lose a warning about missing words when another recording finishes. The
-[Mac warning queue](../hud/README.md#mac-warning-order) now preserves it.
+Both apps now check the clipboard write before announcing a copy. A
+separate problem remains on Windows when a background result competes
+with a warning about missing words.
 
 ## A failed copy can look successful
 
-Start with unrelated text on the clipboard, prevent direct insertion,
-and have the clipboard refuse the fallback write. The app says to paste,
-but the board does not contain the new words. The saved transcript is
-still readable in History. This failure requires no competing user copy.
+The original clipboard fallback could tell the user to paste unrelated
+text after a refused write. The checks now exercise actual decisions
+from the following implementations.
 
-### Windows
-
-The [clipboard adapter](../../windows/src/WhisperJot.Platform.Windows/Win32Clipboard.cs)
-can report a failed write, including when another window keeps the
-[clipboard open](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openclipboard).
-[CopyOnlyAsync](../../windows/src/WhisperJot.Core/Insertion/ClipboardPaster.cs)
-returns that failure. Both fallback sites in the
-[insertion coordinator](../../windows/src/WhisperJot.Core/Insertion/InsertionCoordinator.cs)
-ignore the Boolean and return the copied outcome.
-
-The [Windows tests](../../windows/tests/WhisperJot.Core.Tests/Presentation/DeliveryVerificationTests.cs)
-replay ten routes, with writes accepted or refused. They use the actual
-session coordinator, insertion ladder, temporary History index, pill
-presenter and sound selection. The OS devices and recognition service
-are scripted.
-
-| Route | Observed result |
-| --- | --- |
-| Direct typing, secure field | Both controls bypassed the clipboard. The secure case left the transcript in History. |
-| Unknown focus, no foreground window, input blocked, shell surface, inspection exception | All five reported a copy even when the clipboard retained its previous value. |
-| Partial typing, all delivery methods exhausted, workstation lock | The same three false copy reports. The partial typing case had already delivered two characters. |
-
-All eight refused fallback cases stored a copied status, selected the
-success cue and told the user to press Ctrl+V. All eight accepted fallback
-cases left the complete transcript on the board. The false confirmation
-can lead someone to paste their previous clipboard contents instead.
-
-### Mac
-
-[SystemPasteboard](../../macos/JotCore/Sources/InsertionEngine/PasteInserter.swift)
-clears the board and calls
-[writeObjects](https://developer.apple.com/documentation/appkit/nspasteboard/writeobjects(_:)).
-The AppKit SDK header documents failure through its Boolean result.
-Both adapter methods ignore that result. The promise overload returns
-whether a data provider was registered on the item, which can succeed
-before writing the item fails.
-
-[mac.py](mac.py) compiles both adapter methods against a
-[stand-in for the pasteboard](Board.swift). The four observations combine
-direct or promised data with successful or refused writes. In the refused
-cases the simulated board has zero items. Registration of the promised
-string still returns true. The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/PresentationVerificationTests.swift)
-check that assumption and reproduce the same refusal behind the shipping
-paste and insertion code, then check the coordinator and History after
-reindexing.
-
-| Route | Result with writes refused |
-| --- | --- |
-| Direct insertion or secure field | The clipboard is untouched. |
-| No posting permission or paste key refused | The status says copied even though the simulated board is empty. |
-| Wait for a read | A paste is posted, the read times out, and writing the text again fails. The status says copied. |
-| Fixed delay | A paste is posted and the status says inserted. The simulated recipient reads no words. |
-
-All six successful-write controls matched the scripted destination. The
-fixed-delay path ordinarily treats posting as best-effort delivery. This
-case specifically fails before posting, when no pasteboard item was
-written. The test assumes a refusal leaves no item after the clear. It
-does not measure how often AppKit refuses a real write.
+- [Windows delivery tests](../../windows/tests/WhisperJot.Core.Tests/Presentation/DeliveryVerificationTests.cs)
+  exercise ten routes with accepted and refused writes, including partial
+  typing. They check the board, History, pill and sound together. The
+  [adapter tests](../typing/ClipboardTests.cs) cover changes during reads,
+  competing copies, a busy clipboard after writing and rollback on refusal.
+- [Mac adapter probe](mac.py) compiles both write methods against a
+  [stand-in pasteboard](Board.swift). The probe reports the return value
+  from each method and the number of items on the board, including when
+  registration of a promised string succeeds but the write fails.
+  [Swift tests](../../macos/JotCore/Tests/JotCoreTests/PresentationVerificationTests.swift)
+  also check the session outcome and the row after reindexing.
 
 ## A background result can erase the warning
 
@@ -117,8 +68,10 @@ An outstanding warning must either be visible or remain pending. The
 shortest violation is a warning followed by a drain. Giving the warning
 priority eliminates that violation in this model. Two mutations check
 that covering a result and retaining a stale Windows service warning
-are detected. A separate eight-case relation checks the truth of a copy
-claim under the two clipboard failure behaviors.
+are detected. The clipboard check reads the four observations from the
+compiled Mac probe. A disposable version that always returned success
+for direct writes failed the refused-write check. The native suites
+check each platform's copy notices.
 
 The implementation checks also cover the following.
 

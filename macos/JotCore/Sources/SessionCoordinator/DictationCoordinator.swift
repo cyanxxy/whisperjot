@@ -484,6 +484,8 @@ public final class DictationCoordinator: ObservableObject {
             let folder = try FileLayout.makeSessionFolder(id: id, now: startedAt)
             var meta = SessionMeta(id: id, startedAt: startedAt, status: .recording)
             meta.runID = SessionMeta.currentRunID
+            meta.requiresRecoveryPermit = true
+            SessionMeta.setRecoveryPermit(true, in: folder)
             var context = contextProvider()
             context.provider = currentProvider()
             meta.targetAppBundleID = context.targetAppBundleID
@@ -1227,7 +1229,9 @@ public final class DictationCoordinator: ObservableObject {
             var pending = session.meta
             pending.status = .cancelled
             pending.errorCode = "cancel_pending"
-            pending.write(to: session.folder)
+            if !pending.write(to: session.folder) {
+                SessionMeta.setRecoveryPermit(false, in: session.folder)
+            }
         }
         // Publish to the tap synchronously, before delayed HUD observers.
         let ended = HotkeySessionSync.shouldEndGrammarSession(from: state, to: next, live: next)

@@ -43,7 +43,7 @@ public static class MicrosoftApi
     /// <summary>The REST API version both calls use.</summary>
     public const string ApiVersion = "2025-10-15";
 
-    /// <summary>Where MAI-Transcribe is served for batch, per the Learn regions table as of 2026-12-04.</summary>
+    /// <summary>Where MAI-Transcribe is served for batch, per the Learn regions table as of 2026-12-27.</summary>
     public static IReadOnlyList<string> BatchRegions { get; } =
         ["centralindia", "centralus", "eastus", "northeurope", "southeastasia", "swedencentral", "westeurope", "westus", "westus2"];
 

@@ -35,7 +35,9 @@ public static class TrayStatus
     /// <param name="state">The coordinator's state.</param>
     /// <param name="service">The chosen service.</param>
     /// <param name="serviceReady">Whether it has its key, or its model on this PC.</param>
-    public static string For(string appName, DictationState state, TranscriptionProvider service, bool serviceReady)
+    /// <param name="localEnginePresent">Whether this build includes the on-device runtime.</param>
+    public static string For(string appName, DictationState state, TranscriptionProvider service, bool serviceReady,
+        bool localEnginePresent = true)
     {
         var detail = state switch
         {
@@ -44,6 +46,8 @@ public static class TrayStatus
             DictationState.Finalizing or DictationState.Transcribing => "Transcribing…",
             DictationState.Inserting => "Inserting…",
             _ when serviceReady => null,
+            _ when service.RunsOnThisPc() && !localEnginePresent => "On-device transcription unavailable — choose another service in Settings",
+            _ when service == TranscriptionProvider.Microsoft => "Set up your Azure resource and API key in Settings",
             _ when service == TranscriptionProvider.Gguf => "Download your model in Settings",
             _ => service.RunsOnThisPc() ? $"Download {service.DisplayName()} in Settings" : "Add your API key in Settings",
         };

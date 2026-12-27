@@ -89,10 +89,10 @@ selected. Check that selection before retrying a recording.
   turns on mid-dictation, check History for the transcript.
 
 > [!IMPORTANT]
-> Automatic retries normally use the original service. If a recording loses
-> its metadata, [recovery can use your current selection](verification/reconciliation/README.md#automatic-retry-after-metadata-loss).
-> If you press Esc during a rate-limit wait, the app can also
-> [attempt another upload](verification/timing/README.md#esc-during-a-mac-rate-limit-wait).
+> Automatic retries wait for the original service. If the recording loses
+> its metadata, use **Retry** in History. Check your selected service first
+> because a manual retry sends the audio to that service. Older recordings
+> made before service tracking use the current selection.
 
 The [privacy guide](docs/PRIVACY.md) lists network destinations, model
 downloads, and what WhisperJot reads when it learns a correction.

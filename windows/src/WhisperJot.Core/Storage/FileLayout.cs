@@ -45,6 +45,8 @@ public sealed class FileLayout
     /// <summary>The app's data folder.</summary>
     public string Root { get; }
 
+    internal DataFolderLock? Owner { get; set; }
+
     /// <summary>One sub-folder per session.</summary>
     public string RecordingsRoot => Path.Combine(Root, "recordings");
 

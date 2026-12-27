@@ -56,7 +56,7 @@ public enum DictationOutcome
 {
     /// <summary>Text landed at the cursor via the insertion ladder.</summary>
     Inserted,
-    /// <summary>Focus changed mid-flight; the user was offered a chip instead of a blind paste (F17).</summary>
+    /// <summary>Delivery stopped. The user can copy the transcript from History (F17).</summary>
     AwaitingChip,
     /// <summary>Ladder exhausted; text left on the clipboard with a visible hint (F16).</summary>
     CopiedToClipboard,

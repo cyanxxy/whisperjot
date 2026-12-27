@@ -34,6 +34,7 @@ def bind_activation():
         key = {"history": "HistoryTag", "general": "GeneralTag"}.get(tag, f'"{tag}"')
         if window.count(f"[{key}] = () =>") != 1:
             raise ValueError(f"review page factory: {tag}")
+    pending, = [line for line in app.splitlines() if "private Queue<AppActivationArguments>? _startupRedirects" in line]
     subscription = app[app.index("        var queue = DispatcherQueue.GetForCurrentThread();"):
                        app.index("        var identity = WhisperJotServices.LoadIdentity();")]
     initial = app[app.index("            if (!_services.Settings.Current.HasCompletedOnboarding"):
@@ -48,21 +49,26 @@ def bind_activation():
         raise ValueError("review activation subscription or the startup await")
     return ((HERE / "Activation.cs").read_text().replace("/* entry */", program)
             .replace("/* tags */", ", ".join(f'"{tag}"' for tag in tags))
+            .replace("/* pending redirects */", pending)
             .replace("/* subscription */", subscription).replace("/* initial */", initial)
             .replace("/* route */", route).replace("/* show page */", general + "\n" + show))
 
 
 def check_lifetime():
     services = (SRC / "WhisperJot.Platform.Windows/WhisperJotServices.cs").read_text()
-    steps = ["_folderLock = DataFolderLock.TryAcquire(Layout)", "Settings = new SettingsStore",
-             "History = new HistoryStore", "public async ValueTask DisposeAsync()",
-             "await _lifetime.CancelAsync()", "RetryQueue.Dispose()", "_http.Dispose()", "_folderLock.Dispose()"]
+    steps = ["var held = DataFolderLock.TryAcquire(layout)", "store = new SettingsStore",
+             "await store.WaitForSettingsAsync(", "return new WhisperJotServices(", "History = new HistoryStore",
+             "public async ValueTask DisposeAsync()", "await _lifetime.CancelAsync()", "RetryQueue.Dispose()",
+             "_http.Dispose()", "_folderLock.Dispose()"]
+    factory = services[services.index("public static async Task<WhisperJotServices> CreateAsync"):services.index("    private WhisperJotServices(")]
+    if "held.Dispose();" not in factory or "throw new IOException" not in factory:
+        raise ValueError("review startup failure release")
     if any(services.count(item) != 1 for item in steps):
         raise ValueError("review folder acquisition and disposal")
     if [services.index(item) for item in steps] != sorted(services.index(item) for item in steps):
         raise ValueError("review order of ownership and release")
     for path in (APP / "App.xaml.cs", SRC / "WhisperJot.Headless/Program.cs"):
-        if "WhisperJotServices.Create(" not in path.read_text():
+        if "await WhisperJotServices.CreateAsync(" not in path.read_text():
             raise ValueError("review service construction")
 
 

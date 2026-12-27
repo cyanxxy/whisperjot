@@ -789,7 +789,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
                 (400, #"{"message":"Missing access token"}"#),
                 (400, #"{"error":"Authorization header is malformed"}"#),
                 (400, #"{"error":{"message":"audio exceeds 10 minutes","type":"invalid_request_error"}}"#),
-                (400, ""), (406, ""), (413, ""),
+                (400, ""), (406, ""), (413, ""), (415, ""), (422, ""),
                 (404, #"{"message":"unknown model"}"#), (404, ""),
                 (429, #"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#),
                 (500, ""), (503, ""), (504, ""), (418, #"{"error":{"message":"teapot"}}"#), (418, "x"),

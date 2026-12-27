@@ -262,8 +262,15 @@ public sealed class ReconciliationVerificationTests : RetryFixture
         foreach (var ((status, code, text), damage, indexed) in Cases())
         {
             string folder = Seed(status, code, text, indexed);
+            var prior = Store.Records().SingleOrDefault();
             DamageMeta(folder, damage);
             Store.Reindex();
+            if (prior is not null)
+            {
+                Assert.Equal(prior.Id, Record(folder).Id);
+                Assert.Equal(prior.RawTranscript, Meta(folder).RawTranscript);
+                Assert.Equal(prior.CleanedTranscript, Meta(folder).CleanedTranscript);
+            }
             var once = Store.Records().Select(r => r.Id).Order().ToArray();
             Store.Reindex();
             var rows = Store.Records();

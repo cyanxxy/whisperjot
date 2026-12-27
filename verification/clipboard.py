@@ -124,11 +124,19 @@ def copy_steps(p):
     if p.pc == "snapshot":
         yield "snapshot", replace(p, pc="write", saved=p.board)
     elif p.pc == "write":
-        yield "write transcript", replace(p, pc="sample", board="transcript")
+        if p.saved != p.board:
+            yield "snapshot changed", replace(p, pc="done")
+        else:
+            yield "write transcript", replace(p, pc="sample", board="transcript")
     elif p.pc == "sample":
-        yield "sample revision", replace(p, pc="key", ours=True)
+        yield "sample revision", replace(p, pc="key", ours=p.board == "transcript")
     elif p.pc == "key":
-        yield "press paste", replace(p, pc="restore", at_key=p.board)
+        # Like the final restore check below, the marker/revision guard and
+        # key post are one model step. External OS races within it remain open.
+        if p.ours and p.board == "transcript":
+            yield "press paste", replace(p, pc="restore", at_key=p.board)
+        else:
+            yield "marker or revision changed", replace(p, pc="done")
     elif p.pc == "restore":
         # Windows rechecks both under OpenClipboard. Mac checks the marker
         # and rechecks the count before clearing. This model does not split
@@ -163,9 +171,8 @@ def retry_steps(r):
     if not r.second and r.stage != "opening":
         yield "paste B", Restore(step(r.board, "B", False), "second timer", True)
     if r.stage == "timer":
-        # RestoreAfterDelayAsync removes _pending before awaiting RestoreAsync.
-        # The saved X now belongs only to that call.
-        yield "A timer fires", replace(r, board=Board("A"), stage="opening")
+        # Keep the original snapshot available to B until the open completes.
+        yield "A timer fires", replace(r, stage="opening")
     elif r.stage == "opening":
         yield "restore A", replace(r, board=Board("X"), stage="idle")
         yield "first open busy", replace(r, stage="retry gap")

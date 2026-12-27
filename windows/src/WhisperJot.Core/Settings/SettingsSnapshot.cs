@@ -33,8 +33,7 @@ public sealed record FormattingPolicy(bool NativeSmart, bool CleanupPass);
 /// <summary>
 /// Every setting, as one immutable value. Readers take <see cref="SettingsStore.Current"/>
 /// once per dictation, so a toggle flipped mid-flight cannot change the rules a
-/// transcript is being produced under. Missing keys read as these defaults, so
-/// files written by older or newer builds load.
+/// transcript is being produced under. Missing optional keys read as these defaults.
 /// </summary>
 public sealed record SettingsSnapshot
 {
@@ -48,10 +47,9 @@ public sealed record SettingsSnapshot
     public bool HasCompletedOnboarding { get; init; }
 
     /// <summary>
-    /// Which service transcribes. An unknown stored value (a newer build's
-    /// provider) reads as Gemini, so a downgrade never points dictation at nothing.
+    /// A fresh install defaults to Gemini. Existing settings must name a supported service.
     /// </summary>
-    [JsonConverter(typeof(TranscriptionProviderJsonConverter))]
+    [JsonRequired, JsonConverter(typeof(TranscriptionProviderJsonConverter))]
     public TranscriptionProvider TranscriptionProvider { get; init; } = TranscriptionProvider.Gemini;
 
     /// <summary>Native smart transcription: the default path.</summary>

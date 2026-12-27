@@ -96,7 +96,7 @@ public sealed class TranscriptionRetryTests
     {
         var calls = new int[1];
 
-        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Run(TimeSpan.FromSeconds(0.5), "", () => "x", calls));
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Run(TimeSpan.FromSeconds(0.499), "", () => "x", calls));
 
         Assert.Equal(TranscriptionErrorKind.EmptyTranscript, error.Kind);
         Assert.Equal(0, calls[0]);

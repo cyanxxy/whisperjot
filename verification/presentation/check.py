@@ -1,7 +1,6 @@
 """Finite presentation relations for a delivered result and its pending notices."""
 
 from collections import deque
-from itertools import product
 import os
 
 
@@ -64,25 +63,20 @@ def mac():
     return missing
 
 
-def delivery(*, check_write=False):
-    # One clipboard fallback, no competing process. A prior write for a
-    # paste may already have put the words there. On a refusal Mac clears
-    # first. Windows keeps existing text when it cannot open the clipboard.
-    cases = []
-    for platform, prior, accepted in product(("Mac", "Windows"), (False, True), (False, True)):
-        present = accepted or (platform == "Windows" and prior)
-        copied = accepted if check_write else True
-        if copied and not present:
-            cases.append((platform, prior, accepted))
-    return cases
+def failed_writes(lines):
+    # The probe compiles SystemPasteboard's write methods against a board
+    # that can refuse a write after it accepted the promised provider.
+    observations = [line.split("|") for line in lines if line.startswith("board|")]
+    if {(a, d) for _, a, d, *_ in observations} != {(a, d) for a in ("true", "false") for d in ("true", "false")}:
+        raise ValueError("review Mac clipboard probe coverage")
+    return [row for row in observations if row[3] != row[1] or row[4] != str(int(row[1] == "true")) or row[5] != "1"]
 
 
 def main():
     counts, issues = notice_graph()
     if (notice_graph(prioritize=True)[1]
             or "result overwritten" not in notice_graph(cover=True)[1]
-            or "stale service warning" not in notice_graph(stale=True)[1]
-            or delivery(check_write=True)):
+            or "stale service warning" not in notice_graph(stale=True)[1]):
         raise RuntimeError("review the presentation controls")
     print(f"Windows notice graph: {counts[0]} states and {counts[1]} edges")
     for name, path in issues.items():
@@ -90,10 +84,12 @@ def main():
     dropped = mac()
     if dropped:
         print(f"FAIL Mac pending notices: {len(dropped)} of 12 lost, first {dropped[0]}")
-    lies = delivery()
-    if lies:
-        print(f"FAIL clipboard success without text: {len(lies)} of 8 fallback states")
-    return int(bool(issues or dropped or lies))
+    failures = failed_writes(os.environ["JOT_PILL_CASES"].splitlines())
+    if failures:
+        print(f"FAIL clipboard receipts: {failures}")
+    else:
+        print("PASS four Mac clipboard write receipts")
+    return int(bool(issues or dropped or failures))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,24 @@
 # Windows typing and paste delivery
 
-The adapter can split one dictation across windows when focus changes
-between typing batches. It can also type into a destination the app marks
-as paste-only. Both outcomes reproduced with every simulated keyboard call
-accepted in full. Two additional risks depend on partial OS acceptance.
+The original typing failures are recorded below. The current adapter
+checks the target between batches and accounts for accepted input events.
+
+## Clipboard reads and writes
+
+The [clipboard cases](ClipboardTests.cs) compile the production snapshot,
+conditional write and restore methods with managed substitutes for Windows
+calls. They change the sequence while rendering a delayed format, lock
+the board immediately after the write, insert a competing copy after
+each open and refuse a text write after clearing the board. The last
+case checks both restoration and the typing fallback.
+
+On a Windows PC, copy formatted text from Office, then dictate multiline
+text into a plain editor. Check that the first paste succeeds and that
+the original Office content is available again after the restore delay.
+The portable checks cannot establish how a specific clipboard owner
+handles delayed rendering or when an application consumes a paste.
+In a disposable copy, sampling the revision before reading the formats
+caused the delayed-rendering test to fail.
 
 The [probe](windows.py) builds a temporary .NET project on macOS with
 the production [typing adapter](../../windows/src/WhisperJot.Platform.Windows/SendInputKeyboard.cs),
@@ -120,8 +135,7 @@ real application behavior or cross-process scheduling.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run both commands from the repository root.
-The arithmetic checks pass. The portable tests currently report the two
-findings and two conditional risks above.
+The portable suite has seven keyboard tests and five clipboard cases.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

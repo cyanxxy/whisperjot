@@ -12,9 +12,9 @@ final class PromisedText {
 }
 
 final class NSPasteboardItem {
-    func setData(_ data: Data, forType: PasteInserter.Format) {}
+    func setData(_ data: Data, forType: PasteInserter.Format) -> Bool { true }
     func setDataProvider(_ promise: PromisedText, forTypes: [PasteInserter.Format]) -> Bool { true }
-    func setString(_ text: String, forType: PasteInserter.Format) {}
+    func setString(_ text: String, forType: PasteInserter.Format) -> Bool { true }
 }
 
 enum Log {
@@ -53,14 +53,13 @@ final class SystemProbe {
             for delayed in [false, true] {
                 let board = SystemProbe()
                 board.accepted = accept
-                let promise: Bool
+                let written: Bool
                 if delayed {
-                    promise = board.replaceContents(with: [:], promising: "words", onRead: {})
+                    written = board.replaceContents(with: [:], promising: "words", onRead: {}) != nil
                 } else {
-                    board.replaceContents(with: [[.string: Data("words".utf8)]], ifUnchangedSince: nil)
-                    promise = false
+                    written = board.replaceContents(with: [[.string: Data("words".utf8)]], ifUnchangedSince: nil)
                 }
-                print("board", accept, delayed, promise, board.items, board.writes, separator: "|")
+                print("board", accept, delayed, written, board.items, board.writes, separator: "|")
             }
         }
     }

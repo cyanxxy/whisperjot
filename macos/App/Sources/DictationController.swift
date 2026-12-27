@@ -438,7 +438,7 @@ final class DictationController {
             } else {
                 refreshStatus()
             }
-        case "apiKey", "transcriptionProvider", "parakeetVariant", "ggufModel":
+        case "apiKey", "microsoftResourceReady", "transcriptionProvider", "parakeetVariant", "ggufModel":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
             // Parakeet and GGUF load as soon as chosen (or release when another
@@ -475,7 +475,9 @@ final class DictationController {
                 refreshStatus()
             }
             Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
-        case "endpointOverride", "transcribeModelOverride", "microsoftResource",
+        case "microsoftResource":
+            refreshStatus()
+        case "endpointOverride", "transcribeModelOverride",
              _ where key?.hasPrefix("modelOverride.") == true:
             // The only thing that can rescue rows that failed "model": the user
             // changed the model, endpoint or transport. (Advanced commits these
@@ -703,7 +705,9 @@ final class DictationController {
             switch await InsertionCoordinator().insert(text, context: context, allowSubmit: false) {
             case .inserted:
                 break
-            case .fellBackToClipboard, .frontmostChanged:
+            case .frontmostChanged:
+                self?.showNotice("Delivery interrupted — copy the full text from History", for: 3.0, sound: nil)
+            case .fellBackToClipboard:
                 self?.showNotice("Copied — press ⌘V to paste", for: 3.0, sound: nil)
             case .blockedSecureField:
                 self?.showNotice("Secure input is on — can't paste here", for: 3.0, sound: nil)
@@ -916,7 +920,7 @@ final class DictationController {
             earcons.play(.success)
             showNotice("Copied — press ⌘V to paste", for: 4.0, sound: nil)
         case .awaitingChip:
-            showNotice("You switched apps — press ⌘V to paste", for: 5.0, sound: nil)
+            showNotice("Delivery interrupted — copy the full text from History", for: 5.0, sound: nil)
         case .heldForSecureField:
             showNotice("Secure input is on — saved to History", for: 4.0, sound: nil)
         case .queuedForRetry:
@@ -1065,11 +1069,12 @@ final class DictationController {
     private func undoLearned() {
         guard let learned = shownLearned else { return }
         shownLearned = nil
-        learning.undo(learned)
-        showNotice(Self.undoLearnedNotice(for: learned), for: JotMotion.Dwell.undoConfirmation, sound: nil)
+        let undone = learning.undo(learned)
+        showNotice(Self.undoLearnedNotice(for: undone), for: JotMotion.Dwell.undoConfirmation, sound: nil)
     }
 
     private static func undoLearnedNotice(for learned: EditLearningCoordinator.Learned) -> String {
+        guard !learned.entries.isEmpty else { return "No learned changes left to undo" }
         guard learned.entries.count == 1, let entry = learned.entries.first else {
             let anyUpdatedInPlace = learned.entries.contains {
                 learned.casingTurnedOn.contains($0.id) || learned.misspellingAdded.contains($0.id)

@@ -24,7 +24,7 @@ internal static class TranscriptionRetry
     public static readonly TimeSpan SilentRetryDelay = TimeSpan.FromMilliseconds(500);
 
     /// <summary>Below this an empty answer is a blip, not a dropped transcript, and is not re-sent.</summary>
-    public static readonly TimeSpan SecondChanceMinimum = TimeSpan.FromSeconds(0.6);
+    public static readonly TimeSpan SecondChanceMinimum = TimeSpan.FromSeconds(0.5);
 
     /// <summary>
     /// One silent retry for the transient classes (network, timeout): the audio
@@ -80,7 +80,8 @@ internal static class TranscriptionRetry
 
         var heard = await primary(cancellationToken).ConfigureAwait(false);
         var text = heard.Text.Trim();
-        if (!Answers(text) && duration >= SecondChanceMinimum && resend is not null)
+        var rejected = text.Length > 0 && !isPlausible(text);
+        if ((text.Length == 0 || rejected) && duration >= SecondChanceMinimum && resend is not null)
         {
             TranscriptionLog.SecondChance(
                 logger, text.Length == 0 ? "Empty transcript" : "A transcript in no language the user speaks", duration.TotalSeconds);
@@ -88,6 +89,10 @@ internal static class TranscriptionRetry
             text = heard.Text.Trim();
         }
         // The coordinator tells silence from a dropped transcript by audio energy.
-        return Answers(text) ? heard with { Text = text } : throw new TranscriptionException(TranscriptionErrorKind.EmptyTranscript);
+        return Answers(text) ? heard with { Text = text }
+            : throw new TranscriptionException(TranscriptionErrorKind.EmptyTranscript)
+            {
+                HasSpeechEvidence = rejected || text.Length > 0,
+            };
     }
 }

@@ -19,7 +19,8 @@ test processes can see each other's temporary Dictionary entries.
 
 **The original run recorded 96 findings and 15 conditional risks across both platforms.**
 The table and case descriptions below preserve that baseline. For the fixes
-checked since then, see the [macOS priority fixes](#macos-priority-fixes).
+checked since then, see the [GitHub issue checks](#github-issue-checks) and
+[macOS priority fixes](#macos-priority-fixes).
 The full verification command still exits unsuccessfully for open cases. Regular test runs omit
 the explicit failure cases and generated traces.
 
@@ -95,6 +96,29 @@ delivers completion before the last transcript. A restart can also
 if only a prefix of preference writes survives. If a Windows input call
 accepts only a prefix of its events, the typing adapter can
 [repeat text or leave a modifier held](typing/README.md#conditional-risks-from-partial-acceptance).
+
+## GitHub issue checks
+
+The table below records the behavior checked on 2026-12-27. The linked
+reproduction notes describe the original failures. The tests use scripted
+services, synthetic recordings and isolated data folders.
+
+| Issues | Behavior checked | Evidence |
+| --- | --- | --- |
+| #10, #6 | A queued row must still match its folder and qualify for retry. A change of service stops the current drain. A later drain for the new service can retry eligible legacy rows. | [Reconciliation](reconciliation/README.md), both RetryQueue suites |
+| #11, #22 | A refused cancellation save revokes a separate recovery permission. An interrupted Mac rate-limit wait does not prepare a second upload. | Both CoordinatorVerification suites and [timing](timing/README.md) |
+| #12, #13 | Windows retries locked settings for one second and blocks startup on a corrupt document or an unknown service. Late manual, queued and recovery results cannot change the next folder owner's files or index. | [Startup](startup/README.md) and [ownership](ownership/README.md) |
+| #19, #20, #21 | Windows uses the half-second retry boundary, keeps audio when speech evidence contradicts an empty answer and requires a durable retry result before purging audio. | [Speech decisions](speech/README.md) and [retry durability](audio/README.md) |
+| #23, #24, #8 | A missing Microsoft phrase or extra JSON value invalidates the response. Both clients include the nine documented batch regions. | [Buffered replies](replies/README.md) and [Microsoft vector](../shared/vectors/microsoft.json) |
+| #14, #15, #16 | Windows samples clipboard revisions inside the read and write operations. A competing copy detected before replacement or key-down stops the paste. A refused write directs the user to History without a copy-success cue. | Both ClipboardVerification suites and [delivery](presentation/README.md) |
+| #17, #18 | Windows stops when focus keeps moving or changes between typing batches, and avoids resending an accepted prefix. | [Typing](typing/README.md) and the foreground process cases in VerificationTests |
+| #3 | Undo skips changed Dictionary entries and reports only the changes it made. | [Learning vector](../shared/vectors/learning.json) and both LearningVerification suites |
+| #4, #5, #7 | Microsoft needs a valid resource name. Changing to a different valid name reopens authentication failures. A credential read failure does not prompt for a replacement key. A missing runtime offers a service switch. | [Preference checks](preferences/README.md), [headless](headless/README.md), TrayStatus and settings change tests |
+
+These checks cannot establish behavior on a real Windows desktop or rule
+out another app changing focus or clipboard contents between the final OS
+check and key delivery. Cancellation recovery assumes at least one of the
+metadata write and the independent permission update can succeed.
 
 ## macOS priority fixes
 

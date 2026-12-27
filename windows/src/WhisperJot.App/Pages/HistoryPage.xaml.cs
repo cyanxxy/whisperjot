@@ -271,8 +271,8 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         if (_shownLearned is { } learned)
         {
             _shownLearned = null;
-            _services.Learning.Undo(learned);
-            Say($"{LearnedNotice.Undone(learned)}; it won't be learned again.", InfoBarSeverity.Informational);
+            var undone = _services.Learning.Undo(learned);
+            Say(LearnedNotice.Undone(undone), InfoBarSeverity.Informational);
         }
         LearnedBar.IsOpen = false;
     }
@@ -332,6 +332,7 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
             RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText =>
                 ("The recording is no longer kept, so it can't be retried.", InfoBarSeverity.Warning),
             RetryOutcome.Busy or RetryOutcome.InFlight => ("Busy with another retry; try again in a moment.", InfoBarSeverity.Informational),
+            RetryOutcome.SaveFailed => ("Could not save the new transcript. The recording is still in History. Try again.", InfoBarSeverity.Error),
             RetryOutcome.TryAgainLater =>
                 ("Another program has this dictation open; the recording is safe, try again in a moment.", InfoBarSeverity.Warning),
             RetryOutcome.FromNewerVersion => ("A newer version of the app saved this dictation; retry it there.", InfoBarSeverity.Warning),

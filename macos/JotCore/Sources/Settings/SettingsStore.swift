@@ -336,7 +336,13 @@ public struct SettingsStore: Sendable {
     /// Azure resource name serving MAI-Transcribe (not a secret; key is in Keychain).
     public var microsoftResource: String { Self.defaults.string(forKey: "microsoftResource") ?? "" }
     public func setMicrosoftResource(_ name: String) {
-        Self.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "microsoftResource")
+        let resource = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard resource != microsoftResource else { return }
+        // Azure keys belong to a resource (Microsoft Learn, Authenticate requests,
+        // checked 2026-12-27). Correcting a valid but wrong name can fix auth.
+        let ready = transcriptionProvider == .microsoft && Microsoft.resourceNameProblem(resource) == nil
+        Self.defaults.set(resource, forKey: "microsoftResource")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: ready ? "microsoftResourceReady" : "microsoftResource")
     }
 
     /// Foundry deployment name of MAI-Transcribe-2-Streaming, for Live.

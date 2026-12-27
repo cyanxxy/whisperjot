@@ -25,8 +25,10 @@ scripted answer.
 3. Let A's earlier request finish before A exits. B checks the metadata,
    index and recording file again.
 
-Seven of nine late replies changed B's result. The columns below show
-what B saw in both metadata and the index. The recording remained except
+Originally, seven of nine late replies changed B's result. The current
+worker keeps B's files, transcript and recording intact in all nine
+cases. All old tasks finish without an exception. The columns below show
+what B originally saw in both metadata and the index. The recording remained except
 where marked.
 
 | Earlier work | Complete reply | Partial reply | Timeout |
@@ -54,9 +56,10 @@ available before a real app process exits. No process writes after death.
 
 ## Windows can reopen the older of two requested pages
 
-Start the app with a History link. While startup recovery is pending,
-redirect a second launch to Dictionary. Deliver the queued activation.
-Dictionary opens. Completing startup now opens History again.
+The original app could reopen History after a later request for Dictionary.
+The current app queues redirects during settings loading and startup
+recovery. Once it handles the initial link it processes the queued
+launches in order. A plain launch keeps the last page selected.
 
 [The entry point](../../windows/src/WhisperJot.App/Program.cs) hands the
 later link to the owner. [OnLaunched](../../windows/src/WhisperJot.App/App.xaml.cs)
@@ -76,9 +79,10 @@ It does not register protocols or open a window.
 
 There are ten choices per launch (eight named pages, an unknown page
 and a plain launch) and three orders of redirect R, delivery D and startup
-completion S. R must precede D. Of 300 cases, 70 chose an older page, all
-in order RDS. Each later launch took the redirect branch and no second
-application started. Eight maintenance cases cover registration and removal,
+completion S. R must precede D. All 300 cases now select the expected
+page, including the 70 RDS cases that originally chose an older page.
+A separate check delivers two redirects before startup completes and
+verifies the order without opening a window before services are ready. Eight maintenance cases cover registration and removal,
 packaged and unpackaged decisions, and simulated refusal. For each page
 the probe checks a first run with and without a ready service, and an
 activation while quitting. The test begins after subscription. COM timing
@@ -147,8 +151,9 @@ checks detected the deliberate changes.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each of these commands from the root.
-The Mac and Windows scripts report the discrepancies above as nonzero
-exits. All temporary processes and folders belong to the test driver.
+The Windows driver checks redirect ordering and folder handoff. The Mac
+driver still reports the simultaneous launch case. All temporary processes
+and folders belong to the test driver.
 
 ```bash
 python3 verification/ownership/mac.py

@@ -149,36 +149,23 @@ public sealed class EditLearningCoordinator
     /// Undo from the notice: removes the words (or, for a word that was already
     /// there, reverts the learned casing or misspelling) and never learns them again.
     /// </summary>
-    public void Undo(LearnedWords learned)
+    public LearnedWords Undo(LearnedWords learned)
     {
         ArgumentNullException.ThrowIfNull(learned);
-        var handled = new HashSet<Guid>();
-        foreach (var entry in learned.Entries)
+        var undone = new List<DictionaryEntry>();
+        foreach (var entry in learned.Entries.DistinctBy(e => e.Id))
         {
-            if (!handled.Add(entry.Id))
+            if (_dictionary.UndoIfUnchanged(entry, learned.CasingTurnedOn.Contains(entry.Id),
+                learned.MisspellingAdded.Contains(entry.Id)))
             {
-                continue;
+                undone.Add(entry);
             }
-            var turnedOnCasing = learned.CasingTurnedOn.Contains(entry.Id);
-            var addedMisspelling = learned.MisspellingAdded.Contains(entry.Id);
-            if (turnedOnCasing || addedMisspelling)
-            {
-                if (turnedOnCasing)
-                {
-                    _dictionary.SetCasing(entry.Id, enforced: false);
-                }
-                if (addedMisspelling)
-                {
-                    _dictionary.SetMisspelling(entry.Id, misspelling: null);
-                }
-                _evidence.Decline(entry.Term);
-            }
-            else
-            {
-                Forget(entry.Id);
-            }
+            _evidence.Decline(entry.Term);
         }
-        _logger.Undid(learned.Entries.Count);
+        _logger.Undid(undone.Count);
+        var ids = undone.Select(e => e.Id).ToHashSet();
+        return new LearnedWords(undone, learned.CasingTurnedOn.Intersect(ids).ToHashSet(),
+            learned.MisspellingAdded.Intersect(ids).ToHashSet());
     }
 
     /// <summary>

@@ -5,6 +5,10 @@ background work and next launch will all use the same value. These
 checks follow the changes through those boundaries with isolated
 preferences and synthetic recordings.
 
+The Windows credential probe runs the key presence check used by Privacy
+and Transcription with a simulated unavailable logon session. It checks the
+missing and present cases after access returns. It uses no real credentials.
+
 ## An old sweep can delete newer audio
 
 1. Choose **Never**. Leave the resulting audio cleanup task queued.

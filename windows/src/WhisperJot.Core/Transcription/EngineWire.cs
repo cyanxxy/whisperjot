@@ -60,8 +60,8 @@ internal static class EngineJson
     {
         try
         {
-            var reader = new Utf8JsonReader(body);
-            return JsonDocument.TryParseValue(ref reader, out var document) ? document : null;
+            // JsonDocument.Parse requires one complete JSON value (.NET 10 reference, 2026-12-27).
+            return JsonDocument.Parse(body.ToArray());
         }
         catch (JsonException)
         {

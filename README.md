@@ -8,17 +8,17 @@
 
 Open-source dictation for macOS and Windows. Run it on your device or bring your own cloud API key.
 
-[**Download WhisperJot 0.1.0 for Mac**](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip) · [Release notes](https://github.com/cyanxxy/whisperjot/releases/tag/0.1.0)
+[**Download WhisperJot 0.2.1 for Mac**](https://github.com/cyanxxy/whisperjot/releases/download/0.2.1/WhisperJot-0.2.1.dmg) · [Direct installer](https://github.com/cyanxxy/whisperjot/releases/download/0.2.1/WhisperJot-0.2.1.pkg) · [Release notes](https://github.com/cyanxxy/whisperjot/releases/tag/0.2.1)
 
 Apple silicon · macOS 26 or later · Signed and notarized
 
-[**Windows installers**](https://github.com/cyanxxy/whisperjot/releases) · [Windows setup](windows/README.md)
+[**Windows installers**](https://github.com/cyanxxy/whisperjot/releases/tag/0.2.0) · [Windows setup](windows/README.md)
 
 Windows 10 version 1809 or later · x64 and Arm64
 
 <img src="docs/images/pill-listening.png" width="480" alt="WhisperJot recording hands-free, with a timer, audio level, and Stop button">
 
-[Get started](#get-started) · [Transcription options](#transcription-options) · [Privacy](#privacy) · [Functional programming and formal verification](#functional-programming-and-formal-verification)
+[Get started](#get-started) · [Update on Mac](#update-on-mac) · [Mac permissions](#check-mac-permissions) · [Transcription options](#transcription-options) · [Privacy](#privacy) · [Functional programming and formal verification](#functional-programming-and-formal-verification)
 
 </div>
 
@@ -38,11 +38,23 @@ Cloud providers may charge for usage.
 
 **Mac**
 
-1. [Download the Mac app](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip) and unzip it.
-2. Drag **WhisperJot.app** to **Applications** and open it.
-3. Choose a transcription service. For a first try without an API key, select **Apple Speech**.
-4. Select your microphone and grant the permissions to record audio and type in other apps.
-5. Click in **Try it**, hold <kbd>fn</kbd>, and say a sentence. Release the key to see your words appear.
+Open the [disk image](https://github.com/cyanxxy/whisperjot/releases/download/0.2.1/WhisperJot-0.2.1.dmg)
+and double-click **Install WhisperJot.pkg**, or open the
+[standalone installer](https://github.com/cyanxxy/whisperjot/releases/download/0.2.1/WhisperJot-0.2.1.pkg)
+directly. Both install WhisperJot in **Applications**. macOS may ask for an
+administrator password. Already installed? See [Update on Mac](#update-on-mac).
+
+If you prefer [Homebrew](https://brew.sh), use the project’s tap for both
+installation and updates.
+
+```bash
+brew tap cyanxxy/whisperjot https://github.com/cyanxxy/whisperjot.git
+brew install --cask cyanxxy/whisperjot/whisperjot
+```
+
+1. Open **WhisperJot** from **Applications**. Its waveform icon appears in the menu bar. Choose **Apple Speech** to try dictation without an API key, or select another transcription service.
+2. Select your microphone and grant the permissions to record audio and type in other apps.
+3. Click in **Try it**, hold <kbd>fn</kbd>, and say a sentence. Release the key to see your words appear.
 
 | To… | Use |
 | --- | --- |
@@ -54,6 +66,39 @@ Cloud providers may charge for usage.
 If <kbd>fn</kbd> opens the emoji picker, choose **Right Command**, **Right Option**,
 or **Right Control** in **Settings → General**. You can also enable double-tap
 for hands-free recording.
+
+### Update on Mac
+
+Finish your dictation and quit WhisperJot from the menu bar. Use the update
+method that matches how you installed it, then reopen the app from **Applications**.
+
+- **DMG, package or earlier ZIP** — Run the [latest Mac installer](https://github.com/cyanxxy/whisperjot/releases/download/0.2.1/WhisperJot-0.2.1.pkg).
+  It replaces the app in **Applications** and leaves settings, Dictionary and
+  History in place. If Finder reports that an item already exists, use the
+  package directly and skip dragging the app.
+- **Homebrew** — Run `brew update` followed by
+  `brew upgrade --cask cyanxxy/whisperjot/whisperjot`.
+- **Source build** — Follow the [build instructions](#build-and-test).
+  Switching to a signed release may require [granting permissions again](#check-mac-permissions).
+
+### Check Mac permissions
+
+In **System Settings → Privacy & Security → Microphone**, enable WhisperJot
+to record dictation. For the shortcut and typing, return to **Privacy & Security**
+and find the list for your Mac.
+
+| macOS | Typing permission |
+| --- | --- |
+| 26 | Accessibility |
+| 27.0–27.2 | Device Control and Data Access |
+| 27.3 or later | System & App Protection Override. You can choose specific apps. |
+
+If WhisperJot is missing from the typing list, click **+** and select it from Applications.
+If a permission looks enabled but stops working after changing builds, open
+the WhisperJot menu. Choose **Reset Typing Permission** or **Reset Microphone
+Permission** for the affected permission, then approve access again.
+Each reset applies only to WhisperJot. A managed restriction requires help
+from your administrator.
 
 ## Transcription options
 

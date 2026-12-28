@@ -46,6 +46,11 @@ covers a subset of session paths, including successful insertion and two
 representative failures. It does not claim that every possible failure
 has a verified presentation.
 
+The [Mac dictation proofs](../dictation/README.md) also start from the
+session reducer. They cover tagged replies across restarts, all insertion
+outcomes and the menu diagnosis between sessions. A separate offscreen
+replay checks all 28 projected states, including all 14 failure reasons.
+
 ## Checking the implementations
 
 Run from the repository root with Python 3.9+ and either

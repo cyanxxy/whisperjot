@@ -1,0 +1,183 @@
+// Copyright 2026 Mansour Damanpak
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import SwiftUI
+
+// Inert settings feed the real menu projection and failure copy. Never
+// inspect the host's accessibility grant, keychain, or microphone.
+public enum AccessibilityTrust {
+    public enum Repair { case typing, microphone }
+    public enum Grant { case none, someApps, allApps }
+    static let paneName = "Accessibility"
+}
+
+struct SettingsStore {
+    enum Provider {
+        case gemini, meta, microsoft, elevenLabs, openAI, xai, openRouter, parakeet, appleSpeech, gguf
+        var isOnDevice: Bool { [.parakeet, .appleSpeech, .gguf].contains(self) }
+        var displayName: String { "Fixture" }
+    }
+    let transcriptionProvider = Provider.gemini
+    let hasTranscriptionKey = true
+    struct Key { let displayName = "Fn" }
+    let hotkeyKey = Key()
+}
+
+enum RetryQueue {
+    /* outcomes */
+}
+
+extension HUD {
+    private static func failureHint(_ failure: DictationFailure) -> String {
+        switch failure {
+        case .audio: "Mic didn't start"
+        case .noMicrophone: "No microphone"
+        case .noAudio: "in time"
+        case .network: "Couldn't reach"
+        case .auth: "API key isn't working"
+        case .modelAccess: "refused the transcription model"
+        case .badRequest: "rejected the request"
+        case .rateLimited: "Rate limited"
+        case .quotaExhausted: "quota"
+        case .timeout: "Timed out"
+        case .localModel: "couldn't transcribe"
+        case .validation: "Couldn't transcribe"
+        case .safetyBlocked: "declined"
+        case .storage: "Disk problem"
+        }
+    }
+
+    private func matches(_ receipt: String) -> Bool {
+        // ImageRenderer.cgImage (Apple, 2026-12-28) evaluates the real view.
+        // Observe Text and the accessibility description independently.
+        let label = draw().probeLabel
+        guard (Observed.stop != nil) == (receipt == "locked") else { return false }
+        switch (receipt, model.state) {
+        case ("rest", .idleDot): return idleEnabled && label.hasSuffix("ready")
+        case ("rest", .hidden): return !idleEnabled
+        case ("held", .listening(false)): return label == "Listening"
+        case ("locked", .listening(true)): return label.contains("hands-free")
+        case ("processing", .processing): return label == "Processing"
+        case ("inserted", .success(2)): return label == "Inserted 2 words" && earcons.cues == [.success]
+        case ("error", .error(let message)):
+            guard case .failed(let reason) = state else { return false }
+            return Observed.message == message && message.contains(Self.failureHint(reason))
+                && label == "Error — \(message)" && earcons.cues == [.error]
+        case (_, .notice(let message, false)):
+            guard Observed.message == message, label == message else { return false }
+            guard receipt == "copied" || earcons.cues.isEmpty else { return false }
+            switch receipt {
+            case "copied": return message.contains("⌘V") && earcons.cues == [.success]
+            case "interrupted": return message.contains("interrupted") && message.contains("History")
+            case "secure": return message.contains("Secure input") && message.contains("History")
+            case "queued": return message.contains(queuedForSleep ? "slept" : "offline") && message.contains("History")
+            case "silent": return message.contains(lastSilenceReason == .tooNoisy ? "Too noisy" : "speech")
+            default: return false
+            }
+        default: return false
+        }
+    }
+
+    private static func permissions() {
+        let cases: [(AccessibilityTrust.Grant, Bool, Bool, Bool, SetupGap?, Int)] = [
+            /* permissions */
+        ]
+        precondition(cases.count == 24)
+        var wrong = 0
+        for (access, active, mic, key, expected, reads) in cases {
+            var calls = 0
+            func lookup() -> Bool { calls += 1; return key }
+            let actual = SetupGap.first(accessibility: access, engineActive: active,
+                                        microphoneAuthorized: mic, hasAPIKey: lookup())
+            if actual != expected || calls != reads { wrong += 1 }
+        }
+        check("setup order and key reads", wrong, of: cases.count)
+    }
+
+    private static func retryReceipts() {
+        let cases: [(RetryQueue.RetryOutcome, String?, TimeInterval, Bool)] = [
+            /* retry cases */
+        ]
+        precondition(cases.count == 15)
+        var wrong = 0
+        for (outcome, hint, duration, success) in cases {
+            let p = HUD()
+            guard let notice = Self.retryNotice(for: outcome) else {
+                if hint != nil { wrong += 1 }
+                continue
+            }
+            p.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+            let label = p.draw().probeLabel
+            let dismiss = p.dismissTask
+            dismiss?.fire()
+            guard let hint, label.contains(hint), Observed.message == label,
+                  p.earcons.cues == (success ? [.success] : []),
+                  dismiss?.interval == .seconds(duration), p.model.state == .idleDot else {
+                if wrong == 0 { print("First retry mismatch: \(outcome), \(label), \(p.earcons.cues)") }
+                wrong += 1
+                continue
+            }
+        }
+        check("History retry notices and cues", wrong, of: cases.count)
+    }
+
+    static func receipts() {
+        permissions()
+        retryReceipts()
+        let cases: [(DictationState, DictationFailure?, String, DictationFailure?)] = [
+            /* cases */
+        ]
+        precondition(cases.count == 84)
+        var wrong = 0, count = 0
+        for (stage, old, receipt, updated) in cases {
+            for gap: SetupGap? in [nil, .accessibility, .accessibilitySomeApps, .microphone, .apiKey, .keyInactive] {
+                for alternate in [false, true] {
+                    let p = HUD()
+                    p.state = stage
+                    p.keyProblem = old
+                    p.lastGap = gap
+                    p.idleEnabled = !alternate
+                    p.queuedForSleep = alternate
+                    p.lastSilenceReason = alternate ? .tooNoisy : .noSpeech
+                    var sent: [MenuBarStatus] = []
+                    p.onMenuBarStatus = { sent.append($0) }
+                    p.transition(to: stage)
+                    // An unchanged refresh must leave the previous icon intact.
+                    p.refreshStatus()
+                    let listening = receipt == "held" || receipt == "locked"
+                    let attention = gap.map { $0 != .accessibilitySomeApps } ?? (updated != nil)
+                    let icon: MenuBarStatus.Icon = listening ? .listening :
+                        receipt == "processing" ? .processing : attention ? .attention : .idle
+                    let menu = sent.first
+                    let line: String
+                    if listening { line = receipt == "held" ? "Listening" : "tap Fn to stop" }
+                    else if receipt == "processing" { line = "Transcribing" }
+                    else if let gap { line = gap.message }
+                    else if updated == .auth { line = "API key" }
+                    else if updated == .modelAccess { line = "refused the transcription model" }
+                    else { line = "hold Fn to dictate" }
+                    let correct = p.matches(receipt) && p.keyProblem == updated && sent.count == 1
+                        && menu?.canStop == listening && menu?.icon == icon && menu?.gap == gap
+                        && menu?.line.contains(line) == true
+                    if !correct {
+                        if wrong == 0 { print("First receipt mismatch: \(stage), \(receipt), \(p.model.state), \(sent)") }
+                        wrong += 1
+                    }
+                    count += 1
+                }
+            }
+        }
+        check("session receipts, key problems and menu", wrong, of: count)
+    }
+}

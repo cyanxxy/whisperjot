@@ -2,12 +2,25 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
 STANDARD = {"propext", "Classical.choice", "Quot.sound"}
+
+
+def module_theorems(directory, modules):
+    """Include every named theorem in modules with one namespace per file."""
+    names = []
+    for module in modules:
+        source = (directory / f"{module}.lean").read_text()
+        local = re.findall(r"^theorem (\w+)", source, re.M)
+        if not local or f"namespace {module}\n" not in source:
+            raise ValueError(f"review Lean namespace for {module}")
+        names.extend(f"{module}.{name}" for name in local)
+    return names
 
 
 def audit(output, theorems):

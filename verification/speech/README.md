@@ -1,5 +1,11 @@
 # Speech detection, second attempts and History
 
+**Mac update, 2026-12-28.** The 600 ms behavior and Z3 model below
+describe the original findings. The current [Mac Lean proofs and Swift
+replays](../dictation/README.md#second-attempts-and-recording-retention)
+check the 500 ms rule and preservation of evidence from the detector
+and the language check. Run `./scripts/verify-dictation.sh` for that path.
+
 An empty answer can cost the user the only copy of their recording.
 [The reliability guide](../../docs/design/product-reliability.md) calls for
 a second chance and a retryable History entry when at least half a second

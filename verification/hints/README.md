@@ -1,5 +1,13 @@
 # Gemini language hints, Dictionary terms and retries
 
+**Mac update, 2026-12-28.** The original findings below predate the
+[Mac lifecycle suite](../lifecycle/README.md#uploads-and-transcription).
+Gemini on Mac now stops on HTTP 415 and daily quota, including a zero-delay
+retry hint. The checks place each refusal at all six vocabulary and language
+profiles. Language selection stays fixed across parts of one recording.
+
+## Original observations
+
 Changing a request can rescue a dictation after a service rejects a hint.
 A retry should change the rejected part, preserve working Dictionary terms
 and keep the same language policy throughout the recording. The following
@@ -148,8 +156,8 @@ edits, model fidelity, actual billing or timing over a network.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or use these focused commands from the root with
-the .NET 10 SDK on the path. The native suites currently reproduce the
-four findings and the conditional daily quota case.
+the .NET 10 SDK on the path. Use `./scripts/verify-dictation.sh` for the additional
+Mac refusal matrix.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

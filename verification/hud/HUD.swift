@@ -106,10 +106,13 @@ final class HUD {
     var correctionHoldUntil = Clock.instant
     var elapsedTask: Alarm?, dismissTask: Alarm?, slowTask: Alarm?, correctionClear: Alarm?, correctionDeferral: Alarm?
     func repositionToActiveScreen() {}
-    func refreshStatus(for state: DictationState = .idle) {}
+    var lastGap: SetupGap?
+    var lastMenuBarStatus: MenuBarStatus?
+    var onMenuBarStatus: ((MenuBarStatus) -> Void)?
+    func currentSetupGap() -> SetupGap? { lastGap }
+    func watchPermissionsIfNeeded() {}
     func prewarmNext() {}
     func startHandsFree() { handle(.hotkeyBegin); handle(.engineStarted); handle(.lockIn) }
-    static func copy(for failure: DictationFailure) -> String { String(describing: failure) }
     func handle(_ event: DictationEvent) {
         guard let next = DictationStateMachine.transition(state, on: event) else { preconditionFailure("invalid \(event)") }
         state = next
@@ -434,6 +437,7 @@ final class HUD {
             if failures > 0 { exit(1) }
             return
         }
+        receipts()
         edges()
         Placement.check()
         controls()

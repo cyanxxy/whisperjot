@@ -3,6 +3,13 @@
 The [whole-app scope map](SCOPE.md) lists all six application targets,
 the evidence for each user action and the remaining work.
 
+Run `./scripts/verify-dictation.sh` for the [Mac dictation proofs](dictation/README.md),
+[reliability checks](reliability/README.md) and [lifecycle checks](lifecycle/README.md).
+It checks 269 Lean theorems and replays the modeled decisions against Swift,
+including History, live audio, insertion, learning and offscreen UI. It
+requires no .NET or Z3. The [late-final counterexample](lifecycle/README.md#the-remaining-live-ordering-risk)
+has a separate Swift reproduction.
+
 Run `./scripts/verify.sh` from the repository root on an Apple silicon Mac
 with the [project toolchains](../AGENTS.md), Python 3.9 or newer,
 [Elan or Lean 4.37.1](hud/README.md#running-lean) and either uv or
@@ -128,6 +135,8 @@ does not close those across the repository.
 
 | Area | Behavior checked after the fix |
 | --- | --- |
+| [Lifecycle](lifecycle/README.md) | A later double-tap window ignores an old timer on the same press. Failed paste posts cannot replace a newer paste. Repeated wakes preserve History-only routing. |
+| [Request budgets](timing/README.md) and [hints](hints/README.md) | An expired wake cannot start an inline resend. Gemini uses monotonic elapsed time, checks cancellation around every continuation and stops on unsupported media or a daily quota. |
 | [Sleep](sleep/README.md) | Capture interrupted by sleep queues for History. The 24 sleep cases issue no batch request before wake and never paste or submit. The 24 ordinary releases still follow the normal insertion rules. |
 | [Hotkeys](#hotkeys-and-unexpected-recording) and [Stop](hud/README.md) | Elapsed time, a changed binding and a disabled lock invalidate a pending double tap. Stop remains available during headset startup and coaching. The offscreen probe checks 145 display transitions. |
 | [Processing, timing and Undo](hud/README.md#mac-processing-and-controls) | Live previews and corrections preserve “Still working…”. The recording timer, cancel cue and correction hold ignore wall-clock changes. Undo labels match all 100 batches, including repeated entries. |
@@ -138,6 +147,7 @@ does not close those across the repository.
 | [Encoding](encoding/README.md) | All 96 FLAC ranges decode sample for sample, including sub-block lengths. Four interrupted recordings reach the test endpoint with audio. |
 | [Text](text/README.md), [Microsoft replies](replies/README.md) and [Gemini](hints/README.md) | Removing a final credit preserves leading signs. Malformed phrases fail the whole reply. Gemini validates all parts against the initial language selection. |
 | [Retry](audio/README.md) and [editing](deletion/README.md) | Retry cannot claim success or purge on a refused metadata write. A saved edit retains precedence even after reverting its wording. Deletion suppresses stale retry feedback. |
+| [History correction](deletion/README.md#mac-history-correction-after-a-refused-write) | A refused save leaves the draft open. Only a successful save replaces displayed text and starts learning. The store and next edit agree after reindexing. |
 | [Mac delivery and relaunch](durability/README.md#mac-delivery-and-relaunch) | A correction after a refused first write keeps the partial marker with the raw transcript. With “Never keep audio” selected, incomplete transcripts keep their recordings through insertion and recovery. |
 
 The tests use temporary stores, scripted input and intercepted requests.
@@ -145,6 +155,9 @@ They do not measure actual device timing, service behavior or the
 frequency of these failures in use.
 
 ## Hotkeys and unexpected recording
+
+The table preserves the original findings. See [current Mac timer ownership](lifecycle/README.md#hotkeys-suspension-and-clipboard)
+for the interval and same-press fixes.
 
 The [Swift checks](../macos/JotCore/Tests/JotCoreTests/HotkeyVerificationTests.swift)
 and [Windows Core checks](../windows/tests/WhisperJot.Core.Tests/Hotkey/HotkeyVerificationTests.cs)
@@ -158,7 +171,7 @@ No keyboard hook is installed and no real sound is recorded.
 | Choose Ctrl+Space or Alt+Space on Windows. Hold Space first, add the modifier at 200 ms, then deliver a repeated Space down at 700 ms. | The initial Space passes through. The repeat starts the simulated microphone and the release is swallowed. Both left and right modifiers reproduced it. |
 | On Windows hold a single-key binding and then Space or Escape. Miss the modifier release while the gesture is still held. Reinstall and resync, then repeat and release the gesture. | The initial gesture is consumed but its repeat and release pass through in all eight cases. The Mac router retained ownership in the eight equivalent cases. |
 
-Both processors use pending state to recognize a second tap. Neither checks
+Both processors used pending state to recognize a second tap. Neither checked
 the elapsed interval again on the second down. The [Mac timer](../macos/JotCore/Sources/HotkeyEngine/EventTapEngine.swift)
 is armed on a separate queue. The [Windows timer](../windows/src/WhisperJot.Platform.Windows/KeyboardHook.cs)
 posts a command to the hook thread. These tests hold back callback delivery
@@ -238,6 +251,10 @@ JOT_VERIFY=1 ./macos/scripts/test.sh --filter LearningVerificationTests
 ```
 
 ## Clipboard races
+
+The table below records the original observations. The [Mac clipboard
+proofs and replays](lifecycle/README.md#hotkeys-suspension-and-clipboard)
+also cover failed posts during a newer paste.
 
 The [Mac tests](../macos/JotCore/Tests/JotCoreTests/ClipboardVerificationTests.swift)
 use the production pasteboard adapter on a private AppKit pasteboard. The
@@ -387,6 +404,9 @@ are small enough to visit every edge without imposing a maximum trace length.
 
 | Relation | Claim and limits |
 | --- | --- |
+| [Mac lifecycle](lifecycle/README.md) | 76 Lean theorems and 2,904 concrete examples cover timer ownership, repeated sleep and wake, clipboard restoration, hint fallback, continuation budgets and live finalization. The weaker server ordering still admits a prefix. |
+| [Mac reliability](reliability/README.md) | 112 Lean theorems cover interruption recovery, routing, retry budgets and edits, audio retention, packet ordering, insertion, learning, Undo and History feedback. The kernel checks 3,098 concrete examples. |
+| [Mac dictation](dictation/README.md) | 57 Lean theorems cover Dictionary priority and vocabulary limits, live and batch decisions, second attempts, recording retention, per-session submission, menu controls and persistent key problems. Native replays include all 28 session states, all 14 failure reasons and the Dictionary editor. |
 | [Session](session/README.md) | Fifteen Lean theorems cover the session reducer and its connection to the recording pill. All 28 named states are reachable. Across 43 events per state, only a new begin restarts a terminal session. Cancellation through transcription prevents late completion from reviving that session. Recording failure goes through finalization. Insertion requires a ready transcript. Secure blocking has a distinct terminal result. Accepted events strictly increase rank within a session. Ignored events can repeat forever. |
 | [Windows microphone recovery](reopen/README.md#model-and-symbolic-checks) | A model checks 1,052 callback and command orders. Ten Z3 checks cover retry budgets, notification ordering, stalling and channel closure. |
 | [Recording display and controls](hud/README.md#evidence-and-bounds) | A 29-state model checks 145 Mac transitions. Twenty-nine symbolic checks cover processing, timing, placement, smoothing and Undo. A separate [105-state warning model](hud/README.md#mac-warning-order) checks 499 edges with six symbolic obligations for accounting and progress. [Nine Lean theorems](hud/README.md#lean-proofs) cover Stop, slow feedback and warning order. Lean checks both models against the definitions used in the proofs. |
@@ -652,7 +672,7 @@ operations, or the failed writes in the cancellation finding above.
 | [Transcript cleanup and display](text/README.md) | Mac checks 132,496 alignment pairs, 832 credit joins, 125 whitespace cases and 22 scripted dictations. Windows checks 64 numeric pairs, 54 negation cases and 36 settings timelines with an isolated cleanup endpoint. |
 | [Download and resume](downloads/README.md#implementation-replays) | Each core replays 864 range and failure scripts, four cancellation boundaries and three stall patterns. Both trackers receive progress from completed attempts during a new run. |
 | [Local runtimes](runtime/README.md#runtime-probes) | Twelve metadata replays per core, 2,401 Mac actor schedules, 72 Windows device choices, 30 timing comparisons and targeted status, cancellation and idle checks. Native calls are scripted. |
-| [Retry timing](timing/README.md) | Each platform checks 110 wait decisions and ten cancellation positions. Swift also checks 660 wake schedules, 63 clock sequences and 12 Esc sessions. Windows tests four Esc positions, six wake times, cooperative timeouts and two timed 180-request scripts. |
+| [Retry timing](timing/README.md) | Swift checks 121 wait decisions including negative delays, ten cancellation positions, 660 wake schedules, 63 monotonic clock sequences and 12 Esc sessions. Windows tests four Esc positions, six wake times, cooperative timeouts and two timed 180-request scripts. |
 | [Provider replies](replies/README.md) | Each client checks 3,134 response and status cases plus 88 sessions across six cloud providers. Mac request methods separately build 134 multipart forms. |
 | [Request bodies](encoding/README.md) | A ten-minute Mac split, 96 FLAC ranges, four recovery lengths and six WAV durations. Windows checks 4,096 tail lengths, 138 input patterns, a 450-second JSON request and nine OpenRouter selections. Both check 44 binary multipart bodies. |
 | [Gemini batch replies](continuation/README.md) | Each client replays 2,179 conversations with 9,967 scripted HTTP exchanges. Separate checks cover cancellation at all five positions, time limits and Unicode joins. |

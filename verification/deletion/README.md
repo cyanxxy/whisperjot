@@ -61,21 +61,22 @@ The blocked outcome concerns the account, so it need not make a false
 statement about a row. The count of sixteen describes departures from
 the queues' deleted outcome contract.
 
-## Mac displays a correction that failed to save
+## Mac History correction after a refused write
 
-Open a row containing `old` and save `my fix` while the temporary
-metadata file refuses replacement. The store returns false and keeps
-`old` after reindexing. The controller reports the failure. The detail
-sheet still shows `my fix` and starts the next draft with those words.
+The original Mac sheet published `my fix` and reused it for the next edit
+even when the metadata file still contained `old`. The save callback now
+returns the store result. On refusal the editor keeps the draft for another
+attempt. Cancelling shows the last saved words. Only a successful write
+publishes the local correction and reaches learning.
 
-[The extractor](mac.py) compiles the save action, displayed text and
-editing rules from [HistoryWindow](../../macos/App/Sources/Windows/HistoryWindow.swift)
-in a [minimal sheet](Sheet.swift). The sheet sets its local text before
-invoking a callback with no return value. The probe sends the record
-change on success only. A successful save, empty input, whitespace and
-unchanged input are controls. The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/DeletionVerificationTests.swift)
-compare those results with the actual History store, including making
-only the synthetic metadata file immutable for the refused save.
+[The extractor](mac.py) compiles the controller callback, save action,
+displayed text and editing rules in a [minimal sheet](Sheet.swift).
+It checks 24 combinations of success or refusal, replacement of the row
+during editing and six drafts. It also checks a successful retry, cancellation
+and a later refresh. [Correction.lean](../reliability/Correction.lean) proves
+the save decisions for abstract text values. The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/DeletionVerificationTests.swift)
+compare the display and next draft with a reindexed History store after
+making only the synthetic metadata file immutable for the refused save.
 
 ## Windows can overwrite a new retry without confirmation
 
@@ -131,8 +132,8 @@ of active audio. These faults are separate from the four findings above.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run these focused commands from the root with
-the .NET 10 SDK on the path. The native tests and portable editor probe
-currently report the issues above. The Windows probe also runs the
+the .NET 10 SDK on the path. The Mac regression cases also run in
+`./scripts/verify-dictation.sh`. The Windows probe also runs the
 existing History list and Dictionary file tests.
 
 ```bash

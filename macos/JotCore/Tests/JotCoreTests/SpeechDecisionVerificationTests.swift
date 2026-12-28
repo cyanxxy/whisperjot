@@ -84,14 +84,20 @@ private actor SpeechProbe: SpeechDetecting, TranscriptionEngine {
     }
 
     func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        try await transcript(cafURL: cafURL, keywords: keywords, deadline: deadline).text
+    }
+
+    func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
         XCTAssertTrue(try GGUFEngine.samples(of: cafURL).elementsEqual(expected))
         requests += 1
         guard requests <= answers.count else { throw TranscriptionError.badRequest("extra attempt") }
         switch answers[requests - 1] {
-        case "valid": return "  words  "
-        case "empty": return " \n "
-        case "foreign": return "না"
+        case "valid": return EngineTranscript(text: "  words  ")
+        case "partial": return EngineTranscript(text: "  words  ", isPartial: true)
+        case "empty": return EngineTranscript(text: " \n ")
+        case "foreign": return EngineTranscript(text: "না")
         case "offline": throw TranscriptionError.offline
+        case "auth": throw TranscriptionError.auth
         default: throw TranscriptionError.badRequest("unexpected resend")
         }
     }
@@ -152,6 +158,16 @@ final class SpeechDecisionVerificationTests: RetryFixture {
         try XCTSkipIf(env["JOT_VERIFY"] != "1", "Run scripts/verify.sh for speech decisions")
         let rows = try XCTUnwrap(env["JOT_SPEECH_CASES"]).split(separator: "\n")
         XCTAssertEqual(rows.count, 44)
+        try await replayAll(rows.map(String.init))
+    }
+
+    func testLeanBatchDecisions() async throws {
+        let rows = try DictationProofCases.load().batch
+        XCTAssertEqual(rows.count, 504)
+        try await replayAll(rows)
+    }
+
+    private func replayAll(_ rows: [String]) async throws {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: "spokenLanguages")
         let entries = defaults.object(forKey: "dictionaryEntries")
@@ -162,7 +178,7 @@ final class SpeechDecisionVerificationTests: RetryFixture {
         defaults.removeObject(forKey: "dictionaryEntries")
         SettingsStore().setSpokenLanguages(SpokenLanguages(["en"]))
         for row in rows {
-            try await replay(String(row))
+            try await replay(row)
         }
     }
 
@@ -192,6 +208,8 @@ final class SpeechDecisionVerificationTests: RetryFixture {
         )
         let db = try XCTUnwrap(store)
         c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+        var warnings: [DictationCoordinator.MissingWords] = []
+        c.onWordsMissing = { warnings.append($0) }
         var discarded = false
         c.onSessionDiscard = { id in
             discarded = true
@@ -218,6 +236,9 @@ final class SpeechDecisionVerificationTests: RetryFixture {
         let observed = "\(trace), detections=\(detections), requests=\(calls), state=\(c.state), rows=\(rows.count), audio=\(file)"
         let outcome = fields[7]
         let kept = outcome != "discard"
+        let delivers = outcome == "insert" || outcome == "partial"
+        XCTAssertEqual(insert.allowedSubmit, delivers ? outcome == "insert" : nil, observed)
+        XCTAssertEqual(warnings, outcome == "partial" ? [.modelStoppedEarly] : [], observed)
         XCTAssertEqual(rows.count, before.count, observed)
         if file {
             XCTAssertTrue(try GGUFEngine.samples(of: audio).elementsEqual(samples.map { Float($0) / 32_768 }), observed)
@@ -226,15 +247,19 @@ final class SpeechDecisionVerificationTests: RetryFixture {
         case "keep":
             c.state == .failed(.validation) && rows.first?.status == "failed"
                 && rows.first?.errorCode == "empty" && db.retryableRecords().isEmpty
+        case "auth":
+            c.state == .failed(.auth) && rows.first?.status == "failed" && rows.first?.errorCode == "auth"
         case "queue":
             c.state == .done(.queuedForRetry) && rows.first?.errorCode == "offline"
         case "discard": c.state == .done(.silent)
-        case "insert": c.state == .done(.inserted) && rows.first?.rawTranscript == "words"
+        case "insert", "partial":
+            c.state == .done(.inserted) && rows.first?.rawTranscript == "words"
+                && rows.first?.isPartial == (outcome == "partial")
         default: false
         }
         XCTAssertTrue(correct && discarded == !kept && file == kept && rows.count == (kept ? 1 : 0)
                       && detections == Int(fields[5]) && calls == Int(fields[6])
-                      && insert.insertedText == (outcome == "insert" ? "words" : nil), observed)
+                      && insert.insertedText == (delivers ? "words" : nil), observed)
         XCTAssertTrue(db.deleteAll(removeFolders: true))
     }
 

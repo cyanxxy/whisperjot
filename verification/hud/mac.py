@@ -1,13 +1,16 @@
 """Compile the SwiftUI pill and controller decisions against a manual clock."""
 
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
 
 from verification.presentation.mac import MAC, method, notice_bindings
+from verification.dictation.check_lean import boolean, feedback, setup
 from verification.hud.controls import enumerate_edges
 from verification.hud.notices import replay
+from verification.reliability.cases import NOTICES
 
 HERE = Path(__file__).resolve().parent
 APP = MAC / "App/Sources"
@@ -16,7 +19,7 @@ CORE = MAC / "JotCore/Sources"
 
 def once(text, old, new):
     if text.count(old) != 1:
-        raise ValueError(f"review HUD extraction: {old}")
+        raise ValueError(f"review Mac extraction: {old}")
     return text.replace(old, new)
 
 
@@ -29,11 +32,19 @@ def block(s, marker):
 
 def controller():
     app = (APP / "DictationController.swift").read_text()
-    decisions = ["transition", "handleOutcome", "setPill", "clearCorrection",
+    decisions = ["refreshStatus", "transition", "handleOutcome", "setPill", "clearCorrection",
                  "microphoneIsHearing", "listeningPill", "restingPill", "showNotice", "showError",
                  "showLearned", "showBackgroundNotice", "drainDeferredPill", "undoLearned", "dismissAfter",
                  "startElapsedTimer", "stopElapsedTimer", "armSlowTimer", "clearSlowTimer"]
     s = "\n".join(method(app, name) for name in decisions)
+    s += "\n" + block(app, "    private static func copy(for failure:")
+    s += "\n" + block(app, "    private static func retryNotice(")
+    binding = "if let notice = Self.retryNotice(for: await queue.retrySingle(record, provider: provider)) {"
+    if app.count(binding) != 1:
+        raise ValueError("review manual retry binding")
+    call = app.split(binding)[1].split("\n", 2)[1].strip()
+    if call != "self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)":
+        raise ValueError("review retry notification")
     s += "\n" + block(app, "    private var pillIsResting:")
     s += "\n" + block(app, "    private static func undoLearnedNotice(")
     actions = app[app.index("        hud.model.onStop ="):app.index("        hud.model.onUndoLearned =")].splitlines()
@@ -77,6 +88,8 @@ def view():
         s = once(s, marker, "                        let _ = Observed.parts.insert(\"" + key + "\")\n" + marker)
     s = once(s, '                    Text(message)\n                        .font',
              '                    Text(Observed.notice(message))\n                        .font')
+    s = once(s, '                Text(message)\n                    .font',
+             '                Text(Observed.notice(message))\n                    .font')
     start = s.index(".accessibilityLabel(", s.index('Button("Undo")'))
     end = s.index("\n            }", start)
     label = s[start:end]
@@ -105,6 +118,36 @@ def source():
             .replace("/* learning */", learned + "\n" + undo))
 
 
+def receipts():
+    def problem(name):
+        return "nil" if name == "clear" else "." + name
+
+    def state(name):
+        if name.startswith("recording"):
+            return ".recording(locked: " + ("true" if name.endswith(":locked") else "false") + ")"
+        tag, _, value = name.partition(":")
+        return f".{tag}(.{value})" if value else "." + tag
+
+    cases = [f'({state(row["state"])}, {problem(row["old"])}, "{row["receipt"]}", {problem(row["updated"])})'
+             for row in feedback(set())]
+    permissions = []
+    for grant, active, mic, key, gap, read in setup(set()):
+        access = "none" if grant == "denied" else grant
+        expected = "." + gap if gap else "nil"
+        permissions.append(f"(.{access}, {boolean(active)}, {boolean(mic)}, {boolean(key)}, {expected}, {int(read)})")
+    driver = once((HERE / "Receipts.swift").read_text(), "/* cases */", ",\n".join(cases))
+    driver = once(driver, "/* permissions */", ",\n".join(permissions))
+    retry = (CORE / "HistoryStore/RetryQueue.swift").read_text()
+    driver = once(driver, "/* outcomes */", block(retry, "    public enum RetryOutcome:"))
+    notices = []
+    for outcome, message, phrase, seconds in NOTICES:
+        name, _, has_text = outcome.partition(" ")
+        value = f".{name}(hasText: {has_text})" if has_text else "." + name
+        hint = json.dumps(phrase) if phrase else "nil"
+        notices.append(f"({value}, {hint}, {seconds}, {boolean(message == 'saved')})")
+    return once(driver, "/* retry cases */", ",\n".join(notices))
+
+
 def position():
     app = (APP / "HUD/PillHUDController.swift").read_text()
     if "width: 600, height: 96" not in app:
@@ -129,13 +172,14 @@ def observation(frame):
 
 def run(tmp):
     files = [APP / "DesignSystem/DesignTokens.swift", APP / "DesignSystem/MotionTokens.swift",
+             CORE / "SessionCoordinator/MenuBarStatus.swift",
              CORE / "SessionCoordinator/DictationStateMachine.swift", CORE / "TranscriptionClient/TimeoutPolicy.swift",
              CORE / "Support/BoundedResult.swift", CORE / "AudioEngine/LevelSmoother.swift", CORE / "FormattingPipeline/TranscriptDiff.swift"]
     for name in ["PillModel", "WaveformView", "GeminiSweep", "CorrectionView"]:
         path = tmp / f"{name}.swift"
         path.write_text((APP / "HUD" / path.name).read_text().replace("import JotCore", ""))
         files.append(path)
-    for name, body in [("PillView", view()), ("HUD", source()), ("Screens", position())]:
+    for name, body in [("PillView", view()), ("HUD", source() + "\n" + receipts()), ("Screens", position())]:
         path = tmp / f"{name}.swift"
         path.write_text(body)
         files.append(path)

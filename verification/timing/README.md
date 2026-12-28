@@ -1,5 +1,13 @@
 # Cancellation and request deadlines
 
+**Mac update, 2026-12-28.** The sections below preserve the original failures. The
+[Mac lifecycle suite](../lifecycle/README.md#uploads-and-transcription)
+now checks the monotonic continuation budget, cancellation on a buffered
+reply and a fresh eligibility check on wake. Zero of 87 expired wakes
+reached the second send. No clock on the host was changed.
+
+## Original observations
+
 Esc ends a dictation. It should also prevent a fresh upload while the
 client is waiting to retry. A retry inside a request should start only
 while that request still has time. Two checks fail even though all 110
@@ -152,8 +160,8 @@ at the first mismatch.
 ## Reproduction
 
 Run `./scripts/verify.sh` or use the following from the root with .NET 10
-on the path. The expired wake probe and the native failure cases return
-nonzero while these findings remain open.
+on the path. The Mac regression cases also run in
+`./scripts/verify-dictation.sh`.
 
 ```bash
 python3 -m verification.timing.check

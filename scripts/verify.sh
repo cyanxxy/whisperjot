@@ -54,6 +54,7 @@ python3 verification/hud/controls.py || result=1
 python3 -m verification.hud.check_lean || result=1
 python3 -m verification.session.check_lean || result=1
 python3 -m verification.hud.mac || result=1
+python3 -m verification.dictation.editor || result=1
 python3 -m verification.hud.windows || result=1
 python3 verification/typing/windows.py || result=1
 python3 verification/screen/mac.py || result=1
@@ -113,6 +114,12 @@ export JOT_CLIPBOARD_CASES JOT_LEARNING_CASES JOT_NOTICE_CASES
 # Large trace sets travel in temporary files rather than the environment.
 traces="$(mktemp -d "${TMPDIR:-/tmp}/jot-traces.XXXXXX")"
 trap 'rm -rf "$traces"' EXIT
+export JOT_DICTATION_PROOFS="$traces/dictation.json"
+python3 -m verification.dictation.check_lean "$JOT_DICTATION_PROOFS" || result=1
+export JOT_RELIABILITY_PROOFS="$traces/reliability.json"
+python3 -m verification.reliability.check_lean "$JOT_RELIABILITY_PROOFS" || result=1
+export JOT_LIFECYCLE_CASES="$traces/lifecycle"
+python3 -m verification.lifecycle.check_lean "$JOT_LIFECYCLE_CASES" || result=1
 # Export on Windows first. The Swift suite imports those files and writes
 # its own, which the final Windows suite imports in the other direction.
 export JOT_CSV_DIR="$traces"
@@ -149,7 +156,7 @@ else
 fi
 python3 -m verification.durability.processes windows || result=1
 swift_filter='VerificationTests|SharedVector|WaitingRecordingsTests|LiveFinishTests|LiveTranscriptionSessionTests|LiveFallbackTests|ParakeetLiveTests|PCMSinkTests'
-swift_filter+='|PasteInserterTests|PasteAwaitingReadTests|SystemPasteboardPromiseTests|PasteRaceTests'
+swift_filter+='|InsertionCoordinatorTests|PasteInserterTests|PasteAwaitingReadTests|SystemPasteboardPromiseTests|PasteRaceTests'
 swift_filter+='|EditLearnerTests|EditLearningCoordinatorTests|DictionaryLearningTests|DictionaryCasingTests|AXReadBackTests'
 swift_filter+='|HotkeyProcessorTests|HotkeyRouterTests|HotkeySessionSyncTests'
 swift_filter+='|MenuBarStatusTests|OnboardingPolicyTests|AccessibilityTrustTests|UpdateFeedTests|FormattingSettingsMigrationTests|SettingsLiveUpdateTests'

@@ -26,7 +26,7 @@ struct HistoryPane: View {
     let onRetry: (DictationRecord) -> Void
     /// Saves the user's fix and learns the words they corrected, against the
     /// text the edit started from.
-    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Void
+    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
 
     @State private var query = ""
     @State private var records: [DictationRecord] = []
@@ -467,7 +467,7 @@ struct HistoryPane: View {
 private struct RecordDetailSheet: View {
     let record: DictationRecord
     let onRetry: () -> Void
-    let onSave: (_ original: String, _ fixed: String) -> Void
+    let onSave: (_ original: String, _ fixed: String) -> Bool
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -502,11 +502,14 @@ private struct RecordDetailSheet: View {
                     Button("Cancel") { editing = false }
                     Button("Save") {
                         let fixed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        editing = false
-                        guard !fixed.isEmpty, fixed != draftBase, fixed != editableText else { return }
+                        guard !fixed.isEmpty, fixed != draftBase, fixed != editableText else {
+                            editing = false
+                            return
+                        }
+                        // A refused write leaves the draft available for another attempt.
+                        guard onSave(draftBase, fixed) else { return }
                         savedText = fixed
-                        // Learning compares against what the user actually edited.
-                        onSave(draftBase, fixed)
+                        editing = false
                     }
                     .keyboardShortcut("s", modifiers: .command)
                 } else if !editableText.isEmpty {

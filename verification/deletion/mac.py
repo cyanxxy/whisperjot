@@ -13,10 +13,13 @@ def source():
     controller = (APP / "DictationController.swift").read_text()
     sheet = view.split("private struct RecordDetailSheet: View {")[1]
     if (sheet.count('Button("Save") {') != 1
-            or sheet.count("let onSave: (_ original: String, _ fixed: String) -> Void") != 1
+            or sheet.count("let onSave: (_ original: String, _ fixed: String) -> Bool") != 1
             or view.count("onSave: { original, fixed in onCorrect(record, original, fixed) }") != 1
             or controller.count("guard self.historyStore?.updateTranscript(of: record, to: text) == true else") != 1):
         raise ValueError("review correction callback and failure handling")
+    start = controller.index("onCorrect: { [weak self] record, original, text in")
+    end = controller.index("\n                },", start)
+    callback = controller[start:end].removeprefix("onCorrect: ") + "\n        }"
     action = sheet.split('Button("Save") {')[1].split("\n                    }", 1)[0]
     methods = sheet[sheet.index("    private func startEditing()"):sheet.index("    @ViewBuilder\n    private var audioButton")]
     refresh = sheet.split(".onChange(of: record) {")[1].split("}", 1)[0]
@@ -24,6 +27,7 @@ def source():
         raise ValueError("review detail display state")
     return ((HERE / "Sheet.swift").read_text()
             .replace("/* refresh */", refresh)
+            .replace("/* callback */", callback)
             .replace("/* methods */", methods.replace("private func startEditing()", "private mutating func startEditing()"))
             .replace("/* action */", action))
 

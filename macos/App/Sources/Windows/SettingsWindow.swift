@@ -25,7 +25,7 @@ final class MainWindowController: NSWindowController {
     init(
         store: HistoryStore?,
         onRetry: @escaping (DictationRecord) -> Void,
-        onCorrect: @escaping (DictationRecord, _ original: String, _ fixed: String) -> Void,
+        onCorrect: @escaping (DictationRecord, _ original: String, _ fixed: String) -> Bool,
         onDeleteAllHistory: @escaping () -> Void,
         onRunSetup: @escaping () -> Void
     ) {
@@ -139,7 +139,7 @@ private struct MainView: View {
     @Bindable var model: MainWindowModel
     let store: HistoryStore?
     let onRetry: (DictationRecord) -> Void
-    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Void
+    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
     let onDeleteAllHistory: () -> Void
     let onRunSetup: () -> Void
 

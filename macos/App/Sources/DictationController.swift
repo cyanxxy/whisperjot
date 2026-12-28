@@ -594,14 +594,15 @@ final class DictationController {
                     }
                 },
                 onCorrect: { [weak self] record, original, text in
-                    guard let self else { return }
+                    guard let self else { return false }
                     guard self.historyStore?.updateTranscript(of: record, to: text) == true else {
                         self.showNotice("Couldn't save that fix — the original text is unchanged", for: 3.0, sound: nil)
-                        return
+                        return false
                     }
                     if let learned = self.learning.learnFromFix(original: original, corrected: text) {
                         self.showLearned(learned)
                     }
+                    return true
                 },
                 onDeleteAllHistory: { [weak self] in
                     guard let self else { return }

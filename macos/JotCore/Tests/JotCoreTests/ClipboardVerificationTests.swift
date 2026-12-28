@@ -195,6 +195,55 @@ final class ClipboardVerificationTests: XCTestCase {
         XCTAssertNil(paster.restoreTask)
     }
 
+    func testLatePostFailureCannotReplaceANewerPaste() async throws {
+        for modes in 0..<4 {
+            for newerFirst in [false, true] {
+                for newerSucceeds in [false, true] {
+                    try await overlappingFailure(modes: modes, newerFirst: newerFirst, newerSucceeds: newerSucceeds)
+                }
+            }
+        }
+    }
+
+    private func overlappingFailure(modes: Int, newerFirst: Bool, newerSucceeds: Bool) async throws {
+        let board = FakePasteboard()
+        board.userCopy("original")
+        let gates = [BoundedResult<Bool>(), BoundedResult<Bool>()]
+        var posted = 0
+        let paster = PasteInserter(pasteboard: board, restoreDelay: 60, waitsForRead: {
+            modes & (1 << posted) != 0
+        }) {
+            let index = posted
+            posted += 1
+            board.appReadsText()
+            return await gates[index].wait()
+        }
+        let coordinator = InsertionCoordinator(
+            paster: paster, axInsert: { _, _ in .notPossible },
+            isSecureInputActive: { false }, frontmostApp: { nil }, canPostKeystrokes: { true }
+        )
+        var tasks: [Task<InsertionOutcome, Never>] = []
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        for text in ["old", "new"] {
+            tasks.append(Task { await coordinator.insert(text, context: DictationContext(), allowSubmit: false) })
+            while posted < tasks.count {
+                if ContinuousClock.now >= deadline {
+                    for gate in gates { await gate.resolve(false) }
+                    return XCTFail("Paste did not reach the simulated keystroke")
+                }
+                await Task.yield()
+            }
+        }
+        for index in newerFirst ? [1, 0] : [0, 1] {
+            await gates[index].resolve(index == 1 && newerSucceeds)
+            let result = await tasks[index].value
+            XCTAssertEqual(result, index == 0 ? .frontmostChanged : newerSucceeds ? .inserted : .fellBackToClipboard)
+            XCTAssertEqual(board.string, "new")
+        }
+        paster.restoreNow()
+        XCTAssertEqual(board.string, newerSucceeds ? "original" : "new")
+    }
+
     func testCopyBeforeRestoreWinsInBothPostingModes() async {
         for promise in [false, true] {
             await race(.beforeRestore, promise: promise)

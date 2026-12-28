@@ -195,7 +195,8 @@ public struct InsertionCoordinator: TextInserting {
             Log.insertion.warning("⌘V posted but nothing read the clipboard — leaving the text there until the next paste")
             return .fellBackToClipboard
         case .notPosted:
-            return paster.copyOnly(text, replacingPending: true) ? .fellBackToClipboard : .frontmostChanged
+            // The paster committed the fallback while it still owned this revision.
+            return .fellBackToClipboard
         case .interrupted:
             return .frontmostChanged
         }

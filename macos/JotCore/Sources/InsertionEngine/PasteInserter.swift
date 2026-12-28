@@ -302,7 +302,7 @@ public final class PasteInserter {
         // Publish before posting suspends. A second paste or quit must be
         // able to recover the original, even if this post returns last.
         pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
-        guard await postKeystroke() else { return .notPosted }
+        guard await postKeystroke() else { return failedPost(text, revision: ourChangeCount) }
         guard pending?.changeCount == ourChangeCount else { return .posted }
 
         // ~1s (critic reconciliation #4): slow apps read the pasteboard late;
@@ -325,7 +325,7 @@ public final class PasteInserter {
         pending = PendingRestore(snapshot: snapshot, changeCount: ourChangeCount)
         guard await postKeystroke() else {
             abandon(read)
-            return .notPosted
+            return failedPost(text, revision: ourChangeCount)
         }
         guard pending?.changeCount == ourChangeCount else { return .posted }
         guard promised else {
@@ -426,6 +426,14 @@ public final class PasteInserter {
         guard let pending else { return }
         self.pending = nil
         restoreIfStillOurs(pending)
+    }
+
+    /// A failed post can resume after another paste has taken over. Only
+    /// replace our own pending write, with no suspension before copyOnly
+    /// rechecks NSPasteboard.changeCount (Apple, 2026-12-28).
+    private func failedPost(_ text: String, revision: Int) -> Result {
+        guard pending?.changeCount == revision else { return .interrupted }
+        return copyOnly(text, replacingPending: true) ? .notPosted : .interrupted
     }
 
     /// Puts text on the clipboard WITHOUT restore — the tier-3 floor and the

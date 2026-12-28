@@ -10,7 +10,7 @@
   <Identity
     Name="io.github.cyanxxy.whisperjot"
     Publisher="CN=Mansour Damanpak"
-    Version="0.2.1.0" />
+    Version="0.2.2.0" />
 
   <Properties>
     <DisplayName>WhisperJot</DisplayName>

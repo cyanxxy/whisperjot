@@ -61,8 +61,8 @@ targets:
         CODE_SIGN_ENTITLEMENTS: App/Jot.entitlements
         ENABLE_HARDENED_RUNTIME: NO # enabled for notarized release builds (M8)
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.2.2"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "0.2.3"
+        CURRENT_PROJECT_VERSION: "15"
         MACOSX_DEPLOYMENT_TARGET: "26.0"
         # Where a release looks for updates, and the EdDSA key its updates must
         # be signed with (Sparkle's SUFeedURL and SUPublicEDKey; neither is a

@@ -147,7 +147,7 @@ Leave the tag field empty for artifacts only. Pushing a `v*` tag requests
 both platforms. A Windows-only run does not access the Mac environment.
 
 ```bash
-gh workflow run release.yml --ref main -f platforms=macos -f tag_name=0.2.2
+gh workflow run release.yml --ref main -f platforms=macos -f tag_name=0.2.3
 ```
 
 **Before approving**, review the exact ref, commit, scripts and workflow

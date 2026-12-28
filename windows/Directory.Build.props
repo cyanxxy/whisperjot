@@ -14,7 +14,7 @@
     <Company>Mansour Damanpak</Company>
     <Product>WhisperJot</Product>
     <!-- Kept equal to MARKETING_VERSION in macos/project.yml and Package.appxmanifest (AppIdentityTests). -->
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <Copyright>Copyright 2026 Mansour Damanpak. Based on Jot, copyright 2026 Google LLC.</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>

@@ -40,7 +40,7 @@ Cloud providers may charge for usage.
 
 [Download the Mac ZIP](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip),
 unzip it and move **WhisperJot.app** to **Applications**.
-The 0.2.2 installer and Homebrew tap are in preparation. The link above
+The 0.2.3 installer and Homebrew tap are in preparation. The link above
 points to the latest signed Mac download.
 
 1. Open **WhisperJot** from **Applications**. Its waveform icon appears in the menu bar. Choose **Apple Speech** to try dictation without an API key, or select another transcription service.
@@ -78,7 +78,7 @@ and find the list for your Mac.
 | 27.3 or later | System & App Protection Override. You can choose specific apps. |
 
 If WhisperJot is missing from the typing list, click **+** and select it from Applications.
-In the upcoming 0.2.2 release, open the WhisperJot menu if macOS shows a
+In the upcoming 0.2.3 release, open the WhisperJot menu if macOS shows a
 permission as enabled but the app cannot use it. Choose **Reset Typing
 Permission** or **Reset Microphone Permission**, then approve access again.
 Each reset applies only to WhisperJot. A managed restriction requires help

@@ -116,6 +116,41 @@ final class HotkeyVerificationTests: XCTestCase {
         XCTAssertEqual(count, 40_600)
     }
 
+    func testExpiredTimerCannotCancelAnotherWindowOnTheSamePress() {
+        for key in HotkeyKey.allCases {
+            for change in [false, true] {
+                for next in [false, true] {
+                    var keyboard = Keyboard(router: HotkeyRouter(key: key))
+                    keyboard.router.doubleTapLockEnabled = true
+                    XCTAssertEqual(keyboard.input("d").effects.intents, [.begin])
+                    keyboard.now = 0.125
+                    let first = keyboard.input("u").effects
+                    if change {
+                        keyboard.router.doubleTapLockEnabled = false
+                        keyboard.router.doubleTapLockEnabled = true
+                    }
+                    keyboard.now = change ? 0.375 : 0.625
+                    XCTAssertTrue(keyboard.input("d").effects.disarmTimer)
+                    keyboard.now += 0.125
+                    let second = keyboard.input("u").effects
+                    XCTAssertEqual(first.press, second.press)
+                    XCTAssertNotNil(first.armTimer)
+                    XCTAssertNotNil(second.armTimer)
+                    // The old timer was already dispatched when the new
+                    // release armed another window on the same recording.
+                    keyboard.now = 0.8125
+                    XCTAssertTrue(keyboard.router.doubleTapTimeout(armedBy: first, at: keyboard.now).intents.isEmpty)
+                    if next {
+                        XCTAssertEqual(keyboard.input("d").effects.intents, [.lockIn])
+                    } else {
+                        let timeout = keyboard.router.doubleTapTimeout(armedBy: second, at: 1.25)
+                        XCTAssertEqual(timeout.intents, [.shortTapHint])
+                    }
+                }
+            }
+        }
+    }
+
     func testHoldAndChordBoundaries() {
         for key in HotkeyKey.allCases {
             for now in [0.0, 0.299, 0.300, 0.301, 0.999, 1.0, 1.001] {

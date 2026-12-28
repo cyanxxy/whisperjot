@@ -49,6 +49,7 @@ public struct HotkeyProcessor {
         /// Arm the double-tap timer to fire after this many seconds (nil = leave as-is).
         public var armTimer: TimeInterval?
         public var disarmTimer = false
+        var timerID: Int?
     }
 
     public enum Phase: Equatable, Sendable {
@@ -121,6 +122,9 @@ public struct HotkeyProcessor {
         }
     }
 
+    // A late second tap can open another window on the same recording.
+    // The press alone cannot distinguish the two dispatched timers.
+    private(set) var timerID = 0
     private var secondTapDeadline: TimeInterval?
 
     mutating func invalidateTapWindow() {
@@ -174,6 +178,8 @@ public struct HotkeyProcessor {
             } else if doubleTapLockEnabled {
                 secondTapDeadline = now + HotkeyTuning.doubleTapWindow
                 phase = .pendingSecondTap(sessionStartAt: startAt)
+                timerID += 1
+                fx.timerID = timerID
                 fx.armTimer = HotkeyTuning.doubleTapWindow
             } else {
                 phase = .idle

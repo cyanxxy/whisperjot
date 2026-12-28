@@ -327,8 +327,8 @@ public final class EventTapEngine: @unchecked Sendable {
                 timer.setEventHandler { [weak self] in
                     guard let self else { return }
                     self.route { router in
-                        guard router.processor.press == fx.press else { return .pass }
-                        return .init(consume: false, effects: router.doubleTapTimeout(at: ProcessInfo.processInfo.systemUptime))
+                        let effects = router.doubleTapTimeout(armedBy: fx, at: ProcessInfo.processInfo.systemUptime)
+                        return .init(consume: false, effects: effects)
                     }
                 }
                 timer.resume()

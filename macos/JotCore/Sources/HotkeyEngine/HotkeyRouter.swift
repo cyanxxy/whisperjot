@@ -104,6 +104,11 @@ public struct HotkeyRouter {
         return processor.handle(.hotkeyUp, at: now)
     }
 
+    mutating func doubleTapTimeout(armedBy timer: HotkeyProcessor.Effects, at now: TimeInterval) -> HotkeyProcessor.Effects {
+        guard processor.press == timer.press, processor.timerID == timer.timerID else { return .init() }
+        return doubleTapTimeout(at: now)
+    }
+
     public mutating func doubleTapTimeout(at now: TimeInterval) -> HotkeyProcessor.Effects {
         processor.handle(.doubleTapTimeout, at: now)
     }

@@ -111,9 +111,12 @@ public enum AudioLimits {
         )
     }
 
-    /// True when a `.badRequest` message came from our own pre-flight size or
-    /// duration check (not the remote server rejecting custom keywords), so
-    /// callers skip retrying without keywords and avoid re-encoding the CAF.
+    static func unsupportedMedia(_ detail: String) -> TranscriptionError {
+        .badRequest(detail + " " + limitAdvice)
+    }
+
+    /// Audio size, duration and format refusals cannot be repaired by
+    /// removing vocabulary or language hints.
     public static func isLimitMessage(_ message: String) -> Bool {
         message.hasSuffix(Self.limitAdvice)
     }

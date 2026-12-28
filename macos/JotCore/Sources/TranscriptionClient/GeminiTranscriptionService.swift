@@ -233,7 +233,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 Log.transcription.error("transcribe rejected with screen vocabulary (\(message, privacy: .private)) — retrying with dictionary only")
                 do {
                     return try await send(plan.dictionary)
-                } catch TranscriptionError.badRequest(let dictMessage) {
+                } catch TranscriptionError.badRequest(let dictMessage) where !AudioLimits.isLimitMessage(dictMessage) {
                     Log.transcription.error("transcribe rejected with dictionary vocabulary (\(dictMessage, privacy: .private)) — retrying without it")
                 }
             } else {

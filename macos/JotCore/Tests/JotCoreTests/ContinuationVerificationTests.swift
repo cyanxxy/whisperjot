@@ -73,11 +73,11 @@ final class ContinuationVerificationTests: XCTestCase {
 
     func testDeadlineAndRetryBoundaries() async throws {
         for elapsed in [0.0, 29.0, 29.999, 30, 30.001, 32, 33] {
-            var now = Date(timeIntervalSinceReferenceDate: 0)
+            var now = ContinuousClock.now
             var budgets: [Double] = []
             let heard = try await GeminiClient.continuedInteraction(deadline: 32, clock: { now }) { token, remaining in
                 budgets.append(remaining)
-                now.addTimeInterval(elapsed)
+                now += .seconds(elapsed)
                 return token == nil ? .init(text: "one", continuationToken: "t") : .init(text: "two", continuationToken: nil)
             }
             XCTAssertEqual(budgets, elapsed < 30 ? [32, 32 - elapsed] : [32])

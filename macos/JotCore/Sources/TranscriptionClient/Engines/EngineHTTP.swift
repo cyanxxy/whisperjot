@@ -151,7 +151,10 @@ public final class EngineHTTP: Sendable {
             // Task.sleep throws on cancellation (Swift Task reference, 2026-12-27).
             try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             let remaining = deadline - (ContinuousClock.now - started) / .seconds(1)
-            let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: max(remaining, 0))
+            // The wait can fit but wake late. Preserve the original HTTP
+            // failure instead of starting another upload with no time left.
+            guard remaining > 0 else { throw failure(http.statusCode, data, label: label, mapError) }
+            let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: remaining)
             if retriedHTTP.statusCode == 200 { return retried }
             throw failure(retriedHTTP.statusCode, retried, label: label, mapError)
         }
@@ -162,7 +165,7 @@ public final class EngineHTTP: Sendable {
     /// hint longer than `maxInlineWait`, or one that, with what the first
     /// request already took, would not leave the resend any of the deadline.
     static func inlineWait(retryAfter: TimeInterval?, elapsed: TimeInterval, deadline: TimeInterval) -> TimeInterval? {
-        guard let wait = retryAfter, wait <= maxInlineWait, elapsed + wait < deadline else { return nil }
+        guard let wait = retryAfter, wait >= 0, wait <= maxInlineWait, elapsed + wait < deadline else { return nil }
         return wait
     }
 

@@ -18,9 +18,9 @@ import XCTest
 final class HintVerificationTests: XCTestCase {
     // Google AI Studio Transcribe, Interactions and API errors, checked
     // 2026-12-26. The injected URLProtocol never sends the synthetic audio.
-    private func replay(_ group: String, count: Int) async throws {
+    private func replay(_ group: String, count: Int, path: String? = nil) async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["JOT_HINT_CASES"])
+        let path = try XCTUnwrap(path ?? ProcessInfo.processInfo.environment["JOT_HINT_CASES"])
         let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
         let source = try AppleSpeechTests.writeSilentCAF()
         let settings = SettingsStore()
@@ -101,6 +101,13 @@ final class HintVerificationTests: XCTestCase {
     private func config(_ body: [String: Any]) -> NSDictionary {
         let generation = body["generation_config"] as? [String: Any]
         return generation?["transcription_config"] as? NSDictionary ?? [:]
+    }
+
+    func testMediaAndQuotaStopAtEveryHintCombination() async throws {
+        let root = ProcessInfo.processInfo.environment["JOT_LIFECYCLE_CASES"]
+        try XCTSkipIf(root == nil, "Run scripts/verify-dictation.sh for the refusal matrix")
+        let file = URL(fileURLWithPath: try XCTUnwrap(root)).appendingPathComponent("refusals.jsonl")
+        try await replay("stop", count: 12, path: file.path)
     }
 
     func testCombinedFallbackAndLaterDictations() async throws { try await replay("fallback", count: 608) }

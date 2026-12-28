@@ -498,11 +498,9 @@ final class InteractionContinuationTests: XCTestCase {
     }
 
     func testOutOfTimeWithWordsInHandIsPartial() async throws {
-        let start = Date()
-        final class Clock: @unchecked Sendable { var now: Date; init(_ d: Date) { now = d } }
-        let clock = Clock(start)
-        let heard = try await GeminiClient.continuedInteraction(deadline: 30, clock: { clock.now }) { _, _ in
-            clock.now = start.addingTimeInterval(29)
+        var now = ContinuousClock.now
+        let heard = try await GeminiClient.continuedInteraction(deadline: 30, clock: { now }) { _, _ in
+            now += .seconds(29)
             return Response(text: "said so far", continuationToken: "t1")
         }
         XCTAssertEqual(heard, EngineTranscript(text: "said so far", isPartial: true))

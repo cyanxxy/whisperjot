@@ -70,42 +70,45 @@ final class TimingVerificationTests: XCTestCase {
 
     func testInlineWaitRequiresSpaceForTheNextRequest() {
         for elapsed in [0, 1000, 23999, 24000, 26999, 29000, 29999, 30000, 30001, 31000, 31999] {
-            for wait in 0...9 {
+            for wait in -1...9 {
                 let actual = EngineHTTP.inlineWait(retryAfter: Double(wait), elapsed: Double(elapsed) / 1000, deadline: 32)
-                let allowed = wait <= 8 && elapsed + wait * 1000 < 32000
+                let allowed = wait >= 0 && wait <= 8 && elapsed + wait * 1000 < 32000
                 XCTAssertEqual(actual, allowed ? Double(wait) : nil, "elapsed=\(elapsed), wait=\(wait)")
             }
         }
     }
 
-    func testWallClockChangesCannotMoveTheInteractionDeadline() async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
-        var changed = 0, skipped = 0, late = 0, cases = 0
-        for elapsed in [0, 1000, 27000, 28000, 29000, 29999, 30000, 30001, 31999] {
-            for adjustment in [-60000, -3000, -1000, 0, 1000, 3000, 60000] {
-                var wall = Date(timeIntervalSinceReferenceDate: 0)
+    // The injected clock is now a ContinuousClock.Instant. Vary the
+    // duration of both rounds, including a wake at exactly two seconds left.
+    func testContinuationSpendsOneMonotonicBudget() async throws {
+        for first in [0, 1000, 27000, 28000, 29000, 29999, 30000, 30001, 31999] {
+            for second in [0, 1, 999, 1000, 2000, 3000, 60000] {
+                var instant = ContinuousClock.now
                 var budgets = [Int]()
-                let answer = try await GeminiClient.continuedInteraction(deadline: 32, clock: { wall }) { token, remaining in
+                let answer = try await GeminiClient.continuedInteraction(deadline: 32, clock: { instant }) { _, remaining in
                     budgets.append(Int((remaining * 1000).rounded()))
-                    if token == nil {
-                        wall.addTimeInterval(Double(elapsed + adjustment) / 1000)
-                        return .init(text: "first", continuationToken: "more")
-                    }
-                    // A second round takes 2 s on an independent steady clock.
-                    wall.addTimeInterval(2)
-                    return .init(text: "last", continuationToken: nil)
+                    instant += .milliseconds(budgets.count == 1 ? first : second)
+                    return .init(text: "word", continuationToken: budgets.count < 3 ? "next" : nil)
                 }
-                let shouldResume = elapsed < 30000
-                let expected = shouldResume ? [32000, 32000 - elapsed] : [32000]
-                if adjustment == 0 { XCTAssertEqual(expected, budgets) }
-                if budgets != expected { changed += 1 }
-                if shouldResume && answer.isPartial { skipped += 1 }
-                if !shouldResume && !answer.isPartial { late += 1 }
-                XCTAssertTrue(answer.text.hasPrefix("first"))
-                cases += 1
+                let expected = [0, first, first + second].filter { $0 < 30000 }.map { 32000 - $0 }
+                XCTAssertEqual(budgets, expected)
+                XCTAssertEqual(answer.text, Array(repeating: "word", count: expected.count).joined(separator: " "))
+                XCTAssertEqual(answer.isPartial, expected.count < 3)
             }
         }
-        XCTAssertEqual(changed, 0, "\(changed)/\(cases) altered budgets, \(skipped) premature stops, \(late) late rounds")
+    }
+
+    func testCancellationBeatsPartialSalvageAfterTransportError() async {
+        let task = Task {
+            try await GeminiClient.continuedInteraction(deadline: 32) { token, _ in
+                if token == nil { return .init(text: "first", continuationToken: "next") }
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw TranscriptionError.network("cancelled transport")
+            }
+        }
+        guard case .failure(let error) = await task.result, error is CancellationError else {
+            return XCTFail("Cancelled continuation returned partial words or a transport error")
+        }
     }
 
     func testCancellationOnReplyStopsNewContinuations() async throws {

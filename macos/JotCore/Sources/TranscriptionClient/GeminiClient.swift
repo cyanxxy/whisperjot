@@ -154,13 +154,25 @@ public final class GeminiClient: Sendable {
         modelLabel: String,
         modelIsInPath: Bool
     ) async throws -> Data {
-        try await http.post(
+        func classify(_ status: Int, _ data: Data) -> TranscriptionError {
+            Self.httpError(status: status, data: data, modelLabel: modelLabel, modelIsInPath: modelIsInPath)
+        }
+        // Google AI Studio API errors and RFC 9110 §15.5.16, 2026-12-28.
+        // A short delay cannot lift a daily quota. Dropping hints cannot
+        // change the media type of the original recording.
+        return try await http.post(
             endpoint.appendingPathComponent(path),
             body: body, contentType: "application/json", deadline: deadline,
             label: "GeminiClient (\(modelLabel))",
-            waitsOnce: { status, _ in status == 429 },
+            waitsOnce: { status, data in status == 429 && classify(status, data) == .rateLimitedTransient },
             retryDelay: { response, data in Self.retryDelaySeconds(from: data, headers: response) },
-            error: { Self.httpError(status: $0, data: $1, modelLabel: modelLabel, modelIsInPath: modelIsInPath) }
+            error: { status, data in
+                let error = classify(status, data)
+                if status == 415, case .badRequest(let detail) = error {
+                    return AudioLimits.unsupportedMedia(detail)
+                }
+                return error
+            }
         )
     }
 
@@ -488,7 +500,7 @@ public final class GeminiClient: Sendable {
     static func continuedInteraction(
         deadline: TimeInterval,
         maxRounds: Int = maxContinuations,
-        clock: () -> Date = Date.init,
+        clock: () -> ContinuousClock.Instant = { .now },
         send: (_ continuationToken: String?, _ remaining: TimeInterval) async throws -> InteractionResponse
     ) async throws -> EngineTranscript {
         let started = clock()
@@ -497,8 +509,11 @@ public final class GeminiClient: Sendable {
         func hasWords() -> Bool {
             !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
+        // Swift ContinuousClock and Task.checkCancellation (2026-12-28).
+        // One budget across rounds, independent of wall-clock changes.
         for round in 0...maxRounds {
-            let remaining = deadline - clock().timeIntervalSince(started)
+            try Task.checkCancellation()
+            let remaining = deadline - (clock() - started) / .seconds(1)
             guard remaining > 2 else {
                 // Out of time with words in hand: they are the answer. Throwing
                 // here would discard a transcript we already hold.
@@ -512,6 +527,7 @@ public final class GeminiClient: Sendable {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 // A failure on a CONTINUATION must not cost the user the part
                 // that already arrived.
                 if hasWords() {
@@ -520,6 +536,8 @@ public final class GeminiClient: Sendable {
                 }
                 throw error
             }
+            // A transport may return buffered data after Esc.
+            try Task.checkCancellation()
             if let last = transcript.last, let first = response.text.first,
                last.isLetter, first.isLetter, last.isASCII, first.isASCII {
                 transcript += " "

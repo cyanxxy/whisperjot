@@ -1,0 +1,4 @@
+# GitHub-hosted arm64 label from actions/runner-images. Older actionlint
+# releases only recognize the macos-* labels by default.
+self-hosted-runner:
+  labels: [xcode-27]

@@ -33,6 +33,9 @@ concurrency:
 # Each job has a time budget, about twice its p95 on main, so a hang or a
 # slowdown fails instead of running for GitHub's default six hours (on a
 # macOS runner, $22 of compute).
+permissions:
+  contents: read
+
 jobs:
   # One job, not two: macOS compute costs six times Windows' per minute and
   # every job is billed in whole minutes. The app build still runs when the
@@ -41,12 +44,14 @@ jobs:
   macos:
     name: macOS · JotCore tests and app build
     timeout-minutes: 10
-    runs-on: macos-latest
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: macos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # SwiftPM's build folder: dependency checkouts and their compiled
       # modules. A fresh checkout gives every JotCore source a new mtime, so
       # JotCore itself always recompiles and only the dependencies (fetched in
@@ -61,7 +66,7 @@ jobs:
         run: echo "id=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - name: Restore the SwiftPM build
         id: spm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/JotCore/.build
           key: spm-${{ steps.toolchain.outputs.id }}-${{ hashFiles('macos/JotCore/Package.swift') }}
@@ -69,7 +74,7 @@ jobs:
         run: swift test --package-path JotCore
       - name: Save the SwiftPM build
         if: github.ref == 'refs/heads/main' && steps.spm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/JotCore/.build
           key: ${{ steps.spm.outputs.cache-primary-key }}

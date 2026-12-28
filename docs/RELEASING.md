@@ -64,9 +64,10 @@ then step 0 is: sign in at [developer.apple.com/account](https://developer.apple
 and accept the agreement. Nothing below can be issued until that is done.
 
 
-1. In [developer.apple.com](https://developer.apple.com/account) → Certificates:
-   create the identities above. For CI, export both with their private keys
-   in a single password-protected `.p12` from Keychain Access.
+1. For GitHub Actions, export the two Developer ID identities separately
+   with their private keys in password-protected `.p12` files. Use the same
+   strong, randomly generated passphrase for this pair only. Never commit
+   these files or send them in chat.
 2. In [App Store Connect](https://appstoreconnect.apple.com) → Users and Access →
    Integrations: create an **API key** (Developer role). Note key ID + issuer ID,
    download the `.p8` once.
@@ -118,13 +119,14 @@ This repository doubles as a [third-party tap](https://docs.brew.sh/Taps).
 The explicit URL lets us use the existing repository name. Homebrew installs
 the app from the ZIP and manages upgrades independently of Sparkle.
 
-1. Upload the verified ZIP to the matching GitHub release. When adding a Mac
-   download to a Windows release, preserve the Windows checksums and add the
-   ZIP, package and signed DMG to `SHA256SUMS.txt`.
-2. Set `version` and `sha256` in `Casks/whisperjot.rb` using the final ZIP.
-   Match the URL to the actual tag, including any leading `v`. Confirm that
-   the download is public and the checksum matches before publishing the
-   cask and updating the README download links.
+1. The release workflow checks all requested builds before publishing.
+   For a manual release, upload the signed package, DMG, ZIP and checksums to
+   the draft. Check the files before making it public.
+2. After publication the workflow runs `./macos/scripts/update-cask.sh TAG`.
+   For a local release, run it from the project root with the actual tag.
+   It verifies the public ZIP against the local build and sets the version,
+   tag prefix and SHA-256 in the cask. Commit the cask and check the README
+   links. If a tap push fails, rerun just this step with the original ZIP.
 3. On a clean Apple silicon Mac running macOS 26 or later, test the tap.
 
 ```bash
@@ -139,41 +141,46 @@ dictation on a clean account and after an upgrade.
 
 ## CI releases (GitHub)
 
-`.github/workflows/release.yml` runs automatically on every version tag push
-(`git tag v0.1.0 && git push origin v0.1.0`), and can also be started by hand
-(`gh workflow run Release`) to build one platform or architecture without tagging.
+Use the existing **Release** workflow on `main` for a Mac-only release.
+The tag must match the project version, optionally with a leading `v`.
+Leave the tag field empty for artifacts only. Pushing a `v*` tag requests
+both platforms. A Windows-only run does not access the Mac environment.
 
-On a `v*` tag it runs in parallel:
+```bash
+gh workflow run release.yml --ref main -f platforms=macos -f tag_name=0.2.1
+```
 
-- **macOS (`macos-latest`)**: builds/caches `TranscribeCpp.xcframework`, runs
-  `macos/scripts/release.sh` using manual Developer ID signing from
-  `SIGNING_CERT_P12`, notarizes and staples the `.app`, `.pkg` and `.dmg`, and packages the app for Homebrew.
-- **Windows (`windows-latest` x64 + `windows-11-arm` Arm64)**: builds/caches
-  `transcribe.cpp`, publishes `WhisperJot.App` as unpackaged Native AOT with
-  `WindowsAppSDKSelfContained=true`, and packages `WhisperJot-<version>-<arch>-setup.exe`
-  with Inno Setup 6.
-- **Publish (`ubuntu-latest`)**: downloads all built installers, writes
-  `SHA256SUMS.txt`, and attaches everything to the GitHub Release.
+**Before approving**, review the exact ref, commit, scripts and workflow
+in the run. Only approve builds you trust. GitHub decrypts the credentials
+for the approved job, and any code running in that job could access them.
+Keep the `macos-release` environment limited to `main` and `v*` tags,
+with a required owner review and administrator bypass disabled. The sole
+maintainer can review their own runs. Do not copy these secrets into the
+repository-wide secret store.
 
-Add these repository secrets for CI signing:
+| macos-release environment secret | Value |
+|---|---|
+| `SIGNING_CERT_P12` | Base64 Developer ID Application identity |
+| `INSTALLER_CERT_P12` | Base64 Developer ID Installer identity |
+| `SIGNING_CERT_PASSWORD` | Passphrase protecting the two exports |
+| `NOTARY_API_KEY` | App Store Connect key in PEM format |
+| `NOTARY_API_KEY_ID` | Key ID |
+| `NOTARY_API_ISSUER` | Issuer UUID for the team key |
 
-| Secret | Platform | Contents |
-|---|---|---|
-| `SIGNING_CERT_P12` | macOS (required) | base64 of both Developer ID identities in one `.p12` (`base64 -i cert.p12`) |
-| `SIGNING_CERT_PASSWORD` | macOS (required) | password for the `.p12` |
-| `NOTARY_API_KEY` | macOS (required) | contents of the App Store Connect `.p8` |
-| `NOTARY_API_KEY_ID` | macOS (required) | key ID |
-| `NOTARY_API_ISSUER` | macOS (required) | issuer UUID |
-| `WIN_SIGNING_CERT_PFX` | Windows (optional) | base64 of an Authenticode `.pfx` |
-| `WIN_SIGNING_CERT_PASSWORD` | Windows (optional) | password for the `.pfx` |
+The Mac job runs the Swift tests on GitHub’s `xcode-27` runner, then
+imports each identity for its signing tool into a temporary Keychain.
+It verifies the app, package and disk image and removes the Keychain
+even if a step fails. Missing credentials fail the job. No release is
+published if a requested build fails or approval is rejected.
 
-Without all five required macOS secrets the macOS job builds nothing: its
-first step says so in a warning on the run and the rest are skipped, in under
-a minute, rather than emitting an unsigned/unnotarized DMG that hits a
-Gatekeeper wall. The Windows job still finishes and publishes its `.exe`
-installers (unsigned, with a SmartScreen warning, when `WIN_SIGNING_CERT_PFX`
-is absent). Follow the local release and Homebrew steps above to add the
-Mac downloads to that release.
+Only the publish job has write access. It checks the downloads, writes
+`SHA256SUMS.txt`, uploads to a draft, publishes it and updates the tap on
+`main`. It refuses to overwrite a public release. Use the next version if
+an already published installer needs to change.
+
+The Windows job uses optional repository secrets `WIN_SIGNING_CERT_PFX`
+and `WIN_SIGNING_CERT_PASSWORD` for Authenticode. Without them the
+installers are unsigned and Windows may show a SmartScreen warning.
 
 A tag's run can restore a cache only from `main`, and what it saves is scoped
 to the tag, so no later release finds it. Each tag therefore rebuilds

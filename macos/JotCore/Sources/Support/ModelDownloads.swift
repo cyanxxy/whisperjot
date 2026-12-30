@@ -28,10 +28,11 @@ public final class ModelDownloads {
 
     public enum Item: Hashable, Sendable {
         case parakeet, parakeetVocabulary, gguf, speechDetector, appleSpeech
+        case tinyASR(String)
     }
 
     private final class Attempt: Sendable {}
-    private var running: [Item: Attempt] = [:]
+    private var running: [Item: (attempt: Attempt, task: Task<Void, Never>)] = [:]
     private var fractions: [Item: Double] = [:]
     private var failures: [Item: any Error] = [:]
 
@@ -47,6 +48,9 @@ public final class ModelDownloads {
 
     public func clearFailure(_ item: Item) { failures[item] = nil }
 
+    /// Keep ownership until the writer has actually stopped using its partial.
+    public func cancel(_ item: Item) { running[item]?.task.cancel() }
+
     /// Runs `work` unless `item` is already downloading, in which case nothing
     /// starts and nil comes back. `work` gets a progress callback it may call
     /// from any thread.
@@ -58,23 +62,25 @@ public final class ModelDownloads {
         guard !isRunning(item) else { return nil }
         failures[item] = nil
         let attempt = Attempt()
-        running[item] = attempt
-        return Task { [weak self] in
+        let task = Task { [weak self] in
             do {
+                try Task.checkCancellation()
                 try await work { fraction in
                     Task { @MainActor in self?.report(fraction, for: item, attempt: attempt) }
                 }
             } catch {
-                self?.failures[item] = error
+                if !Task.isCancelled { self?.failures[item] = error }
             }
             self?.running[item] = nil
             self?.fractions[item] = nil
         }
+        running[item] = (attempt, task)
+        return task
     }
 
     /// A queued report can land after another download of the same item starts.
     private func report(_ fraction: Double, for item: Item, attempt: Attempt) {
-        guard running[item] === attempt else { return }
+        guard running[item]?.attempt === attempt else { return }
         fractions[item] = fraction
     }
 }

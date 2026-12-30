@@ -64,24 +64,23 @@ public actor GGUFDownloader {
         public var finalURL: URL
         /// The `Content-Range` header's start offset, when the server sent one.
         public var rangeStart: Int64?
+        public var contentEncoding: String?
 
-        public init(status: Int, body: Data, finalURL: URL, rangeStart: Int64?) {
+        public init(status: Int, body: Data, finalURL: URL, rangeStart: Int64?, contentEncoding: String? = nil) {
             self.status = status
             self.body = body
             self.finalURL = finalURL
             self.rangeStart = rangeStart
+            self.contentEncoding = contentEncoding
         }
     }
 
     public typealias Fetch = @Sendable (_ url: URL, _ from: Int64, _ through: Int64) async throws -> Response
 
-    private let fetch: Fetch
-    /// How long to wait before asking for a failed piece again.
-    private let retryPause: Duration
+    private let transfer: ModelTransfer
 
     public init(fetch: Fetch? = nil, retryPause: Duration = .seconds(2)) {
-        self.fetch = fetch ?? GGUFDownloader.urlSessionFetch
-        self.retryPause = retryPause
+        transfer = ModelTransfer(fetch: fetch, retryPause: retryPause)
     }
 
     public enum Failure: Error, Equatable {
@@ -159,101 +158,14 @@ public actor GGUFDownloader {
         guard let origin = artifact.downloadURL else {
             throw Failure.install("no download URL for \(artifact.id)")
         }
-        var url = origin
-        var failures = 0
-        while have < artifact.bytes {
-            try Task.checkCancellation()
-            let through = min(artifact.bytes, have + Self.piece) - 1
-            do {
-                let response = try await fetch(url, have, through)
-                have = try append(response, to: partial, have: have, artifact: artifact)
-                url = response.finalURL
-                progress(Double(have) / Double(artifact.bytes))
-                failures = 0
-            } catch is CancellationError {
-                throw Failure.cancelled
-            } catch {
-                failures += 1
-                Log.transcription.error(
-                    "download piece failed (\(failures, privacy: .public)/\(Self.attempts, privacy: .public)): \(error.localizedDescription, privacy: .public)"
-                )
-                guard failures < Self.attempts else {
-                    // Preserve integrity/protocol failures so Settings can
-                    // show its specific "didn't arrive intact" advice instead
-                    // of masking them as network unreachability.
-                    if let failure = error as? Failure {
-                        switch failure {
-                        case .rangeMismatch, .tooMuchData, .emptyPiece, .install, .cancelled:
-                            throw failure
-                        case .unreachable:
-                            break
-                        }
-                    }
-                    throw Failure.unreachable(
-                        "Couldn't download \(artifact.displayName).\n\n\(Self.failureAdvice)"
-                    )
-                }
-                // A signed CDN link may have expired: ask the original again.
-                url = origin
-                try? await Task.sleep(for: retryPause)
-            }
-        }
+        try await transfer.download(
+            from: origin, to: partial, startingAt: have, bytes: artifact.bytes, name: artifact.displayName
+        ) { progress(Double($0) / Double(artifact.bytes)) }
         try promote(partial, to: destination, artifact: artifact)
         progress(1)
         Log.transcription.info("installed \(artifact.id, privacy: .public)")
         await MainActor.run {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "ggufModel")
-        }
-    }
-
-    /// Appends one response to the partial, refusing anything that would
-    /// corrupt it. Returns the new byte count on disk.
-    private func append(
-        _ response: Response, to partial: URL, have: Int64, artifact: GGUFCatalog.Artifact
-    ) throws -> Int64 {
-        switch response.status {
-        case 206:
-            guard response.rangeStart == have else { throw Failure.rangeMismatch }
-            // A 206 that carries nothing leaves the file exactly as it was, so
-            // the next pass asks for the same range: a server answering empty
-            // pieces would spin here forever. Counting it as a failed piece
-            // lets the retry budget end it, which is what every other stall
-            // does. (Hex's loop re-reads the file's length each pass and has
-            // the same hole; nothing in a dictation is worth an endless loop.)
-            guard !response.body.isEmpty else { throw Failure.emptyPiece }
-            guard have + Int64(response.body.count) <= artifact.bytes else {
-                throw Failure.tooMuchData
-            }
-            let handle: FileHandle
-            if FileManager.default.fileExists(atPath: partial.path) {
-                handle = try FileHandle(forWritingTo: partial)
-                try handle.seekToEnd()
-            } else {
-                FileManager.default.createFile(atPath: partial.path, contents: nil)
-                handle = try FileHandle(forWritingTo: partial)
-            }
-            defer { try? handle.close() }
-            try handle.write(contentsOf: response.body)
-            return have + Int64(response.body.count)
-        case 200:
-            // The server ignored the range and sent the file from the start.
-            // Kept rather than refused, because behind a proxy that strips
-            // `Range` this is the only way a download completes at all — but
-            // note that `URLSession.data(for:)` has the whole body in memory
-            // by the time we get here, so a misbehaving proxy costs a spike
-            // the size of the model. Hex avoids that by streaming its pieces
-            // to disk as they arrive; doing the same here means the fetch
-            // handing back a file rather than `Data`.
-            guard Int64(response.body.count) <= artifact.bytes else { throw Failure.tooMuchData }
-            // RFC 9110 §14.2 (checked 2026-12-30) allows ignoring Range.
-            // A short replacement could erase resumable bytes and reset
-            // the retry budget forever. Refuse it before touching the file.
-            guard !response.body.isEmpty else { throw Failure.emptyPiece }
-            guard Int64(response.body.count) == artifact.bytes else { throw Failure.rangeMismatch }
-            try response.body.write(to: partial, options: .atomic)
-            return Int64(response.body.count)
-        case let status:
-            throw Failure.unreachable("Couldn't download \(artifact.displayName) (HTTP \(status)).")
         }
     }
 
@@ -295,10 +207,128 @@ public actor GGUFDownloader {
     static func size(of url: URL) -> Int64? {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
     }
+}
+
+/// Resumable bytes only. Each model format verifies and publishes its own files.
+struct ModelTransfer: Sendable {
+    typealias Failure = GGUFDownloader.Failure
+    typealias Response = GGUFDownloader.Response
+    typealias Fetch = GGUFDownloader.Fetch
+
+    private let fetch: Fetch
+    private let retryPause: Duration
+
+    init(fetch: Fetch? = nil, retryPause: Duration = .seconds(2)) {
+        self.fetch = fetch ?? Self.urlSessionFetch
+        self.retryPause = retryPause
+    }
+
+    func download(
+        from origin: URL, to partial: URL, startingAt offset: Int64, bytes: Int64, name: String,
+        progress: @Sendable (Int64) -> Void
+    ) async throws {
+        var have = offset
+        var url = origin
+        var failures = 0
+        while have < bytes {
+            try Task.checkCancellation()
+            let through = min(bytes, have + GGUFDownloader.piece) - 1
+            do {
+                let response = try await fetch(url, have, through)
+                try Task.checkCancellation()
+                have = try append(response, to: partial, have: have, bytes: bytes, name: name)
+                url = response.finalURL
+                progress(have)
+                failures = 0
+            } catch is CancellationError {
+                throw Failure.cancelled
+            } catch {
+                try Task.checkCancellation()
+                failures += 1
+                Log.transcription.error(
+                    "download piece failed (\(failures, privacy: .public)/\(GGUFDownloader.attempts, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+                )
+                guard failures < GGUFDownloader.attempts else {
+                    // Preserve integrity/protocol failures so Settings can
+                    // show its specific "didn't arrive intact" advice instead
+                    // of masking them as network unreachability.
+                    if let failure = error as? Failure {
+                        switch failure {
+                        case .rangeMismatch, .tooMuchData, .emptyPiece, .install, .cancelled:
+                            throw failure
+                        case .unreachable:
+                            break
+                        }
+                    }
+                    throw Failure.unreachable(
+                        "Couldn't download \(name).\n\n\(GGUFDownloader.failureAdvice)"
+                    )
+                }
+                // A signed CDN link may have expired: ask the original again.
+                url = origin
+                try await Task.sleep(for: retryPause)
+            }
+        }
+    }
+
+    /// Appends one response to the partial, refusing anything that would
+    /// corrupt it. Returns the new byte count on disk.
+    private func append(
+        _ response: Response, to partial: URL, have: Int64, bytes: Int64, name: String
+    ) throws -> Int64 {
+        if let encoding = response.contentEncoding,
+           encoding.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "identity" {
+            throw Failure.rangeMismatch
+        }
+        switch response.status {
+        case 206:
+            guard response.rangeStart == have else { throw Failure.rangeMismatch }
+            // A 206 that carries nothing leaves the file exactly as it was, so
+            // the next pass asks for the same range: a server answering empty
+            // pieces would spin here forever. Counting it as a failed piece
+            // lets the retry budget end it, which is what every other stall
+            // does. (Hex's loop re-reads the file's length each pass and has
+            // the same hole; nothing in a dictation is worth an endless loop.)
+            guard !response.body.isEmpty else { throw Failure.emptyPiece }
+            guard have + Int64(response.body.count) <= bytes else {
+                throw Failure.tooMuchData
+            }
+            let handle: FileHandle
+            if FileManager.default.fileExists(atPath: partial.path) {
+                handle = try FileHandle(forWritingTo: partial)
+                try handle.seekToEnd()
+            } else {
+                FileManager.default.createFile(atPath: partial.path, contents: nil)
+                handle = try FileHandle(forWritingTo: partial)
+            }
+            defer { try? handle.close() }
+            try handle.write(contentsOf: response.body)
+            return have + Int64(response.body.count)
+        case 200:
+            // The server ignored the range and sent the file from the start.
+            // Kept rather than refused, because behind a proxy that strips
+            // `Range` this is the only way a download completes at all — but
+            // note that `URLSession.data(for:)` has the whole body in memory
+            // by the time we get here, so a misbehaving proxy costs a spike
+            // the size of the model. Hex avoids that by streaming its pieces
+            // to disk as they arrive; doing the same here means the fetch
+            // handing back a file rather than `Data`.
+            guard Int64(response.body.count) <= bytes else { throw Failure.tooMuchData }
+            // RFC 9110 §14.2 (checked 2026-12-30) allows ignoring Range.
+            // A short replacement could erase resumable bytes and reset
+            // the retry budget forever. Refuse it before touching the file.
+            guard !response.body.isEmpty else { throw Failure.emptyPiece }
+            guard Int64(response.body.count) == bytes else { throw Failure.rangeMismatch }
+            try response.body.write(to: partial, options: .atomic)
+            return Int64(response.body.count)
+        case let status:
+            throw Failure.unreachable("Couldn't download \(name) (HTTP \(status)).")
+        }
+    }
 
     // MARK: - The real transport
 
-    private static let urlSessionFetch: Fetch = { url, from, through in
+    static func request(_ url: URL, from: Int64, through: Int64) -> URLRequest {
         var request = URLRequest(url: url)
         request.timeoutInterval = GGUFDownloader.pieceTimeout
         request.setValue("bytes=\(from)-\(through)", forHTTPHeaderField: "Range")
@@ -306,6 +336,14 @@ public actor GGUFDownloader {
         // be able to tell what asked. No version — it would be the only thing
         // this app ever tells a server about itself.
         request.setValue(AppIdentity.displayName, forHTTPHeaderField: "User-Agent")
+        // RFC 9110 §12.5.3 and Foundation URLRequest (2026-12-30). Even for a
+        // .gz file, ranges and pinned hashes refer to the untransformed bytes.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return request
+    }
+
+    private static let urlSessionFetch: Fetch = { url, from, through in
+        let request = Self.request(url, from: from, through: through)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw Failure.unreachable("Couldn't reach \(url.host() ?? "the model host").")
@@ -313,7 +351,8 @@ public actor GGUFDownloader {
         let start = (http.value(forHTTPHeaderField: "Content-Range"))
             .flatMap { header -> Int64? in
                 // "bytes 0-8388607/252684608"
-                guard let range = header.split(separator: " ").last,
+                guard header.lowercased().hasPrefix("bytes "),
+                      let range = header.split(separator: " ").last,
                       let first = range.split(separator: "-").first
                 else { return nil }
                 return Int64(first)
@@ -322,7 +361,8 @@ public actor GGUFDownloader {
             status: http.statusCode,
             body: data,
             finalURL: http.url ?? url,
-            rangeStart: start
+            rangeStart: start,
+            contentEncoding: http.value(forHTTPHeaderField: "Content-Encoding")
         )
     }
 }

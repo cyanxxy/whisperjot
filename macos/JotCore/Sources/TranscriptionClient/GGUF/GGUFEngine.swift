@@ -100,21 +100,35 @@ public struct GGUFEngine: TranscriptionEngine {
     /// conversion rather than a resample; `AVAudioFile`'s Float32 processing
     /// format does it on the way out.
     static func samples(of url: URL) throws -> [Float] {
+        var samples: [Float] = []
+        try CaptureSamples.read(url) { samples.append(contentsOf: $0) }
+        return samples
+    }
+}
+
+/// One second per block so TinyASR can drain as it reads. AVAudioFile's
+/// processing format converts Int16 to Float32 without resampling (Apple
+/// AVAudioFile.read(into:frameCount:) and floatChannelData, 2026-12-30).
+enum CaptureSamples {
+    static func read(_ url: URL, receive: (UnsafeBufferPointer<Float>) throws -> Void) throws {
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
-        var samples: [Float] = []
-        samples.reserveCapacity(Int(file.length))
-        let chunk: AVAudioFrameCount = 16_000
-        while file.framePosition < file.length {
-            let remaining = AVAudioFrameCount(file.length - file.framePosition)
-            guard let buffer = AVAudioPCMBuffer(
-                pcmFormat: format, frameCapacity: min(chunk, remaining)
-            ) else { break }
-            try file.read(into: buffer)
-            guard buffer.frameLength > 0, let channel = buffer.floatChannelData else { break }
-            samples.append(contentsOf: UnsafeBufferPointer(start: channel[0], count: Int(buffer.frameLength)))
+        let length = file.length
+        guard format.channelCount == 1, format.sampleRate == 16_000, length >= 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000),
+              let channel = buffer.floatChannelData else {
+            throw TranscriptionError.localModel("Invalid recording format")
         }
-        return samples
+        while file.framePosition < length {
+            try Task.checkCancellation()
+            let count = AVAudioFrameCount(min(length - file.framePosition, 16_000))
+            try file.read(into: buffer, frameCount: count)
+            // A short read must never let a truncated prefix look complete.
+            guard buffer.frameLength == count else {
+                throw TranscriptionError.localModel("Could not read the full recording")
+            }
+            try receive(UnsafeBufferPointer(start: channel[0], count: Int(count)))
+        }
     }
 }
 

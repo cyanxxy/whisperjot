@@ -1,234 +1,124 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="104" alt="">
+<img src="docs/images/whisperjot-voice.png" alt="" width="96">
 
 # WhisperJot
 
-**Hold <kbd>fn</kbd> on Mac or <kbd>Right Ctrl</kbd> on Windows, speak, and release to type at your cursor.**
+**Hold a key, speak, and release to type at your cursor.**
 
-Open-source dictation for macOS and Windows. Run it on your device or bring your own cloud API key.
+Open-source dictation for Mac and Windows. Run it on your device or use your own cloud API key.
 
-[**Download WhisperJot 0.1.0 for Mac**](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip) · [Release notes](https://github.com/cyanxxy/whisperjot/releases/tag/0.1.0)
+[**Download for Mac · 0.3.0**][dmg] &nbsp; · &nbsp; [**Windows installers · 0.2.0**][windows] &nbsp; · &nbsp; [Release notes][release]
 
-Apple silicon · macOS 26 or later · Signed and notarized
+<img src="docs/images/dictation.svg" width="100%" alt="Smart transcription example. You say “Let’s meet on Thursday… um, actually Friday at two.” WhisperJot types “Let’s meet on Friday at 2.”">
 
-[**Windows installers**](https://github.com/cyanxxy/whisperjot/releases/tag/0.2.0) · [Windows setup](windows/README.md)
-
-Windows 10 version 1809 or later · x64 and Arm64
-
-<img src="docs/images/pill-listening.png" width="480" alt="WhisperJot recording hands-free, with a timer, audio level, and Stop button">
-
-[Get started](#get-started) · [Update on Mac](#update-on-mac) · [Mac permissions](#check-mac-permissions) · [Transcription options](#transcription-options) · [Privacy](#privacy) · [Functional programming and formal verification](#functional-programming-and-formal-verification)
+<sub>Smart transcription can remove filler words and follow spoken corrections on supported services.</sub>
 
 </div>
 
-Dictate a reply in Mail, take notes, or describe a bug in your editor. With
-**Smart transcription** on a supported service, you can correct yourself as you speak.
-
-> **You say** “Let's meet on Thursday, um, actually Friday at two.”
->
-> **You get** “Let's meet on Friday at 2.”
-
-WhisperJot requires no account or subscription and collects no telemetry.
-Cloud providers may charge for usage.
-
 ## Get started
 
-**Windows** — Choose the x64 installer for an Intel or AMD PC, or Arm64 for a Snapdragon PC. Open **Settings → Transcription** and choose a service. Click in a text field and hold **Right Ctrl** while you speak.
+### Mac
 
-**Mac**
+**Apple silicon · macOS 26 or later · Signed and notarized**
 
-[Download the Mac ZIP](https://github.com/cyanxxy/whisperjot/releases/download/0.1.0/WhisperJot-0.1.0-macOS-arm64.zip),
-unzip it and move **WhisperJot.app** to **Applications**.
-The 0.2.3 installer and Homebrew tap are in preparation. The link above
-points to the latest signed Mac download.
+1. Open the [DMG][dmg], run **Install WhisperJot.pkg**, then open **WhisperJot** from Applications.
+2. Choose **Apple Speech** to start without an API key. Follow the prompts for microphone and typing access.
+3. In **Try it**, hold <kbd>fn</kbd>, say a sentence, and let go. Then try it in Mail, Notes, or your editor.
 
-1. Open **WhisperJot** from **Applications**. Its waveform icon appears in the menu bar. Choose **Apple Speech** to try dictation without an API key, or select another transcription service.
-2. Select your microphone and grant the permissions to record audio and type in other apps.
-3. Click in **Try it**, hold <kbd>fn</kbd>, and say a sentence. Release the key to see your words appear.
+**Upgrading?** Run the same installer and quit WhisperJot when prompted. It replaces the app in Applications and keeps your settings, Dictionary, and History. To revisit setup, choose **Run Setup…** from the waveform menu.
 
-| To… | Use |
+<details>
+<summary>Preview the practice screen</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/try-it-dark.png">
+    <img src="docs/images/try-it.png" width="680" alt="The Try it screen shows which key to hold, a sample sentence, and an editable practice field.">
+  </picture>
+</p>
+
+</details>
+
+<details>
+<summary>Install with Homebrew or download the ZIP</summary>
+
+```sh
+brew tap cyanxxy/whisperjot https://github.com/cyanxxy/whisperjot.git
+brew install --cask cyanxxy/whisperjot/whisperjot
+```
+
+For Homebrew upgrades, run `brew update` and `brew upgrade --cask cyanxxy/whisperjot/whisperjot`.
+
+You can also [download the app as a ZIP][zip] or [get the installer package][pkg]. [SHA-256 checksums][checksums] cover all three Mac downloads.
+
+</details>
+
+### Windows
+
+**Windows 10 version 1809 or later** · [Intel or AMD (x64)][x64] · [Windows on Arm (Arm64)][arm64]
+
+Run the installer, choose a service in **Settings → Transcription**, then hold <kbd>Right Ctrl</kbd> in a text field while you speak. [Windows setup and feature support](windows/README.md)
+
+## Using WhisperJot on Mac
+
+| Action | Shortcut or menu |
 | --- | --- |
-| Dictate | Hold <kbd>fn</kbd> while you speak, then release it. |
-| Go hands-free | Tap <kbd>Space</kbd> while holding <kbd>fn</kbd>, then let go. |
-| Finish hands-free dictation | Tap <kbd>fn</kbd> again or click **Stop**. |
+| Dictate hands-free | Hold <kbd>fn</kbd>, tap <kbd>Space</kbd>, then release. Tap <kbd>fn</kbd> again or click **Stop** to finish. |
 | Cancel before insertion | Press <kbd>Esc</kbd>. |
+| Paste your last dictation | Choose **Paste Last Transcript** from the waveform menu or assign a shortcut in **Settings → General**. |
+| Correct a name | Use **Fix** in History or add the spelling to your **Dictionary**. |
+| Recover a recording | Open **History** to replay saved audio, copy text, or retry transcription. |
 
-If <kbd>fn</kbd> opens the emoji picker, choose **Right Command**, **Right Option**,
-or **Right Control** in **Settings → General**. You can also enable double-tap
-for hands-free recording.
+<details>
+<summary>Fix microphone, typing, or Globe key conflicts</summary>
 
-### Update on Mac
+Open **Settings → General** to test the microphone or check typing access. The level test stays on your Mac and saves no audio. **Try it** runs a real dictation with your selected service.
 
-Quit WhisperJot before replacing the app. If Finder reports that an item
-already exists, move your old copy to a separate folder before copying the
-new one into Applications. Your settings, Dictionary and History stay in place.
-For a source build, see the [build instructions](#build-and-test).
+If macOS asks you to enable typing, open **System Settings → Privacy & Security**. Look for **Accessibility** on macOS 26, **Device Control and Data Access** on 27.0–27.2, or **System & App Protection Override** on 27.3 or later. You can limit access to selected apps on 27.3 or later.
 
-### Check Mac permissions
+If <kbd>fn</kbd> opens the emoji picker, choose another dictation key in **General** or set **Press 🌐 key to → Do Nothing** in macOS Keyboard settings. This step is optional.
 
-In **System Settings → Privacy & Security → Microphone**, enable WhisperJot
-to record dictation. For the shortcut and typing, return to **Privacy & Security**
-and find the list for your Mac.
+</details>
 
-| macOS | Typing permission |
-| --- | --- |
-| 26 | Accessibility |
-| 27.0–27.2 | Device Control and Data Access |
-| 27.3 or later | System & App Protection Override. You can choose specific apps. |
+## Where your words go
 
-If WhisperJot is missing from the typing list, click **+** and select it from Applications.
-In the upcoming 0.2.3 release, open the WhisperJot menu if macOS shows a
-permission as enabled but the app cannot use it. Choose **Reset Typing
-Permission** or **Reset Microphone Permission**, then approve access again.
-Each reset applies only to WhisperJot. A managed restriction requires help
-from your administrator.
+Choose a service in **Settings → Transcription**. WhisperJot needs no account and collects no telemetry. On-device models keep audio on your Mac. Cloud providers receive the audio and may charge for usage.
 
-## Transcription options
+| Mac transcription options | Runs on | Smart | Live |
+| --- | --- | :---: | :---: |
+| Apple Speech | Mac | — | — |
+| NVIDIA Parakeet | Mac | — | ✓ |
+| Local GGUF models, including Whisper and Qwen3-ASR | Mac | — | — |
+| Gemini, Microsoft MAI, xAI Grok | Cloud | ✓ | ✓ |
+| ElevenLabs Scribe | Cloud | ✓ | — |
+| OpenAI, Meta Muse, OpenRouter | Cloud | — | — |
 
-Choose a service and the languages you speak in **Settings → Transcription**.
+Mac API keys live in Keychain. History stays on your Mac, with seven days of audio retention by default. Change it in **Settings → Privacy & Storage**.
 
-| Service | Where it runs | What you need |
-| --- | --- | --- |
-| Apple Speech | On your Mac | macOS downloads any missing language files. |
-| NVIDIA Parakeet | On your Mac, with live transcription | Download v3 or Ultra once. Allow a few minutes for the first setup. |
-| Whisper, Qwen3-ASR, SenseVoice, GigaAM | On your Mac | Choose a GGUF model. The Mac download includes the runtime. |
-| Google Gemini (default), Microsoft MAI, xAI Grok | Cloud, with live and smart transcription | Your provider's API key. Microsoft also requires your Azure resource name. |
-| ElevenLabs Scribe | Cloud, with smart transcription after you finish | Your ElevenLabs API key. |
-| OpenAI, Meta Muse, OpenRouter | Cloud | Your provider's API key. OpenRouter gives you a choice of models. |
-
-## Correct and recover dictations
-
-Use the **Dictionary** to keep names and technical terms like `gRPC` spelled
-the way you write them. WhisperJot can learn from edits you make just after
-dictating. Review or undo learned words in the Dictionary, or turn off
-**Learn words from your edits** in **Settings → Dictation**.
-
-Open **History** to copy a transcript, correct it with **Fix**, or replay
-a saved recording. If your Mac sleeps while you dictate, WhisperJot queues
-the recording for wake. The result goes to History so it won't appear in
-a different window when you return.
-
-**Retry** transcribes the saved audio with the service you currently have
-selected. Check that selection before retrying a recording.
-
-## Privacy
-
-- **On-device models** process audio locally. Leave an on-device service
-  selected to keep retries local too.
-- **Cloud services** receive audio directly from your Mac. Requests can
-  include Dictionary terms and language hints. **Use words on screen** is
-  off by default. Turning it on can add terms from the active window.
-- **History** lives on your Mac. The default audio retention period is seven
-  days. Change it in **Settings → Privacy & Storage**. API keys stay in
-  macOS Keychain.
-- **Secure input** blocks dictation into password fields. If secure input
-  turns on mid-dictation, check History for the transcript.
-
-> [!IMPORTANT]
-> Automatic retries wait for the original service. If the recording loses
-> its metadata, use **Retry** in History. Check your selected service first
-> because a manual retry sends the audio to that service. Older recordings
-> made before service tracking use the current selection.
-
-The [privacy guide](docs/PRIVACY.md) lists network destinations, model
-downloads, and what WhisperJot reads when it learns a correction.
-
-## Functional programming and formal verification
-
-WhisperJot uses **functional programming** to separate decisions from
-actions. The Swift [dictation state machine](macos/JotCore/Sources/SessionCoordinator/DictationStateMachine.swift)
-is a pure function. Give it the current state and an event, and it returns
-the next state or ignores the event. The [coordinator](macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
-handles the microphone, file writes, and insertion into other apps.
-
-**What happens if you press Esc just before a transcript arrives?**
-The state changes from `transcribing` to `cancelled`. A late `transcriptReady`
-event has no transition to `inserting` from that state. The
-[model checker](verification/check.py) examines all 1,204 combinations
-of 28 reachable states and 43 events, including events the app must ignore.
-A [Swift test](macos/JotCore/Tests/JotCoreTests/SharedVectorSessionTests.swift)
-checks that the [transition table](shared/vectors/state-machine.json)
-matches the implementation.
-
-WhisperJot also uses **formal verification** for properties that span
-many possible inputs. For example, when a local model splits a long
-recording, [Z3 checks that the modeled ranges cover every audio sample
-exactly once](verification/audio/README.md#symbolic-checks). A skipped
-or duplicated sample at a cut would violate that rule.
-
-Lean 4 checks **24 theorems** about the [session state machine](verification/session/README.md)
-and [recording pill](verification/hud/README.md#lean-proofs). For example,
-when a hands-free session is locked, the pill offers Stop and the session
-accepts it as a request to finalize the recording.
-
-The cross-platform Z3 suite checks **481 proof obligations** and includes
-**146 negative controls** that must produce counterexamples. These proofs
-apply to specific models and assumptions. They do not establish end-to-end
-correctness or guarantee recognition accuracy. The [verification report](verification/README.md)
-documents the checks, fixes, and open findings. The [scope map](verification/SCOPE.md)
-shows which behaviors still need evidence.
+**Before retrying**, check the selected service. Manual retries use that service, even for audio originally recorded with a local model. Automatic retries wait for the original service when known. [Read the privacy guide](docs/PRIVACY.md)
 
 ## Build and test
 
-For a source build, install **Xcode 27 or later** and open it once to finish
-setup. Then install [XcodeGen](https://github.com/yonaskolb/XcodeGen) with
-[Homebrew](https://brew.sh).
+For the Mac app, use Xcode 27 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen). From the repository root, run `./scripts/build.sh macos` for a Debug build or `./macos/scripts/install.sh` to install a Release build. [Windows build instructions](windows/README.md)
 
-```bash
-brew install xcodegen
-git clone https://github.com/cyanxxy/whisperjot.git
-cd whisperjot
-./macos/scripts/install.sh
-```
+- `./scripts/test.sh` runs the standard suites available on your machine.
+- `./scripts/verify-dictation.sh` checks the Mac dictation flow against Lean proofs and replays failure cases.
+- [Verification results](verification/README.md) cover the [state machine](macos/JotCore/Sources/SessionCoordinator/DictationStateMachine.swift), shared [Swift and C# test cases](shared/vectors/), and known failures in the extended checks.
 
-For GGUF models, run [build-transcribe.sh](macos/scripts/build-transcribe.sh)
-before the installer. The [installer](macos/scripts/install.sh) builds the app,
-copies it to `/Applications`, and opens it. To update a source build, run
-`git pull --ff-only` and rerun the installer.
+[Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/cyanxxy/whisperjot/issues/new) · [Apache 2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-> [!TIP]
-> The installer uses your Apple Development certificate when available.
-> Without one, you may need to grant permissions and enter API keys again
-> after rebuilding. Set up signing in **Xcode → Settings → Accounts**.
+## Credits
 
-| Command | What it runs |
-| --- | --- |
-| `./scripts/test.sh macos` | Swift tests for the Mac core |
-| `./scripts/build.sh macos` | Debug build of the Mac app |
-| `./scripts/test.sh windows` | .NET 10 tests and a portable build on macOS or Linux |
-| `./scripts/verify.sh` | Model checks, symbolic proofs, and tests that reproduce known failures |
+[**Mansour Damanpak**](https://github.com/cyanxxy) created WhisperJot as an independent fork of [**Jot**](https://github.com/google-gemini/jot-gemini-transcribe-macOS) by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). WhisperJot is unaffiliated with Google.
 
-Read the [verification prerequisites](verification/README.md) before running
-the full suite. It exits with a nonzero status while known failures remain.
-See the [Windows guide](windows/README.md) for installer and build details.
+[NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC BY 4.0) runs on Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio). [Hex](https://github.com/anomalyco/hex) by Kit Langton inspired the shortcut and audio handling. [Handy](https://github.com/cjpais/Handy) by CJ Pais inspired paste verification, optional Return after pasting, and Windows Vulkan handling.
 
-## Help and contributions
-
-If text stops appearing, check **History** first. Then confirm that your
-installed copy has permission to type in **System Settings → Privacy & Security**.
-
-[Report a bug](https://github.com/cyanxxy/whisperjot/issues/new) with your OS
-version, transcription service, and steps to reproduce it. Leave out API
-keys, recordings, and private transcripts.
-
-For code changes, start with the [contributing guide](CONTRIBUTING.md) and
-[development notes](AGENTS.md). The [Swift](macos/JotCore/) and
-[C#](windows/src/WhisperJot.Core/) implementations share [test cases](shared/vectors/).
-
-## Credits and license
-
-[**Mansour Damanpak**](https://github.com/cyanxxy) created WhisperJot as a fork
-of [**Jot**](https://github.com/google-gemini/jot-gemini-transcribe-macOS)
-by [Ammaar Reshi](https://x.com/ammaar) (© 2026 Google LLC). WhisperJot is an
-independent project and is unaffiliated with Google.
-
-- [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
-  (CC BY 4.0) runs on Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio).
-- [Hex](https://github.com/anomalyco/hex) by Kit Langton inspired the hotkey
-  behavior, audio splitting, and handling of Windows shell surfaces.
-- [Handy](https://github.com/cjpais/Handy) by CJ Pais inspired paste verification,
-  optional Return after pasting, and Vulkan layer handling on Windows.
-
-WhisperJot is licensed under the [Apache License 2.0](LICENSE).
-See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency and model licenses.
+[dmg]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0.dmg
+[pkg]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0.pkg
+[zip]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0-macOS-arm64.zip
+[checksums]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/SHA256SUMS.txt
+[release]: https://github.com/cyanxxy/whisperjot/releases/tag/0.3.0
+[windows]: https://github.com/cyanxxy/whisperjot/releases/tag/0.2.0
+[x64]: https://github.com/cyanxxy/whisperjot/releases/download/0.2.0/WhisperJot-0.2.0-x64-setup.exe
+[arm64]: https://github.com/cyanxxy/whisperjot/releases/download/0.2.0/WhisperJot-0.2.0-arm64-setup.exe

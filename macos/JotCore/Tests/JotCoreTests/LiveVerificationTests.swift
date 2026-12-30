@@ -73,6 +73,7 @@ private enum StreamKind: CaseIterable, Sendable {
 
 private enum Reply: Sendable {
     case full, onlyPreview, sendFailure, failedEndAfterReply, receiveFailure, clear
+    case explicitClear, malformedFinal, malformedAfterCompletion
     case lateTurn, lateGeneration, combinedTurn, combinedGeneration
 }
 
@@ -176,6 +177,16 @@ private actor VerificationSocket: LiveTransport {
             }
         case .clear:
             publish(#"{"serverContent":{"inputTranscription":{},"turnComplete":true}}"#)
+        case .explicitClear:
+            publish(#"{"server_content":{"input_transcription":{"text":""},"turn_complete":true}}"#)
+        case .malformedFinal, .malformedAfterCompletion:
+            publish(#"{"serverContent":{"inputTranscription":{"text":"prefix"}}}"#)
+            if reply == .malformedAfterCompletion {
+                publish(#"{"serverContent":{"generationComplete":true}}"#)
+                publish(#"{"server_content":{"input_transcription":{"text":7}}}"#)
+            } else {
+                publish(#"{"serverContent":{"inputTranscription":{"text":7},"turnComplete":true}}"#)
+            }
         case .lateTurn, .lateGeneration, .combinedTurn, .combinedGeneration:
             // Schedule both updates before the client can finish. Delivery
             // of the second segment is independent of the client's outcome.
@@ -322,6 +333,14 @@ extension LiveVerificationTests {
             }
         }
         try await dictate(.smart, .clear)
+        try await dictate(.smart, .explicitClear)
+    }
+
+    func testMalformedGeminiFinalUsesTheWholeBatchRecordingOnce() async throws {
+        for kind in [StreamKind.smart, .verbatim] {
+            try await dictate(kind, .malformedFinal)
+            try await dictate(kind, .malformedAfterCompletion)
+        }
     }
 
     // The Gemini Live transcription guide waits for either completion flag.
@@ -402,12 +421,12 @@ extension LiveVerificationTests {
         XCTAssertEqual(stored.rawTranscript, row.rawTranscript, trace)
         XCTAssertEqual(stored.cleanedTranscript, inserter.insertedText, trace)
         XCTAssertEqual(c.lastResult, inserter.insertedText, trace)
-        XCTAssertEqual(insertions, reply == .clear ? 0 : 1, trace)
+        XCTAssertEqual(insertions, reply == .clear || reply == .explicitClear ? 0 : 1, trace)
         switch reply {
         case .full:
             XCTAssertEqual(inserter.insertedText, "first last", trace)
             XCTAssertEqual(batch.callCount, 0, trace)
-        case .clear:
+        case .clear, .explicitClear:
             XCTAssertEqual(stored.errorCode, "voiceEditCleared", trace)
             XCTAssertNil(inserter.insertedText, trace)
             XCTAssertEqual(batch.callCount, 0, trace)
@@ -417,6 +436,7 @@ extension LiveVerificationTests {
             let safe = inserter.insertedText == "first last" || (inserter.insertedText == "batch" && batch.callCount == 1)
             XCTAssertTrue(safe, "\(trace), later segment accepted=\(accepted), inserted=\(inserter.insertedText ?? "none"), history=\(row.displayText), batch=\(batch.callCount)")
         default:
+            XCTAssertEqual(stored.rawTranscript, "batch", trace)
             XCTAssertEqual(inserter.insertedText, "batch", trace)
             XCTAssertEqual(batch.calls, [folder.lastPathComponent], trace)
         }

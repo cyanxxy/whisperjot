@@ -35,6 +35,9 @@ public enum LiveEvent: Equatable, Sendable {
     /// arriving says nothing about whether more are coming — that is what
     /// `turnComplete` is for.
     case final(String)
+    /// Gemini is still processing the interaction, even if an earlier
+    /// generation already signalled completion.
+    case turnPending
     /// The server signalled completion. A Gemini input transcript may
     /// still be in flight independently of this signal.
     case turnComplete
@@ -64,6 +67,17 @@ public struct LiveSetup: Equatable, Sendable {
         self.customVocabulary = customVocabulary
         self.languageCodes = languageCodes
     }
+
+    // Keep locale hints verbatim-only to avoid the Smart regression seen
+    // on batch. A setup retry must remove something that was on the wire.
+    var languageHints: [String] {
+        smart ? [] : SpokenLanguages.geminiLocales(languageCodes)
+    }
+
+    var withoutHints: LiveSetup? {
+        guard !customVocabulary.isEmpty || !languageHints.isEmpty else { return nil }
+        return LiveSetup(model: model, smart: smart)
+    }
 }
 
 /// Frame construction and decoding for the Live API WebSocket, as pure functions
@@ -74,15 +88,14 @@ public enum LiveProtocol {
 
     /// The ONLY place a live setup frame is constructed.
     ///
-    /// Gemini live-transcribe guide, 2026-12-25. Keep language hints
-    /// verbatim-only to avoid the Smart regression seen on batch.
+    /// Gemini live-transcribe guide, 2026-12-30.
     /// Manual VAD is not optional here: Jot decides turn boundaries from the
     /// hotkey, so server-side voice detection would cut turns in the middle of
     /// someone pausing to think.
     public static func setupFrame(_ setup: LiveSetup) -> Data {
         var transcription: [String: Any] = ["mode": setup.smart ? "SMART" : "VERBATIM"]
-        let tags = SpokenLanguages.geminiLocales(setup.languageCodes)
-        if !setup.smart, !tags.isEmpty { transcription["languageCodes"] = tags }
+        let tags = setup.languageHints
+        if !tags.isEmpty { transcription["languageCodes"] = tags }
         if !setup.customVocabulary.isEmpty {
             transcription["customVocabulary"] = setup.customVocabulary
         }
@@ -133,36 +146,41 @@ public enum LiveProtocol {
     /// different keys, and reading an interim as final is the one mistake in
     /// this file that puts speculative text on the user's cursor.
     ///
-    /// `smart`: a SMART final whose `text` is unset is the document after a
-    /// voice edit cleared it ("If a voice edit clears all text, `text` is unset
-    /// (treat as \"\")", live-transcribe guide, read 2026-12-04), so it is a
-    /// final of "", not nothing.
+    /// Gemini live-transcribe voice editing and Live API reference, 2026-12-30.
+    /// SMART treats an unset text field as a clear. A present field must
+    /// be a string in either mode, or even an earlier final is unsafe.
     public static func decode(_ data: Data, smart: Bool = false) -> [LiveEvent] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return []
         }
-        if root["setupComplete"] != nil || root["setup_complete"] != nil {
-            return [.setupComplete]
-        }
-        if let error = root["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? "unknown live error"
-            return [.failed(message)]
+        if root["error"] != nil {
+            // A gateway can echo credentials or screen vocabulary in any field.
+            return [.failed("Gemini refused the live request")]
         }
         var events: [LiveEvent] = []
+        if root["setupComplete"] != nil || root["setup_complete"] != nil {
+            events.append(.setupComplete)
+        }
         var goAway = root["goAway"] != nil || root["go_away"] != nil
         if let content = (root["serverContent"] ?? root["server_content"]) as? [String: Any] {
-            if let text = transcriptText(content, "inputTranscription", "input_transcription") {
-                events.append(.final(text))
-            } else if smart, (content["inputTranscription"] ?? content["input_transcription"]) is [String: Any] {
-                events.append(.final(""))
+            if let input = content["inputTranscription"] ?? content["input_transcription"] {
+                guard let node = input as? [String: Any], node["text"] == nil || node["text"] is String else {
+                    return [.failed("Malformed Gemini live transcript")]
+                }
+                let text = node["text"] as? String ?? ""
+                if smart || !text.isEmpty { events.append(.final(text)) }
             }
-            if let text = transcriptText(content, "interimInputTranscription", "interim_input_transcription") {
+            if let interim = (content["interimInputTranscription"] ?? content["interim_input_transcription"]) as? [String: Any],
+               let text = interim["text"] as? String, !text.isEmpty {
                 events.append(.partial(text))
             }
-            // Either flag ends the turn. The Live API documents both as "the
-            // model is done", and which one a transcription-only model sends is
-            // not something any recorded frame pins down.
-            if flag(content, "turnComplete", "turn_complete")
+            // BidiGenerateContentServerContent allows IN_PROGRESS alongside
+            // turnComplete. Only IDLE establishes completion when status is
+            // present. Older streams have just the generation or turn flag.
+            if let status = content["interactionStatus"] ?? content["interaction_status"],
+               status as? String != "IDLE" {
+                events.append(.turnPending)
+            } else if flag(content, "turnComplete", "turn_complete")
                 || flag(content, "generationComplete", "generation_complete") {
                 events.append(.turnComplete)
             }
@@ -200,16 +218,5 @@ public enum LiveProtocol {
 
     private static func flag(_ content: [String: Any], _ camel: String, _ snake: String) -> Bool {
         ((content[camel] ?? content[snake]) as? Bool) == true
-    }
-
-    /// Accepts both camelCase and snake_case because the two documented clients
-    /// disagree about which the socket speaks, and guessing wrong here would look
-    /// exactly like a model that transcribes nothing.
-    private static func transcriptText(_ content: [String: Any], _ camel: String, _ snake: String) -> String? {
-        guard let node = (content[camel] ?? content[snake]) as? [String: Any],
-              let text = node["text"] as? String,
-              !text.isEmpty
-        else { return nil }
-        return text
     }
 }

@@ -14,6 +14,33 @@
 
 import Foundation
 
+/// Apple URLSessionWebSocketTask and URLSessionTaskDelegate, 2026-12-30.
+/// A redirect happens before the upgrade. Compare every hop with the
+/// original destination before forwarding the credential.
+final class GeminiLiveRedirects: NSObject, URLSessionTaskDelegate {
+    let isAuthorized: @Sendable () -> Bool
+
+    init(isAuthorized: @escaping @Sendable () -> Bool) {
+        self.isAuthorized = isAuthorized
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        guard isAuthorized(), let original = task.originalRequest,
+              let source = original.url, let destination = request.url,
+              source.scheme?.lowercased() == "wss", destination.scheme?.lowercased() == "wss",
+              let host = source.host?.lowercased(), host == destination.host?.lowercased(),
+              (source.port ?? 443) == (destination.port ?? 443),
+              destination.user == nil, destination.password == nil,
+              let key = original.value(forHTTPHeaderField: "x-goog-api-key"), !key.isEmpty
+        else { return nil }
+        var redirect = request
+        redirect.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        return redirect
+    }
+}
+
 /// The real socket.
 ///
 /// The credential goes in the `x-goog-api-key` HEADER, never `?key=`. Every
@@ -26,7 +53,7 @@ import Foundation
 /// makes.
 public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
 
-    // Gemini Live WebSocket reference, 2026-12-25. Keep a gateway's
+    // Gemini Live WebSocket reference, 2026-12-30. Keep a gateway's
     // path prefix and port, just as the batch client does.
     static func liveURL(endpoint: URL) -> URL? {
         let path = "ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -40,6 +67,7 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     /// when a session actually opens.
     private let makeRequest: @Sendable () throws -> URLRequest
     private let session: URLSession
+    private let gemini: GeminiLiveRedirects?
     private var task: URLSessionWebSocketTask?
     /// Final. A transport is one socket for one dictation: once closed, its
     /// session is invalidated and a late `connect` must not open anything.
@@ -47,18 +75,27 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     private let lock = NSLock()
 
     /// Gemini's Live API: the key in a header, never in the query string.
-    public convenience init(endpoint: URL = GeminiConfig().endpoint, apiKey: @escaping @Sendable () -> String) {
+    public convenience init(endpoint: URL = GeminiConfig().endpoint,
+                            apiKey: @escaping @Sendable () -> String,
+                            isAuthorized: @escaping @Sendable () -> Bool = { true }) {
         self.init(request: {
             guard let url = Self.liveURL(endpoint: endpoint) else { throw URLError(.badURL) }
+            let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, key.rangeOfCharacter(from: .newlines) == nil else { throw TranscriptionError.auth }
             var request = URLRequest(url: url)
-            request.setValue(apiKey(), forHTTPHeaderField: "x-goog-api-key")
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             return request
-        })
+        }, gemini: GeminiLiveRedirects(isAuthorized: isAuthorized))
     }
 
     /// Any other service: its URL and its auth headers, as the dialect needs.
-    public init(request: @escaping @Sendable () throws -> URLRequest) {
+    public convenience init(request: @escaping @Sendable () throws -> URLRequest) {
+        self.init(request: request, gemini: nil)
+    }
+
+    private init(request: @escaping @Sendable () throws -> URLRequest, gemini: GeminiLiveRedirects?) {
         self.makeRequest = request
+        self.gemini = gemini
         let config = URLSessionConfiguration.ephemeral
         // Fail fast rather than parking. `waitsForConnectivity` would leave an
         // offline dictation holding an unresolved connection for its whole
@@ -66,7 +103,18 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         // can only run once this admits defeat. Matches GeminiClient.
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 30
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: gemini, delegateQueue: nil)
+    }
+
+    /// The credential version and endpoint are cheap to check on every
+    /// frame. Only connect reads the key itself.
+    public var isAuthorized: Bool { gemini?.isAuthorized() ?? true }
+
+    private func requireAuthorization() throws {
+        guard isAuthorized else {
+            close()
+            throw TranscriptionError.auth
+        }
     }
 
     /// Creates and resumes the task under the same lock `close` takes, so a
@@ -75,7 +123,9 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     /// later would stay open with nobody left to close it — and creating a task
     /// on an invalidated session is an exception, not an error.
     public func connect() async throws {
+        try requireAuthorization()
         let request = try makeRequest()
+        try requireAuthorization()
         try lock.withLock {
             guard !closed else { throw URLError(.cancelled) }
             let task = session.webSocketTask(with: request)
@@ -84,21 +134,23 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         }
     }
 
-    public func send(_ data: Data) async throws {
+    private func activeTask() throws -> URLSessionWebSocketTask {
+        try requireAuthorization()
         let task = lock.withLock { self.task }
         guard let task else { throw LiveError.setupTimedOut }
-        try await task.send(.data(data))
+        return task
+    }
+
+    public func send(_ data: Data) async throws {
+        try await activeTask().send(.data(data))
     }
 
     public func sendText(_ text: String) async throws {
-        let task = lock.withLock { self.task }
-        guard let task else { throw LiveError.setupTimedOut }
-        try await task.send(.string(text))
+        try await activeTask().send(.string(text))
     }
 
     public func receive() async throws -> Data {
-        let task = lock.withLock { self.task }
-        guard let task else { throw LiveError.setupTimedOut }
+        let task = try activeTask()
         let message: URLSessionWebSocketTask.Message
         do {
             message = try await task.receive()
@@ -108,6 +160,7 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
             guard task.closeCode != .invalid else { throw error }
             throw LiveError.socketClosed(task.closeCode.rawValue)
         }
+        try requireAuthorization()
         switch message {
         case .data(let data):
             return data

@@ -45,9 +45,11 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         }
 
         private let state: Mutex<State>
+        private let receiveError: LiveError?
 
-        init(script: [Data], afterEnd: [Data] = []) {
+        init(script: [Data], afterEnd: [Data] = [], receiveError: LiveError? = nil) {
             state = Mutex(State(inbox: script, afterEnd: afterEnd))
+            self.receiveError = receiveError
         }
 
         var sent: [Data] { state.withLock { $0.sent } }
@@ -90,6 +92,7 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         }
 
         func receive() async throws -> Data {
+            if let receiveError { throw receiveError }
             if receiveIgnoresCancellation {
                 await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                     DispatchQueue.global().async {
@@ -186,27 +189,67 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         XCTAssertEqual(outcome, .completed("Done."))
     }
 
-    func testInvalidSetupRetriesWithoutVocabularyBeforeSendingAudio() async throws {
-        let first = FakeTransport(script: [])
-        first.connectError = LiveError.socketClosed(1007)
-        let second = FakeTransport(script: [setupCompleteFrame()], afterEnd: [finalFrame("Done."), turnCompleteFrame()])
+    private func retryingSession(first: FakeTransport, second: FakeTransport, setup: LiveSetup) -> LiveTranscriptionSession {
         let connections = AsyncStream.makeStream(of: FakeTransport.self)
         connections.continuation.yield(first)
         connections.continuation.yield(second)
         connections.continuation.finish()
-        let session = LiveTranscriptionSession(build: {
+        return LiveTranscriptionSession(build: {
             var iterator = connections.stream.makeAsyncIterator()
             let transport = await iterator.next() ?? first
-            return (transport, GeminiLiveDialect(setup: LiveSetup(customVocabulary: ["term"])))
+            return (transport, GeminiLiveDialect(setup: setup))
         })
+    }
+
+    private func sentSetup(_ socket: FakeTransport) throws -> [String: Any] {
+        let bytes = try XCTUnwrap(socket.sent.first)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        return try XCTUnwrap(root["setup"] as? [String: Any])
+    }
+
+    func testInvalidSetupRetriesWithoutVocabularyBeforeSendingAudio() async throws {
+        let first = FakeTransport(script: [], receiveError: .socketClosed(1007))
+        let second = FakeTransport(script: [setupCompleteFrame()], afterEnd: [finalFrame("Done."), turnCompleteFrame()])
+        let session = retryingSession(first: first, second: second, setup: LiveSetup(customVocabulary: ["term"]))
         session.enqueue(Data([1, 2]))
         try await session.start()
         let outcome = await session.finish(deadline: 1)
         XCTAssertEqual(outcome, .completed("Done."))
-        let setup = try XCTUnwrap(second.sent.first)
-        XCTAssertFalse(String(decoding: setup, as: UTF8.self).contains("customVocabulary"))
+        XCTAssertEqual(first.sentKinds, ["setup"])
+        let setup = try sentSetup(second)
+        XCTAssertEqual(setup["inputAudioTranscription"] as? [String: String], ["mode": "SMART"])
         let bytes = await session.acceptedBytes
         XCTAssertEqual(bytes, 2)
+    }
+
+    func testInvalidSetupRetriesOnlyIfTheLanguageHintWasSent() async throws {
+        let unsupported = ["cy", "si", "ta", "ur"]
+        for mask in 1..<16 {
+            let codes = unsupported.enumerated().compactMap { mask & (1 << $0.offset) == 0 ? nil : $0.element }
+            try await checkLanguageRetry(codes, smart: false, shouldRetry: false)
+        }
+        try await checkLanguageRetry(["en", "fa"], smart: true, shouldRetry: false)
+        try await checkLanguageRetry(["cy", "en", "fa"], smart: false, shouldRetry: true)
+    }
+
+    private func checkLanguageRetry(_ codes: [String], smart: Bool, shouldRetry: Bool) async throws {
+        let first = FakeTransport(script: [], receiveError: .socketClosed(1007))
+        let second = FakeTransport(script: [setupCompleteFrame()])
+        let session = retryingSession(first: first, second: second,
+            setup: LiveSetup(model: "pin", smart: smart, languageCodes: codes))
+        do {
+            try await session.start()
+            await session.abort()
+            XCTAssertTrue(shouldRetry, "\(codes)")
+            let setup = try sentSetup(second)
+            XCTAssertEqual(setup["model"] as? String, "models/pin")
+            XCTAssertEqual(setup["inputAudioTranscription"] as? [String: String], ["mode": "VERBATIM"])
+        } catch LiveError.socketClosed(1007) {
+            XCTAssertFalse(shouldRetry, "\(codes)")
+            XCTAssertTrue(second.sent.isEmpty)
+        }
+        let original = try XCTUnwrap(sentSetup(first)["inputAudioTranscription"] as? [String: Any])
+        XCTAssertEqual(original["languageCodes"] as? [String], shouldRetry ? ["en-US", "fa-IR"] : nil)
     }
 
     func testCleanSessionCompletesWithFinalText() async throws {
@@ -325,6 +368,23 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         XCTAssertEqual(LiveProtocol.decode(snakeGeneration), [.turnComplete])
     }
 
+    func testMalformedFinalNeverClearsOrCompletesEitherMode() {
+        for (root, field, end) in [("serverContent", "inputTranscription", "turnComplete"),
+                                   ("server_content", "input_transcription", "turn_complete")] {
+            for smart in [false, true] {
+                let invalid: [Any] = [NSNull(), 7, "words", ["text": NSNull()], ["text": 7],
+                                      ["text": ["value": "words"]], ["text": ["words"]]]
+                for input in invalid {
+                    let data = frame([root: [field: input, end: true]])
+                    let events = LiveProtocol.decode(data, smart: smart)
+                    guard events.count == 1, case .failed = events[0] else {
+                        return XCTFail("Accepted \(input) as \(events)")
+                    }
+                }
+            }
+        }
+    }
+
     func testDecodeIgnoresFalseFlagsAndUnknownFrames() {
         XCTAssertEqual(LiveProtocol.decode(frame(["serverContent": ["turnComplete": false]])), [])
         XCTAssertEqual(LiveProtocol.decode(frame(["usageMetadata": ["totalTokenCount": 3]])), [])
@@ -438,15 +498,31 @@ final class LiveTranscriptionSessionTests: XCTestCase {
         } catch {}
     }
 
-    func testServerErrorEnvelopeIsRefused() async {
-        let transport = FakeTransport(script: [frame(["error": ["message": "API key not valid"]])])
+    func testServerErrorEnvelopeIsRefusedWithoutEchoingProviderDetails() async {
+        let marker = "sensitive-live-echo"
+        let response = frame(["error": ["message": marker, "code": marker, "status": marker]])
+        let transport = FakeTransport(script: [response])
         let session = makeSession(transport)
         do {
             try await session.start(setupTimeout: 1.0)
             XCTFail("an error envelope during setup must throw")
         } catch {
-            XCTAssertEqual(error as? LiveError, .refused("API key not valid"))
+            guard case LiveError.refused(let detail) = error else { return XCTFail("Expected a live refusal") }
+            XCTAssertFalse(detail.contains(marker))
         }
+    }
+
+    func testServerErrorDuringGraceDisqualifiesThePrefixWithoutEchoingDetails() async throws {
+        let marker = "sensitive-live-echo"
+        let transport = FakeTransport(script: [setupCompleteFrame()], afterEnd: [
+            finalFrame("prefix"), turnCompleteFrame(), frame(["error": ["message": marker]]),
+        ])
+        let session = makeSession(transport)
+        try await session.start()
+        guard case .unusable(let reason) = await session.finish(deadline: 1) else {
+            return XCTFail("Accepted the prefix")
+        }
+        XCTAssertFalse(reason.contains(marker))
     }
 
     func testNoFinalBeforeDeadlineIsUnusable() async throws {
@@ -640,6 +716,64 @@ final class LiveTranscriptionSessionTests: XCTestCase {
             XCTFail("a closed transport must not connect")
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+    }
+
+    func testGeminiRejectsMissingOrRevokedCredentialsBeforeOpeningASocket() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://gateway.invalid"))
+        for (key, authorized) in [("", true), (" \t\n", true), ("fixture", false)] {
+            let socket = WebSocketTransport(endpoint: endpoint, apiKey: { key }, isAuthorized: { authorized })
+            defer { socket.close() }
+            do {
+                try await socket.connect()
+                XCTFail("Dispatched an unauthorized handshake")
+            } catch {
+                XCTAssertEqual(error as? TranscriptionError, .auth)
+            }
+        }
+    }
+
+    func testGeminiRevocationRejectsEveryFrameWithoutReadingTheKey() async {
+        let socket = WebSocketTransport(apiKey: {
+            XCTFail("A frame must not read the key")
+            return "fixture"
+        }, isAuthorized: { false })
+        defer { socket.close() }
+        for frame in [LiveFrame.text("setup"), .binary(Data([1, 2]))] {
+            do {
+                try await socket.send(frame)
+                XCTFail("Accepted an unauthorized frame")
+            } catch {
+                XCTAssertEqual(error as? TranscriptionError, .auth)
+            }
+        }
+    }
+
+    func testGeminiHandshakeRedirectsRequireTheOriginalSecureOriginAndCurrentAuthorization() async throws {
+        let source = try XCTUnwrap(URL(string: "wss://gateway.example:8443/prefix/ws"))
+        var original = URLRequest(url: source)
+        original.setValue("fixture", forHTTPHeaderField: "x-goog-api-key")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        // Supply redirect decisions to a suspended task. Nothing hits the network.
+        let task = session.webSocketTask(with: original)
+        for status in [302, 307, 308] {
+            for (target, authorized, allowed) in [
+                ("wss://other.example:8443/ws", true, false),
+                ("wss://gateway.example/ws", true, false),
+                ("ws://gateway.example:8443/ws", true, false),
+                ("wss://gateway.example:8443/ws", false, false),
+                ("wss://gateway.example:8443/ws", true, true),
+            ] {
+                let delegate = GeminiLiveRedirects(isAuthorized: { authorized })
+                let redirect = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: status,
+                    httpVersion: nil, headerFields: ["Location": target]))
+                let url = try XCTUnwrap(URL(string: target))
+                let next = await delegate.urlSession(session, task: task, willPerformHTTPRedirection: redirect,
+                                                     newRequest: URLRequest(url: url))
+                XCTAssertEqual(next?.url, allowed ? url : nil, "HTTP \(status) to \(target)")
+                XCTAssertEqual(next?.value(forHTTPHeaderField: "x-goog-api-key"), allowed ? "fixture" : nil)
+            }
         }
     }
 

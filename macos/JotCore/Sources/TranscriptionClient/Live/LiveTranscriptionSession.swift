@@ -18,6 +18,9 @@ import Foundation
 /// exercised against a scripted fake with no network: setup timeout, mid-stream
 /// drop, clean finish, server goAway, double-abort.
 public protocol LiveTransport: AnyObject, Sendable {
+    /// Also checked while waiting for the last reply, when there are no
+    /// further writes to notice a revoked credential.
+    var isAuthorized: Bool { get }
     func connect() async throws
     /// A binary frame.
     func send(_ data: Data) async throws
@@ -29,6 +32,8 @@ public protocol LiveTransport: AnyObject, Sendable {
 }
 
 public extension LiveTransport {
+    var isAuthorized: Bool { true }
+
     func sendText(_ text: String) async throws {
         try await send(Data(text.utf8))
     }
@@ -72,6 +77,13 @@ public enum LiveOutcome: Equatable, Sendable {
 ///    drains the ring completely before it acts on one.
 public actor LiveTranscriptionSession {
 
+    struct FinishClock: Sendable {
+        var now: @Sendable () -> ContinuousClock.Instant = { .now }
+        var sleepUntil: @Sendable (ContinuousClock.Instant) async -> Void = {
+            try? await Task.sleep(until: $0, clock: .continuous)
+        }
+    }
+
     private enum Command: Sendable {
         case pcmAvailable
         case endActivity
@@ -100,6 +112,7 @@ public actor LiveTranscriptionSession {
     private var activityEndFlushed = false
     /// The server's end-of-turn, received after activityEnd.
     private var turnEnded = false
+    private let clock: FinishClock
     private var waitForInputUntil: ContinuousClock.Instant?
     private var closed = false
     /// We ended it — `abort()`, or `finish()` before the handshake landed — as
@@ -121,6 +134,10 @@ public actor LiveTranscriptionSession {
         self.init(transport: transport, dialect: dialect, build: nil, ring: ring)
     }
 
+    init(transport: LiveTransport, dialect: any LiveDialect, clock: FinishClock) {
+        self.init(transport: transport, dialect: dialect, build: nil, ring: PCMRing(), clock: clock)
+    }
+
     /// Defers constructing the transport and dialect until `start()`, so
     /// asynchronous inputs (like screen vocabulary hints) can resolve while
     /// audio already accumulates in `ring` — never delaying mic start.
@@ -135,8 +152,10 @@ public actor LiveTranscriptionSession {
         transport: LiveTransport?,
         dialect: (any LiveDialect)?,
         build: (@Sendable () async -> (transport: LiveTransport, dialect: any LiveDialect))?,
-        ring: PCMRing
+        ring: PCMRing,
+        clock: FinishClock = FinishClock()
     ) {
+        self.clock = clock
         self.transport = transport
         self.dialect = dialect
         self.buildSession = build
@@ -177,26 +196,30 @@ public actor LiveTranscriptionSession {
             do {
                 try await handshake(setupTimeout: setupTimeout)
             } catch LiveError.socketClosed(1007) {
-                // Invalid setup (Gemini API errors, 2026-12-25). No PCM has
+                // Invalid setup (Gemini API errors, 2026-12-30). No PCM has
                 // left the ring yet. Retry only once, without optional hints.
                 guard !closed, !didSetup, let buildSession,
                       let gemini = dialect as? GeminiLiveDialect,
-                      !gemini.setup.customVocabulary.isEmpty || (!gemini.setup.smart && !gemini.setup.languageCodes.isEmpty)
+                      let setup = gemini.setup.withoutHints
                 else { throw LiveError.socketClosed(1007) }
                 transport?.close()
                 let retry = await buildSession()
                 guard !closed else { retry.transport.close(); throw LiveError.abandoned }
                 transport = retry.transport
-                var setup = gemini.setup
-                setup.customVocabulary = []
-                setup.languageCodes = []
                 dialect = GeminiLiveDialect(setup: setup)
                 try await handshake(setupTimeout: setupTimeout)
             }
         } catch {
             let ours = abandoned
             close()
-            throw ours ? LiveError.abandoned : error
+            if ours { throw LiveError.abandoned }
+            // The coordinator logs handshake failures. Never pass along a
+            // gateway URL, response body or transport error description.
+            if isGemini, !(error is LiveError), !(error is CancellationError),
+               (error as? TranscriptionError) != .auth {
+                throw LiveError.refused("Gemini live connection failed")
+            }
+            throw error
         }
     }
 
@@ -293,7 +316,7 @@ public actor LiveTranscriptionSession {
                     try await transport.send(dialect.audioFrame(chunk))
                     ring.markAccepted(chunk.count)
                 } catch {
-                    recordFailure("send failed: \(error)")
+                    recordFailure(isGemini ? "send failed" : "send failed: \(error)")
                     return
                 }
             }
@@ -307,7 +330,7 @@ public actor LiveTranscriptionSession {
                 } catch {
                     // A reply may beat the send continuation. Only late receive
                     // errors are harmless once the server has ended its turn.
-                    if failure == nil { failure = "activityEnd failed: \(error)" }
+                    recordFailure(isGemini ? "activityEnd failed" : "activityEnd failed: \(error)")
                 }
                 return
             }
@@ -338,8 +361,14 @@ public actor LiveTranscriptionSession {
                         accumulatedPartial = ""
                         latestPartial = ""
                         if turnEnded, isGemini {
-                            waitForInputUntil = .now + TimeoutPolicy.geminiInputGrace
+                            waitForInputUntil = clock.now() + TimeoutPolicy.geminiInputGrace
                         }
+                    case .turnPending:
+                        // A generation flag may already have started grace.
+                        // Only a new completion can restart it, and the
+                        // original finish deadline still applies.
+                        turnEnded = false
+                        waitForInputUntil = nil
                     case .turnComplete:
                         // Only an end-of-turn for OUR activityEnd counts. One that
                         // arrives earlier ends some other turn, and taking it
@@ -351,7 +380,7 @@ public actor LiveTranscriptionSession {
                         // A final alongside the flag can still be a prefix.
                         // This bounds the wait, not the server's possible lateness.
                         if isGemini {
-                            waitForInputUntil = .now + TimeoutPolicy.geminiInputGrace
+                            waitForInputUntil = clock.now() + TimeoutPolicy.geminiInputGrace
                         }
                     case .goAway:
                         // Live session management, 2026-12-25. A drain
@@ -360,23 +389,25 @@ public actor LiveTranscriptionSession {
                         recordFailure("server sent goAway")
                         return
                     case .failed(let why):
-                        recordFailure(why)
+                        // A malformed Gemini final during grace disqualifies
+                        // even a turn that appeared complete.
+                        if isGemini || !turnEnded { recordFailure(why) }
                         return
                     case .setupComplete:
                         continue
                     }
                 }
             } catch {
-                if !closed { recordFailure("receive failed: \(error)") }
+                // A disconnect after completion doesn't invalidate the text.
+                if !closed, !turnEnded {
+                    recordFailure(isGemini ? "receive failed" : "receive failed: \(error)")
+                }
                 return
             }
         }
     }
 
-    /// A disconnect following the completion signal doesn't invalidate
-    /// already delivered text. Earlier failures disqualify the session.
     private func recordFailure(_ why: String) {
-        guard !turnEnded else { return }
         if failure == nil { failure = why }
     }
 
@@ -398,7 +429,7 @@ public actor LiveTranscriptionSession {
     /// user's own Esc as live mode failing.
     public func finish(deadline: TimeInterval = TimeoutPolicy.liveFinal) async -> LiveOutcome {
         // Swift ContinuousClock (2026-12-25) includes sleep and ignores wall-clock changes.
-        let expiry = ContinuousClock.now + .seconds(deadline)
+        let expiry = clock.now() + .seconds(deadline)
         if abandoned { return .cancelled }
         guard didSetup else {
             // Let go while still connecting: nothing went wrong with live mode,
@@ -415,20 +446,22 @@ public actor LiveTranscriptionSession {
 
         // The end send and the final reply can land in either order. A turn
         // can contain several finals, so the first final alone is only a prefix.
-        while failure == nil, !closed, !Task.isCancelled {
-            let now = ContinuousClock.now
+        while failure == nil, !closed, !Task.isCancelled, transport?.isAuthorized == true {
+            let now = clock.now()
             guard now < expiry else { break }
             if activityEndFlushed, turnEnded, waitForInputUntil.map({ $0 <= now }) ?? true { break }
             let poll = now + .milliseconds(activityEndFlushed ? 30 : 20)
-            try? await Task.sleep(until: min(poll, expiry), clock: .continuous)
+            await clock.sleepUntil(min(poll, expiry))
         }
         let cancelled = abandoned || Task.isCancelled
+        let authorized = transport?.isAuthorized == true
         close()
 
         if cancelled { return .cancelled }
+        guard authorized else { return .unusable("live authorization changed") }
         if let failure { return .unusable(failure) }
         guard activityEndFlushed else { return .unusable("activityEnd never flushed") }
-        guard turnEnded, ContinuousClock.now < expiry else { return .unusable("no final transcript before deadline: turn never completed") }
+        guard turnEnded, clock.now() < expiry else { return .unusable("no final transcript before deadline: turn never completed") }
         if ring.didDrop { return .unusable("dropped \(ring.droppedChunks) chunks — stream is truncated") }
 
         let joined = dialect?.joinFinals(finals) ?? LiveProtocol.joinFinals(finals)

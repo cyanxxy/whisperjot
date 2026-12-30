@@ -26,18 +26,21 @@ protocol PasteboardStore: AnyObject {
     func readItems() -> [PasteInserter.ItemData]
     /// clearContents + write; an empty array leaves the pasteboard empty.
     @discardableResult
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool
     /// clearContents + one item whose `.string` is a promise: `text` is handed
     /// over only when some process asks for it, and `onRead` fires then. Once,
     /// at most — the pasteboard keeps the answer, so later readers are silent.
     /// Nil if writing failed. False when the text had to be written outright instead: it is on the
     /// pasteboard all the same, and `onRead` will never fire.
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool?
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData], onRead: @escaping @MainActor () -> Void) -> Bool?
 }
 
 extension PasteboardStore {
-    func replaceContents(with items: [PasteInserter.ItemData]) {
-        replaceContents(with: items, ifUnchangedSince: nil)
+    @discardableResult
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int? = nil) -> Bool {
+        replaceContents(with: items, ifUnchangedSince: expected, restoringOnFailure: [])
     }
 }
 
@@ -76,7 +79,8 @@ final class SystemPasteboard: PasteboardStore {
     }
 
     @discardableResult
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool {
         // AppKit NSPasteboard.changeCount / clearContents (2026-12-25)
         // are separate operations. Another process can still copy between them.
         var prepared: [NSPasteboardItem] = []
@@ -87,15 +91,11 @@ final class SystemPasteboard: PasteboardStore {
             }
             prepared.append(item)
         }
-        if let expected, pasteboard.changeCount != expected { return false }
-        pasteboard.clearContents()
-        promise = nil
-        // NSPasteboard.writeObjects reports acceptance separately from preparing
-        // the item or registering a provider (AppKit reference, 2026-12-27).
-        return prepared.isEmpty || pasteboard.writeObjects(prepared)
+        return commit(prepared, ifUnchangedSince: expected, promise: nil, restoringOnFailure: snapshot)
     }
 
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool? {
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData], onRead: @escaping @MainActor () -> Void) -> Bool? {
         let expected = pasteboard.changeCount
         let promise = PromisedText(text, onRead: onRead)
         let promised = NSPasteboardItem()
@@ -108,14 +108,25 @@ final class SystemPasteboard: PasteboardStore {
             Log.insertion.error("the pasteboard refused the promise — writing the text outright")
             guard promised.setString(text, forType: .string) else { return nil }
         }
-        guard pasteboard.changeCount == expected else { return nil }
-        pasteboard.clearContents()
-        self.promise = isPromise ? promise : nil
-        guard pasteboard.writeObjects([promised]) else {
-            self.promise = nil
-            return nil
-        }
+        guard commit([promised], ifUnchangedSince: expected, promise: isPromise ? promise : nil,
+                     restoringOnFailure: snapshot) else { return nil }
         return isPromise
+    }
+
+    private func commit(_ prepared: [NSPasteboardItem], ifUnchangedSince expected: Int?,
+                        promise: PromisedText?, restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool {
+        if let expected, pasteboard.changeCount != expected { return false }
+        let cleared = pasteboard.clearContents()
+        self.promise = promise
+        if prepared.isEmpty || pasteboard.writeObjects(prepared) { return true }
+        self.promise = nil
+        // AppKit changeCount and writeObjects (2026-12-30). A failed write
+        // can leave an empty board, or another app may already own it.
+        if !snapshot.isEmpty, pasteboard.changeCount == cleared,
+           !replaceContents(with: snapshot, ifUnchangedSince: cleared, restoringOnFailure: []) {
+            Log.insertion.error("Couldn’t restore the clipboard after a refused write")
+        }
+        return false
     }
 }
 
@@ -273,14 +284,7 @@ public final class PasteInserter {
     public func paste(_ text: String) async -> Result {
         cancelPendingWork()
         let expected = pasteboard.changeCount
-        let snapshot: [ItemData]
-        if let pending, pasteboard.changeCount == pending.changeCount {
-            // Our previous transcript is still what's on the clipboard and its
-            // restore never ran: the user's real clipboard is the one it held.
-            snapshot = pending.snapshot
-        } else {
-            snapshot = Self.userItems(pasteboard.readItems())
-        }
+        let snapshot = userClipboard(at: expected)
         pending = nil
 
         var item: ItemData = [:]
@@ -292,7 +296,7 @@ public final class PasteInserter {
             return await pasteAwaitingRead(text, markers: item, snapshot: snapshot)
         }
         item[.string] = Data(text.utf8)
-        guard pasteboard.replaceContents(with: [item], ifUnchangedSince: expected),
+        guard pasteboard.replaceContents(with: [item], ifUnchangedSince: expected, restoringOnFailure: snapshot),
               let ourChangeCount = ownedRevision(item) else { return .interrupted }
 
         // No settle sleep: writeObjects commits synchronously (changeCount has
@@ -315,7 +319,8 @@ public final class PasteInserter {
     /// off whether anything asked for it.
     private func pasteAwaitingRead(_ text: String, markers: ItemData, snapshot: [ItemData]) async -> Result {
         let read = ReadWait()
-        guard let promised = pasteboard.replaceContents(with: markers, promising: text, onRead: { read.settle(.read) }),
+        guard let promised = pasteboard.replaceContents(with: markers, promising: text, restoringOnFailure: snapshot,
+                                                       onRead: { read.settle(.read) }),
               let ourChangeCount = ownedRevision(markers) else { return .interrupted }
         awaitedRead = read
 
@@ -365,7 +370,7 @@ public final class PasteInserter {
             // and restores it, and `restoreNow` gives it back at quit.
             var item = markers
             item[.string] = Data(text.utf8)
-            guard pasteboard.replaceContents(with: [item], ifUnchangedSince: ourChangeCount),
+            guard pasteboard.replaceContents(with: [item], ifUnchangedSince: ourChangeCount, restoringOnFailure: pending.snapshot),
                   let revision = ownedRevision(item) else { return .interrupted }
             self.pending = PendingRestore(snapshot: pending.snapshot, changeCount: revision)
             return .unread
@@ -441,14 +446,22 @@ public final class PasteInserter {
     /// managers don't archive transcripts (audit L22).
     @discardableResult
     public func copyOnly(_ text: String, replacingPending: Bool = false) -> Bool {
+        guard !text.isEmpty else { return false }
         let revision = pasteboard.changeCount
         if replacingPending && pending?.changeCount != revision { return false }
+        let snapshot = userClipboard(at: revision)
         cancelPendingWork()
         pending = nil
         var item: ItemData = [:]
         item[.string] = Data(text.utf8)
         item[Self.transientType] = Data()
-        return pasteboard.replaceContents(with: [item], ifUnchangedSince: revision)
+        return pasteboard.replaceContents(with: [item], ifUnchangedSince: revision, restoringOnFailure: snapshot)
+    }
+
+    private func userClipboard(at revision: Int) -> [ItemData] {
+        // A previous paste may still be holding the user's original items.
+        if let pending, revision == pending.changeCount { return pending.snapshot }
+        return Self.userItems(pasteboard.readItems())
     }
 
     // MARK: - Plumbing

@@ -1535,6 +1535,66 @@ extension DictationCoordinatorTests {
         }
     }
 
+    func testLastResultFollowsEditsAndDeletionButNeverAnotherSession() async throws {
+        let c = makeCoordinator()
+        let db = try HistoryStore(databaseURL: sandbox.appendingPathComponent("index"))
+        c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+        c.handle(.begin)
+        await pump()
+        c.handle(.finalize)
+        await settle()
+        let row = try XCTUnwrap(db.records().first)
+        XCTAssertTrue(db.updateTranscript(of: row, to: "corrected"))
+        XCTAssertEqual(c.lastResult, "corrected")
+        guard case .delivered(.inserted) = await c.pasteLast(in: DictationContext()) else {
+            return XCTFail("Expected manual delivery")
+        }
+        XCTAssertEqual(inserter.insertedText, "corrected")
+        XCTAssertEqual(inserter.allowedSubmit, false)
+        XCTAssertTrue(db.delete(id: row.id, removeFolder: true))
+        XCTAssertNil(c.lastResult)
+        try FileManager.default.createDirectory(at: row.folderURL, withIntermediateDirectories: true)
+        var other = SessionMeta(id: UUID(), startedAt: Date(), status: .inserted)
+        other.cleanedTranscript = "different session"
+        XCTAssertTrue(other.write(to: row.folderURL))
+        XCTAssertNil(c.lastResult)
+    }
+
+    func testManualPasteIsUnavailableWhileRecordingOrQuitting() async {
+        let c = makeCoordinator()
+        guard case .unavailable = await c.pasteLast(in: DictationContext()) else { return XCTFail() }
+        c.handle(.begin)
+        await pump()
+        guard case .busy = await c.pasteLast(in: DictationContext()) else { return XCTFail() }
+        c.handle(.finalize)
+        await settle()
+        c.beginTermination()
+        guard case .busy = await c.pasteLast(in: DictationContext()) else { return XCTFail() }
+        XCTAssertEqual(inserter.allowedSubmit, true)
+    }
+
+    func testLastResultSurvivesRefusedTranscriptWritesUntilARepairOrDeletion() async throws {
+        let c = makeCoordinator()
+        c.handle(.begin)
+        await pump()
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        let metaURL = FileLayout.metaJSON(in: folder)
+        let fm = FileManager.default
+        var meta = try XCTUnwrap(SessionMeta.read(from: folder))
+        // A directory in place of the file refuses every atomic replacement.
+        try fm.removeItem(at: metaURL)
+        try fm.createDirectory(at: metaURL, withIntermediateDirectories: false)
+        c.handle(.finalize)
+        await settle()
+        XCTAssertEqual(c.lastResult, "clean")
+        try fm.removeItem(at: metaURL)
+        meta.cleanedTranscript = "rescued"
+        XCTAssertTrue(meta.write(to: folder))
+        XCTAssertEqual(c.lastResult, "rescued")
+        try fm.removeItem(at: folder)
+        XCTAssertNil(c.lastResult)
+    }
+
     func testCancellationIsManualOnlyEvenBeforeStopCompletes() async throws {
         let c = makeCoordinator()
         capture.result = AudioCaptureResult(framesWritten: 192000, durationSeconds: 12)

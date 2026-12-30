@@ -5,65 +5,49 @@ how the app handles the supplied text. They cannot estimate how frequently
 a particular speech model produces it. No model is downloaded and no
 request goes to a real service.
 
-## Mac local cleanup can change a negative value
+## Mac local cleanup preserves the leading sign
 
-Give a local recognizer the scripted result `-17 degrees. Subtitles by Amara.org`.
-The expected transcript is `-17 degrees.`. In both the local batch and live
-replays the insertion spy receives `17 degrees.`. The raw and cleaned fields
-in History both lose the sign. Rebuilding the index still shows the
-positive value.
-
+A scripted local recognition of `-17 degrees. Subtitles by Amara.org`
+previously delivered `17 degrees.` to insertion and both History fields.
 [LocalTranscriptHygiene.strip](../../macos/JotCore/Sources/FormattingPipeline/LocalTranscriptHygiene.swift)
-finds the start of the credit correctly. It then trims the join punctuation
-from both ends of the retained text. An ASCII hyphen at the start is in
-that character set. A mathematical minus sign (U+2212) is outside the set.
+now removes join punctuation only at the end of the retained prefix.
 Both the [batch wrapper](../../macos/JotCore/Sources/TranscriptionClient/Engines/EngineTranscriptionService.swift)
 and [live reconciliation](../../macos/JotCore/Sources/SessionCoordinator/LiveTranscribing.swift)
 run this cleanup before returning the raw transcript.
 
 The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/TranscriptVerificationTests.swift)
-exercise 13 credits, eight prefixes, four joins and two case forms. Of 832
-inputs, 264 changed the spoken prefix. These are all three ASCII
-hyphen-prefixed samples across the 11 long credits, four joins and two
-case forms. All 13 whole-credit and 13 non-final-credit checks and all
-169 ordered pairs of credit phrases behaved as specified. The two
-scripted paths also check a positive number and a mathematical minus as
-controls. The live fixture supplies matching accepted-byte and frame
-counts. The batch fixture wraps test text in the production local engine
-wrapper. Neither test runs native inference.
+exercise 13 credits, eight prefixes, four joins and two case forms. The
+old two-sided trim changed 264 of 832 inputs. The tests require all
+prefixes to survive and check whole credits, non-final credits and 169
+ordered pairs. Batch and live replays check ASCII hyphen, mathematical
+minus and positive values at insertion and after rebuilding History.
 
-## Mac preview can disagree with the inserted value
+## Mac preview fidelity
 
 [TranscriptDiff.removals](../../macos/JotCore/Sources/FormattingPipeline/TranscriptDiff.swift)
-is meant to animate only deletions. The [coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
-publishes the segments from an interim transcript and the final words.
-[CorrectionView](../../macos/App/Sources/HUD/CorrectionView.swift) collapses the
-cut segments and uses the joined surviving text as its accessibility label.
+checks the text left after the animation against the final words.
+[CorrectionView](../../macos/App/Sources/HUD/CorrectionView.swift) also uses
+that surviving text as its accessibility label. Previously seven of twelve
+replacement or addition cases showed misleading text. For example, the
+preview could show `use 50` for `use 50 %` or `use C++` for `use C#`.
 
-For example, the interim text is `um use 50` and the final text is
-`use 50 %`. The insertion spy and History receive the correct final text.
-The surviving segments read `use 50`. A standalone percent sign has
-no letters or numbers, so the comparison ignores it. The comparison
-also ignores punctuation inside nonnumeric identifiers, allowing the
-surviving segments to read `use C++` while the inserted string is `use C#`.
-
-Seven of twelve replacement or addition cases produced a misleading
-projection. Five involved separate symbols and two involved identifiers.
-The other five suppressed the animation, including a change from
-`1.50` to `150`. Four ordinary filler removals showed the intended words.
-The check observes the segments during insertion. Actual SwiftUI display
-depends on publication timing and the user's motion settings. It does
-not measure rendered pixels or VoiceOver output.
+Word alignment still ignores punctuation. The separate display check
+keeps standalone symbols and punctuation inside identifiers, while
+allowing changes in case, spacing and sentence punctuation. A mismatch
+skips the animation. The [coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
+still supplies the full final transcript. Either input exceeding 4,096
+UTF-8 bytes or 256 tokens also skips animation to bound work on the UI
+thread. The replay checks segments during insertion for twelve changes
+and four filler-only controls. It does not measure pixels or VoiceOver.
 
 ### Leading whitespace in the diff helper
 
-In 100 of 125 whitespace combinations, joining the runs did not reproduce
-the verbatim input. Every failure had leading whitespace before the first
-word. The tokenizer encounters an empty word and no previous token, then
-clears the whitespace. This is a component-level violation of its raw
-round-trip contract. The cloud [live receive loop](../../macos/JotCore/Sources/TranscriptionClient/Live/LiveTranscriptionSession.swift)
-already trims the preview. The check does not demonstrate loss of an
-inserted word through this path.
+Previously 100 of 125 combinations lost leading whitespace. The first
+token now owns the leading whitespace, and each word keeps its trailing
+whitespace. Joining the runs must reproduce the original UTF-8 bytes.
+This checks the display helper in isolation. The cloud
+[live receive loop](../../macos/JotCore/Sources/TranscriptionClient/Live/LiveTranscriptionSession.swift)
+already trims the preview.
 
 ## Windows optional cleanup can change meaning
 
@@ -109,7 +93,7 @@ occurrence while dropping another delivered the changed assertion.
 
 ## What the proof covers
 
-[prove.py](prove.py) checks 15 arithmetic obligations, four negative
+[prove.py](prove.py) checks 16 arithmetic obligations, four negative
 controls and two witnesses with Z3.
 
 - **Ordered alignment.** A common subsequence can skip either first token
@@ -127,7 +111,8 @@ controls and two witnesses with Z3.
   with an empty key. All 132,496 pairs matched an optimal ordered
   subsequence and produced the expected coalesced runs.
 - **Cleanup.** The suffix checks assume the credit has been matched. They
-  classify the short-credit rule and the effect of trimming both ends.
+  check the short-credit rule and trailing trim, retaining the old
+  two-sided trim as a counterexample.
   The gate checks assume no answer-pattern or self-reference rejection
   and no explicit self-correction. They reason about exact integer token
   counts and set membership, without modeling arbitrary natural language.
@@ -141,13 +126,12 @@ controls and two witnesses with Z3.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each command below from the root. The
-symbolic checks should pass. The native tests currently report the five
-issues above.
+symbolic checks should pass. The Mac regression tests should pass.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \
   python -m verification.text.prove
-JOT_VERIFY=1 ./macos/scripts/test.sh --filter 'TranscriptVerificationTests|TextPipelineVerificationTests'
+JOT_VERIFY=1 ./macos/scripts/test.sh --filter 'TranscriptDiffTests|TranscriptVerificationTests|TextPipelineVerificationTests'
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
   --filter-class '*CleanupVerificationTests' --minimum-expected-tests 3)
 ```

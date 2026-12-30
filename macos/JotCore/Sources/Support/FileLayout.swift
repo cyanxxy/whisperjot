@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Darwin
 import Foundation
 import Synchronization
 
@@ -38,6 +39,25 @@ public enum FileLayout {
 
     public static var recordingsRoot: URL {
         appSupportRoot.appendingPathComponent("recordings", isDirectory: true)
+    }
+
+    /// Hold until process exit. The file lives beside the data folder so the
+    /// first launch can still move a legacy folder into place. Never unlink
+    /// it while locked, or the next process could lock a different inode.
+    public static func acquireInstanceLock() throws -> FileHandle? {
+        let root = appSupportRoot
+        let parent = root.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let lock = parent.appendingPathComponent(".\(root.lastPathComponent).lock")
+        // Darwin open(2) and Foundation FileHandle, checked 2026-12-30.
+        // O_EXLOCK claims ownership atomically, including after a crash.
+        let descriptor = open(lock.path, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            let code = errno
+            if code == EWOULDBLOCK { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
     /// Shared timestamp format for session folder names (`yyyyMMdd-HHmmss-<id>`).
@@ -74,6 +94,25 @@ public enum FileLayout {
     }
 
     public static func audioCAF(in folder: URL) -> URL { folder.appendingPathComponent("audio.caf") }
+
+    enum AudioAvailability { case available, missing, unreadable }
+
+    // Foundation URLResourceValues and CocoaError (2026-12-30). A failed
+    // metadata read must not permanently remove a recording from the queue.
+    static func audioAvailability(in folder: URL) -> AudioAvailability {
+        do {
+            let values = try audioCAF(in: folder).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            return values.isRegularFile == true && (values.fileSize ?? 0) > 0 ? .available : .unreadable
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return .missing
+        } catch {
+            return .unreadable
+        }
+    }
+
+    public static func hasAudio(in folder: URL) -> Bool {
+        audioAvailability(in: folder) == .available
+    }
 
     /// Duration estimate from CAF byte size (16kHz mono Int16 ≈ 32,000 B/s) — for
     /// crash-recovered sessions whose meta never got a duration (audit #7).

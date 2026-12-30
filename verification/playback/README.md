@@ -1,7 +1,7 @@
 # History playback and actions during refresh
 
-The Mac detail sheet can lose its Stop button while a clip is active and
-can leave playback errors unexplained. On Windows, a cached History row
+The Mac detail sheet keeps Stop available during playback and reports
+playback failures inline. On Windows, a cached History row
 can still copy deleted words or name an outdated Retry destination. The
 [Windows page](../../windows/src/WhisperJot.App/Pages/HistoryPage.xaml)
 has Copy, Fix, Retry and Delete. It has no playback command.
@@ -11,23 +11,16 @@ no real clipboard is read or written, and no service receives a request.
 
 ## Mac playback during retention
 
-Open a retained recording and press Play Audio. Let an audio sweep
-remove the file and re-evaluate the detail sheet. The
-[audio button](../../macos/App/Sources/Windows/HistoryWindow.swift)
-checks for a file *before* checking the player's state. It shows
-“Audio removed by retention policy” with no Stop action, even though
-the controller still owns an active player. Dismissing the sheet stops
-it. This checks control availability, without assuming that every
-decoder continues playing after removal.
-
-The [probe](Playback.swift) checks two-day-old complete and partial
-recordings under Never, Forever, one day and seven days. It runs the
-[production sweep](../../macos/JotCore/Sources/HistoryStore/RetentionPolicy.swift)
-before Play, during playback or after completion. Of 24 cases, three
-removed Stop while the simulated device was playing. These were Never
-with complete words and the one-day setting with either kind of text.
-In all nine cases that removed the file, an already opened AVAudioFile
-reader still read all 16,000 frames. The original transcript survived.
+The [audio button](../../macos/App/Sources/Windows/HistoryWindow.swift)
+keeps Stop visible as long as the sheet owns a player, even if a sweep
+removes its file. After stopping, a missing or empty file shows “Audio
+unavailable”. The [probe](Playback.swift) checks two-day-old complete
+and partial recordings under Never, Forever, one day and seven days. It
+runs the [production sweep](../../macos/JotCore/Sources/HistoryStore/RetentionPolicy.swift)
+before Play, during playback or after completion. Stop remained available
+through all active cases in the 24 schedules. In all nine cases that
+removed the file, an already opened AVAudioFile reader still read all
+16,000 frames. The original transcript survived.
 
 In a separate test, 16 deletion schedules combined a successful folder
 move or a refused deletion, active playback or three kinds of pending
@@ -36,36 +29,23 @@ stopped in all 16. The probe executes the production folder move on the
 success path and substitutes for index writes. It explicitly delivers
 the SwiftUI [disappearance callback](https://developer.apple.com/documentation/swiftui/view/ondisappear%28perform%3A%29).
 
-## Playback failures have no visible explanation
+## Playback failure and callback lifetime
 
-The player ignores a thrown initializer error and a false result from
-[play()](https://developer.apple.com/documentation/avfaudio/avaudioplayer/play%28%29).
+An initializer error, a false result from
+[play()](https://developer.apple.com/documentation/avfaudio/avaudioplayer/play%28%29),
+an unsuccessful finish and a decoding error all show “Couldn’t play audio”.
+The probe checks the rendered error separately from the available Play
+action and checks that starting again or switching rows clears it. An
+empty CAF supplies no Play action. The native initializer also rejects it.
+
 The [delegate](https://developer.apple.com/documentation/avfaudio/avaudioplayerdelegate)
-clears state on both successful and unsuccessful completion and on a
-decoding error. In all four injected failures, the sheet returned to
-the same Play Audio label as after normal completion, with no error
-message. A zero-byte CAF also remained eligible for Play Audio. The
-actual AVAudioPlayer initializer rejected it in this run.
-
-## Conditional risk from a delayed completion
-
-The controller saves an [ObjectIdentifier](https://developer.apple.com/documentation/swift/objectidentifier)
-and compares it on the main actor. Swift only guarantees that identity
-during the object's lifetime.
-
-1. Complete playback A and queue its callback.
-2. Stop and release A. Start playback B before A's callback runs.
-3. If B receives the same identifier, the old callback clears B's state.
-
-The simulated device reused the identifier in 768 of 768 trials across
-three completion types. A second probe used actual
-[AVAudioPlayer objects](https://developer.apple.com/documentation/avfaudio/avaudioplayer/init%28contentsof%3A%29)
-and the controller's original main-actor task. It substituted only a
-successful start for audible playback and explicitly invoked the finish
-callback. All 128 released-first trials reused the identifier and lost
-the new state on this machine. All 128 controls that retained A through
-B's allocation preserved B. Allocation and callback ordering can vary.
-These counts do not estimate the rate in ordinary use.
+compares live player instances synchronously on the main actor. The
+previous implementation queued an object identifier that could be reused
+after deallocation. The silent device now queues the delegate invocation
+itself to model callbacks already dispatched at Stop. A separate probe
+constructs real AVAudioPlayer instances and substitutes only a silent
+start. It invokes three stale callbacks in 128 trials each, checks the
+replacement remains active without an error, then completes that player.
 
 ## Windows actions before a refresh finishes
 
@@ -109,14 +89,14 @@ a stale button remains clickable.
 
 ## Formal evidence and limits
 
-[model.py](model.py) explores 76 states and 408 transitions with two
+[model.py](model.py) explores 76 states and 428 transitions with two
 recordings, at most two pending delegate messages and distinct player
 identities. It merges equivalent histories and checks every outgoing
 step. [mac.py](mac.py) passes those paths to Swift, compiling the
 production player and SwiftUI button with a silent device and controlled
 callback queue. Each path checks the selected row, files, playback
-ownership, number of pending messages and offscreen control. All 408
-agreed, including the missing Stop state.
+ownership, number of pending messages and offscreen control. All 428
+agreed, including Stop after removal.
 
 | Code | Event |
 | --- | --- |
@@ -127,8 +107,7 @@ agreed, including the missing Stop state.
 | D | Deliver the oldest pending callback |
 | W, U, C | Remove audio, refresh the same row or close the sheet |
 
-The shortest missing Stop trace is `APW`. Keeping Stop visible while
-playing eliminates this violation in the comparison model. Controls
+Requiring a file for Stop reproduces the old failure on `APW`. Controls
 that ignore player identity or skip stop on dismissal fail. [Z3](prove.py)
 checks 16 properties of player identity and generation counters, button
 visibility, ordering of Copy and Delete, and the interval in which the
@@ -139,14 +118,13 @@ unbounded integer counters and immediate model transitions. It does
 not verify hardware output, OS interruptions or arbitrary task delivery.
 
 In disposable source copies, allowing an old completion to clear any
-player broke 24 of 408 Swift transitions. Always enabling a recycled
+player broke 24 of 428 Swift transitions. Always enabling a recycled
 Windows button failed the restoration control.
 
 ## Reproduction
 
 Use `./scripts/verify.sh`, or run the commands below from the repository
-root with the project toolchains. The model and native probes report
-the open issues. The Windows command also covers earlier History tests.
+root with the project toolchains. The model and Mac probe should pass. The Windows command also covers earlier History tests.
 The symbolic checks pass.
 
 ```bash

@@ -35,20 +35,22 @@ def callbacks():
 def controls():
     present, playing, opened, starts, tapped = Bools("present playing opened starts tapped")
     # Visibility at a rendered frame, before the next gesture.
-    stop = And(present, playing)
+    stop = playing
+    old_stop = And(present, playing)
     play = And(present, Not(playing))
     verify("a present file supplies exactly one playback action", present,
            And(Or(stop, play), Not(And(stop, play))))
     verify("file availability is insufficient for stop ownership",
-           And(Not(present), playing), stop, negative=True)
+           And(Not(present), playing), old_stop, negative=True)
     next_playing = If(And(tapped, stop), False, If(And(tapped, play), And(opened, starts), playing))
     verify("pressing Stop clears the active state even if the device would refuse a new start",
-           And(tapped, playing, present), Not(next_playing))
+           And(tapped, playing), Not(next_playing))
     verify("failed play attempt cannot set the active flag",
            And(tapped, play, Or(Not(opened), Not(starts))), Not(next_playing))
     verify("no automatic activation on a missing file", And(Not(present), Not(playing)), Not(next_playing))
+    old_next = If(And(tapped, old_stop), False, playing)
     verify("hiding the only action can leave playback active after a tap",
-           And(tapped, playing, Not(present)), Not(next_playing), negative=True)
+           And(tapped, playing, Not(present)), Not(old_next), negative=True)
 
 
 def history():

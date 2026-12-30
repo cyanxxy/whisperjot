@@ -6,56 +6,36 @@ takes the coordinator's last result when the user chooses the item.
 Windows has a corresponding [Core buffer](../../windows/src/WhisperJot.Core/Session/DictationCoordinator.cs).
 The reviewed Windows UI has History Copy and no Paste Last command.
 
-## What should Paste Last mean?
+## Paste Last on Mac
 
-Two checks use an explicit consistency assumption. Once an edit or a
-successful Retry replaces the latest dictation, Paste Last should use that
-version. Deleting that dictation should make it unavailable. Neither
-check falls back to an older row. The menu label alone does not settle
-whether the product intends a snapshot of the original dictation or the
-current saved version. Delete All has an explicit instruction to clear
-the buffer in both coordinators.
+The menu and optional shortcut in Settings → General call the same action.
+The shortcut has no default binding. The [coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
+resolves the last completed delivery by session ID and folder when the
+action runs. A correction or successful retry replaces the words. Deleting
+the row, replacing the folder with a different session or clearing History
+leaves nothing to paste. The command never selects an earlier row.
 
-### The buffer can keep superseded words
+When neither transcript write succeeds, the coordinator keeps the words
+in memory while the folder exists. A subsequent repair takes precedence.
+This fallback ends at quit. Regular tests exercise refused writes, repair,
+deletion, folder reuse, manual delivery and the recording and quit guards.
 
-Finish a dictation with displayed text `clean`. Save `fix` in History,
-or let a successful manual Retry return `retry`. Rebuild the index and
-check the row. History has the new wording. Both Core buffers still
-contain `clean`, and the compiled Mac menu action sends that value to
-the inserter. By contrast, a fix saved during insertion becomes the
-last result on both platforms. This makes the selected text depend on
-which side of insertion completion the user saved the fix.
+The original snapshot retained stale words in 24 of the [96 histories](cases.py)
+after editing, retrying or deleting the last transcript. The regression
+checks cover four delivery routes, partial and complete results, changes
+during insertion, cancellation and another recording. Windows still has
+a Core-only snapshot.
 
-### A single deletion leaves the text available
+## History Copy on Mac
 
-Delete that same row after insertion completes. Both stores remove the
-recording folder and the row stays absent after reindexing. The buffers
-still hold `clean`. The Mac command offers the deleted words for paste.
-Deleting during insertion or clearing History after completion empties
-the buffer. A clear during an active insertion spares that dictation,
-which becomes available when it finishes.
-
-[The scripts](cases.py) cover four insertion outcomes and complete or
-partial transcripts. Eight scenarios each failed after a later correction,
-successful retry and single-row deletion on each platform. The other
-72 passed. They cover an unchanged result, a fix or deletion during
-insertion, Delete All during or after insertion, another row being
-deleted, cancellation of the next recording, a new completed dictation
-and a failed retry. The tests inject insertion outcomes directly, including
-the older frontmost-changed outcome. The Windows result is a buffer
-observation only.
-
-## History Copy can clear the existing Mac clipboard
-
-Start with `original` on a simulated clipboard. The Mac
-[History action](../../macos/App/Sources/Windows/HistoryWindow.swift)
-calls clearContents before setString. If the second operation returns
-false, the clipboard is empty and the action provides no failure
-feedback. This occurred for all four synthetic values. All successful
-writes transferred the requested text. Apple's
-[setString reference](https://developer.apple.com/documentation/appkit/nspasteboard/setstring%28_%3Afortype%3A%29)
-documents the Boolean result. The test substitutes both calls and does
-not measure real clipboard contention.
+Both Copy controls use the shared paste inserter and report a refusal
+inline. The probe compiles the Copy and [pasteboard write paths](../../macos/JotCore/Sources/InsertionEngine/PasteInserter.swift)
+with a simulated board. On a refusal after clearing, the adapter attempts
+one restore only if the [change count](https://developer.apple.com/documentation/appkit/nspasteboard/changecount)
+still matches its clear. A competing write wins. No restore is guaranteed
+when the board refuses both writes. The initial check and clear are
+separate AppKit operations. Private pasteboard tests cover pending restores
+and exclusion of transient and concealed data.
 
 The [Windows handler](../../windows/src/WhisperJot.App/Pages/HistoryPage.xaml.cs)
 looked up the row by ID after a refresh, copied its edited text and
@@ -84,9 +64,10 @@ counter increments in Refresh, after the delay.
 
 - [The Mac probe](mac.py) compiles the menu method and History Copy
   against [recording adapters](Menu.swift). It observes 20 menu cases,
-  including an empty buffer, and eight clipboard decisions. The method
-  selects text at the click and samples the frontmost app when its task
-  runs. The tests await that task without posting keyboard events.
+  including an empty buffer, eight success/refusal cases and a competing
+  copy. The task samples the target and resolves the transcript together.
+  The probe checks the recorder and key-up binding in source. It does
+  not register a global shortcut. The tests await that task without posting keyboard events.
 - [Swift tests](../../macos/JotCore/Tests/JotCoreTests/RepasteVerificationTests.swift)
   pass the compiled menu's submission flag into the actual
   [insertion coordinator](../../macos/JotCore/Sources/InsertionEngine/InsertionCoordinator.swift).
@@ -109,7 +90,7 @@ counter increments in Refresh, after the delay.
   change, refresh, row lookup and Copy decisions with a [controlled
   timer and clipboard](HistoryCopy.cs). The test completes real store reads
   in selected orders. It does not measure OS clipboard or timer behavior.
-- [Twelve Z3 checks](prove.py) cover session identity and cache timing,
+- [Thirteen Z3 checks](prove.py) cover session identity and cache timing,
   manual submission, delivery guards, the search generation and
   [SQLite LIKE escaping](https://sqlite.org/lang_expr.html#like).
   Five negative controls require stale deleted or edited words, an
@@ -127,7 +108,7 @@ corresponding change.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each of these commands from the root with
-the .NET 10 SDK on the path. The native suites report the mismatches above.
+the .NET 10 SDK on the path. The Windows suite still exercises the snapshot mismatches.
 The Windows UI probe also includes the existing History and Dictionary
 checks.
 

@@ -16,12 +16,9 @@ def source():
     player = view[view.index("@MainActor\n@Observable\nprivate final class AudioClipPlayer"):]
     native = once(player, "class AudioClipPlayer:", "class DecoderPlayer:")
     native = once(native, "if next.play() {", "if Silent.accept(next) {")
-    native = once(native, "Task { @MainActor in",
-                  "Task { @MainActor in\n            defer { Silent.completed = true }")
     if ".play()" in native:
         raise ValueError("unexpected call to an audio device")
     player = once(player, "NSObject, AVAudioPlayerDelegate", "NSObject").replace("AVAudioPlayer", "Device")
-    player = once(player, "Task { @MainActor in", "Mailbox.post { @MainActor in")
     if player.count("next.play()") != 1 or "Device(contentsOf: url)" not in player:
         raise ValueError("review silent playback substitution")
     button = block(view, "    private var audioButton:")
@@ -29,8 +26,9 @@ def source():
     button = once(button, "            } label: {", "            }) {")
     button = once(button, 'Label(audioPlayer.isPlaying ? "Stop" : "Play Audio",',
                   'Label(Controls.title(audioPlayer.isPlaying ? "Stop" : "Play Audio"),')
-    button = once(button, 'Text("Audio removed by retention policy")',
-                  'Text(Controls.title("Audio removed by retention policy"))')
+    button = once(button, 'Text("Audio unavailable")',
+                  'Text(Controls.title("Audio unavailable"))')
+    button = once(button, 'Text("Couldn’t play audio")', 'Text(Controls.error("Couldn’t play audio"))')
     if view.count("                audioButton\n") != 1:
         raise ValueError("review audio control visibility")
     actions = []

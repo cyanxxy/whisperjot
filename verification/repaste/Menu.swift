@@ -1,21 +1,25 @@
 import Foundation
 
-// Apple NSPasteboard.clearContents and setString, reviewed 2026-12-26.
-// No AppKit imports. Each run starts with an unrelated user copy.
+/* system board */
+
+// Compile the production Copy command and both write paths. No system
+// pasteboard, event tap, keyboard shortcut registration or posting.
 @MainActor
-final class NSPasteboard {
-    enum Kind { case string }
-    static let general = NSPasteboard()
-    var value: String?
-    var accept = true
-    func clearContents() { value = nil }
-    @discardableResult
-    func setString(_ text: String, forType: Kind) -> Bool {
-        if accept { value = text }
-        return accept
+final class HistoryCopy {
+    typealias ItemData = PasteInserter.ItemData
+    static let transientType = PasteInserter.Format.transient
+    let pasteboard = SystemProbe()
+    var pending: (snapshot: [ItemData], changeCount: Int)?
+    func cancelPendingWork() {}
+    func userClipboard(at revision: Int) -> [ItemData] {
+        pasteboard.value.map { [[.string: Data($0.utf8)]] } ?? []
     }
+
+    /* copy */
 }
 
+typealias DictationContext = Int
+typealias InsertionOutcome = Outcome
 enum Outcome: String, CaseIterable {
     case inserted, frontmostChanged, fellBackToClipboard, blockedSecureField
 }
@@ -34,6 +38,11 @@ struct InsertionCoordinator {
 @MainActor
 final class Menu {
     var coordinator: Menu { self }
+    let insertion = InsertionCoordinator()
+    let isTerminating = false
+    struct State { var isAtRest = true }
+    let state = State()
+    /* manual */
     var lastResult: String?
     var notices = [String]()
     var task: Task<Void, Never>?
@@ -42,7 +51,6 @@ final class Menu {
     func showNotice(_ text: String, for seconds: Double, sound: String?) { notices.append(text) }
 
     /* paste */
-    /* copy */
 
     static func main() async {
         for word: String? in [nil, "clean", "fix", "retry", "new"] {
@@ -64,12 +72,17 @@ final class Menu {
                        String(calls.first?.2 ?? false), menu.notices.first ?? "-"].joined(separator: "|"))
             }
         }
+        let interrupted = HistoryCopy()
+        interrupted.pasteboard.competeOnRefusal = true
+        precondition(!interrupted.copyOnly("words"))
+        precondition(interrupted.pasteboard.value == "newer" && interrupted.pasteboard.writes == 1)
         for accept in [false, true] {
             for text in ["raw", "clean", "fix", "retry"] {
-                let board = NSPasteboard.general
-                board.value = "original"
-                board.accept = accept
-                copyToPasteboard(text)
+                let copy = HistoryCopy()
+                let board = copy.pasteboard
+                board.accepted = accept
+                precondition(copy.copyOnly(text) == accept)
+                precondition(board.writes == (accept ? 1 : 2))
                 print(["copy", String(accept), text, board.value ?? "-"].joined(separator: "|"))
             }
         }

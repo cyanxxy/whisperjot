@@ -2,7 +2,7 @@
 // Replace the system calls with a deterministic acceptance decision.
 // These types never import AppKit or use an actual pasteboard.
 enum PasteInserter {
-    enum Format { case string }
+    enum Format { case string, transient }
     typealias ItemData = [Format: Data]
 }
 
@@ -12,7 +12,11 @@ final class PromisedText {
 }
 
 final class NSPasteboardItem {
-    func setData(_ data: Data, forType: PasteInserter.Format) -> Bool { true }
+    var contents: PasteInserter.ItemData = [:]
+    func setData(_ data: Data, forType: PasteInserter.Format) -> Bool {
+        contents[forType] = data
+        return true
+    }
     func setDataProvider(_ promise: PromisedText, forTypes: [PasteInserter.Format]) -> Bool { true }
     func setString(_ text: String, forType: PasteInserter.Format) -> Bool { true }
 }
@@ -28,22 +32,35 @@ final class SystemProbe {
     var items = 1
     var writes = 0
     var accepted = false
+    var value: String? = "original"
+    var competeOnRefusal = false
     private var promise: PromisedText?
     private var pasteboard: SystemProbe { self }
 
-    func clearContents() {
+    @discardableResult
+    func clearContents() -> Int {
         changeCount += 1
         items = 0
+        value = nil
+        return changeCount
     }
 
     @discardableResult
     func writeObjects(_ proposed: [NSPasteboardItem]) -> Bool {
         writes += 1
-        if accepted {
-            changeCount += 1
-            items = proposed.count
+        guard accepted else {
+            accepted = true // The first write is refused. A rollback could succeed.
+            if competeOnRefusal {
+                changeCount += 1
+                items = 1
+                value = "newer"
+            }
+            return false
         }
-        return accepted
+        changeCount += 1
+        items = proposed.count
+        value = proposed.first?.contents[.string].flatMap { String(data: $0, encoding: .utf8) }
+        return true
     }
 
     /* writes */
@@ -55,9 +72,9 @@ final class SystemProbe {
                 board.accepted = accept
                 let written: Bool
                 if delayed {
-                    written = board.replaceContents(with: [:], promising: "words", onRead: {}) != nil
+                    written = board.replaceContents(with: [:], promising: "words", restoringOnFailure: [], onRead: {}) != nil
                 } else {
-                    written = board.replaceContents(with: [[.string: Data("words".utf8)]], ifUnchangedSince: nil)
+                    written = board.replaceContents(with: [[.string: Data("words".utf8)]], ifUnchangedSince: nil, restoringOnFailure: [])
                 }
                 print("board", accept, delayed, written, board.items, board.writes, separator: "|")
             }

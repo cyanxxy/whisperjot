@@ -125,6 +125,34 @@ final class TranscriptDiffTests: XCTestCase {
         assertLossless(segments, said)
     }
 
+    func testLeadingWhitespaceStaysWithTheFirstWord() {
+        let said = "\r\n\t one\u{a0}um two  "
+        let runs = TranscriptDiff.removals(verbatim: said, cleaned: "One two.")
+        XCTAssertEqual(runs.map(\.text), ["\r\n\t one\u{a0}", "um ", "two  "])
+        XCTAssertTrue(runs.map(\.text).joined().utf8.elementsEqual(said.utf8))
+    }
+
+    func testSymbolsAndIdentifiersSurviveTheDisplayCheck() {
+        for item in ["C++", "C#", "A+B", "foo_bar", "x.y", "€50", "50%"] {
+            let runs = TranscriptDiff.removals(verbatim: "um use " + item, cleaned: "Use " + item + ".")
+            XCTAssertEqual(keptText(runs), "use " + item)
+        }
+        for item in ["foo_bar", "foo.bar", "foo-bar", "foo@bar"] {
+            XCTAssertEqual(TranscriptDiff.removals(verbatim: "um use " + item, cleaned: "use foobar"), [])
+        }
+    }
+
+    func testLongInputsSkipAnimationWithoutTruncatingTheOriginal() {
+        for text in [String(repeating: "a ", count: 257), String(repeating: "a", count: 4097)] {
+            let said = "um " + text
+            XCTAssertEqual(TranscriptDiff.segments(verbatim: said, cleaned: text),
+                           [.init(text: said, isCut: false)])
+            XCTAssertEqual(TranscriptDiff.removals(verbatim: said, cleaned: text), [])
+            XCTAssertEqual(TranscriptDiff.segments(verbatim: "um a", cleaned: "a " + text),
+                           [.init(text: "um a", isCut: false)])
+        }
+    }
+
     /// The animation only takes words away, so what it closes up on must be the
     /// sentence that was inserted.
     func testRemovalsAreOnlyShownWhenTheyAreTheWholeEdit() {

@@ -106,8 +106,7 @@ final class TranscriptVerificationTests: XCTestCase {
         XCTAssertTrue(faults.isEmpty, "\(faults.count) of \(cases) prefixes changed. \(faults.prefix(3))")
     }
 
-    func testOriginalSpacingSurvivesAlignment() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for raw-string preservation")
+    func testOriginalSpacingSurvivesAlignment() {
         var lost = 0
         for start in ["", " ", "\t", "\n", "\u{a0}"] {
             for gap in [" ", "   ", "\t", "\n", "\u{a0}"] {
@@ -180,7 +179,6 @@ final class TextPipelineVerificationTests: RetryFixture {
     }
 
     func testAnimatedAmountsAndSymbolsAgreeWithInsertedWords() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for display fidelity")
         let changes = [("50", "$ 50"), ("50", "- 50"), ("50", "50 %"), ("50", "50 €"),
                        ("50", "50 🪙"), ("C++", "C#"), ("A+B", "AB"), ("1.50", "150"),
                        ("$50", "€50"), ("50", "-50"), ("50", "50%"), ("cat", "dog")]

@@ -12,22 +12,29 @@ from verification.audio.prove import maximum, minimum, verify
 
 def reader():
     start, size, cursor, total, title = Ints("start size cursor total title")
-    visible = And(start >= 0, size > 0, start + size <= total)
-    take = minimum(size, 6000)
+    kept = If(title <= 6000, title, 0)
+    separator = If(kept > 0, 1, 0)
+    budget = maximum(0, 6000 - kept - separator)
+    enabled = And(title >= 0, budget > 0)
+    verify("title, separator and field share one budget", title >= 0,
+           And(kept <= 6000, Implies(budget > 0, kept + separator + budget <= 6000)))
+    visible = And(enabled, start >= 0, size > 0, start + size <= total)
+    take = minimum(size, budget)
     offset = start + size - take
     verify("visible request stays in the field and retains the end", visible,
-           And(offset >= start, offset + take == start + size, take > 0, take <= 6000))
-    valid = And(cursor >= 0, cursor <= total)
-    begin = maximum(0, cursor - 4500)
-    length = minimum(6000, total - begin)
+           And(offset >= start, offset + take == start + size, take > 0, take <= budget))
+    valid = And(enabled, cursor >= 0, cursor <= total)
+    before = budget * 3 / 4
+    begin = maximum(0, cursor - before)
+    length = minimum(budget, total - begin)
     verify("known field length bounds the requested slice", valid,
-           And(begin >= 0, length >= 0, length <= 6000, begin + length <= total))
+           And(begin >= 0, length >= 0, length <= budget, begin + length <= total))
     verify("the cursor lies in the closed interval of the slice", valid,
            And(begin <= cursor, cursor <= begin + length))
-    verify("an overshooting unknown-length request can shrink to the cursor", And(valid, cursor > 0),
-           And(0 < cursor - begin, cursor - begin <= 4500, begin + (cursor - begin) <= total))
+    verify("an overshooting unknown-length request can shrink to the cursor", And(valid, cursor > 0, before > 0),
+           And(0 < cursor - begin, cursor - begin <= before, begin + (cursor - begin) <= total))
     verify("field-only clipping fails the combined character budget",
-           And(visible, title == 1, size == 6000), title + take <= 6000, negative=True)
+           And(visible, title == 1, size == 6000), title + minimum(size, 6000) <= 6000, negative=True)
 
 
 def ranking():

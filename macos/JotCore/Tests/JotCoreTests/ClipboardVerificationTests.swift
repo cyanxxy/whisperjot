@@ -49,17 +49,18 @@ private final class InterleavedBoard: PasteboardStore {
     }
 
     @discardableResult
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool {
         let posting = items.first?[PasteInserter.sessionMarker] != nil
         if !posting { compete(at: .beforeRestore) }
-        let accepted = system.replaceContents(with: items, ifUnchangedSince: expected)
+        let accepted = system.replaceContents(with: items, ifUnchangedSince: expected, restoringOnFailure: snapshot)
         if posting { compete(at: .afterWrite) }
         return accepted
     }
 
     func replaceContents(with item: PasteInserter.ItemData, promising text: String,
-                         onRead: @escaping @MainActor () -> Void) -> Bool? {
-        let promised = system.replaceContents(with: item, promising: text, onRead: onRead)
+                         restoringOnFailure snapshot: [PasteInserter.ItemData], onRead: @escaping @MainActor () -> Void) -> Bool? {
+        let promised = system.replaceContents(with: item, promising: text, restoringOnFailure: snapshot, onRead: onRead)
         compete(at: .afterWrite)
         return promised
     }

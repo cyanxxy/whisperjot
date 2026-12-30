@@ -120,7 +120,7 @@ public enum ScreenVocabulary {
                 await Task.yield()
             }
         }
-        Log.learning.info("screen hints: \(terms.count) from \(context.targetAppBundleID ?? "unknown app", privacy: .public)")
+        Log.learning.info("screen hints: \(terms.count)")
         return terms
     }
 

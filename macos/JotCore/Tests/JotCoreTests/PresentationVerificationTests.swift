@@ -34,19 +34,20 @@ private final class RefusingBoard: PasteboardStore {
     func readItems() -> [PasteInserter.ItemData] { board.readItems() }
 
     @discardableResult
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool {
         writes += 1
         return board.replaceContents(with: refusal ? [] : items, ifUnchangedSince: expected) && !refusal
     }
 
     func replaceContents(with item: PasteInserter.ItemData, promising text: String,
-                         onRead: @escaping @MainActor () -> Void) -> Bool? {
+                         restoringOnFailure snapshot: [PasteInserter.ItemData], onRead: @escaping @MainActor () -> Void) -> Bool? {
         writes += 1
         if refusal {
             board.replaceContents(with: [])
             return nil
         }
-        return board.replaceContents(with: item, promising: text, onRead: onRead)
+        return board.replaceContents(with: item, promising: text, restoringOnFailure: snapshot, onRead: onRead)
     }
 }
 

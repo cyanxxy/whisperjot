@@ -16,7 +16,7 @@ def stopped(s):
     return replace(s, player="-", pending=(False,) * len(s.pending))
 
 
-def button(s, keep_stop=False):
+def button(s, keep_stop=True):
     if not s.row:
         return "closed"
     if s.row & s.files or keep_stop and s.player != "-":
@@ -24,7 +24,7 @@ def button(s, keep_stop=False):
     return "removed"
 
 
-def steps(s, *, keep_stop=False, ignore_identity=False, skip_close=False):
+def steps(s, *, keep_stop=True, ignore_identity=False, skip_close=False):
     for row, name in [(1, "A"), (2, "B")]:
         if s.row != row:
             yield name, replace(stopped(s), row=row)
@@ -48,7 +48,7 @@ def steps(s, *, keep_stop=False, ignore_identity=False, skip_close=False):
             yield cause, replace(s, player="pending", pending=s.pending + (True,))
 
 
-def explore(*, keep_stop=False, **mutations):
+def explore(*, keep_stop=True, **mutations):
     paths = {Sheet(): ""}
     queue = deque(paths)
     cases, bad = [], {}
@@ -73,8 +73,8 @@ def explore(*, keep_stop=False, **mutations):
 if __name__ == "__main__":
     paths, cases, errors = explore()
     print(f"Playback model: {len(paths)} states, {len(cases)} edges")
-    if explore(keep_stop=True)[2]:
-        raise AssertionError("independent Stop visibility should retain user control")
+    if "retention removes Stop" not in explore(keep_stop=False)[2]:
+        raise AssertionError("missed removal of Stop during retention")
     for option, name in (("ignore_identity", "old callback changed the new player"),
                          ("skip_close", "closed while active")):
         if name not in explore(**{option: True})[2]:

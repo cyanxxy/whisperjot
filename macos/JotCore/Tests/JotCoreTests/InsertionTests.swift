@@ -28,7 +28,8 @@ final class FakePasteboard: PasteboardStore {
     func readItems() -> [PasteInserter.ItemData] { items }
 
     @discardableResult
-    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?) -> Bool {
+    func replaceContents(with items: [PasteInserter.ItemData], ifUnchangedSince expected: Int?,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData]) -> Bool {
         if let expected, expected != changeCount { return false }
         // clearContents and writeObjects each bump the real changeCount.
         changeCount += items.isEmpty ? 1 : 2
@@ -37,7 +38,8 @@ final class FakePasteboard: PasteboardStore {
         return true
     }
 
-    func replaceContents(with item: PasteInserter.ItemData, promising text: String, onRead: @escaping @MainActor () -> Void) -> Bool? {
+    func replaceContents(with item: PasteInserter.ItemData, promising text: String,
+                         restoringOnFailure snapshot: [PasteInserter.ItemData], onRead: @escaping @MainActor () -> Void) -> Bool? {
         var written = item
         // What a reader would be handed, which is all `string` below reports.
         written[.string] = Data(text.utf8)
@@ -153,6 +155,14 @@ final class PasteInserterTests: XCTestCase {
         _ = await paster.paste("second")
         await paster.restoreTask?.value
         XCTAssertTrue(board.isEmpty)
+    }
+
+    func testCopyOnlyRefusesEmptyTextWithoutDisturbingTheClipboard() {
+        board.userCopy("before")
+        let revision = board.changeCount
+        XCTAssertFalse(makePaster().copyOnly(""))
+        XCTAssertEqual(board.changeCount, revision)
+        XCTAssertEqual(board.string, "before")
     }
 
     func testCopyOnlyIsNeverUndoneByAPendingRestore() async {
@@ -385,7 +395,7 @@ final class SystemPasteboardPromiseTests: XCTestCase {
 
     private func promise(_ text: String) -> Bool {
         store.replaceContents(
-            with: [PasteInserter.sessionMarker: Data("marker".utf8)], promising: text,
+            with: [PasteInserter.sessionMarker: Data("marker".utf8)], promising: text, restoringOnFailure: [],
             onRead: { [weak self] in self?.reads += 1 }
         ) ?? false
     }

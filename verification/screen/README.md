@@ -7,21 +7,21 @@ collector to the coordinator. The [Windows composition root](../../windows/src/W
 currently leaves the optional reader unset. Windows checks exercise the
 Core callback with a test reader.
 
-## The title can take the Mac reader over 6,000 characters
+## Combined title and field budget
 
-The [Words on screen description](../../docs/PRIVACY.md#words-on-screen)
-gives a limit of 6,000 characters for the window title and field text.
 [ScreenTextReader.read](../../macos/JotCore/Sources/Learning/ScreenTextReader.swift)
-adds the full title before reading up to 6,000 units from the field.
-A one-character title and 6,000 visible ASCII characters return 6,001
-source characters, excluding the newline inserted between them. The
-title alone can also exceed the limit in the simulated window.
+limits the text passed to ranking to 6,000 UTF-16 units, including the
+separator. This conservatively counts the [privacy limit](../../docs/PRIVACY.md#words-on-screen).
+Accessibility supplies the title as a whole string, so the limit cannot
+bound the size of that response. The reader discards an oversized title
+intact to avoid exposing a fragment of a secret. It skips field access if
+there is no room, limits range requests and whole-value fallback to the
+remaining allowance, and rejects oversized field replies.
 
-Ten of 20 title and field pairs exceeded the combined budget. The fixture
-crosses four title lengths (0, 1, 8, 6,001) with five visible lengths
-(0, 5,992, 5,999, 6,000, 6,001). These inputs use ASCII so the discrepancy
-does not depend on how a character is counted. This finding concerns the
-amount of input read locally. The collector has a separate 30-term limit.
+The original reader exceeded the limit in 10 of 20 ASCII pairs. The probe
+now checks 35 pairs including emoji titles, plus decomposed accents with
+known and unknown cursor bounds, secure input, unreadable fields and an
+oversized response. Disabled collection must make no application lookup.
 
 ## Reader, ranking and selection
 
@@ -86,7 +86,7 @@ Reducing the candidate cap from 200 to 199 broke the Swift boundary check.
 
 ## Symbolic checks and limits
 
-[The Z3 checks](prove.py) cover 19 obligations for range bounds, the
+[The Z3 checks](prove.py) cover 20 obligations for range bounds, the
 ranking order, loop progress and term caps, reservation, byte accounting
 and preservation of session ownership on callback delivery. These assume
 valid UTF-16 offsets, representable arithmetic, a distinct last position
@@ -104,8 +104,7 @@ content was synthetic. No real window was read.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run the following from the root with the
-.NET 10 SDK on the path. The reader probe currently returns exit code 1
-for the combined character budget.
+.NET 10 SDK on the path.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

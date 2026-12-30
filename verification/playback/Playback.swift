@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-@preconcurrency import AVFoundation
+import AVFoundation
 import Observation
 import SwiftUI
-import Synchronization
 
 enum AppIdentity {
     static var storageFolderName: String { preconditionFailure("missing isolated root") }
@@ -25,23 +24,17 @@ public struct SettingsStore {
     public var audioRetentionDays: Int { 7 }
 }
 
-private enum Mailbox {
-    typealias Callback = @MainActor @Sendable () -> Void
-    static let jobs = Mutex<[Callback]>([])
-    static func post(_ action: @escaping Callback) { jobs.withLock { $0.append(action) } }
-    @MainActor static func run() {
-        let callback = jobs.withLock { $0.removeFirst() }
-        callback()
-    }
-    static var count: Int { jobs.withLock { $0.count } }
-    @MainActor static func drain() { while count > 0 { run() } }
+@MainActor private enum Mailbox {
+    static var jobs: [() -> Void] = []
+    static func run() { jobs.removeFirst()() }
+    static var count: Int { jobs.count }
+    static func drain() { while count > 0 { run() } }
 }
 
 // AVAudioPlayer.init(contentsOf:), play() and AVAudioPlayerDelegate,
 // Apple documentation reviewed 2026-12-26. No actual output is started.
 @MainActor
 private final class Device: NSObject {
-    static var retain = true
     static var players: [Device] = []
     static weak var current: Device?
     static var mode: Character = "P"
@@ -53,7 +46,7 @@ private final class Device: NSObject {
         if Self.mode == "E" { throw CocoaError(.fileReadCorruptFile) }
         self.url = url
         super.init()
-        if Self.retain { Self.players.append(self) }
+        Self.players.append(self)
     }
     func play() -> Bool {
         if Self.mode == "R" { return false }
@@ -65,14 +58,16 @@ private final class Device: NSObject {
     func finish(_ event: Character) {
         precondition(playing && delegate != nil)
         playing = false
-        if event == "X" { delegate?.audioPlayerDecodeErrorDidOccur(self, error: CocoaError(.fileReadCorruptFile)) }
-        else { delegate?.audioPlayerDidFinishPlaying(self, successfully: event == "F") }
+        // A callback already dispatched can outlive detachment of the delegate.
+        Mailbox.jobs.append { [delegate, self] in
+            if event == "X" { delegate?.audioPlayerDecodeErrorDidOccur(self, error: CocoaError(.fileReadCorruptFile)) }
+            else { delegate?.audioPlayerDidFinishPlaying(self, successfully: event == "F") }
+        }
     }
 }
 
 @MainActor private enum Silent {
     static weak var current: AVAudioPlayer?
-    static var completed = false
     static func accept(_ value: AVAudioPlayer) -> Bool {
         current = value
         return !value.isPlaying
@@ -84,6 +79,8 @@ private final class Device: NSObject {
 @MainActor private enum Controls {
     static var action: (() -> Void)?
     static var label = ""
+    static var message = ""
+    static func error(_ text: String) -> String { message = text; return text }
     static func capture(_ body: @escaping () -> Void) -> () -> Void { action = body; return body }
     static func title(_ text: String) -> String { label = text; return text }
 }
@@ -98,12 +95,13 @@ private struct Sheet: View {
     func render() -> String {
         Controls.action = nil
         Controls.label = ""
+        Controls.message = ""
         let image = ImageRenderer(content: self).cgImage
         precondition(image != nil)
         switch Controls.label {
         case "Play Audio": return "play"
         case "Stop": return "stop"
-        case "Audio removed by retention policy": return "removed"
+        case "Audio unavailable": return "removed"
         default: return "other"
         }
     }
@@ -261,20 +259,27 @@ private enum Playback {
             precondition(before == "play")
             Controls.action?()
             if outcome != "E" && outcome != "R" {
-                precondition(sheet.render() == "stop")
+                precondition(sheet.render() == "stop" && Controls.message.isEmpty)
                 Device.current?.finish(outcome)
                 Mailbox.drain()
             }
             precondition(!player.isPlaying)
             let label = sheet.render()
-            if outcome != "F" && label == before { silent += 1 }
+            precondition(label == before && Controls.action != nil)
+            if outcome == "F" { precondition(Controls.message.isEmpty) }
+            else if Controls.message.isEmpty { silent += 1 }
         }
+        Device.mode = "E"
+        Controls.action?()
+        precondition(sheet.render() == "play" && !Controls.message.isEmpty)
+        sheet.switchRow()
+        precondition(sheet.render() == "play" && Controls.message.isEmpty)
         try Data().write(to: url)
         let invalid = try? AVAudioPlayer(contentsOf: url)
-        precondition(invalid == nil && sheet.render() == "play")
+        precondition(invalid == nil && sheet.render() == "removed" && Controls.action == nil)
         let decoder = DecoderPlayer()
         decoder.play(url: url)
-        precondition(!decoder.isPlaying)
+        precondition(!decoder.isPlaying && decoder.failed)
         Controls.action = nil
         print("\(silent > 0 ? "FAIL" : "PASS") Mac playback: \(silent)/4 failures indistinguishable from normal completion")
         return silent
@@ -310,63 +315,29 @@ private enum Playback {
         print("PASS Mac playback: \(tested) delete and dismissal schedules")
     }
 
-    // ObjectIdentifier compares live objects. Check a delayed callback
-    // across a complete release and a fresh allocation without retaining
-    // or dereferencing the previous player.
-    static func delayed(_ source: URL) -> Int {
-        Device.players = []
-        Device.retain = false
-        Device.mode = "P"
-        var reused = 0, lost = 0
+    static func decoderCallbacks(_ source: URL) -> Int {
+        var lost = 0
         for event: Character in ["F", "X", "N"] {
-            for _ in 0..<256 {
-                let player = AudioClipPlayer()
+            for _ in 0..<128 {
+                let player = DecoderPlayer()
                 player.play(url: source)
-                let prior = Device.current.map(ObjectIdentifier.init)
-                Device.current?.finish(event)
+                guard let prior = Silent.current else { preconditionFailure("decoder unavailable") }
                 player.stop()
-                precondition(Device.current == nil)
                 player.play(url: source)
-                precondition(player.isPlaying)
-                if Device.current.map(ObjectIdentifier.init) == prior { reused += 1 }
-                Mailbox.drain()
-                if !player.isPlaying { lost += 1 }
-                player.stop()
+                guard let current = Silent.current else { preconditionFailure("missing replacement") }
+                precondition(current !== prior && !current.isPlaying && !prior.isPlaying)
+                if event == "X" { player.audioPlayerDecodeErrorDidOccur(prior, error: nil) }
+                else { player.audioPlayerDidFinishPlaying(prior, successfully: event == "F") }
+                if !player.isPlaying || player.failed { lost += 1 }
+                player.audioPlayerDidFinishPlaying(current, successfully: true)
+                precondition(!player.isPlaying && !player.failed)
             }
         }
-        print("Player identity reuse observations: \(reused)/768, state lost \(lost)")
+        print("Silent AVAudioPlayer: \(lost)/384 stale callbacks changed the replacement")
         return lost
     }
 
-    static func decoderCallbacks(_ source: URL, keepAlive: Bool) async -> Int {
-        var reused = 0, lost = 0
-        for _ in 0..<128 {
-            let player = DecoderPlayer()
-            Silent.completed = false
-            let (prior, held): (ObjectIdentifier, AVAudioPlayer?) = autoreleasepool {
-                player.play(url: source)
-                guard let device = Silent.current else { preconditionFailure("decoder unavailable") }
-                let id = ObjectIdentifier(device)
-                player.audioPlayerDidFinishPlaying(device, successfully: true)
-                player.stop()
-                return (id, keepAlive ? device : nil)
-            }
-            autoreleasepool {
-                player.play(url: source)
-                precondition(player.isPlaying && Silent.current?.isPlaying == false)
-                if Silent.current.map(ObjectIdentifier.init) == prior { reused += 1 }
-            }
-            while !Silent.completed { await Task.yield() }
-            if !player.isPlaying { lost += 1 }
-            withExtendedLifetime(held) {}
-            player.stop()
-        }
-        print("Silent AVAudioPlayer retained=\(keepAlive): reuse \(reused)/128, state lost \(lost)")
-        if keepAlive && lost > 0 { print("FAIL Mac playback: overlapping decoder lifetimes lost current state") }
-        return lost
-    }
-
-    static func main() async throws {
+    static func main() throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         FileLayout.overrideRoot = root
         let source = root.appendingPathComponent("source.caf")
@@ -384,13 +355,7 @@ private enum Playback {
         failed += try retainedAudio(source)
         failed += try failedStarts(source)
         try deletion(source)
-        let delayedLoss = delayed(source)
-        let nativeLoss = await decoderCallbacks(source, keepAlive: false)
-        failed += await decoderCallbacks(source, keepAlive: true)
-        if delayedLoss + nativeLoss > 0 {
-            print("FAIL Mac playback: an earlier callback cleared a later player after identity reuse")
-            failed += 1
-        }
+        failed += decoderCallbacks(source)
         if failed > 0 || tested == 0 { exit(1) }
     }
 }

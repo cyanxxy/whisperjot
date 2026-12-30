@@ -85,12 +85,15 @@ def trimming():
            And(eligible, credit < total, cut), And(total - credit >= 1, total - credit < total))
     leading, content, join = Ints("leading_join_characters body trailing_join_characters")
     prefix = And(eligible, credit < total, cut, leading >= 0, content > 0, join >= 0)
-    actual = leading + content + join - leading - join
+    original = leading + content + join
+    actual = original - join
+    old = original - leading - join
     expected = leading + content
+    verify("trailing-only trim retains the complete prefix", prefix, actual == expected)
     verify("two-sided trim preserves prefix length exactly when there are no leading join characters",
-           prefix, (actual == expected) == (leading == 0))
-    witness("one leading sign is lost on a four-token suffix", And(prefix, leading == 1, content == 2,
-            join == 1, credit == 4, total == 5, actual < expected))
+           prefix, (old == expected) == (leading == 0))
+    witness("old two-sided trim loses one leading sign on a four-token suffix", And(prefix, leading == 1, content == 2,
+            join == 1, credit == 4, total == 5, old < expected))
 
 
 def windows_gate():

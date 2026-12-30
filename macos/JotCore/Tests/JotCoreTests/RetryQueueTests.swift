@@ -396,6 +396,53 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertEqual(stub.callCount, 1, "flipping the status without a request is not a retry")
     }
 
+    func testUnavailableAudioDoesNotExhaustAQueuedRecording() async throws {
+        let queue = makeQueue()
+        for loop in [false, true] {
+            let folder = try makeRow(.queuedForRetry, code: "offline", audio: false)
+            let file = FileLayout.audioCAF(in: folder)
+            if loop {
+                // A symlink cycle makes the metadata lookup fail even as root.
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: file)
+            } else {
+                try Data().write(to: file)
+            }
+            XCTAssertEqual(FileLayout.audioAvailability(in: folder), .unreadable)
+            await queue.drain()
+            let manual = await queue.retrySingle(record(folder))
+            XCTAssertEqual(manual, .audioGone(hasText: false))
+            XCTAssertEqual(meta(folder).status, .queuedForRetry)
+            XCTAssertEqual(meta(folder).errorCode, "offline")
+        }
+        XCTAssertEqual(stub.callCount, 0)
+    }
+
+    func testRetryRechecksTheRecordingBeforeSending() async throws {
+        let queue = makeQueue()
+        for directory in [false, true] {
+            let folder = try makeRow(.inserted, transcript: "kept", audio: false)
+            let file = FileLayout.audioCAF(in: folder)
+            if directory {
+                try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            } else {
+                try Data().write(to: file)
+            }
+            XCTAssertFalse(FileLayout.hasAudio(in: folder))
+            let outcome = await queue.retrySingle(record(folder))
+            XCTAssertEqual(outcome, .audioGone(hasText: true))
+            XCTAssertEqual(meta(folder).cleanedTranscript, "kept")
+        }
+        let folder = try makeRow(.inserted, transcript: "old")
+        let stale = record(folder)
+        var replacement = meta(folder)
+        replacement.id = UUID()
+        XCTAssertTrue(replacement.write(to: folder))
+        XCTAssertTrue(FileLayout.hasAudio(in: folder))
+        let outcome = await queue.retrySingle(stale)
+        XCTAssertEqual(outcome, .deleted)
+        XCTAssertEqual(stub.callCount, 0)
+    }
+
     func testManualRetryWithPurgedAudioSaysSoAndKeepsTheText() async throws {
         let row = try makeRow(.inserted, transcript: "only text", audio: false)
         let outcome = await makeQueue().retrySingle(record(row))

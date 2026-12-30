@@ -1,6 +1,6 @@
 # History actions and list refresh
 
-Two things can make a History row misleading. Retry can remain available
+Two Windows findings remain. Retry can remain available
 after the recording has been deleted, and the status can promise an
 automatic retry that the queue will never make under the current selection.
 The replays also check that the correct row stays attached to an action
@@ -19,21 +19,18 @@ during an asynchronous refresh.
 1. Save a complete transcript and its recording. Select Never keep audio
    or let the recording pass the one-day retention limit.
 2. Run the retention sweep and rebuild History. The transcript survives.
-   The Mac context menu and detail sheet still offer Retry Transcription.
-   The Windows Retry button is enabled.
-3. Invoke Retry. Both queues check for a recording before contacting the
-   service. The queue reports that the audio is gone. It preserves the
-   existing text but cannot transcribe anything.
+   Mac hides Retry in the context menu and detail sheet. Windows keeps
+   Retry enabled.
+3. Invoke the manual queue directly. Both queues preserve the existing
+   text and report that the audio is gone without contacting a service.
 
-The [Mac pane](../../macos/App/Sources/Windows/HistoryWindow.swift) has an
-audio-or-text check on its attention list. Its timeline menu and detail
-sheet declare unconditional Retry buttons. The
-[Windows presenter](../../windows/src/WhisperJot.Core/Presentation/HistoryRowPresenter.cs)
+The [Mac pane](../../macos/App/Sources/Windows/HistoryWindow.swift) requires
+a nonempty regular file in the attention list, timeline and detail sheet.
+The [Windows presenter](../../windows/src/WhisperJot.Core/Presentation/HistoryRowPresenter.cs)
 normally accepts either audio or raw words. Both
 [Swift](../../macos/JotCore/Sources/HistoryStore/RetryQueue.swift) and
 [C#](../../windows/src/WhisperJot.Core/History/RetryQueue.cs) manual Retry
-paths require audio. The tests take a fresh view after the sweep, so the
-mismatch does not depend on a stale screen or a concurrent deletion.
+paths require audio. These checks use a fresh view after the sweep.
 
 Each core exercises five stored statuses with five retention cases each.
 The statuses are inserted, copied, awaiting paste, held for a secure field
@@ -48,12 +45,10 @@ be represented in the Mac metadata.
 | One day | 86,400 seconds | Kept | One request |
 | One day | 86,401 seconds | Removed | Zero requests, text kept |
 
-Every removed case offered Retry on both platforms. A 26th case has a
-failed row with neither audio nor words. The Mac attention list hides
-Retry but the detail sheet still offers it. Windows disables it. This
-gives 11 problematic cases on Mac and 10 on Windows. Some stored statuses
-can come from older app versions. An ordinary inserted row suffices to
-reproduce the issue today.
+Ten removed cases still offer Retry on Windows. A 26th case has a
+failed row with neither audio nor words. Both platforms suppress Retry.
+Mac also checks the labels and controls for a failed row with saved
+words and a queued offline row after the recording disappears.
 
 ## When automatic retry will not happen
 
@@ -66,9 +61,9 @@ change. They then try manual Retry on every skipped row.
 | --- | ---: | --- |
 | Offline, original service Gemini | 1 | Automatic retry is consistent with the queue. |
 | Offline, no stored provider | 1 | Legacy recordings use the current selection. |
-| Offline, original service OpenAI | 0 | Both lists explain the service mismatch. The Mac detail sheet still says the row retries automatically. |
-| Offline, unrecognized provider ID | 0 | Mac says it is waiting for network and promises automatic retry in details. Windows says it retries automatically. |
-| Older recovered interruption, any of the four provider cases | 0 | Both lists call for manual Retry. The Mac detail sheet says it retries automatically. |
+| Offline, original service OpenAI | 0 | Both lists and Mac details explain the service mismatch. |
+| Offline, unrecognized provider ID | 0 | Mac explains that the original service is unavailable and names the manual destination. Windows says it retries automatically. |
+| Older recovered interruption, any of the four provider cases | 0 | Both lists and Mac details call for manual Retry. |
 
 The stores exclude older interruptions tagged `recovered` from the automatic
 query. For offline rows the queue first checks whether the saved provider
@@ -117,10 +112,9 @@ rejects duplicate IDs or a collection reset during any notification.
 
 ## Bindings and limits
 
-- [mac.py](mac.py) extracts the production status functions and attention
-  condition into [a Swift driver](HistoryProbe.swift) with simulated file
-  and preference inputs. It checks the source shape of the two unconditional
-  buttons. [XCTest](../../macos/JotCore/Tests/JotCoreTests/HistoryActionVerificationTests.swift)
+- [mac.py](mac.py) extracts the production status functions and all
+  three Retry conditions into [a Swift driver](HistoryProbe.swift) with simulated file
+  and preference inputs. The playback probe exercises the real file check. [XCTest](../../macos/JotCore/Tests/JotCoreTests/HistoryActionVerificationTests.swift)
   compares those decisions with temporary History stores and the real queue.
 - [windows.py](windows.py) compiles both WinUI row types with stand-ins for
   visibility, one resource and controls. It checks the XAML bindings and
@@ -145,8 +139,7 @@ rejects duplicate IDs or a collection reset during any notification.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each of these commands from the root.
-The model and exhaustive list test should pass. The History action tests
-report the mismatches above. The Windows probe also reports the refused
+The model and exhaustive list test should pass. The Mac History action tests should pass. Windows still reports the mismatches above. The Windows probe also reports the refused
 Dictionary write that still shows a successful import and the two
 conflict checks missed by the History editor. It also reproduces a stale
 search publication during the debounce interval and retained learning

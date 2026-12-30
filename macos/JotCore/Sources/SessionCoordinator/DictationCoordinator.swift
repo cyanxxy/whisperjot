@@ -25,13 +25,40 @@ public final class DictationCoordinator: ObservableObject {
     // Observable surface for the HUD / status item.
     @Published public private(set) var state: DictationState = .idle
     @Published public private(set) var micLevel: Float = 0
-    @Published public private(set) var lastResult: String?
     @Published public private(set) var coachingHint: String?
 
-    /// "Delete All History" should also forget the paste-last buffer — a user
-    /// wiping their words expects them gone from everywhere we hold them.
+    // Keep a reference to this run's last delivery. An edit or Retry can
+    // replace its text after insertion. Deletion must never select an older row.
+    private var lastDelivery: (id: UUID, folder: URL, unsavedText: String?)?
+
+    public var lastResult: String? {
+        guard let lastDelivery else { return nil }
+        if let saved = SessionMeta.read(from: lastDelivery.folder) {
+            guard saved.id == lastDelivery.id else { return nil }
+            return saved.cleanedTranscript ?? lastDelivery.unsavedText
+        }
+        guard FileManager.default.fileExists(atPath: lastDelivery.folder.path) else { return nil }
+        return lastDelivery.unsavedText
+    }
+
     public func clearLastResult() {
-        lastResult = nil
+        lastDelivery = nil
+    }
+
+    public enum ManualPaste {
+        case busy, unavailable
+        case delivered(InsertionOutcome)
+    }
+
+    private var pastingLast = false
+
+    public func pasteLast(in context: DictationContext) async -> ManualPaste {
+        guard !isTerminating, state.isAtRest, !pastingLast else { return .busy }
+        guard let text = lastResult, !text.isEmpty else { return .unavailable }
+        pastingLast = true
+        defer { pastingLast = false }
+        // A recovery command must never send a message on the user's behalf.
+        return .delivered(await insertion.insert(text, context: context, allowSubmit: false))
     }
 
     private struct Session {
@@ -40,6 +67,7 @@ public final class DictationCoordinator: ObservableObject {
         let startedAt: Date
         var context: DictationContext
         var meta: SessionMeta
+        var transcriptSaved = false
         /// Peak mic level from capture — silence vs dropped-transcript evidence.
         var peakLevel: Float = 1.0
         /// False when nothing measured the loudness — `peakLevel` is then a
@@ -1059,7 +1087,7 @@ public final class DictationCoordinator: ObservableObject {
             updateMeta { $0.status = .heldSecure; $0.pipelineSeconds = pipelineSeconds }
             apply(.insertionBlockedSecure)
         }
-        lastResult = session?.meta.cleanedTranscript
+        lastDelivery = session.map { ($0.id, $0.folder, $0.transcriptSaved ? nil : $0.meta.cleanedTranscript) }
         session = nil
         if let missing { onWordsMissing?(missing) }
     }
@@ -1246,7 +1274,9 @@ public final class DictationCoordinator: ObservableObject {
     private func updateMeta(_ mutate: (inout SessionMeta) -> Void) {
         guard var session else { return }
         mutate(&session.meta)
-        session.meta.write(to: session.folder)
+        if session.meta.write(to: session.folder), session.meta.cleanedTranscript != nil {
+            session.transcriptSaved = true
+        }
         self.session = session
         onSessionUpdate?(session.meta, session.folder)
     }

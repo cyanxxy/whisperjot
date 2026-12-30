@@ -24,19 +24,24 @@ struct SettingsStore {
     let transcriptionProvider = TranscriptionProvider.gemini
 }
 
+enum ObservableSettings { static let shared = SettingsStore() }
+
+enum FileLayout {
+    static func hasAudio(in record: DictationRecord) -> Bool { record.audio }
+}
+
 @main
 struct HistoryPane {
-    func audioExists(_ record: DictationRecord) -> Bool { record.audio }
     /* methods */
 
     private func describe(_ record: DictationRecord) {
         let attention = Self.needsAttention(record)
-        let retry = attention ? (/* attention guard */) : true
-        let title = attention ? attentionTitle(record) : "timeline"
+        let retry = attention ? (/* attention guard */) : (/* timeline guard */)
+        let title = attention ? Self.attentionTitle(record) : "timeline"
         let detail = Self.statusDisplayName(record)
         print([record.status, record.errorCode ?? "-", record.provider ?? "-",
                record.audio ? "audio" : "gone", retry ? "retry" : "hidden",
-               "detail-retry", title, detail].joined(separator: "|"))
+               (/* detail guard */) ? "detail-retry" : "hidden", title, detail].joined(separator: "|"))
     }
 
     static func main() {
@@ -47,6 +52,10 @@ struct HistoryPane {
                                               audio: audio, provider: nil))
             }
         }
+        pane.describe(DictationRecord(status: "failed", errorCode: "empty", rawTranscript: "old",
+                                      audio: false, provider: nil))
+        pane.describe(DictationRecord(status: "queuedForRetry", errorCode: "offline", rawTranscript: nil,
+                                      audio: false, provider: "gemini"))
         for code in ["offline", "recovered"] {
             for service in [nil, "gemini", "openAI", "future"] {
                 pane.describe(DictationRecord(status: "queuedForRetry", errorCode: code, rawTranscript: nil,

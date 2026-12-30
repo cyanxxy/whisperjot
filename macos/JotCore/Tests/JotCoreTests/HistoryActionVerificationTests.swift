@@ -23,7 +23,7 @@ final class HistoryActionVerificationTests: RetryFixture {
         let rows = try XCTUnwrap(env["JOT_HISTORY_RULES"]).split(separator: "\n").map {
             $0.split(separator: "|").map(String.init)
         }
-        XCTAssertEqual(rows.count, 20)
+        XCTAssertEqual(rows.count, 22)
         XCTAssertTrue(rows.allSatisfy { $0.count == 8 })
         return rows
     }
@@ -69,16 +69,33 @@ final class HistoryActionVerificationTests: RetryFixture {
         XCTAssertTrue(unavailable.isEmpty, "\(unavailable.count) of 26 cases offered unusable Retry. \(unavailable.prefix(2))")
     }
 
+    func testMissingAudioSuppressesRetryInstructionsEvenWithSavedWords() throws {
+        let views = try labels().filter { $0[3] == "gone" && ($0[0] == "queuedForRetry" || $0[1] == "empty") }
+        XCTAssertEqual(views.count, 2)
+        for view in views {
+            XCTAssertEqual(view[4], "hidden")
+            XCTAssertEqual(view[5], "hidden")
+            XCTAssertEqual(view[6], "Audio unavailable")
+            XCTAssertFalse(view[7].contains("retries automatically"))
+        }
+    }
+
     func testAutomaticClaimsMatchEveryDrainTrigger() async throws {
         let views = try labels()
         let retry = queue()
         var errors = [String]()
-        for view in views where view[0] == "queuedForRetry" {
+        for view in views where view[0] == "queuedForRetry" && view[3] == "audio" {
+            XCTAssertEqual(view[4], "retry")
+            XCTAssertEqual(view[5], "detail-retry")
             let code = view[1]
             let service = view[2] == "-" ? nil : view[2]
             let allowed = code != "recovered" && (service == nil || service == "gemini")
             let titleWaitsForNetwork = view[6] == "Waiting for network"
             let detailPromisesRetry = view[7].contains("retries automatically")
+            if !allowed {
+                XCTAssertEqual(view[6], view[7])
+                XCTAssertTrue(view[6].contains(code == "recovered" ? "Retry to transcribe" : "Retry to use Gemini"))
+            }
             if titleWaitsForNetwork != allowed || detailPromisesRetry != allowed {
                 errors.append("\(code), \(view[2]), automatic=\(allowed), list=\(view[6]), detail=\(view[7])")
             }

@@ -35,11 +35,15 @@ struct HistoryPane: View {
     @State private var showAllAttention = false
     @State private var confirmingDiscardAll = false
     @State private var deletionFailed = false
+    @State private var copyFailed = false
     private let settings = ObservableSettings.shared
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if copyFailed {
+                CaptionText("Couldn’t copy. Open the dictation and select the text to copy it.", isError: true)
+            }
             if deletionFailed {
                 Text("Couldn't delete everything you selected. Try again.")
                     .jotFont(.labelSmall)
@@ -216,7 +220,7 @@ struct HistoryPane: View {
                 detailRecord = record
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(attentionTitle(record))
+                    Text(Self.attentionTitle(record))
                         .jotFont(.body)
                         .foregroundStyle(.primary)
                     if let message = record.errorMessage, !message.isEmpty {
@@ -241,9 +245,7 @@ struct HistoryPane: View {
             }
             .buttonStyle(.plain)
             .help("Open details and audio")
-            // Retry needs something to retry: no audio and no transcript is a
-            // dead-end button that can only re-fail (production pass 2).
-            if audioExists(record) || record.rawTranscript != nil {
+            if FileLayout.hasAudio(in: record.folderURL) {
                 Button("Retry") {
                     onRetry(record)
                 }
@@ -264,48 +266,42 @@ struct HistoryPane: View {
         .padding(.vertical, 3)
     }
 
-    private func audioExists(_ record: DictationRecord) -> Bool {
-        FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: record.folderURL).path)
-    }
-
-    /// The service a waiting recording was made for, when another is chosen now
-    /// (`SessionMeta.mayGo`).
-    private func otherService(_ record: DictationRecord) -> SettingsStore.TranscriptionProvider? {
-        SessionMeta.read(from: record.folderURL)?.provider
-            .flatMap(SettingsStore.TranscriptionProvider.init(rawValue:))
-            .flatMap { $0 == SettingsStore().transcriptionProvider ? nil : $0 }
-    }
-
     /// Failed, and still picked up by the retry queue when its wall lifts.
     private static func retriesItself(_ code: String?) -> Bool {
         code == "auth" || code == "quota"
     }
 
-    private func waitingTitle(_ record: DictationRecord) -> String {
-        if let service = otherService(record) {
-            return "Waiting for \(service.displayName) — Retry to use \(SettingsStore().transcriptionProvider.displayName)"
+    private static func waitingTitle(_ record: DictationRecord, detail: Bool) -> String {
+        guard let meta = SessionMeta.read(from: record.folderURL) else { return "Recording details unavailable" }
+        let current = ObservableSettings.shared.transcriptionProvider
+        // SessionMeta.mayGo permits a missing legacy ID, but never an unknown one.
+        if let id = meta.provider, id != current.rawValue {
+            guard let service = SettingsStore.TranscriptionProvider(rawValue: id) else {
+                return "Original service unavailable — Retry to use \(current.displayName)"
+            }
+            return "Waiting for \(service.displayName) — Retry to use \(current.displayName)"
         }
         return switch record.errorCode {
         case "auth": "API key was rejected — retries once you fix it in Settings → Transcription"
         case "quota": "Daily quota reached — retries automatically tomorrow"
-        default: "Waiting for network"
+        default: detail ? "Queued — retries automatically" : "Waiting for network"
         }
     }
 
-    private func attentionTitle(_ record: DictationRecord) -> String {
-        switch SessionMeta.Status(rawValue: record.status) {
+    private static func attentionTitle(_ record: DictationRecord, detail: Bool = false) -> String {
+        let status = SessionMeta.Status(rawValue: record.status)
+        if status == .cancelled {
+            return FileLayout.hasAudio(in: record.folderURL) ? "Cancelled recording — audio kept" : "Cancelled recording — audio unavailable"
+        }
+        guard FileLayout.hasAudio(in: record.folderURL) else {
+            return "Audio unavailable"
+        }
+        switch status {
         // Older crash interruptions are never sent on their own (RecoveryScanner).
         case .queuedForRetry where record.errorCode == "recovered":
             return "Recovered recording — Retry to transcribe it"
-        case .queuedForRetry: return waitingTitle(record)
-        case .failed where Self.retriesItself(record.errorCode): return waitingTitle(record)
-        case .cancelled:
-            // Only claim "audio kept" when it actually is (retention truth).
-            return audioExists(record)
-                ? "Cancelled recording — audio kept"
-                : "Cancelled recording — audio deleted by your retention setting"
-        case .failed where record.errorCode == "audio_purged":
-            return "Audio was deleted by your retention setting"
+        case .queuedForRetry: return waitingTitle(record, detail: detail)
+        case .failed where Self.retriesItself(record.errorCode): return waitingTitle(record, detail: detail)
         case .failed where record.errorCode == "tooNoisy":
             return "Too noisy — no speech heard"
         case .failed where record.errorCode == "bad_request": return "Couldn't process this one"
@@ -354,8 +350,10 @@ struct HistoryPane: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Copy") { Self.copyToPasteboard(record.displayText) }
-            Button("Retry Transcription") { onRetry(record) }
+            Button("Copy") { copyFailed = !PasteInserter.shared.copyOnly(record.displayText) }
+            if FileLayout.hasAudio(in: record.folderURL) {
+                Button("Retry Transcription") { onRetry(record) }
+            }
             Divider()
             Button("Delete", role: .destructive) {
                 delete([record])
@@ -393,7 +391,7 @@ struct HistoryPane: View {
         case .awaitingChip: return "Wasn't pasted"
         case .recovered: return "Recovered — use Copy to grab the text"
         case .heldSecure: return "Kept — secure field blocked insertion"
-        case .queuedForRetry: return "Queued — retries automatically"
+        case .queuedForRetry: return attentionTitle(record, detail: true)
         case .cancelled: return "Cancelled"
         case .failed: return "Failed"
         case .silent: return "No speech detected"
@@ -422,12 +420,6 @@ struct HistoryPane: View {
     }
 
     // MARK: - Actions
-
-    static func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
 
     private func delete(_ selection: [DictationRecord]) {
         deletionFailed = false
@@ -472,6 +464,7 @@ private struct RecordDetailSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var showRaw = false
+    @State private var copyFailed = false
     @State private var editing = false
     @State private var draft = ""
     /// The text the draft started from. Kept apart from `editableText` because
@@ -521,13 +514,16 @@ private struct RecordDetailSheet: View {
                     }
                     .help("Correct a word and \(AppIdentity.displayName) learns it for next time")
                     Button {
-                        HistoryPane.copyToPasteboard(shownText)
+                        copyFailed = !PasteInserter.shared.copyOnly(shownText)
                     } label: {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
                 }
             }
 
+            if copyFailed {
+                CaptionText("Couldn’t copy. Select the text below and press ⌘C.", isError: true)
+            }
             if editing {
                 TextEditor(text: $draft)
                     .jotFont(.bodyLarge)
@@ -563,7 +559,9 @@ private struct RecordDetailSheet: View {
 
             HStack(spacing: JotUI.Spacing.s) {
                 audioButton
-                Button("Retry Transcription") { onRetry() }
+                if FileLayout.hasAudio(in: record.folderURL) {
+                    Button("Retry Transcription") { onRetry() }
+                }
                 Spacer()
                 Button(role: .destructive) { onDelete() } label: {
                     Image(systemName: "trash")
@@ -638,7 +636,7 @@ private struct RecordDetailSheet: View {
     @ViewBuilder
     private var audioButton: some View {
         let cafURL = FileLayout.audioCAF(in: record.folderURL)
-        if FileManager.default.fileExists(atPath: cafURL.path) {
+        if audioPlayer.isPlaying || FileLayout.hasAudio(in: record.folderURL) {
             Button {
                 if audioPlayer.isPlaying {
                     audioPlayer.stop()
@@ -649,8 +647,13 @@ private struct RecordDetailSheet: View {
                 Label(audioPlayer.isPlaying ? "Stop" : "Play Audio",
                       systemImage: audioPlayer.isPlaying ? "stop.fill" : "play.fill")
             }
+            if audioPlayer.failed {
+                Text("Couldn’t play audio")
+                    .jotFont(.labelSmall)
+                    .foregroundStyle(JotUI.Colors.error)
+            }
         } else {
-            Text("Audio removed by retention policy")
+            Text("Audio unavailable")
                 .jotFont(.labelSmall)
                 .foregroundStyle(.secondary)
         }
@@ -670,40 +673,41 @@ private struct RecordDetailSheet: View {
 @MainActor
 @Observable
 private final class AudioClipPlayer: NSObject, AVAudioPlayerDelegate {
-    private(set) var isPlaying = false
     private var player: AVAudioPlayer?
+    var isPlaying: Bool { player != nil }
+    private(set) var failed = false
 
     func play(url: URL) {
         stop()
-        guard let next = try? AVAudioPlayer(contentsOf: url) else { return }
-        next.delegate = self
-        if next.play() {
-            player = next
-            isPlaying = true
+        do {
+            let next = try AVAudioPlayer(contentsOf: url)
+            next.delegate = self
+            if next.play() {
+                player = next
+            } else {
+                failed = true
+            }
+        } catch {
+            failed = true
         }
     }
 
     func stop() {
+        player?.delegate = nil
         player?.stop()
         player = nil
-        isPlaying = false
+        failed = false
     }
 
-    nonisolated private func clearIfCurrent(_ finished: AVAudioPlayer) {
-        let finishedID = ObjectIdentifier(finished)
-        Task { @MainActor in
-            if let current = self.player, ObjectIdentifier(current) == finishedID {
-                self.player = nil
-                self.isPlaying = false
-            }
-        }
+    // Apple's AVAudioPlayerDelegate is main-actor isolated (2026-12-30).
+    // Compare live instances here, before either address can be reused.
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard self.player === player else { return }
+        self.player = nil
+        failed = !flag
     }
 
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        clearIfCurrent(player)
-    }
-
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        clearIfCurrent(player)
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        audioPlayerDidFinishPlaying(player, successfully: false)
     }
 }

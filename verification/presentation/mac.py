@@ -30,8 +30,8 @@ def source():
     adapter = (MAC / "JotCore/Sources/InsertionEngine/PasteInserter.swift").read_text()
     system = adapter.split("final class SystemPasteboard: PasteboardStore {")[1].split("\n}")[0]
     writes = system[system.index("    func replaceContents("):]
-    if writes.count("pasteboard.writeObjects(") != 2:
-        raise ValueError("review the two pasteboard write paths")
+    if writes.count("pasteboard.writeObjects(") != 1:
+        raise ValueError("review the shared pasteboard commit")
     board = (HERE / "Board.swift").read_text().replace("/* writes */", writes)
     methods = ["handleOutcome", "showBackgroundNotice", "drainDeferredPill", "showNotice"]
     return ((HERE / "Pill.swift").read_text()

@@ -16,6 +16,15 @@ import XCTest
 @testable import JotCore
 
 final class ScreenVocabularyTests: XCTestCase {
+    func testScreenTitleMustFitWholeInTheUTF16Budget() {
+        let exact = String(repeating: "😀", count: 3_000)
+        XCTAssertEqual(ScreenTextReader.usableTitle(exact), exact)
+        XCTAssertNil(ScreenTextReader.usableTitle(exact + "x"))
+        XCTAssertNil(ScreenTextReader.usableTitle(String(repeating: "e\u{301}", count: 3_001)))
+        XCTAssertNil(ScreenTextReader.usableTitle(""))
+        XCTAssertNil(ScreenTextReader.usableTitle(nil))
+    }
+
     /// A stand-in for the system lexicon: a few everyday words.
     private let learner = EditLearner(isOrdinaryWord: { ["file", "build", "swift", "moved", "today", "error", "tests", "passed", "answered"].contains($0) })
 

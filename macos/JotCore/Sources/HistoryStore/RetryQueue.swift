@@ -411,7 +411,10 @@ public final class RetryQueue {
             return finish(meta, folder: folder) ? .recovered : .skipped
         }
         let cafURL = FileLayout.audioCAF(in: folder)
-        guard FileManager.default.fileExists(atPath: cafURL.path) else {
+        switch FileLayout.audioAvailability(in: folder) {
+        case .available: break
+        case .unreadable: return .skipped
+        case .missing:
             meta.status = .failed
             meta.errorCode = "audio_purged"
             store.persist(meta: meta, folder: folder)
@@ -498,10 +501,13 @@ public final class RetryQueue {
                 ? .audioGone(hasText: !record.displayText.isEmpty)
                 : .deleted
         }
+        // An open History menu can outlive reindexing or deletion.
+        guard meta.id.uuidString == record.id else { return .deleted }
         let hadText = meta.rawTranscript != nil
         let cafURL = FileLayout.audioCAF(in: folder)
-        guard FileManager.default.fileExists(atPath: cafURL.path) else {
-            if !hadText {
+        let audio = FileLayout.audioAvailability(in: folder)
+        guard audio == .available else {
+            if audio == .missing, !hadText {
                 meta.status = .failed
                 meta.errorCode = "audio_purged"
                 store.persist(meta: meta, folder: folder)

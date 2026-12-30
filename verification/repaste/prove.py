@@ -14,8 +14,14 @@ def snapshot():
     target = row_id == last_id
     stored = If(And(clear, Not(inside)), 0,
                 If(And(target, delete), 0, If(And(target, update), edited, original)))
-    # Insertion reads back the current file. Later, only Delete All
-    # explicitly tells the coordinator to forget the result.
+    # Mac retains an identity and resolves the folder again on demand.
+    # This model assumes successful reads, writes and no ID reuse.
+    forgotten = Or(And(clear, Not(inside)), And(inside, target, delete))
+    exists = Not(And(target, delete))
+    current = If(And(target, update), edited, original)
+    resolved = If(Or(forgotten, Not(exists)), 0, current)
+    verify("Mac Paste Last resolves the current row or no text", legal, resolved == stored)
+    # The old string cache is still the Windows Core behavior.
     readback = If(And(target, delete), 0, If(And(target, update), edited, original))
     cache = If(inside, readback, If(clear, 0, original))
     verify("active-session readback reflects changes before insertion finishes",

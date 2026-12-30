@@ -43,19 +43,20 @@ public enum TranscriptDiff {
     /// as removed is not an insight, it is a bug rendered at full size, so it
     /// fails to "no edit" rather than to something dramatic.
     public static func segments(verbatim: String, cleaned: String) -> [Segment] {
+        // This runs on the UI thread. Bound both the input scan and the
+        // quadratic alignment table (at most 257 × 257 Ints, about 516 KiB).
+        let unchanged = verbatim.isEmpty ? [] : [Segment(text: verbatim, isCut: false)]
+        guard verbatim.utf8.count <= 4096, cleaned.utf8.count <= 4096 else { return unchanged }
         let saidTokens = tokenize(verbatim)
         let keptTokens = tokenize(cleaned)
-        guard !saidTokens.isEmpty, !keptTokens.isEmpty else {
-            return verbatim.isEmpty ? [] : [Segment(text: verbatim, isCut: false)]
-        }
+        guard !saidTokens.isEmpty, !keptTokens.isEmpty,
+              saidTokens.count <= 256, keptTokens.count <= 256 else { return unchanged }
 
         let keptFlags = matchFlags(said: saidTokens, kept: keptTokens)
 
         // If nothing survived, the two texts are unrelated — most likely the
         // model rewrote wholesale rather than trimmed. Show it as unedited.
-        guard keptFlags.contains(true) else {
-            return [Segment(text: verbatim, isCut: false)]
-        }
+        guard keptFlags.contains(true) else { return unchanged }
 
         // Coalesce adjacent tokens of the same kind so the UI animates a handful
         // of runs rather than one span per word.
@@ -84,22 +85,22 @@ public enum TranscriptDiff {
     /// show the new one, and close up on a sentence that is not the one inserted.
     public static func removals(verbatim: String, cleaned: String) -> [Segment] {
         let segments = segments(verbatim: verbatim, cleaned: cleaned)
+        guard segments.contains(where: \.isCut) else { return [] }
         let kept = segments.filter { !$0.isCut }.map(\.text).joined()
-        guard segments.contains(where: \.isCut), words(kept) == words(cleaned) else { return [] }
+        guard words(kept) == words(cleaned) else { return [] }
         return segments
     }
 
     // MARK: - Internals
 
     private static func words(_ text: String) -> [String] {
-        tokenize(text).filter { !$0.key.isEmpty }.map { token in
-            // Inside a number the punctuation is the value: "150" is not "1.50",
-            // "$150" or "15%". Only what ends or wraps a sentence is dressing.
-            guard token.key.contains(where: \.isNumber) else { return token.key }
-            var word = Substring(token.raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines))
-            while let last = word.last, Self.sentenceEnders.contains(last) { word.removeLast() }
-            while let first = word.first, Self.openers.contains(first) { word.removeFirst() }
-            return String(word)
+        // Alignment keys deliberately conflate C++ and C# and skip a lone
+        // %. The collapsed label must preserve those distinctions.
+        tokenize(text).compactMap { token in
+            var word = token.raw[...]
+            while let last = word.last, last.isWhitespace || sentenceEnders.contains(last) { word.removeLast() }
+            while let first = word.first, first.isWhitespace || openers.contains(first) { word.removeFirst() }
+            return word.isEmpty ? nil : word.lowercased()
         }
     }
 
@@ -120,29 +121,22 @@ public enum TranscriptDiff {
 
     static func tokenize(_ text: String) -> [Token] {
         var tokens: [Token] = []
-        var word = ""
-        var trailing = ""
+        // Keep leading whitespace on the first token. Character.isWhitespace
+        // includes newlines (Swift reference, checked 2026-12-30).
+        var raw = ""
+        var hasWord = false
         for character in text {
-            if character.isWhitespace {
-                trailing.append(character)
-            } else {
-                if !trailing.isEmpty {
-                    if !word.isEmpty {
-                        tokens.append(Token(raw: word + trailing, key: normalize(word)))
-                        word = ""
-                    } else if var last = tokens.popLast() {
-                        last = Token(raw: last.raw + trailing, key: last.key)
-                        tokens.append(last)
-                    }
-                    trailing = ""
+            if !character.isWhitespace {
+                if hasWord, raw.last?.isWhitespace == true {
+                    tokens.append(Token(raw: raw, key: normalize(raw)))
+                    raw = ""
                 }
-                word.append(character)
+                hasWord = true
             }
+            raw.append(character)
         }
-        if !word.isEmpty || !trailing.isEmpty {
-            tokens.append(Token(raw: word + trailing, key: normalize(word)))
-        }
-        return tokens.filter { !$0.raw.isEmpty }
+        if !raw.isEmpty { tokens.append(Token(raw: raw, key: normalize(raw))) }
+        return tokens
     }
 
     static func normalize(_ word: String) -> String {

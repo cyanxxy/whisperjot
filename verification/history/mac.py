@@ -24,22 +24,20 @@ def pane():
     guards = re.findall(r'if (.+) \{\n +Button\("Retry"\) \{\n +onRetry\(record\)', source)
     if len(guards) != 1:
         raise ValueError("review the attention-row Retry condition")
-    # Keep these bindings explicit. A new surrounding condition or a
-    # disabled modifier must trigger a new review, not a stale true value.
-    for block in ['.contextMenu {\n            Button("Copy") { Self.copyToPasteboard(record.displayText) }\n'
-                  '            Button("Retry Transcription") { onRetry(record) }\n            Divider()',
-                  'HStack(spacing: JotUI.Spacing.s) {\n                audioButton\n'
-                  '                Button("Retry Transcription") { onRetry() }\n                Spacer()']:
-        if source.count(block) != 1 or ".disabled(" in source:
-            raise ValueError("review Retry availability in the context menu and detail sheet")
-    if "HistoryPane.statusDisplayName(record)" not in source:
-        raise ValueError("review the detail status binding")
-    methods = ["needsAttention", "otherService", "retriesItself", "waitingTitle", "attentionTitle",
+    retry = re.findall(r'if (.+) \{\n +Button\("Retry Transcription"\) \{ onRetry\((record)?\) \}', source)
+    if (len(retry) != 2 or [arg for _, arg in retry] != ["record", ""]
+            or source.count('Button("Retry Transcription")') != 2 or ".disabled(" in source):
+        raise ValueError("review Retry availability in the context menu and detail sheet")
+    if "HistoryPane.statusDisplayName(record)" not in source or "Text(Self.attentionTitle(record))" not in source:
+        raise ValueError("review the History status bindings")
+    methods = ["needsAttention", "retriesItself", "waitingTitle", "attentionTitle",
                "statusDisplayName", "plainStatusName"]
     return ((HERE / "HistoryProbe.swift").read_text()
             .replace("/* status */", status)
             .replace("/* methods */", "\n".join(method(source, name) for name in methods))
-            .replace("/* attention guard */", guards[0]))
+            .replace("/* attention guard */", guards[0])
+            .replace("/* timeline guard */", retry[0][0])
+            .replace("/* detail guard */", retry[1][0]))
 
 
 if __name__ == "__main__":

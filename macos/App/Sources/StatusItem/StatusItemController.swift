@@ -26,6 +26,8 @@ import JotCore
 final class StatusItemController: NSObject {
     private let statusItem: NSStatusItem
     private let onOpenHistory: () -> Void
+    private let onRunSetup: () -> Void
+    private let onSelectMicrophone: (AudioDeviceID) -> Void
     private let onPasteLast: () -> Void
     private let onOpenSettings: () -> Void
     private let onToggleHandsFree: () -> Void
@@ -38,6 +40,8 @@ final class StatusItemController: NSObject {
 
     init(
         onOpenHistory: @escaping () -> Void,
+        onRunSetup: @escaping () -> Void,
+        onSelectMicrophone: @escaping (AudioDeviceID) -> Void,
         onPasteLast: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onToggleHandsFree: @escaping () -> Void,
@@ -46,6 +50,8 @@ final class StatusItemController: NSObject {
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.onOpenHistory = onOpenHistory
+        self.onRunSetup = onRunSetup
+        self.onSelectMicrophone = onSelectMicrophone
         self.onPasteLast = onPasteLast
         self.onOpenSettings = onOpenSettings
         self.onToggleHandsFree = onToggleHandsFree
@@ -162,8 +168,6 @@ final class StatusItemController: NSObject {
 
     private var statusLine: NSMenuItem?
     private var fixItem: NSMenuItem?
-    private var repairItem: NSMenuItem?
-    private var repair: AccessibilityTrust.Repair?
     private var handsFreeItem: NSMenuItem?
 
     /// The whole menu-bar picture in one call — icon, status line, the setup
@@ -177,9 +181,6 @@ final class StatusItemController: NSObject {
         } else {
             fixItem?.isHidden = true
         }
-        repair = status.canStop ? nil : status.gap?.repair
-        repairItem?.title = repair?.title ?? ""
-        repairItem?.isHidden = repair == nil
         handsFreeItem?.title = status.canStop ? "Stop Dictation" : "Start Hands-Free Dictation"
     }
 
@@ -196,12 +197,6 @@ final class StatusItemController: NSObject {
         fix.isHidden = true
         fixItem = fix
         menu.addItem(fix)
-
-        let reset = NSMenuItem(title: "", action: #selector(repairPermission), keyEquivalent: "")
-        reset.target = self
-        reset.isHidden = true
-        repairItem = reset
-        menu.addItem(reset)
 
         menu.addItem(.separator())
 
@@ -231,6 +226,10 @@ final class StatusItemController: NSObject {
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+
+        let setup = NSMenuItem(title: "Run Setup…", action: #selector(runSetup), keyEquivalent: "")
+        setup.target = self
+        menu.addItem(setup)
 
         menu.addItem(.separator())
 
@@ -265,18 +264,14 @@ final class StatusItemController: NSObject {
     @objc private func checkForUpdates() { AppUpdater.shared?.checkNow() }
     @objc private func openHistory() { onOpenHistory() }
     @objc private func openSettings() { onOpenSettings() }
-    @objc private func repairPermission() {
-        guard let repair else { return }
-        Task { await repair.perform() }
-    }
-
+    @objc private func runSetup() { onRunSetup() }
     @objc private func fixSetup() { onFixSetup() }
     @objc private func pasteLastTranscript() { onPasteLast() }
     @objc private func openAbout() { onOpenAbout() }
 
     @objc private func selectMicrophone(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? AudioDeviceID else { return }
-        AudioInputDevices.setDefault(id: id)
+        onSelectMicrophone(id)
     }
 }
 
@@ -284,11 +279,6 @@ extension StatusItemController: NSMenuDelegate {
     /// Rebuild the Microphone submenu each open — devices come and go
     /// (AirPods connect, headsets unplug) and the checkmark must be live.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === statusItem.menu {
-            // A denial can arrive after the initial menu status was rendered.
-            repairItem?.isHidden = repair?.isAvailable != true
-            return
-        }
         guard menu.title == "Microphone" else { return }
         menu.removeAllItems()
         let current = AudioInputDevices.currentDefaultID()

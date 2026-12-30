@@ -37,12 +37,14 @@ public enum SetupGap: Equatable, Sendable {
         case .accessibility: return "Grant \(AccessibilityTrust.paneName) to enable the dictation key"
         case .accessibilitySomeApps: return "Dictation is limited to the apps you chose"
         case .keyInactive: return "Finish setup to enable the dictation key"
-        case .microphone: return "Allow microphone access in System Settings to dictate"
+        case .microphone: return "Check microphone access to dictate"
         case .apiKey:
             // Names the service dictation is set to, so a Meta user is not
             // sent to paste a Gemini key — and an on-device one is told what it
             // is actually waiting for, which is never a key.
-            let provider = SettingsStore().transcriptionProvider
+            guard let provider = SettingsStore().onboardingProvider else {
+                return "Choose a service in Settings → Transcription"
+            }
             switch provider {
             case .parakeet:
                 return "Download the \(provider.displayName) model in Settings → Transcription"
@@ -58,22 +60,16 @@ public enum SetupGap: Equatable, Sendable {
         }
     }
 
-    public var repair: AccessibilityTrust.Repair? {
-        switch self {
-        case .accessibility: .typing
-        case .microphone: .microphone
-        default: nil
-        }
-    }
-
     /// The menu item that takes the user straight to the fix.
     public var fixTitle: String {
         switch self {
-        case .accessibility, .accessibilitySomeApps: return "Open \(AccessibilityTrust.paneName)…"
-        case .keyInactive: return "Continue Setup…"
-        case .microphone: return "Open Microphone Settings…"
+        case .accessibility: return "Set Up Typing…"
+        case .accessibilitySomeApps: return "Open \(AccessibilityTrust.paneName)…"
+        case .keyInactive: return "Check Shortcut Access…"
+        case .microphone: return "Check Microphone…"
         case .apiKey:
-            switch SettingsStore().transcriptionProvider {
+            guard let provider = SettingsStore().onboardingProvider else { return "Choose a Service…" }
+            switch provider {
             case .appleSpeech: return "Choose a Language…"
             case let local where local.isOnDevice: return "Download Model…"
             default: return "Add API Key…"

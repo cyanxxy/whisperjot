@@ -19,6 +19,36 @@ import XCTest
 /// Query construction only — the suite never touches the real Keychain.
 final class KeychainStoreTests: XCTestCase {
 
+    @MainActor
+    func testRemovingOrReplacingAKeySupersedesOutstandingChecksForOnlyThatAccount() {
+        let first = KeychainStore.PendingSave(for: .gemini)
+        let other = KeychainStore.PendingSave(for: .openAI)
+        defer { other.finish() }
+        let replacement = KeychainStore.PendingSave(for: .gemini)
+        XCTAssertFalse(first.isCurrent)
+        first.finish()
+        XCTAssertTrue(replacement.isCurrent)
+        KeychainStore.PendingSave.invalidate(.gemini)
+        XCTAssertFalse(replacement.isCurrent)
+        XCTAssertTrue(other.isCurrent)
+        let later = KeychainStore.PendingSave(for: .gemini)
+        XCTAssertTrue(later.isCurrent)
+        later.finish()
+        XCTAssertFalse(later.isCurrent)
+    }
+
+    func testKeyRemovalReportsPermissionAndStorageFailures() {
+        for protected in [true, false] {
+            for status in [errSecSuccess, errSecItemNotFound] {
+                XCTAssertTrue(KeychainStore.removalSucceeded(status, dataProtection: protected))
+            }
+            for status in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed, errSecNotAvailable] {
+                XCTAssertFalse(KeychainStore.removalSucceeded(status, dataProtection: protected))
+            }
+            XCTAssertEqual(KeychainStore.removalSucceeded(errSecMissingEntitlement, dataProtection: protected), protected)
+        }
+    }
+
     /// SecItemUpdate rejects an attributes dictionary that carries the search
     /// keys (errSecParam). Had this regressed, every save would fail — and
     /// since the save no longer deletes first, it would fail SAFELY, but the

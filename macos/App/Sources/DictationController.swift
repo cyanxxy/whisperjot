@@ -24,6 +24,10 @@ final class DictationController {
     let coordinator: DictationCoordinator
     /// Idle-time capture-graph prewarming — the key press pays only start().
     private let warmEngines = WarmEnginePool()
+    private lazy var microphoneCheck = MicrophoneCheck(
+        canStart: { [weak self] in self?.coordinator.state.isAtRest == true },
+        onActivity: { [warmEngines] in warmEngines.checkingMicrophone = $0 }
+    )
     private let speechDetector = SileroSpeechDetector()
     private let engine = EventTapEngine(key: .fn)
     private let hud = PillHUDController()
@@ -98,19 +102,19 @@ final class DictationController {
         )
     }
 
-    private var needsOnboarding: Bool {
-        let settings = SettingsStore()
-        return OnboardingPolicy.presentsAtLaunch(
-            completed: settings.hasCompletedOnboarding,
-            savedStep: OnboardingPolicy.savedStep(),
-            hasTranscriptionKey: settings.hasTranscriptionKey,
-            microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-            accessibilityTrusted: AccessibilityTrust.isTrusted
-        )
+    private var needsOnboarding: Bool { !SettingsStore().hasCompletedOnboarding }
+
+    func reopen() {
+        if onboardingWindow != nil || needsOnboarding {
+            presentOnboarding()
+        } else {
+            openSettings()
+        }
     }
 
     func start() {
         applyHotkeySettings()
+        refreshSpeechLanguage()
         if SettingsStore().speechGate { Task { [speechDetector] in await speechDetector.prepare() } }
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
@@ -124,6 +128,12 @@ final class DictationController {
         Task { @MainActor [weak self] in
             for await (intent, press) in intentStream {
                 guard let self else { break }
+                // The setup meter must never open a second capture or send
+                // the test phrase through the user's transcription service.
+                if intent == .begin, self.microphoneCheck.isActive, self.coordinator.state.isAtRest {
+                    self.engine.resetGrammar(press: press)
+                    continue
+                }
                 let accepted = self.coordinator.handle(intent, press: press)
                 if !accepted, intent == .begin {
                     // A refused begin is a dictation that did not happen, so it
@@ -189,7 +199,9 @@ final class DictationController {
         for (center, name) in activations {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.permissionPoll != nil || self.lastGap == .accessibilitySomeApps else { return }
+                    guard let self, name == NSApplication.didBecomeActiveNotification
+                        || self.permissionPoll != nil || self.lastGap == .accessibilitySomeApps else { return }
+                    if name == NSApplication.didBecomeActiveNotification { self.refreshSpeechLanguage() }
                     self.recheckPermissions()
                 }
             }
@@ -220,9 +232,22 @@ final class DictationController {
             completion(.finished)
         }
 
-        if needsOnboarding {
-            presentOnboarding()
-            refreshStatus() // menu must be truthful even mid-wizard
+        #if DEBUG
+        // Building locally must not consume the installed copy's first launch.
+        let newInstallation = false
+        #else
+        let newInstallation = OnboardingPolicy.recordInstallation(
+            at: Bundle.main.bundleURL, build: Bundle.main.buildNumber
+        )
+        #endif
+        let completed = SettingsStore().hasCompletedOnboarding
+        if let step = OnboardingPolicy.launchStep(
+            completed: completed, savedStep: OnboardingPolicy.savedStep(),
+            accessibilityTrusted: AccessibilityTrust.isTrusted, newInstallation: newInstallation
+        ) {
+            presentOnboarding(at: step)
+            // Returning users can carry on dictating with their existing setup.
+            if completed { activateEngine() } else { refreshStatus() }
         } else {
             activateEngine()
         }
@@ -236,7 +261,21 @@ final class DictationController {
     /// paint "Ready" over an unstarted engine's attention message.
     private var engineActive: Bool { engine.state == .running }
 
+    // Apple HIG Privacy and AVCaptureDevice.authorizationStatus, 2026-12-30.
+    // Leave requests to the explicit permission actions in setup or the menu.
+    private var shortcutAuthorized: Bool {
+        OnboardingPolicy.canEnableShortcut(
+            accessibility: AccessibilityTrust.grant,
+            microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        )
+    }
+
     private func activateEngine() {
+        guard shortcutAuthorized else {
+            if engineActive, coordinator.state.isAtRest { engine.stop() }
+            refreshStatus()
+            return
+        }
         if engine.start() {
             if SettingsStore().hasTranscriptionKey {
                 // A (possibly new) key is in place: clear a lingering auth /
@@ -275,12 +314,41 @@ final class DictationController {
         identifier: "\(Bundle.main.bundleIdentifier ?? "com.ammaar.jot").retention"
     )
 
+    private var languageCheck: Task<Void, Never>?
+    private var installedSpeechLanguage: Locale?
+
+    /// The framework can be present without the language. Check again when
+    /// returning from Settings, including changes made outside this app.
+    private func refreshSpeechLanguage() {
+        languageCheck?.cancel()
+        let store = SettingsStore()
+        guard store.transcriptionProvider == .appleSpeech, AppleSpeech.isAvailable else {
+            installedSpeechLanguage = nil
+            languageCheck = nil
+            return
+        }
+        let requested = store.appleSpeechLocale ?? .current
+        languageCheck = Task { [weak self] in
+            let ready = await AppleSpeech.languageReady(for: requested)
+            guard !Task.isCancelled, store.transcriptionProvider == .appleSpeech,
+                  requested == (store.appleSpeechLocale ?? .current) else { return }
+            self?.installedSpeechLanguage = ready ? requested : nil
+            self?.refreshStatus()
+        }
+    }
+
+    private var serviceReady: Bool {
+        let store = SettingsStore()
+        return store.isProviderReady(store.transcriptionProvider,
+            appleSpeechReady: installedSpeechLanguage == (store.appleSpeechLocale ?? .current))
+    }
+
     private func currentSetupGap() -> SetupGap? {
         SetupGap.first(
             accessibility: AccessibilityTrust.grant,
             engineActive: engineActive,
             microphoneAuthorized: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-            hasAPIKey: SettingsStore().hasTranscriptionKey
+            hasAPIKey: serviceReady
         )
     }
 
@@ -329,11 +397,13 @@ final class DictationController {
         // Mid-onboarding the wizard paces activation itself (Accessibility
         // screen, mic grant, Try It) — the key should not go live under the
         // welcome screen just because a poll happened to tick.
-        // Any grant, not only one for every app: a 27.3 "Choose Apps" grant
-        // still runs the key, and the menu says what is missing.
-        if !engineActive, onboardingWindow == nil, AccessibilityTrust.grant != .none,
-           engine.state != .permissionDenied || AccessibilityTrust.canPostEvents {
-            Log.hotkey.info("Accessibility granted — starting the dictation key")
+        guard coordinator.state.isAtRest else { return }
+        if engineActive, !shortcutAuthorized {
+            engine.stop()
+            refreshStatus()
+        } else if !engineActive, onboardingWindow == nil, shortcutAuthorized,
+                  engine.state != .permissionDenied || AccessibilityTrust.canPostEvents {
+            Log.hotkey.info("Permissions granted — starting the dictation key")
             activateEngine()
         } else {
             refreshStatus()
@@ -343,44 +413,43 @@ final class DictationController {
     /// The menu's setup item: go straight to whatever is missing.
     func fixSetup() {
         switch currentSetupGap() {
-        case .accessibility, .accessibilitySomeApps:
-            AccessibilityTrust.openSettings()
-        case .microphone:
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
-                    Task { @MainActor in self?.refreshStatus() }
-                }
-            } else {
-                // macOS asks once; after a denial only the privacy pane can help.
-                AccessibilityTrust.openMicrophoneSettings()
-            }
-        case .apiKey:
-            openSettings(section: "transcription")
-        case .keyInactive:
-            if onboardingWindow == nil { activateEngine() }
-            guard !engineActive else { break }
-            // Trusted, yet the tap cannot start: the event-posting service it
-            // needs is missing, and setup has no screen that could fix that.
-            if AccessibilityTrust.canPostEvents {
-                presentOnboarding()
-            } else {
-                AccessibilityTrust.requestEventAccess()
-            }
-        case nil:
-            refreshStatus()
+        case .accessibility, .keyInactive: showSetupStep(.accessibility)
+        case .microphone: showSetupStep(.microphone)
+        case .accessibilitySomeApps: AccessibilityTrust.openSettings()
+        case .apiKey: openSettings(section: "transcription")
+        case nil: refreshStatus()
+        }
+    }
+
+    /// Menu and Settings use the same permission explanations, rechecks
+    /// and confirmed reset actions as first launch.
+    private func showSetupStep(_ step: OnboardingStep) {
+        if let onboardingWindow {
+            onboardingWindow.showWindow(nil)
+            NSApp.activate()
+            NotificationCenter.default.post(name: .onboardingJumpToScreen, object: step)
+        } else if step != .welcome, SettingsStore().hasCompletedOnboarding {
+            presentOnboarding(at: .done, repair: step)
+        } else {
+            presentOnboarding(at: step)
         }
     }
 
     /// - Parameter resuming: pick up at the step it was closed on. Setup the
     ///   user asked to run again starts from the top instead.
     func presentOnboarding(resuming: Bool = true) {
+        presentOnboarding(at: resuming ? OnboardingPolicy.savedStep() : .welcome)
+    }
+
+    private func presentOnboarding(at step: OnboardingStep, repair: OnboardingStep? = nil) {
         guard onboardingWindow == nil else {
             onboardingWindow?.showWindow(nil)
             NSApp.activate()
             return
         }
         let window = OnboardingWindowController(
-            resuming: resuming,
+            start: step, repair: repair,
+            microphoneCheck: microphoneCheck,
             onFinished: { [weak self] in
                 guard let self else { return }
                 SettingsStore().setHasCompletedOnboarding(true)
@@ -388,6 +457,7 @@ final class DictationController {
             },
             onClosed: { [weak self] in
                 guard let self else { return }
+                self.microphoneCheck.stop()
                 self.onboardingWindow = nil
                 self.activateEngine()
                 if self.needsOnboarding {
@@ -402,6 +472,14 @@ final class DictationController {
         NSApp.activate()
     }
 
+    func selectMicrophone(_ id: AudioDeviceID) {
+        if microphoneCheck.phase != .idle {
+            microphoneCheck.choose(id)
+        } else if !AudioInputDevices.setDefault(id: id) {
+            showBackgroundNotice("Couldn’t switch microphones. Check your Mac’s sound settings.", for: 4.0, sound: nil)
+        }
+    }
+
     func applyHotkeySettings() {
         let settings = SettingsStore()
         engine.setKey(settings.hotkeyKey)
@@ -409,6 +487,11 @@ final class DictationController {
     }
 
     private func applySettingChange(key: String?) {
+        switch key {
+        case "transcriptionProvider", "appleSpeechLocale", "appleSpeechInstalled":
+            refreshSpeechLanguage()
+        default: break
+        }
         switch key {
         case "showIdleIndicator":
             // Re-apply only when resting — setPill maps idleDot ⇄ hidden by the
@@ -430,11 +513,8 @@ final class DictationController {
             // engine so the Try-It screen works. The mic case matters when
             // Accessibility was already granted — that screen's poll never
             // fires then, and nothing else would start the key.
-            if !engineActive {
-                activateEngine()
-            } else {
-                refreshStatus()
-            }
+            if !engineActive || !shortcutAuthorized { activateEngine() }
+            else { refreshStatus() }
         case "apiKey", "microsoftResourceReady", "transcriptionProvider", "parakeetVariant", "ggufModel":
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
@@ -616,9 +696,8 @@ final class DictationController {
                     self.learning.stop()
                     LearningStore().reset()
                 },
-                onRunSetup: { [weak self] in
-                    self?.presentOnboarding(resuming: false)
-                }
+                onRunSetup: { [weak self] step in self?.showSetupStep(step) },
+                dictationKeyLive: { [weak self] in self?.engineActive ?? false }
             )
         }
         mainWindow?.show(section: section)
@@ -639,8 +718,8 @@ final class DictationController {
         case .keptCorrection: return ("Kept your fix — the retry finished after you edited it", 3.0, nil)
         case .audioGone(let hasText):
             return (hasText
-                ? "The audio for this one is gone — only the text remains"
-                : "The audio for this one is gone — there's nothing left to transcribe", 4.0, nil)
+                ? "Audio unavailable — your text is unchanged"
+                : "Audio unavailable — check the recording in History", 4.0, nil)
         case .blocked, .deleted: return nil
         }
     }
@@ -649,6 +728,10 @@ final class DictationController {
     /// hotkey engine's grammar stays idle for these, so ending the session is via
     /// the pill's stop button or a press-and-release of the dictation key.
     func startHandsFree() {
+        guard !microphoneCheck.isActive else {
+            presentOnboarding()
+            return
+        }
         // No session without a visible pill and a working stop path: before the
         // engine is active there is no pill surface and no fn stop gesture — a
         // hot mic with zero UI (production pass 2).
@@ -691,24 +774,22 @@ final class DictationController {
     }
 
     func pasteLastTranscript() {
-        guard let text = coordinator.lastResult else {
-            // A silent no-op reads as a broken menu item.
-            showNotice("Nothing to paste yet — dictate something first", for: 2.5, sound: nil)
-            return
-        }
         Task { @MainActor [weak self] in
-            let context = Self.frontmostContext()
-            // Never auto-submit on manual "Paste Last Transcript": the user
-            // asked to paste text, not press Return in whatever app is frontmost.
-            switch await InsertionCoordinator().insert(text, context: context, allowSubmit: false) {
-            case .inserted:
+            guard let self else { return }
+            let result = await coordinator.pasteLast(in: Self.frontmostContext())
+            // A recording may have started while the paste was waiting. Keep Stop visible.
+            guard coordinator.state.isAtRest else { return }
+            switch result {
+            case .busy, .delivered(.inserted):
                 break
-            case .frontmostChanged:
-                self?.showNotice("Delivery interrupted — copy the full text from History", for: 3.0, sound: nil)
-            case .fellBackToClipboard:
-                self?.showNotice("Copied — press ⌘V to paste", for: 3.0, sound: nil)
-            case .blockedSecureField:
-                self?.showNotice("Secure input is on — can't paste here", for: 3.0, sound: nil)
+            case .unavailable:
+                showNotice("Nothing to paste — check History or dictate again", for: 2.5, sound: nil)
+            case .delivered(.frontmostChanged):
+                showNotice("Delivery interrupted — copy the full text from History", for: 3.0, sound: nil)
+            case .delivered(.fellBackToClipboard):
+                showNotice("Copied — press ⌘V to paste", for: 3.0, sound: nil)
+            case .delivered(.blockedSecureField):
+                showNotice("Secure input is on — can't paste here", for: 3.0, sound: nil)
             }
         }
     }

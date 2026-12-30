@@ -54,24 +54,42 @@ public enum OnboardingStep: String, CaseIterable, Equatable, Sendable {
 /// First-launch setup rules: when the wizard opens, how steps advance and
 /// resume, and what Try It reports.
 public enum OnboardingPolicy {
-    /// Only until setup has been finished once. After that a missing permission
-    /// or key is the menu bar's to say (`SetupGap`), with a fix one click away:
-    /// a lost Accessibility grant used to bring the whole wizard back from its
-    /// welcome screen at every launch.
-    ///
-    /// Getting past the Accessibility step counts as finishing it too: "Set up
-    /// later" moves on to the key picker rather than closing the wizard, so a
-    /// user who skips the grant and then closes the window must not get the
-    /// wizard back at every launch either.
-    public static func presentsAtLaunch(
-        completed: Bool,
-        savedStep: OnboardingStep,
-        hasTranscriptionKey: Bool,
-        microphoneAuthorized: Bool,
-        accessibilityTrusted: Bool
+    /// Permissions and credentials can outlive a copy of the app. Neither
+    /// proves that this person has seen the wizard or finished choosing a key.
+    public static func launchStep(
+        completed: Bool, savedStep: OnboardingStep, accessibilityTrusted: Bool, newInstallation: Bool
+    ) -> OnboardingStep? {
+        if completed { return newInstallation ? .welcome : nil }
+        // "Set up later" on the typing screen is a deliberate deferral.
+        if savedStep.index > OnboardingStep.accessibility.index && !accessibilityTrusted {
+            return newInstallation ? .welcome : nil
+        }
+        return savedStep
+    }
+
+    /// The bundle directory survives relaunch and a Finder rename. Installer
+    /// replaces it on reinstall. A different build is a regular update, which
+    /// should stay quiet for someone who already finished setup.
+    public static func recordInstallation(
+        at bundleURL: URL, build: String, in defaults: UserDefaults = .standard
     ) -> Bool {
-        guard !completed, savedStep.index <= OnboardingStep.accessibility.index else { return false }
-        return !hasTranscriptionKey || !microphoneAuthorized || !accessibilityTrusted
+        // Foundation FileAttributeKey.systemFileNumber and UserDefaults,
+        // checked 2026-12-30. Persist only the local file number and build.
+        let key = "onboarding.installation"
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: bundleURL.path)
+            guard let number = attributes[.systemFileNumber] as? NSNumber else { return false }
+            let previous = defaults.dictionary(forKey: key)
+            let current = ["build": build, "file": number.stringValue]
+            if previous as? [String: String] == current { return false }
+            defaults.set(current, forKey: key)
+            // Builds predating this marker may have inherited a completion
+            // flag from a development copy. Offer setup once on this install.
+            return previous == nil || previous?["build"] as? String == build
+        } catch {
+            Log.session.error("Couldn’t identify the installed app for setup: \(error)")
+            return false
+        }
     }
 
     // MARK: - Flow & resumption
@@ -98,7 +116,7 @@ public enum OnboardingPolicy {
         return next
     }
 
-    /// The steps this user's wizard goes through, for the progress dots: the
+    /// The steps this user's wizard goes through, for the progress list: the
     /// Globe key screen only when it applies, or while it is showing (fixing
     /// the conflict there must not pull its own dot out from under it).
     public static func visibleSteps(
@@ -126,6 +144,63 @@ public enum OnboardingPolicy {
             stack.append(candidate)
         }
         return stack
+    }
+
+    /// Repairs go back to the screen that asked for them. Replaying all
+    /// intervening steps would reopen the microphone after a service edit.
+    public struct Navigation: Equatable, Sendable {
+        public private(set) var current: OnboardingStep
+        public private(set) var furthest: OnboardingStep
+        private var stack: [OnboardingStep]
+        private var repairing = false
+
+        public init(start: OnboardingStep, key: HotkeyKey, conflict: Bool) {
+            current = start
+            furthest = start
+            stack = initialBackStack(before: start, hotkeyKey: key, globeKeyConflicts: conflict)
+        }
+
+        public var canGoBack: Bool { !stack.isEmpty }
+
+        /// A permission change may require Quit & Reopen. Restore the
+        /// checklist that requested the repair with its remaining gaps.
+        public var resumeStep: OnboardingStep { repairing ? (stack.last ?? current) : current }
+
+        public mutating func advance(from source: OnboardingStep, key: HotkeyKey, conflict: Bool) {
+            guard current == source, current != .done else { return }
+            if repairing {
+                back()
+                return
+            }
+            stack.append(current)
+            show(nextStep(after: current, hotkeyKey: key, globeKeyConflicts: conflict))
+        }
+
+        public mutating func back() {
+            guard let previous = stack.popLast() else { return }
+            repairing = false
+            show(previous)
+        }
+
+        public mutating func repair(_ step: OnboardingStep) {
+            guard current == .tryIt || current == .done,
+                  step == .microphone || step == .accessibility || step == .apiKey else { return }
+            stack.append(current)
+            repairing = true
+            show(step)
+        }
+
+        public mutating func jump(to step: OnboardingStep, key: HotkeyKey, conflict: Bool) {
+            guard step != current else { return }
+            stack = initialBackStack(before: step, hotkeyKey: key, globeKeyConflicts: conflict)
+            repairing = false
+            show(step)
+        }
+
+        private mutating func show(_ step: OnboardingStep) {
+            if step.index > furthest.index { furthest = step }
+            current = step
+        }
     }
 
     public static let savedStepKey = "onboarding.screen"
@@ -164,11 +239,32 @@ public enum OnboardingPolicy {
         case restricted
     }
 
-    /// Why dictating on the Try It screen cannot work yet, or nil when ready.
-    ///
-    /// - Parameter dictationKeyLive: whether the key's event tap is running.
-    ///   Read from the tap, not inferred from `accessibility`: the tap needs
-    ///   a second permission that normally, but not always, comes with it.
+    /// Selecting a service can happen before either permission screen. A
+    /// settings write must never start listening to shortcuts on its own.
+    public static func canEnableShortcut(
+        accessibility: AccessibilityTrust.Grant, microphoneAuthorized: Bool
+    ) -> Bool {
+        accessibility != .none && microphoneAuthorized
+    }
+
+    /// The practice screen and final checklist share one next action.
+    /// A missing mic also keeps the shortcut off, so handle that first.
+    public static func repairStep(
+        accessibility: AccessibilityTrust.Grant,
+        dictationKeyLive: Bool,
+        microphoneAccess: MicrophoneAccess,
+        hasTranscriptionService: Bool
+    ) -> OnboardingStep? {
+        guard accessibility != .none else { return .accessibility }
+        guard microphoneAccess == .authorized else { return .microphone }
+        // Match SetupGap.first when the service and shortcut both need work.
+        guard hasTranscriptionService else { return .apiKey }
+        guard dictationKeyLive else { return .accessibility }
+        return nil
+    }
+
+    /// A scoped grant is valid. The tap itself tells us whether the key
+    /// works, independently of the permission to type in a selected app.
     public static func tryItBlocker(
         accessibility: AccessibilityTrust.Grant,
         accessibilityPaneName: String,
@@ -177,30 +273,35 @@ public enum OnboardingPolicy {
         hasTranscriptionService: Bool,
         downloadingModelName: String? = nil
     ) -> String? {
-        switch accessibility {
-        case .none:
-            return "The dictation key is off until \(accessibilityPaneName) is granted. Go back to grant it, or finish and grant it from the menu bar."
-        case .someApps, .allApps:
-            break
-        }
-        if !dictationKeyLive {
-            return "\(accessibilityPaneName) is granted, but the dictation key hasn't started. Switch this app off and on again in \(accessibilityPaneName), or finish and fix it from the menu bar."
-        }
-        switch microphoneAccess {
-        case .authorized:
-            break
-        case .restricted:
-            return "Microphone access is restricted on this Mac by a managed setting, so nothing can be heard."
-        case .notGranted:
-            return "The microphone isn't allowed yet, so nothing can be heard. Go back to the mic step to turn it on."
-        }
-        if !hasTranscriptionService {
-            if let downloadingModelName {
-                return "Still downloading \(downloadingModelName) — wait for it to finish, or finish setup and dictate once it's ready."
+        switch repairStep(accessibility: accessibility, dictationKeyLive: dictationKeyLive,
+                          microphoneAccess: microphoneAccess, hasTranscriptionService: hasTranscriptionService) {
+        case .accessibility:
+            if accessibility == .none {
+                return "Enable typing in \(accessibilityPaneName) to use the dictation key."
             }
-            return "No transcription service is ready yet, so a dictation is saved to History instead of typed. Go back to set one up, or add it later in Settings."
+            return "Typing is allowed, but the dictation key hasn’t started. Check shortcut access."
+        case .microphone:
+            return microphoneAccess == .restricted
+                ? "A managed setting blocks microphone access on this Mac."
+                : "Allow microphone access to try dictation."
+        case .apiKey:
+            if let downloadingModelName {
+                return "Still downloading \(downloadingModelName). You can finish setup while it downloads."
+            }
+            return "Choose a transcription service or finish setting up your current one."
+        default:
+            return nil
         }
-        return nil
+    }
+
+    /// Only a new delivery to the practice box can demonstrate success.
+    /// A later retry or words inserted into a different app stay in History.
+    public static func practiceMatches(
+        target: String?, appID: String?, transcript: String?, field: String
+    ) -> Bool {
+        guard let appID, target == appID, let words = transcript?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !words.isEmpty else { return false }
+        return field.contains(words)
     }
 
     public static let tryItScript = "Let's schedule the meeting for 1pm — actually, no, make it 2pm."

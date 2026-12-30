@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
-	<string>WhisperJot</string>
+	<string>WhisperJotVoice</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -52,7 +52,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>WhisperJot records only while you dictate and during the mic check in setup, and sends that audio to the transcription service you chose with your own key, or keeps it on this Mac when you chose an on-device model.</string>
+	<string>WhisperJot uses the microphone to check sound levels and turn your speech into text. The check stays on your Mac. Only dictations use your chosen transcription service.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<false/>
 	<key>SUFeedURL</key>

@@ -14,6 +14,13 @@
 
 import AppKit
 import JotCore
+import KeyboardShortcuts
+
+extension KeyboardShortcuts.Name {
+    // No default binding. The recorder owns this preference (2.4.0,
+    // Name.swift and Recorder.swift, checked 2026-12-30).
+    static let pasteLastTranscript = Self("pasteLastTranscript")
+}
 
 // AppKit only ever calls a delegate on the main thread, and every member here
 // touches NSApp or the controllers it owns; saying so is what lets the URL
@@ -22,15 +29,22 @@ import JotCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private var dictationController: DictationController?
+    private var instanceLock: FileHandle?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Single instance, always: two copies means two event taps, two pills,
-        // and a race over the History DB. The newer instance defers.
+        // Older versions have no lock. Respect a running copy, but two new
+        // launches can both be visible before either has finished launching
+        // (NSRunningApplication.isFinishedLaunching, Apple, 2026-12-30).
         let bundleID = Bundle.main.bundleIdentifier ?? "com.ammaar.jot"
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-        if !others.isEmpty {
-            Log.session.warning("another \(AppIdentity.displayName, privacy: .public) instance is already running — quitting this one")
+        do {
+            instanceLock = try FileLayout.acquireInstanceLock()
+        } catch {
+            Log.session.error("Couldn’t claim the data folder: \(error)")
+        }
+        guard instanceLock != nil, !others.contains(where: { $0.isFinishedLaunching }) else {
+            Log.session.warning("Data folder unavailable or another instance is already running — quitting this one")
             NSApp.terminate(nil)
             return
         }
@@ -62,6 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = DictationController()
         statusItemController = StatusItemController(
             onOpenHistory: { [weak controller] in controller?.openHistory() },
+            onRunSetup: { [weak controller] in controller?.presentOnboarding(resuming: false) },
+            onSelectMicrophone: { [weak controller] id in controller?.selectMicrophone(id) },
             onPasteLast: { [weak controller] in controller?.pasteLastTranscript() },
             onOpenSettings: { [weak controller] in controller?.openSettings() },
             onToggleHandsFree: { [weak controller] in controller?.toggleHandsFree() },
@@ -73,11 +89,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.start()
         dictationController = controller
+        // KeyboardShortcuts 2.4.0 events(for:), checked 2026-12-30.
+        // Held keys can repeat. Paste only on release.
+        Task { @MainActor [weak controller] in
+            for await event in KeyboardShortcuts.events(for: .pasteLastTranscript) where event == .keyUp {
+                guard let controller else { return }
+                controller.pasteLastTranscript()
+            }
+        }
         AppUpdater.shared?.start()
         // Replay any jot:// URL that cold-launched the app.
         for url in pendingLaunchURLs { dispatch(url) }
         pendingLaunchURLs.removeAll()
         Log.session.info("\(AppIdentity.displayName, privacy: .public) launched (build \(Bundle.main.buildNumber, privacy: .public))")
+    }
+
+    // AppKit applicationShouldHandleReopen (2026-12-30). Opening the app
+    // again from Finder should have a visible result even with no Dock icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, let dictationController else { return true }
+        dictationController.reopen()
+        return false
     }
 
     /// The app menu's Settings… command (⌘,).

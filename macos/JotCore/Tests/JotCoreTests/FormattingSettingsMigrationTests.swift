@@ -114,6 +114,19 @@ final class FormattingSettingsMigrationTests: XCTestCase {
         migrate()
         XCTAssertEqual(smart, true, "migration must not re-run against a stale value")
     }
+
+    func testInterruptedCleanupDoesNotReinterpretMissingLegacyKeys() {
+        for restored in [false, true] {
+            defaults.set(restored, forKey: "smartTranscription")
+            defaults.set(restored, forKey: "smartFormattingCleanupPending")
+            if restored { defaults.set(false, forKey: "smartFormatting") }
+            migrate()
+            XCTAssertEqual(smart, restored)
+            XCTAssertTrue(defaults.bool(forKey: "didMigrateSmartFormattingKeys"))
+            XCTAssertNil(defaults.object(forKey: "smartFormatting"))
+            XCTAssertNil(defaults.object(forKey: "smartFormattingCleanupPending"))
+        }
+    }
 }
 
 final class SanitizedVocabularyTests: XCTestCase {

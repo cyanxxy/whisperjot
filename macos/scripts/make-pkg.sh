@@ -53,9 +53,10 @@ XML
 mkdir "$work/resources"
 cat > "$work/resources/conclusion.html" <<HTML
 <!doctype html><meta charset="utf-8">
-<p>Open <b>$name</b> from <b>Applications</b>. Look for the waveform in the menu bar.</p>
-<p>Choose a transcription service and follow the prompts for microphone and typing access.
-If you upgraded, your settings and History stay in place.</p>
+<p><b>Next, open $name from Applications.</b> Closing this installer won’t start the app.</p>
+<p>Setup will guide you through your transcription service, microphone and typing access.
+You can also click the waveform in the menu bar and choose <b>Run Setup…</b>.</p>
+<p>If you upgraded, your settings and History stay in place.</p>
 HTML
 sign=()
 if [ -n "$identity" ]; then sign=(--sign "$identity" --timestamp); fi

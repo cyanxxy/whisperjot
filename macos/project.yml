@@ -40,6 +40,9 @@ settings:
 packages:
   JotCore:
     path: JotCore
+  KeyboardShortcuts:
+    url: https://github.com/sindresorhus/KeyboardShortcuts.git
+    exactVersion: 2.4.0
   # The updater (MIT). An exact version, because the generated project's
   # Package.resolved is not checked in: a range would let two release builds
   # of the same commit ship different updaters.
@@ -59,10 +62,10 @@ targets:
         DEVELOPMENT_TEAM: WB8643V34A
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: App/Jot.entitlements
-        ENABLE_HARDENED_RUNTIME: NO # enabled for notarized release builds (M8)
+        ENABLE_HARDENED_RUNTIME: NO
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.2.3"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "19"
         MACOSX_DEPLOYMENT_TARGET: "26.0"
         # Where a release looks for updates, and the EdDSA key its updates must
         # be signed with (Sparkle's SUFeedURL and SUPublicEDKey; neither is a
@@ -84,9 +87,14 @@ targets:
           CODE_SIGN_IDENTITY: "-"
           CODE_SIGN_STYLE: Manual
           CODE_SIGNING_REQUIRED: NO
+        Release:
+          # Xcode Build Settings Reference, 2026-12-30. An ad-hoc Release
+          # otherwise inherits get-task-allow from BaseEntitlements.plist.
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          ENABLE_HARDENED_RUNTIME: YES
     sources:
       - path: App/Sources
-      - path: App/Resources/WhisperJot.icns
+      - path: App/Resources/WhisperJotVoice.icns
       # Folder references (blue folders) so bundle subdirectory structure is preserved:
       # Contents/Resources/Fonts/GoogleSansFlex/… etc.
       - path: App/Resources/Fonts
@@ -97,6 +105,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: JotCore
+      - package: KeyboardShortcuts
       - package: Sparkle
     info:
       path: App/Info.plist
@@ -109,14 +118,15 @@ targets:
         # WhisperJotMigration carries a Jot2 install's folder and settings over.
         JotStorageFolder: WhisperJot
         JotKeychainService: io.github.cyanxxy.whisperjot
-        CFBundleIconFile: WhisperJot
+        CFBundleIconFile: WhisperJotVoice
         # Without these the generated plist keeps xcodegen's default 1.0, so the
         # About panel and the DMG filename disagree about the version.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true # menu bar app: no Dock icon
-        NSMicrophoneUsageDescription: "WhisperJot records only while you dictate and during the mic check in setup, and sends that audio to the transcription service you chose with your own key, or keeps it on this Mac when you chose an on-device model."
+        # Apple HIG Privacy, 2026-12-30. Distinguish the local meter from dictation.
+        NSMicrophoneUsageDescription: "WhisperJot uses the microphone to check sound levels and turn your speech into text. The check stays on your Mac. Only dictations use your chosen transcription service."
         NSHumanReadableCopyright: "Copyright 2026 Mansour Damanpak. Based on Jot, Copyright 2026 Google LLC. Apache License 2.0."
         LSMinimumSystemVersion: "26.0"
         SUFeedURL: $(JOT_UPDATE_FEED_URL)

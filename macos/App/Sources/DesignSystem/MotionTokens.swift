@@ -23,6 +23,13 @@ import SwiftUI
 ///  - Expressive springs are reserved for hero moments: pill appear, lock, success,
 ///    onboarding celebration.
 enum JotMotion {
+    enum Setup {
+        static let repairDelay: Swift.Duration = .seconds(10)
+        static let keyHold: Swift.Duration = .milliseconds(700)
+        static let speaking: Swift.Duration = .milliseconds(1_600)
+        static let keyRelease: Swift.Duration = .milliseconds(1_100)
+    }
+
     // Standard spatial (damping 0.9)
     static let fastSpatial = Animation.spring(response: 0.17, dampingFraction: 0.9)
     static let defaultSpatial = Animation.spring(response: 0.24, dampingFraction: 0.9)
@@ -53,6 +60,17 @@ enum JotMotion {
     /// pointer is down, on `.fastSpatial`, and springs back on release.
     enum Press {
         static let scale: CGFloat = 0.92
+    }
+
+    /// A setup step arriving: quick, no overshoot.
+    static let stepEntrance = emphasizedDecelerate(Duration.medium1)
+
+    /// The Welcome example: speech arrives by the word, typing by the character.
+    enum Demo {
+        static let word: Swift.Duration = .milliseconds(150)
+        static let thinking: Swift.Duration = .milliseconds(450)
+        static let character: Swift.Duration = .milliseconds(22)
+        static let reading: Swift.Duration = .milliseconds(2400)
     }
 
     /// Onboarding celebration (§5 S7): how long the confetti flies.

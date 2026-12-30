@@ -47,7 +47,6 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/Clipy/Sauce.git", from: "2.2.0"),
-        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", from: "2.0.0"),
         // NVIDIA Parakeet TDT 0.6B v3 as CoreML on the Neural Engine, for the
         // on-device transcription option. Apache-2.0; no telemetry; its only
         // network use is a model download the user starts in Settings.
@@ -62,7 +61,6 @@ let package = Package(
             dependencies: [
                 .product(name: "GRDB", package: "GRDB.swift"),
                 "Sauce",
-                "KeyboardShortcuts",
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ] + (hasGGUF ? [Target.Dependency.target(name: "CTranscribe")] : []),
             path: "Sources",

@@ -118,9 +118,11 @@ final class ObservableSettings {
         }
     }
 
+    var chosenProvider: SettingsStore.TranscriptionProvider? { read(\.onboardingProvider) }
+
     var transcriptionProvider: SettingsStore.TranscriptionProvider {
         get { read(\.transcriptionProvider) }
-        set { if newValue != store.transcriptionProvider { store.setTranscriptionProvider(newValue) } }
+        set { if newValue != store.onboardingProvider { store.setTranscriptionProvider(newValue) } }
     }
 
     var spokenLanguages: SpokenLanguages {
@@ -173,12 +175,25 @@ final class ObservableSettings {
 }
 
 /// Shared launch-at-login wrapper for General Settings and Onboarding.
-enum LoginItem {
-    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
-    static var requiresApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+@MainActor
+@Observable
+final class LoginItem {
+    static let shared = LoginItem()
+    private var status = SMAppService.mainApp.status
 
-    static func setEnabled(_ enabled: Bool) throws {
-        guard enabled != isEnabled else { return }
+    private init() {}
+
+    // Apple SMAppService.Status.requiresApproval, checked 2026-12-30.
+    // Pending items are registered and must still be removable.
+    var isRegistered: Bool { status == .enabled || requiresApproval }
+    var requiresApproval: Bool { status == .requiresApproval }
+
+    func refresh() { status = SMAppService.mainApp.status }
+
+    func setEnabled(_ enabled: Bool) throws {
+        refresh()
+        guard enabled != isRegistered else { return }
+        defer { refresh() }
         if enabled {
             try SMAppService.mainApp.register()
         } else {
@@ -186,11 +201,9 @@ enum LoginItem {
         }
     }
 
-    @MainActor
-    static func openSettingsIfApprovalRequired() {
-        if requiresApproval {
-            SMAppService.openSystemSettingsLoginItems()
-        }
+    func openSettingsIfApprovalRequired() {
+        refresh()
+        if requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 }
 
@@ -200,15 +213,18 @@ struct CaptionText: View {
     var isError = false
     var alignment: TextAlignment = .leading
 
-    init(_ text: String, isError: Bool = false, alignment: TextAlignment = .leading) {
+    let style: JotTextStyle
+
+    init(_ text: String, isError: Bool = false, alignment: TextAlignment = .leading, style: JotTextStyle = .labelSmall) {
         self.text = text
+        self.style = style
         self.isError = isError
         self.alignment = alignment
     }
 
     var body: some View {
         Text(text)
-            .jotFont(.labelSmall)
+            .jotFont(style)
             .foregroundStyle(isError ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
             .multilineTextAlignment(alignment)
             .fixedSize(horizontal: false, vertical: true)
@@ -229,14 +245,14 @@ struct SelectableCard<Content: View>: View {
                 .contentShape(RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous))
                 .background(
                     RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
-                        .fill(selected ? JotUI.Colors.primaryContainer.opacity(JotUI.Settings.selectedCardTint)
+                        .fill(selected ? JotUI.Colors.voice.opacity(JotUI.SetupService.selectedTint)
                               : hovering ? Color.primary.opacity(JotUI.StateLayer.hover)
                               : idleFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: JotUI.Radius.medium, style: .continuous)
                         .strokeBorder(
-                            selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant,
+                            selected ? JotUI.Colors.voice : JotUI.Colors.outlineVariant,
                             lineWidth: selected ? JotUI.Settings.selectedCardBorder : JotUI.Settings.cardBorder
                         )
                 )
@@ -245,5 +261,91 @@ struct SelectableCard<Content: View>: View {
         .onHover { hovering = $0 }
         .animation(JotMotion.fastEffects, value: hovering)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && isEnabled
+        configuration.label
+            .scaleEffect(pressed && !reduceMotion ? JotMotion.Press.scale : 1)
+            .opacity(pressed && reduceMotion ? 0.8 : 1)
+            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastSpatial, value: pressed)
+    }
+}
+
+/// The same selection, type and keyboard focus treatment in setup and Settings.
+struct SidebarButton: View {
+    let title: String
+    let symbol: String
+    let glyphColor: Color
+    let selected: Bool
+    var unavailable = false
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: JotUI.Spacing.xs) {
+                Image(systemName: symbol)
+                    .font(.system(size: JotUI.Onboarding.railGlyph, weight: .medium))
+                    .foregroundStyle(glyphColor)
+                    .frame(width: JotUI.Onboarding.railGlyphWidth)
+                Text(title)
+                    .jotFont(.body)
+                    .foregroundStyle(unavailable ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.onSurface)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, JotUI.Spacing.xs)
+            .frame(height: JotUI.Onboarding.railRowHeight)
+            .background(RoundedRectangle(cornerRadius: JotUI.Radius.small, style: .continuous).fill(fill))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(unavailable)
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects, value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var fill: Color {
+        if selected { return JotUI.Colors.voice.opacity(JotUI.Onboarding.currentRowWash) }
+        return hovering && !unavailable ? Color.primary.opacity(JotUI.StateLayer.hover) : .clear
+    }
+}
+
+/// An icon, a line and an optional way to act on it. The icon's shape carries
+/// the state, so color is never the only signal.
+struct StatusRow<Trailing: View>: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    var detail: String?
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: JotUI.Spacing.s) {
+            HStack(alignment: .center, spacing: JotUI.Spacing.s) {
+                Image(systemName: icon)
+                    .font(.system(size: JotUI.SetupPractice.statusGlyph, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: JotUI.SetupPractice.statusWidth)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+                    Text(title)
+                        .jotFont(.body)
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail { setupCaption(detail) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            trailing
+        }
     }
 }

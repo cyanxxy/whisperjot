@@ -78,6 +78,28 @@ public enum KeychainStore {
         }
     }
 
+    /// Settings and setup can validate different keys for the same service
+    /// concurrently. Only the newest request can commit, and removing even a
+    /// previously empty account must invalidate an in-flight save.
+    @MainActor
+    public final class PendingSave {
+        private static var current: [Account: PendingSave] = [:]
+        private let account: Account
+
+        public init(for account: Account) {
+            self.account = account
+            Self.current[account] = self
+        }
+
+        public var isCurrent: Bool { Self.current[account] === self }
+
+        public func finish() {
+            if isCurrent { Self.current[account] = nil }
+        }
+
+        static func invalidate(_ account: Account) { current[account] = nil }
+    }
+
     private static func baseQuery(_ account: Account, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -396,19 +418,32 @@ public enum KeychainStore {
         return false
     }
 
-    @discardableResult
+    /// SecItemDelete and errSecMissingEntitlement (Apple Security, 2026-12-30).
+    /// A build without a data-protection group uses the login keychain.
+    static func removalSucceeded(_ status: OSStatus, dataProtection: Bool) -> Bool {
+        status == errSecSuccess || status == errSecItemNotFound
+            || (dataProtection && status == errSecMissingEntitlement)
+    }
+
+    /// True if both stores available to this build are clear, including
+    /// an already empty account. Never report a failed deletion as success.
+    @MainActor
     public static func deleteAPIKey(account: Account = .gemini, notify: Bool = false) -> Bool {
-        var deleted = false
+        PendingSave.invalidate(account)
+        var cleared = true
+        var changed = false
         for dataProtection in [true, false] {
             let status = SecItemDelete(baseQuery(account, dataProtection: dataProtection) as CFDictionary)
-            deleted = deleted || status == errSecSuccess
+            if status == errSecSuccess { changed = true }
+            if !removalSucceeded(status, dataProtection: dataProtection) {
+                Log.permissions.error("KeychainStore: deletion failed (\(status))")
+                cleared = false
+            }
         }
-        // Both copies are gone either way — nothing was there, or now isn't.
-        withMemory(account) { $0 = Memory(presence: false) }
-        // Only user-initiated removal announces "key removed".
-        if deleted, notify {
+        withMemory(account) { $0 = Memory(presence: cleared ? false : nil) }
+        if notify, changed || !cleared {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
         }
-        return deleted
+        return cleared
     }
 }

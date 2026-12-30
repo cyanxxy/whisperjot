@@ -89,45 +89,49 @@ public enum AccessibilityTrust {
     /// tap needs (see the type's note).
     public static var canPostEvents: Bool { CGPreflightPostEventAccess() }
 
-    /// What System Settings calls this list, for the OS the app is running on.
-    /// Never hardcode either spelling: sending someone to look for a row by the
-    /// wrong name is the whole failure this exists to prevent.
-    ///
-    /// 27.3 splits "Device Control and Data Access" in two: "System & App
-    /// Protection Override" and "Accessibility", the second reserved for
-    /// assistive technologies (macOS 27.3 beta 3 release notes, 192585326,
-    /// and Apple's developer news of 2026-11-16, both read 2026-12-06). A
-    /// key tap and a posted ⌘V are the first list's business; how `grant`
-    /// reads it is in the type's note.
-    public static var paneName: String {
-        if #available(macOS 27.3, *) {
-            return "System & App Protection Override"
+    /// Apple Support 149699 and macOS 27.3 release notes, checked 2026-12-30.
+    /// Keep the system's name, instructions and link destination together.
+    public enum Guide: CaseIterable, Sendable {
+        case accessibility, deviceControl, protectionOverride
+
+        public var paneName: String {
+            switch self {
+            case .accessibility: "Accessibility"
+            case .deviceControl: "Device Control and Data Access"
+            case .protectionOverride: "System & App Protection Override"
+            }
         }
-        if #available(macOS 27.0, *) {
-            return "Device Control and Data Access"
+
+        public var choosesApps: Bool { self == .protectionOverride }
+        public var promptAppears: Bool { self == .accessibility }
+
+        public func steps(appName: String) -> [String] {
+            let back = "Return here to check access."
+            switch self {
+            case .accessibility:
+                return ["Open System Settings from the macOS prompt.",
+                        "In \(paneName), turn on \(appName).", back]
+            case .deviceControl:
+                return ["In \(paneName), turn on \(appName).",
+                        "If it’s missing, click + and select it from Applications.", back]
+            case .protectionOverride:
+                return ["In Privacy & Security, open \(paneName).",
+                        "Click + and select \(appName) from Applications.",
+                        "Select Choose Apps and pick where you want to dictate.", back]
+            }
         }
-        return "Accessibility"
+
+        var settingsURL: URL { choosesApps ? AccessibilityTrust.privacySecurityURL : AccessibilityTrust.accessibilityListURL }
     }
 
-    /// What to do when macOS asks, or in the list, where macOS no longer says
-    /// so itself; nil on 26, whose own dialog carries the steps.
-    public static func grantSteps(appName: String) -> String? {
-        if #available(macOS 27.3, *) {
-            // Apple Support 149699, checked 2026-12-27.
-            return "In Privacy & Security, open \(paneName), click + and select \(appName). Choose the apps where you want to dictate."
-        }
-        if #available(macOS 27.0, *) {
-            return "Switch \(appName) on in the list that opens. If it isn't listed, add it with the + button."
-        }
-        return nil
+    public static var guide: Guide {
+        if #available(macOS 27.3, *) { return .protectionOverride }
+        if #available(macOS 27.0, *) { return .deviceControl }
+        return .accessibility
     }
 
-    // On 27.3 the targeted prompt requests control over every app. Open
-    // Settings instead so the user can choose the scope from the outset.
-    public static var promptAppears: Bool {
-        if #available(macOS 27.0, *) { return false }
-        return true
-    }
+    public static var paneName: String { guide.paneName }
+    public static var promptAppears: Bool { guide.promptAppears }
 
     /// Where to send the user for the grant.
     ///
@@ -140,10 +144,7 @@ public enum AccessibilityTrust {
     /// app cannot be added to, and Apple documents no anchor for the new list
     /// (DTS: that URL "has never been documented", forums thread 857997, read
     /// 2026-12-17), so 27.3 opens Privacy & Security and the steps name the list.
-    public static var settingsURL: URL {
-        if #available(macOS 27.3, *) { return privacySecurityURL }
-        return accessibilityListURL
-    }
+    public static var settingsURL: URL { guide.settingsURL }
 
     static let accessibilityListURL = URL(
         string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
@@ -183,13 +184,6 @@ public enum AccessibilityTrust {
     /// AVCaptureDevice.requestAccess (2026-12-27). Recheck at click time.
     public enum Repair: Sendable {
         case typing, microphone
-
-        public var title: String {
-            switch self {
-            case .typing: "Reset Typing Permission…"
-            case .microphone: "Reset Microphone Permission…"
-            }
-        }
 
         func commands(bundleID: String?) -> [[String]] {
             guard let bundleID, !bundleID.isEmpty else { return [] }

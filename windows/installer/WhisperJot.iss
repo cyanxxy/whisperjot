@@ -21,7 +21,7 @@
 ; 10.0.17763 (Windows 10 1809), and per-user non-admin install mode.
 
 #ifndef AppVersion
-  #define AppVersion "0.2.3"
+  #define AppVersion "0.3.0"
 #endif
 #ifndef AppArch
   #define AppArch "x64"

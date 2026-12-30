@@ -2,26 +2,24 @@
 
 ## The promise
 
-Your voice goes from your Mac directly to Google's Gemini API, using your own API
-key — or, only if you choose it in Settings → Transcription, to another
-service with your own key for it, or nowhere at all with the on-device Parakeet
-model. There is no middleman server, no account, no analytics, no telemetry.
-Everything else stays on your Mac. The code is open — verify all of this.
+Choose how to transcribe during setup or in **Settings → Transcription**.
+With Apple Speech, Parakeet or a local GGUF model, dictation audio stays
+on your Mac. With a cloud service, WhisperJot sends your audio to the
+service you select using your own key. WhisperJot runs no relay server
+and collects no analytics or telemetry.
 
 The app does not check for updates unless you turn that on. See
 [Updates](#updates).
 
 ## What leaves your machine (the complete list)
 
-1. **The audio of each dictation** (FLAC-compressed), sent to
-   `generativelanguage.googleapis.com` — the only network host this app talks to
-   by default (unless you switch services, click Download for an on-device
-   model, or turn on update checks). If you switch the transcription service in
-   Settings → Transcription, the audio goes instead to that one service, and
-   Google receives no audio:
+1. **Dictation audio** goes to the service selected when you start a
+   dictation. The optional **Try it** exercise uses the same service and
+   saves the dictation in History.
 
    | Service | Host |
    |---|---|
+   | Gemini | `generativelanguage.googleapis.com` or the endpoint you configure in Advanced |
    | Meta Muse Voice Transcribe | `api.meta.ai` |
    | Microsoft MAI-Transcribe-2.5 (and MAI-Transcribe-2-Streaming for Live) | your own Azure resource: `<name>.cognitiveservices.azure.com`, `<name>.services.ai.azure.com` |
    | ElevenLabs Scribe v3 | `api.elevenlabs.io` |
@@ -81,6 +79,10 @@ The app does not check for updates unless you turn that on. See
    stored in the macOS Keychain, never in files or preferences. (The Azure
    resource *name* is a preference; it is not a secret.)
 
+The microphone check in setup and **Settings → General** measures input
+levels in memory. It does not save or transcribe a recording. Choosing a microphone changes your Mac’s
+default input for other apps too.
+
 ## What never leaves
 
 - Your history database and saved transcript text. The Mac app applies Dictionary
@@ -107,6 +109,12 @@ The app does not check for updates unless you turn that on. See
   kept until you retry or delete it, because it holds the only copy of the words
   it is missing), plus one-click **Delete all history** (which also
   clears auto-learn memory).
+- **Paste Last Transcript** and its optional shortcut use the latest saved
+  text of the last dictation delivered in this run. If saving fails, the
+  app can hold the unsaved words in memory until the next delivery or quit.
+  Deleting that dictation makes it unavailable. A failed clipboard write
+  can trigger an attempt to restore the preceding clipboard items, excluding
+  content marked concealed or transient.
 - Delete moves each session out of `recordings` into the adjacent local
   `removed` folder before dropping its History row. The app erases the moved
   files immediately and retries any interrupted cleanup at the next launch.
@@ -164,11 +172,12 @@ from your edits**. Here is exactly what it does:
   comparison and then dropped — never written to disk, never sent. What is
   kept is only the word pair itself ("mansur" → "Mansour"): as a dictionary entry
   once learned, or as a small count of corrections seen once (a spelling change
-  must be seen twice before it is learned), stored next to your dictionary. The
+  must be seen in two separate observations before it is learned), stored next to your dictionary. The
   system log records that a word was learned, with the word itself redacted.
 - Every learned word shows a ✨ in the Dictionary and a "Learned '…'" message
   with **Undo**. Undoing, or removing a ✨ word, also stops WhisperJot from learning
-  it again until you allow it again in the Dictionary's skipped-words list.
+  it again. The skipped-words list stays on this device until you allow a word,
+  clear the list or delete all History.
 - Some apps can't be re-read at all — terminals and other apps that draw their
   own text. There, open the dictation in History, click **Fix**, and correct
   it. The fixed text replaces the transcript in History, and the corrected
@@ -181,10 +190,11 @@ screen**. It helps where learning can't: a terminal running a coding agent
 shows the file and project names you're about to say. Here is exactly what it
 does:
 
-- When you start a dictation, WhisperJot reads the focused window's title and
-  the text on screen in the focused element of the app you're dictating into —
-  at most 6,000 characters, and nothing from any other window or app. It never
-  reads a password field and never reads while secure input is on.
+- When you start a dictation, WhisperJot uses up to 6,000 UTF-16 code units
+  from the focused window title and visible text in its focused field,
+  including the separator. macOS supplies a window title in one piece.
+  If that title alone exceeds the limit, the app discards it. The app
+  skips password fields and checks for secure input before gathering hints.
 - On your Mac, it picks up to 30 names and terms from that text: capitalised
   names, identifiers like `snake_case` or `CamelCase`, and unusual words seen
   more than once. Everyday words are skipped, and so is anything that could be

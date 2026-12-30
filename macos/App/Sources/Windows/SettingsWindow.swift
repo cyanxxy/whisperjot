@@ -13,7 +13,9 @@
 // limitations under the License.
 
 import AppKit
+import AVFoundation
 import JotCore
+import KeyboardShortcuts
 import Observation
 import SwiftUI
 
@@ -27,7 +29,8 @@ final class MainWindowController: NSWindowController {
         onRetry: @escaping (DictationRecord) -> Void,
         onCorrect: @escaping (DictationRecord, _ original: String, _ fixed: String) -> Bool,
         onDeleteAllHistory: @escaping () -> Void,
-        onRunSetup: @escaping () -> Void
+        onRunSetup: @escaping (OnboardingStep) -> Void,
+        dictationKeyLive: @escaping () -> Bool
     ) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: JotUI.Settings.windowWidth, height: JotUI.Settings.windowHeight),
@@ -50,7 +53,8 @@ final class MainWindowController: NSWindowController {
             onRetry: onRetry,
             onCorrect: onCorrect,
             onDeleteAllHistory: onDeleteAllHistory,
-            onRunSetup: onRunSetup
+            onRunSetup: onRunSetup,
+            dictationKeyLive: dictationKeyLive
         ))
     }
 
@@ -59,6 +63,7 @@ final class MainWindowController: NSWindowController {
 
     func show(section: MainSection) {
         model.selection = section
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         showWindow(nil)
         NSApp.activate()
     }
@@ -74,7 +79,7 @@ enum MainSection: String, CaseIterable, Identifiable {
         switch self {
         case .history: ("History", "Everything you've dictated.", "clock.fill", JotUI.Colors.Tile.history)
         case .dictionary: ("Dictionary", "Names and words to always get right.", "character.book.closed.fill", JotUI.Colors.Tile.dictionary)
-        case .general: ("General", "Your dictation key and how \(AppIdentity.displayName) starts.", "gearshape.fill", JotUI.Colors.Tile.general)
+        case .general: ("General", "Your permissions, dictation key and startup preferences.", "gearshape.fill", JotUI.Colors.Tile.general)
         case .dictation: ("Dictation", "How dictation sounds, looks and tidies up your words.", "mic.fill", JotUI.Colors.Tile.dictation)
         case .transcription: ("Transcription", "Which service turns your voice into text, and what it needs.", "waveform", JotUI.Colors.Tile.transcription)
         case .privacy: ("Privacy & Storage", "What stays on this Mac and what leaves it.", "hand.raised.fill", JotUI.Colors.Tile.privacy)
@@ -141,26 +146,61 @@ private struct MainView: View {
     let onRetry: (DictationRecord) -> Void
     let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
     let onDeleteAllHistory: () -> Void
-    let onRunSetup: () -> Void
+    let onRunSetup: (OnboardingStep) -> Void
+    let dictationKeyLive: () -> Bool
+
+    @FocusState private var focusedSection: MainSection?
 
     var body: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
-            sidebar
-        } detail: {
+        HStack(spacing: 0) {
+            sidebar.frame(width: JotUI.Settings.sidebarWidth)
             detail
         }
-        .frame(minWidth: JotUI.Settings.windowWidth, minHeight: JotUI.Settings.windowHeight)
+        .tint(JotUI.Colors.voice)
+        .frame(minWidth: JotUI.Settings.windowWidth, minHeight: JotUI.Settings.minWindowHeight)
     }
 
     private var sidebar: some View {
-        List(selection: $model.selection) {
-            Section("Library") { ForEach(MainSection.dataSections) { row($0) } }
-            Section("Settings") { ForEach(MainSection.settingsSections) { row($0) } }
-            Section { row(.about) }
+        VStack(alignment: .leading, spacing: JotUI.Spacing.m) {
+            appHeader
+            group("Library", sections: MainSection.dataSections)
+            group("Settings", sections: MainSection.settingsSections)
+            Spacer(minLength: JotUI.Spacing.s)
+            Divider()
+            row(.about)
         }
-        .safeAreaInset(edge: .top, spacing: 0) { appHeader }
-        .navigationSplitViewColumnWidth(JotUI.Settings.sidebarWidth)
-        .toolbar(removing: .sidebarToggle)
+        .padding(.horizontal, JotUI.Spacing.s)
+        .padding(.bottom, JotUI.Spacing.m)
+        .background(JotUI.Colors.surfaceContainer.ignoresSafeArea())
+        .overlay(alignment: .trailing) { Divider().ignoresSafeArea() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
+        // SwiftUI focused(_:equals:) and onMoveCommand, checked 2026-12-30.
+        // Leave arrow keys in the detail pane to the active editor.
+        .onMoveCommand { direction in
+            guard let focusedSection, let index = MainSection.allCases.firstIndex(of: focusedSection) else { return }
+            let next: Int
+            switch direction {
+            case .up: next = index - 1
+            case .down: next = index + 1
+            default: return
+            }
+            guard MainSection.allCases.indices.contains(next) else { return }
+            model.selection = MainSection.allCases[next]
+            self.focusedSection = model.selection
+        }
+    }
+
+    private func group(_ title: String, sections: [MainSection]) -> some View {
+        VStack(alignment: .leading, spacing: JotUI.Settings.lineGap) {
+            Text(title)
+                .jotFont(.label)
+                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                .padding(.horizontal, JotUI.Spacing.xs)
+                .padding(.bottom, JotUI.Settings.lineGap)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(sections) { row($0) }
+        }
     }
 
     private var appHeader: some View {
@@ -171,18 +211,20 @@ private struct MainView: View {
                     .frame(width: JotUI.Settings.sidebarAppIcon, height: JotUI.Settings.sidebarAppIcon)
                     .accessibilityHidden(true)
             }
-            Text(AppIdentity.displayName).jotFont(.title)
+            Text(AppIdentity.displayName).jotFont(.title).foregroundStyle(JotUI.Colors.onSurface).lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, JotUI.Spacing.m)
-        .padding(.vertical, JotUI.Spacing.xs)
+        .padding(.horizontal, JotUI.Spacing.xs)
+        .padding(.top, JotUI.Spacing.xs)
     }
 
     private func row(_ section: MainSection) -> some View {
-        Label { Text(section.title) } icon: {
-            IconTile(symbol: section.icon, color: section.tileColor)
-        }
-        .tag(section)
+        let selected = model.selection == section
+        return SidebarButton(
+            title: section.title, symbol: section.icon,
+            glyphColor: selected ? JotUI.Colors.voice : JotUI.Colors.onSurfaceVariant, selected: selected
+        ) { model.selection = section }
+        .focused($focusedSection, equals: section)
     }
 
     @ViewBuilder
@@ -204,7 +246,9 @@ private struct MainView: View {
             case .dictionary:
                 HeadedPane(section: .dictionary) { DictionaryView() }
             case .general:
-                HeadedPane(section: .general) { GeneralPane() }
+                HeadedPane(section: .general) {
+                    GeneralPane(onRunSetup: onRunSetup, dictationKeyLive: dictationKeyLive)
+                }
             case .dictation:
                 HeadedPane(section: .dictation) { DictationPane() }
             case .transcription:
@@ -212,13 +256,13 @@ private struct MainView: View {
             case .privacy:
                 HeadedPane(section: .privacy) { PrivacyPane(onDeleteAllHistory: onDeleteAllHistory) }
             case .advanced:
-                HeadedPane(section: .advanced) { AdvancedPane(onRunSetup: onRunSetup) }
+                HeadedPane(section: .advanced) { AdvancedPane { onRunSetup(.welcome) } }
             case .about:
                 AboutPane()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(JotUI.Colors.windowBackground.ignoresSafeArea())
     }
 }
 
@@ -277,36 +321,76 @@ private struct ConfirmedButton: View {
 
 struct GeneralPane: View {
     @Bindable private var settings = ObservableSettings.shared
-    @State private var launchAtLogin = LoginItem.isEnabled
+    let onRunSetup: (OnboardingStep) -> Void
+    let dictationKeyLive: () -> Bool
+    private let login = LoginItem.shared
+    @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var typing = AccessibilityTrust.grant
+    @State private var input: String?
+    @State private var shortcutLive = false
+    @State private var globeConflict = false
     @State private var launchAtLoginFailed = false
     @State private var checksForUpdates = AppUpdater.shared?.checksOnSchedule ?? false
 
     var body: some View {
         Form {
             Section {
+                StatusRow(icon: "mic.fill", tint: JotUI.Colors.voice, title: "Microphone", detail: microphoneDetail) {
+                    Button(microphone == .authorized ? "Test Microphone…" : "Check Access…") {
+                        onRunSetup(.microphone)
+                    }
+                }
+                StatusRow(icon: "text.insert", tint: JotUI.Colors.voice, title: "Typing access", detail: typingDetail) {
+                    Button(typing == .none ? "Set Up Typing…" : "Check Access…") {
+                        onRunSetup(.accessibility)
+                    }
+                }
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text("The microphone test stays on this Mac.")
+            }
+
+            Section {
                 Picker("Dictation key", selection: $settings.hotkeyKey) {
                     ForEach(HotkeyKey.allCases, id: \.self) { key in
                         Text(key.displayName).tag(key)
                     }
                 }
-                Toggle("Double-tap to lock hands-free", isOn: $settings.doubleTapLockEnabled)
+                if settings.hotkeyKey == .fn, globeConflict {
+                    LabeledContent("Set “Press 🌐 key to” to Do Nothing or choose another key.") {
+                        Button("Keyboard Settings…") { FnUsageAdvisor.openKeyboardSettings() }
+                    }
+                }
+                Toggle("Double-tap for hands-free dictation", isOn: $settings.doubleTapLockEnabled)
             } footer: {
                 Text("Hold to talk. Tap Space while holding to go hands-free. Esc cancels.")
             }
 
             Section {
-                Toggle("Start \(AppIdentity.displayName) at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
-                        guard enabled != LoginItem.isEnabled else { return }
+                KeyboardShortcuts.Recorder("Paste Last Transcript", name: .pasteLastTranscript)
+            } footer: {
+                Text("Paste your last dictation in any app without pressing Return. Choose a shortcut that leaves your dictation key free.")
+            }
+
+            Section {
+                Toggle("Start \(AppIdentity.displayName) at login", isOn: Binding(
+                    get: { login.isRegistered },
+                    set: { enabled in
                         launchAtLoginFailed = false
                         do {
-                            try LoginItem.setEnabled(enabled)
+                            try login.setEnabled(enabled)
                         } catch {
                             Log.ui.error("launch-at-login toggle failed: \(error)")
-                            launchAtLogin = LoginItem.isEnabled
                             launchAtLoginFailed = true
                         }
                     }
+                ))
+                if login.requiresApproval {
+                    LabeledContent("Waiting for macOS approval") {
+                        Button("Open Login Items…") { login.openSettingsIfApprovalRequired() }
+                    }
+                }
                 if launchAtLoginFailed {
                     CaptionText(
                         "macOS didn't allow that. Change it in System Settings, under General, then Login Items & Extensions.",
@@ -328,8 +412,39 @@ struct GeneralPane: View {
                 }
             }
         }
-        // Login-item state lives in macOS and can change in System Settings while running.
-        .onAppear { launchAtLogin = LoginItem.isEnabled }
+        // AppKit didBecomeActive and didBecomeKey (Apple, 2026-12-30).
+        // Closing setup can return to this pane without changing apps.
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .jotDefaultInputChanged)) { _ in refresh() }
+        .onChange(of: settings.revision) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .jotInputDevicesChanged)) { _ in refresh() }
+    }
+
+    private var microphoneDetail: String {
+        switch microphone {
+        case .authorized: input ?? "No input selected"
+        case .denied: "Off in System Settings"
+        case .restricted: "Blocked by a managed setting"
+        default: "Not requested yet"
+        }
+    }
+
+    private var typingDetail: String {
+        if typing == .none { return "Off in \(AccessibilityTrust.paneName)" }
+        if microphone == .authorized, !shortcutLive { return "Typing is allowed. Check shortcut access." }
+        return typing == .someApps ? "On for the apps you chose" : "On for all apps"
+    }
+
+    private func refresh() {
+        login.refresh()
+        typing = AccessibilityTrust.grant
+        microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        shortcutLive = dictationKeyLive()
+        globeConflict = FnUsageAdvisor.globeKeyConflictsWithFn
+        let current = AudioInputDevices.currentDefaultID()
+        input = microphone == .authorized ? AudioInputDevices.list().first { $0.id == current }?.name : nil
     }
 }
 
@@ -396,9 +511,12 @@ struct DictationPane: View {
             } footer: {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
                     Text("Fix a word \(AppIdentity.displayName) got wrong and it's added to your Dictionary: a capitalisation fix at once, a spelling change the second time you make it. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
-                    Text("Words on screen picks up to 30 names and terms from the window you're dictating into — file names, project names — and sends them with that dictation to your transcription service, so they're spelled right. Never from password fields; never secrets, links, bare domains or email addresses. Off by default.")
                     if provider == .parakeet {
-                        Text("Parakeet uses your Dictionary only and ignores words on screen.")
+                        Text("Parakeet uses your Dictionary and ignores words on screen.")
+                    } else if provider.isOnDevice {
+                        Text("Words on screen uses up to 30 names and terms from the active window on this Mac. Off by default.")
+                    } else {
+                        Text("Words on screen sends up to 30 names and terms from the active window to the selected service with each dictation. Off by default.")
                     }
                 }
             }
@@ -497,13 +615,19 @@ private struct SpokenLanguagesSection: View {
 // MARK: - Privacy & Storage
 
 struct PrivacyPane: View {
+    @State private var keyRemovalFailed = false
     let onDeleteAllHistory: () -> Void
     @Bindable private var settings = ObservableSettings.shared
 
     private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
     private var audioDestination: String {
         switch provider {
-        case .gemini: "Sent to Google's Gemini API with your key"
+        case .gemini:
+            if let endpoint = SettingsStore.usableEndpointURL(SettingsStore().endpointOverride), let host = endpoint.host {
+                "Sent to your configured Gemini gateway (\(host)) with your key"
+            } else {
+                "Sent to Google’s Gemini API with your key"
+            }
         case .meta: "Sent to Meta (api.meta.ai) with your key"
         case .microsoft: "Sent to your Azure Speech resource with your key"
         case .elevenLabs: "Sent to ElevenLabs (api.elevenlabs.io) with your key"
@@ -522,7 +646,8 @@ struct PrivacyPane: View {
     }
 
     private var screenTermsDestination: String {
-        guard settings.useScreenContext else { return "Off — nothing from your windows is read" }
+        guard settings.useScreenContext else { return "Off for transcription" }
+        if provider == .parakeet { return "Parakeet uses only your Dictionary" }
         if !provider.isOnDevice {
             return "Up to 30 names and terms from the active window sent per dictation (secrets and links scrubbed)"
         }
@@ -531,6 +656,7 @@ struct PrivacyPane: View {
 
     private var networkSummary: String {
         let never = "No middleman server, no account, no analytics, no screenshots, no keystroke logging. "
+        guard settings.chosenProvider != nil else { return never + "Choose a service in Transcription." }
         if provider.isOnDevice {
             return never + "Everything runs on this Mac, so \(AppIdentity.displayName) needs no network at all for dictation."
         }
@@ -553,10 +679,14 @@ struct PrivacyPane: View {
             }
 
             Section {
-                LabeledContent("Audio") { Text(audioDestination) }
-                LabeledContent("Transcript text") { Text("No further upload after transcription") }
-                LabeledContent("Dictionary terms") { Text(dictionaryDestination) }
-                LabeledContent("Words on screen") { Text(screenTermsDestination) }
+                if settings.chosenProvider == nil {
+                    LabeledContent("Transcription") { Text("No service selected") }
+                } else {
+                    LabeledContent("Audio") { Text(audioDestination) }
+                    LabeledContent("Transcript text") { Text("No further upload after transcription") }
+                    LabeledContent("Dictionary terms") { Text(dictionaryDestination) }
+                    LabeledContent("Words on screen") { Text(screenTermsDestination) }
+                }
                 LabeledContent("History and settings") { Text("Stay on this Mac") }
             } header: {
                 Text("What leaves your Mac")
@@ -571,9 +701,13 @@ struct PrivacyPane: View {
                     consequence: "Every saved API key is removed from your Keychain. Cloud services stop working until you add a key again.",
                     confirmTitle: "Remove All API Keys"
                 ) {
+                    keyRemovalFailed = false
                     for account in KeychainStore.Account.allCases {
-                        KeychainStore.deleteAPIKey(account: account, notify: true)
+                        if !KeychainStore.deleteAPIKey(account: account, notify: true) { keyRemovalFailed = true }
                     }
+                }
+                if keyRemovalFailed {
+                    CaptionText("Some keys couldn’t be removed. Check Keychain Access and try again.", isError: true)
                 }
                 ConfirmedButton(
                     title: "Delete All History…",
@@ -631,6 +765,8 @@ private struct ProviderKeyRows: View {
     private let settings = ObservableSettings.shared
     @State private var key = ""
     @State private var status: KeyStatus
+    @State private var validation: Task<Void, Never>?
+    @State private var removalFailed = false
 
     init(
         provider: SettingsStore.TranscriptionProvider,
@@ -647,7 +783,7 @@ private struct ProviderKeyRows: View {
         self._status = State(initialValue: KeychainStore.hasKey(account) ? .stored : .missing)
     }
 
-    private var hasStoredKey: Bool { status == .stored || status == .valid || status == .savedOffline }
+    private var hasStoredKey: Bool { settings.hasKey(account) }
     private var canSave: Bool { !key.trimmingCharacters(in: .whitespaces).isEmpty && extraError == nil }
 
     var body: some View {
@@ -658,6 +794,7 @@ private struct ProviderKeyRows: View {
                 prompt: Text(hasStoredKey ? "••••••••  (stored in Keychain)" : "Paste your \(provider.displayName) API key")
             )
             .font(JotUI.TypeScale.code)
+            .disabled(status == .validating)
             KeyStatusBadge(status: status)
         }
         if !key.isEmpty, let extraError, microsoftResource.isEmpty {
@@ -667,8 +804,11 @@ private struct ProviderKeyRows: View {
             CaptionText(note.text, isError: note.isError)
         }
         HStack {
-            Button("Save & Validate", action: saveAndValidate)
-                .disabled(!canSave || status == .validating)
+            if status == .validating {
+                Button("Cancel", action: cancelCheck)
+            } else {
+                Button("Save & Validate", action: saveAndValidate).disabled(!canSave)
+            }
             if hasStoredKey {
                 ConfirmedButton(
                     title: "Remove Key…",
@@ -676,9 +816,10 @@ private struct ProviderKeyRows: View {
                     consequence: "It is removed from your Keychain, and \(provider.displayName) stops working until you add a key again.",
                     confirmTitle: "Remove Key"
                 ) {
-                    KeychainStore.deleteAPIKey(account: account, notify: true)
+                    cancelCheck()
+                    removalFailed = !KeychainStore.deleteAPIKey(account: account, notify: true)
                     key = ""
-                    status = .missing
+                    resetStatus()
                 }
             }
             Spacer()
@@ -686,15 +827,25 @@ private struct ProviderKeyRows: View {
                 Link("Get a key", destination: keyPage).jotFont(.labelSmall)
             }
         }
+        .onDisappear(perform: cancelCheck)
+        .onChange(of: microsoftResource) { old, new in
+            if provider == .microsoft, old.trimmingCharacters(in: .whitespacesAndNewlines) != new.trimmingCharacters(in: .whitespacesAndNewlines) {
+                cancelCheck()
+            }
+        }
+        .onChange(of: key) { _, _ in
+            if status == .invalid || status == .saveFailed { resetStatus() }
+        }
         // Keep badge truthful when keys change elsewhere (onboarding or Privacy → Remove All API Keys).
         .onChange(of: settings.revision) { _, _ in
             let present = KeychainStore.hasKey(account)
-            if !present && hasStoredKey { status = .missing }
+            if !present && [.stored, .valid, .savedOffline].contains(status) { status = .missing }
             else if present && status == .missing { status = .stored }
         }
     }
 
     private var note: (text: String, isError: Bool)? {
+        if removalFailed { return ("Couldn’t remove the key. Check Keychain Access and try again.", true) }
         switch status {
         case .invalid:
             if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
@@ -712,7 +863,18 @@ private struct ProviderKeyRows: View {
         }
     }
 
+    private func resetStatus() {
+        status = KeychainStore.hasKey(account) ? .stored : .missing
+    }
+
+    private func cancelCheck() {
+        validation?.cancel()
+        validation = nil
+        if status == .validating { resetStatus() }
+    }
+
     private func saveAndValidate() {
+        removalFailed = false
         let typed = key
         let candidate = APIKeyText.clean(typed)
         guard APIKeyText.problem(candidate) == nil else {
@@ -723,12 +885,20 @@ private struct ProviderKeyRows: View {
         let chosen = provider
         let resource = microsoftResource
         status = .validating
-        Task {
+        let pending = KeychainStore.PendingSave(for: account)
+        validation = Task {
+            defer { pending.finish() }
             let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)
+            guard !Task.isCancelled else { return }
+            guard pending.isCurrent, chosen == SettingsStore().transcriptionProvider,
+                  chosen != .microsoft || resource.trimmingCharacters(in: .whitespacesAndNewlines) == SettingsStore().microsoftResource else {
+                key = ""
+                resetStatus()
+                return
+            }
             let outcome: KeyStatus
             switch check {
             case .valid, .unreachable:
-                // Never drop a validated key even if the user switched cards while checking.
                 let saved = KeychainStore.saveAPIKey(candidate, account: account)
                 outcome = !saved ? .saveFailed : check == .valid ? .valid : .savedOffline
             case .rejected:
@@ -819,7 +989,7 @@ struct AdvancedPane: View {
 
             Section {
                 HStack {
-                    Button("Run Setup Again", action: onRunSetup)
+                    Button("Run Setup…", action: onRunSetup)
                     Button("Show Data in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([FileLayout.appSupportRoot])
                     }
@@ -955,9 +1125,14 @@ struct TranscriptionPane: View {
     @State private var appleInstalled: Set<String> = []
     /// Held as a BCP-47 tag because framework `Locale` identifiers use underscores (`en_IE`).
     @State private var appleLanguageTag: String?
-    @State private var appleDefaultResolvedTag: String?
-    @State private var appleDefaultChecked = false
-    @State private var appleAvailable = AppleSpeech.isAvailable
+    @State private var appleResolvedTag: String?
+    @State private var appleChecked = false
+    @State private var appleRevision = 0
+    @State private var browseLocal: Bool?
+    private let appleAvailable = AppleSpeech.isAvailable
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsLocal: Bool { browseLocal ?? settings.chosenProvider?.isOnDevice ?? true }
 
     private var provider: Provider { settings.transcriptionProvider }
     private var parakeetInstalled: Bool {
@@ -971,26 +1146,52 @@ struct TranscriptionPane: View {
 
     var body: some View {
         Form {
-            serviceGroup("Cloud services", Provider.offered.filter { !$0.isOnDevice })
-            if provider == .gemini {
-                GeminiKeySection()
-            } else if !provider.isOnDevice {
-                setupSection
+            Section {
+                HStack {
+                    Picker("Transcription", selection: Binding(get: { showsLocal }, set: { browseLocal = $0 })) {
+                        Text("On this Mac").tag(true)
+                        Text("Cloud service").tag(false)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    Spacer()
+                    if let chosen = settings.chosenProvider {
+                        Text("Selected · \(chosen.displayName)").jotFont(.body)
+                    }
+                }
+            } footer: {
+                if settings.chosenProvider?.isOnDevice != showsLocal {
+                    Text("Select a service below to use it for dictation.")
+                }
             }
-            serviceGroup("On this Mac", Provider.offered.filter(\.isOnDevice))
-            if provider.isOnDevice { setupSection }
-            SpokenLanguagesSection(settings: settings)
+            if !showsLocal, let chosen = settings.chosenProvider, !chosen.isOnDevice {
+                if chosen == .gemini { GeminiKeySection() } else { setupSection }
+            }
+            serviceGroup(showsLocal ? "On this Mac" : "Cloud services",
+                         Provider.offered.filter { $0.isOnDevice == showsLocal })
+            if showsLocal, settings.chosenProvider?.isOnDevice == true { setupSection }
+            if settings.chosenProvider != nil { SpokenLanguagesSection(settings: settings) }
         }
-        .onAppear {
-            refreshAppleSpeech()
-            Task { parakeetPreparing = await ParakeetModel.isPreparing() }
+        .onChange(of: settings.chosenProvider) { _, _ in
+            browseLocal = nil
+            resource = rawSettings.microsoftResource
+            deployment = rawSettings.microsoftStreamingDeployment
+        }
+        .task { parakeetPreparing = await ParakeetModel.isPreparing() }
+        .task(id: appleRevision) { await refreshAppleSpeech() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appleRevision += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: .parakeetReadinessDidChange).receive(on: RunLoop.main)) { note in
             parakeetPreparing = note.object as? ParakeetModel.Readiness == .preparing
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
-            if let key = note.object as? String, key == "appleSpeechLocale" || key == "appleSpeechInstalled" {
-                refreshAppleSpeech()
+            switch note.object as? String {
+            case "appleSpeechLocale", "appleSpeechInstalled": appleRevision += 1
+            case "microsoftResource", "microsoftResourceReady": resource = rawSettings.microsoftResource
+            case "microsoftStreamingDeployment": deployment = rawSettings.microsoftStreamingDeployment
+            default: break
             }
         }
     }
@@ -1031,13 +1232,13 @@ struct TranscriptionPane: View {
                     ServiceCard(
                         provider: option,
                         modelName: settings.modelName(for: option),
-                        selected: option == provider,
+                        selected: option == settings.chosenProvider,
                         ready: settings.isProviderReady(option, appleSpeechReady: appleSpeechReady),
                         blocker: blocker(for: option),
                         preparing: (option == .parakeet && parakeetPreparing)
                             || (option == .appleSpeech && downloads.isRunning(.appleSpeech))
                     ) {
-                        withAnimation(JotMotion.fastEffects) { settings.transcriptionProvider = option }
+                        withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) { settings.transcriptionProvider = option }
                     }
                 }
             }
@@ -1045,14 +1246,15 @@ struct TranscriptionPane: View {
         } header: {
             Text(title)
         } footer: {
-            if options.contains(provider) { Text(footer) }
+            if let chosen = settings.chosenProvider, options.contains(chosen) { Text(footer) }
         }
     }
 
     private func blocker(for option: Provider) -> String {
         switch option {
         case .parakeet: "Not downloaded"
-        case .appleSpeech: appleAvailable ? "Language not installed" : "Not on this Mac"
+        case .appleSpeech: !appleAvailable ? "Unavailable" : appleChecked ? "Choose language" : "Checking…"
+        case .microsoft where settings.hasKey(.microsoft): "Check resource"
         case .gguf: !TranscribeNative.isAvailable ? "Not in this build" : (settings.ggufModelID == nil ? "No model chosen" : "Not downloaded")
         default: "Needs a key"
         }
@@ -1080,6 +1282,7 @@ struct TranscriptionPane: View {
     }
 
     private func commitMicrosoft() {
+        guard provider == .microsoft else { return }
         if Microsoft.resourceNameProblem(resource) == nil, resource != rawSettings.microsoftResource {
             rawSettings.setMicrosoftResource(resource)
         }
@@ -1271,7 +1474,7 @@ struct TranscriptionPane: View {
                 .foregroundStyle(JotUI.Colors.error)
         } else {
             Picker("Language", selection: $appleLanguageTag) {
-                Text("Follow the Mac's language").tag(String?.none)
+                Text("This Mac’s language").tag(String?.none)
                 ForEach(appleLocales, id: \.identifier) { locale in
                     let tag = locale.identifier(.bcp47)
                     let name = locale.localizedString(forIdentifier: locale.identifier) ?? tag
@@ -1279,13 +1482,14 @@ struct TranscriptionPane: View {
                         .tag(String?.some(tag))
                 }
             }
-            .disabled(downloads.isRunning(.appleSpeech))
+            .disabled(!appleChecked || downloads.isRunning(.appleSpeech))
             .onChange(of: appleLanguageTag) { _, chosen in
                 downloads.clearFailure(.appleSpeech)
                 guard chosen != rawSettings.appleSpeechLocale?.identifier(.bcp47) else { return }
+                appleChecked = false
                 rawSettings.setAppleSpeechLocale(chosen.map(Locale.init(identifier:)))
             }
-            CaptionText("Apple's model runs entirely on this Mac. macOS downloads and keeps the language files, which it shares with Dictation, so they take up none of \(AppIdentity.displayName)'s own space.")
+            CaptionText("macOS manages the language files and shares them with Dictation.")
             HStack {
                 if downloads.isRunning(.appleSpeech) {
                     if downloads.progress(.appleSpeech) != nil {
@@ -1295,12 +1499,16 @@ struct TranscriptionPane: View {
                         CaptionText("Asking macOS for the language files…")
                         Spacer()
                     }
+                } else if !appleChecked {
+                    ProgressView().controlSize(.small)
+                    CaptionText("Checking the language on this Mac…")
+                    Spacer()
                 } else if appleSpeechReady {
                     Label("Language ready on this Mac", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(JotUI.Colors.success)
                     Spacer()
-                } else if appleLanguageTag == nil, appleDefaultChecked, appleDefaultResolvedTag == nil {
-                    CaptionText("Apple Speech has no model for this Mac's language. Pick one above.", isError: true)
+                } else if appleResolvedTag == nil {
+                    CaptionText("Apple Speech doesn’t support this language. Choose another above.", isError: true)
                     Spacer()
                 } else {
                     Button("Download Language", action: installAppleSpeech)
@@ -1319,27 +1527,28 @@ struct TranscriptionPane: View {
     }
 
     private var appleSpeechReady: Bool {
-        guard let target = appleLanguageTag ?? appleDefaultResolvedTag else { return false }
+        guard appleChecked, let target = appleResolvedTag else { return false }
         return appleInstalled.contains(target)
     }
 
-    private func refreshAppleSpeech() {
+    // SwiftUI task(id:) cancels a stale query (Apple, 2026-12-30). A language
+    // change in setup must never be written back by an earlier Settings query.
+    private func refreshAppleSpeech() async {
         guard appleAvailable else { return }
-        Task {
-            let supported = await AppleSpeech.supportedLocales()
-            let installed = await AppleSpeech.installedLocales()
-            let defaultResolved = await AppleSpeech.resolvedLocale(for: .current)
-            await MainActor.run {
-                appleLocales = supported.sorted {
-                    ($0.localizedString(forIdentifier: $0.identifier) ?? $0.identifier)
-                        < ($1.localizedString(forIdentifier: $1.identifier) ?? $1.identifier)
-                }
-                appleInstalled = Set(installed.map { $0.identifier(.bcp47) })
-                appleDefaultResolvedTag = defaultResolved?.identifier(.bcp47)
-                appleDefaultChecked = true
-                appleLanguageTag = rawSettings.appleSpeechLocale?.identifier(.bcp47)
-            }
+        let choice = rawSettings.appleSpeechLocale
+        let requested = choice ?? .current
+        let supported = await AppleSpeech.supportedLocales()
+        let resolved = await AppleSpeech.resolvedLocale(for: requested)
+        let installed = await AppleSpeech.installedLocales()
+        guard !Task.isCancelled, choice == rawSettings.appleSpeechLocale else { return }
+        appleLocales = supported.sorted {
+            ($0.localizedString(forIdentifier: $0.identifier) ?? $0.identifier)
+                < ($1.localizedString(forIdentifier: $1.identifier) ?? $1.identifier)
         }
+        appleInstalled = Set(installed.map { $0.identifier(.bcp47) })
+        appleResolvedTag = resolved?.identifier(.bcp47)
+        appleLanguageTag = choice?.identifier(.bcp47)
+        appleChecked = true
     }
 
     private struct NoAppleSpeechModel: Error {}
@@ -1368,11 +1577,14 @@ struct TranscriptionPane: View {
     private var footer: String {
         switch provider {
         case .gemini:
-            return "Recordings go to Google's Gemini API under your own key. The other cloud services work the same way, each with its own key; the ones under On this Mac need no key and no network."
+            if let endpoint = SettingsStore.usableEndpointURL(rawSettings.endpointOverride), let host = endpoint.host {
+                return "Your configured Gemini gateway (\(host)) receives your recordings and API key."
+            }
+            return "Recordings go to Google’s Gemini API with your own key."
         case .parakeet:
             return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with \"Let the Dictionary guide the model\" on it also guides the model while it transcribes." + Self.sharedNote(provider)
         case .appleSpeech:
-            return "Apple's own model runs entirely on this Mac, with no key and no network once its language is here. macOS downloads and keeps the language files itself. Your Dictionary guides the model while it transcribes and corrects spellings afterwards." + Self.sharedNote(provider)
+            return "Apple Speech uses your Dictionary on this Mac. No API key needed." + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes." + Self.sharedNote(provider)
         case .meta:
@@ -1387,7 +1599,7 @@ struct TranscriptionPane: View {
         case .xai:
             return "Recordings go to xAI (api.x.ai), the company behind Grok, under your key." + Self.sharedNote(provider)
         case .openRouter:
-            return "Recordings go to OpenRouter (openrouter.ai) under your key, which passes them to the company serving the model you pick below: Google, Meta, Microsoft, OpenAI or xAI. Your OpenRouter privacy settings decide which of them may receive them." + Self.sharedNote(provider)
+            return "OpenRouter forwards recordings to the provider serving your model. Your OpenRouter privacy settings determine which providers can receive them." + Self.sharedNote(provider)
         }
     }
 
@@ -1501,7 +1713,7 @@ private struct ServiceCard: View {
                     }
                     Spacer(minLength: 0)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? JotUI.Colors.primary : JotUI.Colors.outlineVariant)
+                        .foregroundStyle(selected ? JotUI.Colors.voice : JotUI.Colors.outlineVariant)
                         .accessibilityHidden(true)
                 }
                 HStack(spacing: JotUI.Spacing.xxs) {
@@ -1511,11 +1723,11 @@ private struct ServiceCard: View {
                     Spacer(minLength: 0)
                     HStack(spacing: JotUI.Spacing.xxs) {
                         Circle()
-                            .fill(preparing ? JotUI.Colors.primary : ready ? JotUI.Colors.success : JotUI.Colors.outline)
+                            .fill(preparing ? JotUI.Colors.voice : ready ? JotUI.Colors.success : JotUI.Colors.outline)
                             .frame(width: JotUI.Onboarding.dotSize, height: JotUI.Onboarding.dotSize)
                         Text(readinessText)
                             .jotFont(.labelSmall)
-                            .foregroundStyle(ready ? JotUI.Colors.success : JotUI.Colors.onSurfaceVariant)
+                            .foregroundStyle(ready && !preparing ? JotUI.Colors.success : JotUI.Colors.onSurfaceVariant)
                     }
                 }
             }

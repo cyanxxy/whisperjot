@@ -23,13 +23,21 @@ import Foundation
 /// domain before this reads it.
 public enum FormattingSettingsMigration {
     private static let flag = "didMigrateSmartFormattingKeys"
+    private static let cleanup = "smartFormattingCleanupPending"
 
     public static func runIfNeeded(defaults: UserDefaults = .standard) {
+        // UserDefaults persists changes asynchronously (Apple, 2026-12-30).
+        // Once cleanup starts, the old keys can no longer explain the choice.
+        if let restored = defaults.object(forKey: cleanup) as? Bool {
+            finish(defaults, restored: restored)
+            return
+        }
         guard !defaults.bool(forKey: flag) else { return }
 
         let previous = defaults.object(forKey: "smartFormatting") as? Bool
         let trips = (defaults.array(forKey: "gateTrips") as? [Date]) ?? []
 
+        let restored = previous == false && trips.count >= 3
         switch previous {
         case nil, .some(true):
             // Never touched it, or explicitly wanted smart output. Either way
@@ -37,7 +45,7 @@ public enum FormattingSettingsMigration {
             defaults.set(true, forKey: "smartTranscription")
             Log.session.info("formatting migration: \(previous == nil ? "default" : "smart-on", privacy: .public) → native smart")
 
-        case .some(false) where trips.count >= 3:
+        case .some(false) where restored:
             // The auto-degrade fingerprint, and the threshold is exact rather
             // than "any trips": the OLD setSmartFormatting only cleared gateTrips
             // when ENABLING, so a user who deliberately chose verbatim keeps
@@ -47,7 +55,6 @@ public enum FormattingSettingsMigration {
             // MODEL was unreliable; native smart is a different mechanism
             // entirely and deserves a clean slate.
             defaults.set(true, forKey: "smartTranscription")
-            defaults.removeObject(forKey: "gateTrips")
             defaults.set(true, forKey: "shouldAnnounceSmartRestored")
             Log.session.info("formatting migration: auto-degraded user → native smart, trips cleared")
 
@@ -58,10 +65,14 @@ public enum FormattingSettingsMigration {
             Log.session.info("formatting migration: deliberate verbatim user preserved")
         }
 
-        // Delete rather than leave behind: a downgrade→upgrade would otherwise
-        // re-run this against a stale value, and the key would linger as a
-        // second source of truth for something it no longer controls.
+        defaults.set(restored, forKey: cleanup)
+        finish(defaults, restored: restored)
+    }
+
+    private static func finish(_ defaults: UserDefaults, restored: Bool) {
+        if restored { defaults.removeObject(forKey: "gateTrips") }
         defaults.removeObject(forKey: "smartFormatting")
         defaults.set(true, forKey: flag)
+        defaults.removeObject(forKey: cleanup)
     }
 }

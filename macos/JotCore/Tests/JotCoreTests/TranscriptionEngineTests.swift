@@ -517,6 +517,18 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertFalse(settings.liveTranscriptionActive(for: .openAI))
     }
 
+    func testSkippingServiceSelectionDoesNotAskForAGeminiKey() {
+        UserDefaults.standard.removeObject(forKey: "transcriptionProvider")
+        KeychainStore.resetMemory()
+        defer { KeychainStore.resetMemory() }
+        KeychainStore.recordPresence(false)
+        XCTAssertEqual(SetupGap.apiKey.message, "Choose a service in Settings → Transcription")
+        XCTAssertEqual(SetupGap.apiKey.fixTitle, "Choose a Service…")
+
+        SettingsStore().setTranscriptionProvider(.gemini)
+        XCTAssertEqual(SetupGap.apiKey.fixTitle, "Add API Key…")
+    }
+
     /// Each on-device service asks for what it is actually missing. None of
     /// them has a key to add, and GGUF's display name is already "Local
     /// model", so the old "the \(name) model" read "the Local model model".

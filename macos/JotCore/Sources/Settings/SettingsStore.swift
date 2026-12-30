@@ -304,6 +304,18 @@ public struct SettingsStore: Sendable {
         Self.rawEnum("transcriptionProvider", default: .gemini)
     }
 
+    /// The fallback provider is not a user's choice. An existing Gemini
+    /// key can predate the provider preference.
+    public var onboardingProvider: TranscriptionProvider? {
+        Self.onboardingProvider(stored: Self.defaults.string(forKey: "transcriptionProvider"),
+                                hasLegacyKey: KeychainStore.hasAPIKey)
+    }
+
+    static func onboardingProvider(stored: String?, hasLegacyKey: @autoclosure () -> Bool) -> TranscriptionProvider? {
+        if let stored { return TranscriptionProvider(rawValue: stored) }
+        return hasLegacyKey() ? .gemini : nil
+    }
+
     public func setTranscriptionProvider(_ provider: TranscriptionProvider) {
         Self.set(provider.rawValue, forKey: "transcriptionProvider")
     }

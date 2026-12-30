@@ -171,25 +171,40 @@ Always template/monochrome (menu bar convention; macOS shows its own orange mic 
 
 ---
 
-## 5. Onboarding flow (first-launch window, 760×560, radius-28 card look, one screen at a time, progress dots)
+## 5. Onboarding flow
 
-Copy voice: short, warm, plain-spoken, playful-not-cute ("simple, human, playful"). Every screen: headline in `display/headline` style with ROND, one sentence of body, one primary pill button.
+The Mac setup window opens at 780 × 600 points when space permits. Named
+steps show what is ready and let people revisit earlier choices. The window
+can scroll on short displays. When opening System Settings, it folds the
+sidebar and moves to the right so the instructions stay visible.
 
-**S1 Welcome** — animated hero: the actual pill component demoing idle→listening→success on loop above the fold. Headline: **"Speak. It types."** Body: "Hold a key, say the thing, and polished text lands wherever your cursor is." CTA: "Get started". (Secondary link: "How it works" → expands 3-bullet privacy summary: audio → your Gemini key → text; history stays on your Mac.)
+1. **Welcome** shows three examples of Smart transcription. People can switch
+   examples without granting access to the microphone.
+2. **Transcription** separates on-device and cloud services. For a new setup,
+   start with Apple Speech when available. Keep a saved service selected.
+   Browsing options alone never changes the active service.
+3. **Microphone** explains the purpose of the system prompt. Continue requests
+   access. The sound check measures levels locally without saving or sending
+   audio. Let people retry the check or continue without speaking.
+4. **Typing access** explains how to enable insertion for this version of
+   macOS. Respect a selection of specific apps. Check the actual shortcut
+   separately and offer a repair if it fails. Never reset a grant automatically.
+5. **Dictation key** lets people choose their shortcut before checking for
+   a conflict with the system Globe action.
+6. **Globe key** only appears for a conflicting fn shortcut. Offer a different
+   key as well as a route to Keyboard settings.
+7. **Try it** uses the actual dictation pipeline. Identify the selected
+   service before recording. Confirm success only when the new dictation
+   reaches the practice field. Practice is optional.
+8. **Review** lists the current permissions, shortcut and service. Repairs from
+   Try it or Review return directly to the screen that requested them.
+   Starting at login is opt-in. Preserve existing login-item choices.
 
-**S2 Your Gemini key** — headline "Bring your own key." Body: "[App] uses your Gemini API key. It's stored in your Mac's Keychain and only ever sent to Google." Paste field (`code` style, concealed after validation) with **paste-and-validate**: on paste, inline M3E shape-morph loader → GET `v1beta/models` with the key → success = green check + chip showing resolved model; failure = inline error "That key didn't work — check it in AI Studio." Link: "Get a key in Google AI Studio" (opens aistudio.google.com/apikey). "Skip for now" allowed (app enters setup-needed state).
-
-**S3 Microphone** — permission card: status dot + "Allow microphone" button → `AVCaptureDevice.requestAccess`. On grant, the card turns into a **live level meter**: "Say hello — we're listening." (waveform reacts; instant delight + confirms the right device). Live-polls status; if denied, shows deep-link button to Settings pane.
-
-**S4 Accessibility** — headline "Let it type for you." Body: "macOS needs your OK before [App] can place text at your cursor." Card with Grant button → `AXIsProcessTrustedWithOptions` prompt + deep link `x-apple.systempreferences:...Privacy_Accessibility`; **live polling every 1s** flips the card to a green check the moment it's granted (with the known Ventura+ caveat handled: if stale after 10s, show "Granted but not detected — a relaunch may be needed" + Relaunch button).
-
-**S5 The Globe key** — shown only if user path uses fn AND `defaults read com.apple.HIToolbox AppleFnUsageType != 0`. Headline "Make the 🌐 key yours." Body: "macOS currently uses the Globe key for emoji. One switch and it's your dictation key." Button opens Keyboard settings; illustrated instruction "Press 🌐 key to → **Do Nothing**"; live-poll the default and auto-advance on success. Detect Karabiner-Elements and show a soft warning card ("Karabiner may capture fn — add [App] to its exclusions"). "Use a different key instead" escape hatch → S6.
-
-**S6 Choose your key** — three preset cards: **Hold fn** (recommended, Apple keyboards), **Hold right ⌘**, **Hold ⌥Space**, + "Custom…" (recorder validating against OS-reserved combos). Explains the grammar inline: "Hold to talk. Double-tap to lock hands-free. Esc to cancel."
-
-**S7 Try it** — the interactive tutorial. A big friendly text area with placeholder "Your words will land here." Prompt chip: "Hold your key and tell us the best thing you ate this week." The REAL HUD pill appears at the bottom of the screen (not a mock). On successful insertion: **confetti burst in the four Google colors** (~80 particles, 1.5s, `.expressiveSlowSpatial` physics; skipped under Reduce Motion → static four-color checkmark card) + `hero_simple-celebration-01` + stat line: "You just wrote 23 words in 6 seconds. That's ~230 WPM." Optional second chip: "Now try double-tap to go hands-free." Esc teaching happens naturally if they cancel.
-
-**S8 Done** — summary card: chosen key, menu-bar callout ("We live up here now →" with arrow to the status item, which does one bounce), visible **"Start [App] at login"** checkbox (default ON but explicitly on-screen — consent by visibility; never silently re-added, the #1 Wispr gripe). CTA "Start dictating." Window closes; idleDot breathes once.
+The permission flow follows Apple's [onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding)
+and [privacy](https://developer.apple.com/design/human-interface-guidelines/privacy)
+guidance and [per-app access instructions](https://support.apple.com/en-us/149699),
+reviewed 2026-12-30. Explain each request in context, use the system prompt
+and offer help when the system has already recorded a decision.
 
 ---
 
@@ -206,11 +221,25 @@ One main window ("[App]" from menu → History/Dictionary), plus standard macOS 
 
 **Dictionary** (single screen): top field "Add a word or phrase…"; entries list: word, optional "Gemini hears it as…" misspelling mapping (one rule per word), star to prioritize, sparkle ✨ badge on auto-learned entries; search; CSV import/export via context menu. Learned entries flow in from the auto-learn loop with a toast (§7).
 
-**Settings** (4 tabs, that's the cap):
-1. **General** — hotkey recorder (PTT + hands-free), double-tap-lock toggle, launch at login, idle indicator (Always/While dictating), language (Auto-detect + preferred-languages list)
-2. **Dictation** — microphone picker, Sounds toggle + volume, mute music while dictating (off by default), Smart formatting (on) / Verbatim mode, per-app trailing-period suppression (on)
-3. **Privacy & Storage** — keep audio (7 days default / 30 / forever / never), history retention, "What leaves your Mac" explainer, Clear history
-4. **Advanced** — API key (change/re-validate, Keychain-backed), custom endpoint + model override (`code` style fields), optional cleanup-pass model toggle (flash-lite, off by default), diagnostics log toggle
+**Settings** uses the same sidebar rows and selection color as setup.
+Opening Settings restores the most recent settings pane. History, Dictionary
+and About leave that choice intact. The structure follows Apple’s
+[Settings guidance](https://developer.apple.com/design/human-interface-guidelines/settings),
+reviewed 2026-12-30.
+
+1. **General** shows microphone and typing access, the dictation key, Globe
+   conflicts, the paste shortcut and startup preferences. The menu and
+   General open the same permission screens. Testing the microphone is
+   explicit. Pending login items can be approved or withdrawn.
+2. **Dictation** groups sounds, the resting indicator, speech detection,
+   formatting, learning, screen context and experimental options.
+3. **Transcription** separates browsing from selecting a service. Display
+   the current selection even while browsing the other group. Keep language,
+   model, key and download controls next to the relevant choice.
+4. **Privacy & Storage** shows retention choices, the current audio
+   destination and confirmed actions for deleting keys or History.
+5. **Advanced** provides provider overrides, **Run Setup…** and access to
+   the data folder.
 
 ---
 
@@ -269,7 +298,7 @@ One main window ("[App]" from menu → History/Dictionary), plus standard macOS 
 ### Critical Files for Implementation
 
 ## RISKS
-- fn/Globe onboarding friction: the AppleFnUsageType step (S5) requires a manual System Settings change and conflicts with Karabiner-Elements; it is the most likely drop-off point — the alternate-hotkey escape hatch must be prominent or activation rates will suffer.
+- fn/Globe onboarding friction: the AppleFnUsageType step (S6) requires a manual System Settings change and conflicts with Karabiner-Elements; it is the most likely drop-off point — the alternate-hotkey escape hatch must be prominent or activation rates will suffer.
 - Trademark proximity: the four-color processing sweep, AI-shimmer edge glow, and a 'spark-adjacent' aesthetic sit close to protected Google/Gemini brand assets; since the author is a Googler shipping open source, the icon and processing treatment should get an informal brand/legal sanity check before public release.
 - Google Sans Flex has no upstream source repo (google/fonts issues #10006/#10077); the served TTF is OFL-labeled but this should be re-verified and the exact font file + OFL text pinned in-repo before v1 ships.
 - Batch-up/stream-down API means processing-state duration is variable (roughly 1–8s for long dictations); if real-world latency regularly exceeds ~2.5s the success/processing choreography will feel slow regardless of polish — the '>4s Still working' state and History fallback must be tuned against measured latency, and the pseudo-streaming transcript preview may need to be pulled forward from 'future experiment'.

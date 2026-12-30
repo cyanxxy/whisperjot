@@ -26,7 +26,13 @@ enum JotUI {
         // Accent
         static let primary = dyn(light: 0x0B57D0, dark: 0xA8C7FA)
         static let onPrimary = dyn(light: 0xFFFFFF, dark: 0x062E6F)
-        static let primaryContainer = dyn(light: 0xD3E3FD, dark: 0x0842A0)
+
+        // Voice: the app icon's orange, for setup and Settings. `voice` is deep enough to
+        // carry white text and to be read as a glyph on every surface (4.5:1).
+        static let voice = dyn(light: 0xC2410C, dark: 0xFF9D57)
+        static let onVoice = dyn(light: 0xFFFFFF, dark: 0x3A1500)
+        /// The lit amber-to-vermilion of the icon's bubble. Shapes only, never text.
+        static let voiceGlow: [Color] = [Color(hex: 0xFF9A1F), Color(hex: 0xE5480D)]
 
         // Surfaces (never pure black)
         static let surface = dyn(light: 0xFFFFFF, dark: 0x1E1F20)
@@ -148,6 +154,7 @@ enum JotUI {
     enum Settings {
         static let windowWidth: CGFloat = 920
         static let windowHeight: CGFloat = 640
+        static let minWindowHeight: CGFloat = 520
         static let sidebarWidth: CGFloat = 220
         /// Sidebar row tile and its glyph.
         static let tileSize: CGFloat = 24
@@ -165,8 +172,6 @@ enum JotUI {
         static let serviceTileRadius: CGFloat = 8
         static let cardBorder: CGFloat = 1
         static let selectedCardBorder: CGFloat = 2
-        /// The selected card's primary-container wash.
-        static let selectedCardTint: Double = 0.45
         /// Capability chips on the cards.
         static let chipHorizontalPadding: CGFloat = 6
         static let chipVerticalPadding: CGFloat = 2
@@ -189,16 +194,84 @@ enum JotUI {
     // MARK: - Onboarding
 
     enum Onboarding {
-        /// Progress dots: 6pt rounds; the current step stretches to a pill.
+        static let windowWidth: CGFloat = 780
+        static let windowHeight: CGFloat = 600
+        /// Shorter than this the steps scroll; the height is the user's to change.
+        static let minWindowHeight: CGFloat = 420
+        static let maxWindowHeight: CGFloat = 760
+        static let railWidth: CGFloat = 212
+        /// The window without its rail, while System Settings is beside it.
+        static let compactWindowWidth: CGFloat = windowWidth - railWidth
+        /// Either side of the content column, which leaves it 488pt wide.
+        static let contentInset: CGFloat = 40
+        /// HIG Accessibility: the default macOS control target (2026-12-30).
+        static let controlTarget: CGFloat = 28
+        /// A status dot beside text.
         static let dotSize: CGFloat = 6
-        static let activeDotWidth: CGFloat = 18
+        /// Progress rail rows.
+        static let railRowHeight: CGFloat = 32
+        static let railGlyph: CGFloat = 13
+        static let railGlyphWidth: CGFloat = 20
+        static let currentRowWash: Double = 0.14
+        static let cardBorderOpacity: Double = 0.6
+        /// A new step settles this far up into place.
+        static let entranceOffset: CGFloat = 8
+        /// The Welcome icon, and the clear margin inside its artwork, which is
+        /// pulled out so the tile itself lines up with the text below.
+        static let heroIcon: CGFloat = 84
+        static let heroIconMargin: CGFloat = 8
+        /// The five bars of the icon, drawn small beside "You say".
+        static let voiceBarWidth: CGFloat = 4
+        static let voiceBarGap: CGFloat = 2
+        static let voiceBarHeight: CGFloat = 28
+        static let demoGlyph: CGFloat = 16
         /// Confetti: how many pieces, and how far they fly from the centre.
         static let confettiCount = 48
         static let confettiReach: CGFloat = 160
         static let confettiSize: CGFloat = 6
-        /// Service rows on the "Choose how you transcribe" step — slim, so seven
-        /// of them and a key form fit the window.
-        static let choiceVerticalPadding: CGFloat = 5
+    }
+
+    /// The microphone and typing steps of setup.
+    enum SetupAccess {
+        static let badgeSize: CGFloat = 40
+        static let badgeGlyph: CGFloat = 18
+        static let rowGlyph: CGFloat = 14
+        static let rowGlyphWidth: CGFloat = 22
+        static let stepSize: CGFloat = 22
+        static let meterSegments = 32
+        static let meterHeight: CGFloat = 28
+        static let meterGap: CGFloat = 4
+        static let meterIdleOpacity: Double = 0.45
+        static let pickerWidth: CGFloat = 240
+    }
+
+    /// Local and cloud selection.
+    enum SetupService {
+        static let selectedTint: Double = 0.10
+        static let choiceIcon: CGFloat = 15
+    }
+
+    /// The shortcut, practice and receipt steps of setup.
+    enum SetupPractice {
+        static let keyHeight: CGFloat = 40
+        static let keyWidth: CGFloat = 44
+        static let modifierKeyWidth: CGFloat = 72
+        static let spaceKeyWidth: CGFloat = 88
+        static let largeKeyScale: CGFloat = 1.4
+        static let keyPadding: CGFloat = 6
+        static let keyDepth: CGFloat = 3
+        static let keyGlyph: CGFloat = 13
+        static let keyText: CGFloat = 11
+        static let markerHeight: CGFloat = 3
+        static let gestureKeysWidth: CGFloat = 152
+        static let pickerWidth: CGFloat = 180
+        static let fieldHeight: CGFloat = 92
+        static let fieldBorder: CGFloat = 1
+        static let focusedFieldBorder: CGFloat = 2
+        static let statusGlyph: CGFloat = 16
+        static let statusWidth: CGFloat = 22
+        static let comparisonLabelWidth: CGFloat = 52
+        static let confettiHeight: CGFloat = 40
     }
 
     // MARK: - Type (Google Sans Flex / Google Sans Code, variable axes)
@@ -208,10 +281,13 @@ enum JotUI {
         // the rounded terminals read too soft; straight is the look.
         static func display(grad: CGFloat = 0) -> Font { GTFont.flex(32, weight: 400, grad: grad) }
         static func headline(grad: CGFloat = 0) -> Font { GTFont.flex(24, weight: 400, grad: grad) }
+        /// A setup step's headline.
+        static func setupTitle(grad: CGFloat = 0) -> Font { GTFont.flex(26, weight: 500, grad: grad) }
         static func title(grad: CGFloat = 0) -> Font { GTFont.flex(16, weight: 500, grad: grad) }
         /// History transcripts (16/24).
         static func bodyLarge(grad: CGFloat = 0) -> Font { GTFont.flex(16, weight: 400, grad: grad) }
         static func body(grad: CGFloat = 0) -> Font { GTFont.flex(14, weight: 400, grad: grad) }
+        static func setupDetail(grad: CGFloat = 0) -> Font { GTFont.flex(13, weight: 400, grad: grad) }
         /// Pill status text.
         static func label(grad: CGFloat = 0) -> Font { GTFont.flex(12, weight: 500, grad: grad) }
         static func labelSmall(grad: CGFloat = 0) -> Font { GTFont.flex(11, weight: 500, grad: grad) }
@@ -230,12 +306,14 @@ extension ColorScheme {
 
 /// Text styles backed by `JotUI.TypeScale`, automatically adapting `GRAD` to dark mode.
 enum JotTextStyle {
-    case display, headline, title, bodyLarge, body, label, labelSmall, numeric, code
+    case display, headline, setupTitle, setupDetail, title, bodyLarge, body, label, labelSmall, numeric, code
 
     func font(grade: CGFloat) -> Font {
         switch self {
         case .display: JotUI.TypeScale.display(grad: grade)
         case .headline: JotUI.TypeScale.headline(grad: grade)
+        case .setupTitle: JotUI.TypeScale.setupTitle(grad: grade)
+        case .setupDetail: JotUI.TypeScale.setupDetail(grad: grade)
         case .title: JotUI.TypeScale.title(grad: grade)
         case .bodyLarge: JotUI.TypeScale.bodyLarge(grad: grade)
         case .body: JotUI.TypeScale.body(grad: grade)

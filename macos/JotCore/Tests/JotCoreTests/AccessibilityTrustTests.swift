@@ -46,9 +46,10 @@ final class AccessibilityTrustTests: XCTestCase {
             XCTAssertFalse(mic.available(grant: grant, microphone: .restricted))
             XCTAssertFalse(mic.available(grant: grant, microphone: .authorized))
         }
-        XCTAssertNil(SetupGap.accessibilitySomeApps.repair)
-        XCTAssertNil(SetupGap.apiKey.repair)
-        XCTAssertNil(SetupGap.keyInactive.repair)
+        XCTAssertEqual(SetupGap.microphone.fixTitle, "Check Microphone…")
+        XCTAssertEqual(SetupGap.accessibility.fixTitle, "Set Up Typing…")
+        XCTAssertEqual(SetupGap.keyInactive.fixTitle, "Check Shortcut Access…")
+        XCTAssertEqual(SetupGap.accessibilitySomeApps.fixTitle, "Open \(AccessibilityTrust.paneName)…")
     }
 
     func testDistinguishesSelectedAppsFromUnrestrictedAccess() {
@@ -59,21 +60,22 @@ final class AccessibilityTrustTests: XCTestCase {
         XCTAssertEqual(AccessibilityTrust.grant(anyApp: true, allApps: nil), .allApps)
     }
 
-    /// The pane name and the written steps change together, so they must
-    /// agree: telling a macOS 26 user to look for "Device Control and Data
-    /// Access", or leaving a 27 user with no steps on screen, is the failure
-    /// this pairing exists to prevent.
-    func testPaneNameAndStepsAgreeOnTheRelease() {
-        let steps = AccessibilityTrust.grantSteps(appName: "WhisperJot")
-        if AccessibilityTrust.paneName == "Accessibility" {
-            XCTAssertNil(steps, "macOS 26's own dialog carries the steps")
-            XCTAssertTrue(AccessibilityTrust.promptAppears)
-        } else {
-            let renamed = ["Device Control and Data Access", "System & App Protection Override"]
-            XCTAssertTrue(renamed.contains(AccessibilityTrust.paneName),
-                          "macOS 27 renamed the list, and 27.3 split it")
-            XCTAssertEqual(steps?.contains("WhisperJot"), true,
-                           "the steps have to be on screen and name the app")
+    func testEverySystemGuidePairsTheRightNameWithItsInstructionsAndDestination() {
+        let cases: [(AccessibilityTrust.Guide, String, Bool, Bool)] = [
+            (.accessibility, "Accessibility", true, false),
+            (.deviceControl, "Device Control and Data Access", false, false),
+            (.protectionOverride, "System & App Protection Override", false, true),
+        ]
+        XCTAssertEqual(cases.count, AccessibilityTrust.Guide.allCases.count)
+        for (guide, name, prompts, scoped) in cases {
+            let steps = guide.steps(appName: "Example").joined(separator: " ")
+            XCTAssertEqual(guide.paneName, name)
+            XCTAssertTrue(steps.contains(name))
+            XCTAssertTrue(steps.contains("Example"))
+            XCTAssertEqual(steps.contains("Choose Apps"), scoped)
+            XCTAssertEqual(guide.promptAppears, prompts)
+            XCTAssertEqual(guide.choosesApps, scoped)
+            XCTAssertEqual(guide.settingsURL, scoped ? AccessibilityTrust.privacySecurityURL : AccessibilityTrust.accessibilityListURL)
         }
     }
 

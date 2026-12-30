@@ -16,6 +16,27 @@ import XCTest
 @testable import JotCore
 
 final class StartupVerificationTests: XCTestCase {
+    func testInstanceLockSurvivesFolderMigrationAndReleasesOnClose() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = parent.appendingPathComponent("current", isDirectory: true)
+        let previous = FileLayout.overrideRoot
+        FileLayout.overrideRoot = root
+        defer {
+            FileLayout.overrideRoot = previous
+            try? fm.removeItem(at: parent)
+        }
+        let owner = try XCTUnwrap(FileLayout.acquireInstanceLock())
+        XCTAssertFalse(fm.fileExists(atPath: root.path))
+        let old = parent.appendingPathComponent("old")
+        try fm.createDirectory(at: old, withIntermediateDirectories: false)
+        try fm.moveItem(at: old, to: root)
+        XCTAssertNil(try FileLayout.acquireInstanceLock())
+        try owner.close()
+        let next = try XCTUnwrap(FileLayout.acquireInstanceLock())
+        try next.close()
+    }
+
     // Foundation UserDefaults suite domains, checked 2026-12-26. Never
     // change the preferences of the running app or the other test suites.
     func testEveryCompleteFormattingMigrationIsIdempotent() throws {
@@ -135,14 +156,36 @@ final class StartupVerificationTests: XCTestCase {
                         microphoneAccess: mic, hasTranscriptionService: service,
                         downloadingModelName: downloading ? "model" : nil)
                     XCTAssertEqual(gap == nil || gap == .accessibilitySomeApps, ready)
+                    XCTAssertEqual(OnboardingPolicy.canEnableShortcut(
+                        accessibility: grant, microphoneAuthorized: mic == .authorized), granted)
+                    let repair = OnboardingPolicy.repairStep(
+                        accessibility: grant, dictationKeyLive: live, microphoneAccess: mic,
+                        hasTranscriptionService: service)
+                    let expectedStep: OnboardingStep?
+                    if grant == .none { expectedStep = .accessibility }
+                    else if mic != .authorized { expectedStep = .microphone }
+                    else if !service { expectedStep = .apiKey }
+                    else if !live { expectedStep = .accessibility }
+                    else { expectedStep = nil }
+                    XCTAssertEqual(repair, expectedStep)
+                    switch gap {
+                    case .accessibility, .keyInactive: XCTAssertEqual(repair, .accessibility)
+                    case .microphone: XCTAssertEqual(repair, .microphone)
+                    case .apiKey: XCTAssertEqual(repair, .apiKey)
+                    case .accessibilitySomeApps, nil: XCTAssertNil(repair)
+                    }
+                    XCTAssertEqual(repair == nil, blocker == nil)
                     XCTAssertEqual(blocker == nil, ready)
                     XCTAssertEqual(lookups, granted ? 1 : 0)
                     for step in OnboardingStep.allCases {
-                        let show = OnboardingPolicy.presentsAtLaunch(
-                            completed: completed, savedStep: step, hasTranscriptionKey: service,
-                            microphoneAuthorized: mic == .authorized, accessibilityTrusted: grant != .none)
-                        let passedPermissions = [.howTo, .globeKey, .tryIt, .done].contains(step)
-                        XCTAssertEqual(show, !completed && !passedPermissions && (!granted || !service))
+                        let deferred = grant == .none && [.howTo, .globeKey, .tryIt, .done].contains(step)
+                        for installed in [false, true] {
+                            let shown = OnboardingPolicy.launchStep(
+                                completed: completed, savedStep: step, accessibilityTrusted: grant != .none,
+                                newInstallation: installed)
+                            let expected: OnboardingStep? = completed || deferred ? (installed ? .welcome : nil) : step
+                            XCTAssertEqual(shown, expected)
+                        }
                     }
                 }
             }

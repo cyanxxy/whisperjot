@@ -32,28 +32,112 @@ final class OnboardingPolicyTests: XCTestCase {
         super.tearDown()
     }
 
-    /// The regression: a grant lost to a rebuild or an update must not bring
-    /// the wizard back once setup was finished.
-    func testAFinishedSetupNeverReopensTheWizardWhateverIsMissing() {
-        XCTAssertFalse(OnboardingPolicy.presentsAtLaunch(
-            completed: true, savedStep: .welcome, hasTranscriptionKey: false, microphoneAuthorized: false, accessibilityTrusted: false))
-    }
-
-    func testAnUnfinishedSetupReopensWhileAnythingIsMissing() {
-        XCTAssertTrue(OnboardingPolicy.presentsAtLaunch(
-            completed: false, savedStep: .accessibility, hasTranscriptionKey: true, microphoneAuthorized: true, accessibilityTrusted: false))
-        XCTAssertFalse(OnboardingPolicy.presentsAtLaunch(
-            completed: false, savedStep: .accessibility, hasTranscriptionKey: true, microphoneAuthorized: true, accessibilityTrusted: true))
-    }
-
-    /// "Set up later" on Accessibility moves on rather than finishing, so a
-    /// window closed after it must not bring the wizard back at every launch.
-    func testClosingAfterSkippingAccessibilityDoesNotReopenAtLaunch() {
-        for step in [OnboardingStep.howTo, .globeKey, .tryIt, .done] {
-            XCTAssertFalse(OnboardingPolicy.presentsAtLaunch(
-                completed: false, savedStep: step, hasTranscriptionKey: true,
-                microphoneAuthorized: true, accessibilityTrusted: false), "\(step)")
+    func testInstalledCopyOffersWelcomeOnceEvenWithCompletedSetupAndAllGrants() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bundle = parent.appendingPathComponent("Installed.app")
+        try fm.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: parent) }
+        defaults.set(true, forKey: "hasCompletedOnboarding")
+        defaults.set("previous choice", forKey: "transcriptionProvider")
+        func launch(_ build: String) -> OnboardingStep? {
+            let newCopy = OnboardingPolicy.recordInstallation(at: bundle, build: build, in: defaults)
+            return OnboardingPolicy.launchStep(
+                completed: defaults.bool(forKey: "hasCompletedOnboarding"),
+                savedStep: .tryIt, accessibilityTrusted: true, newInstallation: newCopy
+            )
         }
+        XCTAssertEqual(launch("16"), .welcome, "completion from a previous installation")
+        XCTAssertNil(launch("16"), "ordinary relaunch")
+        try fm.moveItem(at: bundle, to: parent.appendingPathComponent("old"))
+        try fm.createDirectory(at: bundle, withIntermediateDirectories: false)
+        XCTAssertEqual(launch("16"), .welcome, "reinstall at the same path")
+        XCTAssertNil(launch("16"))
+        try fm.moveItem(at: bundle, to: parent.appendingPathComponent("replaced"))
+        try fm.createDirectory(at: bundle, withIntermediateDirectories: false)
+        XCTAssertNil(launch("17"), "a regular upgrade respects completed setup")
+        XCTAssertNil(launch("17"))
+        XCTAssertTrue(defaults.bool(forKey: "hasCompletedOnboarding"))
+        XCTAssertEqual(defaults.string(forKey: "transcriptionProvider"), "previous choice")
+    }
+
+    func testExistingGrantsNeverStandInForFinishingTheWizard() {
+        for step in OnboardingStep.allCases {
+            XCTAssertEqual(OnboardingPolicy.launchStep(
+                completed: false, savedStep: step, accessibilityTrusted: true, newInstallation: false
+            ), step)
+        }
+    }
+
+    func testAReinstallOffersWelcomeAfterDeferralButARelaunchRespectsIt() {
+        for step in [OnboardingStep.howTo, .globeKey, .tryIt, .done] {
+            XCTAssertNil(OnboardingPolicy.launchStep(
+                completed: false, savedStep: step, accessibilityTrusted: false, newInstallation: false))
+            XCTAssertEqual(OnboardingPolicy.launchStep(
+                completed: false, savedStep: step, accessibilityTrusted: false, newInstallation: true), .welcome)
+        }
+    }
+
+    func testMissingBundleDoesNotLoseFirstLaunchOrResetCompletedSetup() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        XCTAssertFalse(OnboardingPolicy.recordInstallation(at: url, build: "16", in: defaults))
+        XCTAssertEqual(OnboardingPolicy.launchStep(
+            completed: false, savedStep: .welcome, accessibilityTrusted: false, newInstallation: false), .welcome)
+        XCTAssertNil(OnboardingPolicy.launchStep(
+            completed: true, savedStep: .welcome, accessibilityTrusted: false, newInstallation: false))
+    }
+
+    func testRepairReturnsDirectlyToPracticeOrReview() {
+        for origin in [OnboardingStep.tryIt, .done] {
+            for target in [OnboardingStep.apiKey, .microphone, .accessibility] {
+                for cancel in [false, true] {
+                    var path = OnboardingPolicy.Navigation(start: origin, key: .fn, conflict: true)
+                    let original = path
+                    path.repair(target)
+                    XCTAssertEqual(path.current, target)
+                    XCTAssertEqual(path.furthest, origin)
+                    OnboardingPolicy.saveStep(path.resumeStep, in: defaults)
+                    XCTAssertEqual(OnboardingPolicy.savedStep(in: defaults), origin)
+                    if cancel { path.back() }
+                    else { path.advance(from: target, key: .fn, conflict: true) }
+                    XCTAssertEqual(path, original)
+                    path.advance(from: target, key: .fn, conflict: true)
+                    XCTAssertEqual(path, original, "a late callback must not advance twice")
+                    path.back()
+                    XCTAssertEqual(path.current, origin == .done ? .tryIt : .globeKey)
+                }
+            }
+        }
+    }
+
+    func testRailJumpEndsRepairAndRebuildsTheActualBackStack() {
+        var path = OnboardingPolicy.Navigation(start: .done, key: .fn, conflict: true)
+        path.repair(.accessibility)
+        path.jump(to: .tryIt, key: .rightOption, conflict: true)
+        path.back()
+        XCTAssertEqual(path.current, .howTo)
+        path.advance(from: .howTo, key: .rightOption, conflict: true)
+        XCTAssertEqual(path.current, .tryIt)
+        path.jump(to: .welcome, key: .fn, conflict: false)
+        XCTAssertEqual(path.furthest, .done)
+        XCTAssertFalse(path.canGoBack)
+        path.advance(from: .welcome, key: .fn, conflict: false)
+        path.advance(from: .welcome, key: .fn, conflict: false)
+        XCTAssertEqual(path.current, .apiKey)
+        path.back()
+        XCTAssertEqual(path.current, .welcome)
+    }
+
+    func testOnlyWordsDeliveredToThePracticeBoxCount() {
+        func matches(_ target: String?, _ transcript: String?, _ field: String) -> Bool {
+            OnboardingPolicy.practiceMatches(target: target, appID: "test.setup", transcript: transcript, field: field)
+        }
+        XCTAssertFalse(matches(nil, "one", "one"))
+        XCTAssertFalse(matches("test.other", "one", "one"))
+        XCTAssertFalse(matches("test.setup", nil, "one"))
+        XCTAssertFalse(matches("test.setup", " ", "one"))
+        XCTAssertFalse(matches("test.setup", "one", "two"))
+        XCTAssertTrue(matches("test.setup", " one ", "example: one"))
     }
 
     // MARK: - Step order & navigation
@@ -173,6 +257,19 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertNil(OnboardingStep.at(index: OnboardingStep.allCases.count))
     }
 
+    func testOnboardingDistinguishesTheDefaultFromAChosenProvider() {
+        var reads = 0
+        func hasKey() -> Bool { reads += 1; return true }
+        for provider in SettingsStore.TranscriptionProvider.allCases {
+            XCTAssertEqual(SettingsStore.onboardingProvider(stored: provider.rawValue, hasLegacyKey: hasKey()), provider)
+        }
+        XCTAssertNil(SettingsStore.onboardingProvider(stored: "future", hasLegacyKey: hasKey()))
+        XCTAssertEqual(reads, 0)
+        XCTAssertNil(SettingsStore.onboardingProvider(stored: nil, hasLegacyKey: false))
+        XCTAssertEqual(SettingsStore.onboardingProvider(stored: nil, hasLegacyKey: hasKey()), .gemini)
+        XCTAssertEqual(reads, 1)
+    }
+
     // MARK: - Try It blockers
 
     func testTryItBlockerReturnsNilWhenEverythingIsReady() {
@@ -204,7 +301,7 @@ final class OnboardingPolicyTests: XCTestCase {
             microphoneAccess: .notGranted,
             hasTranscriptionService: true
         )
-        XCTAssertTrue(denied?.contains("Go back to the mic step") == true)
+        XCTAssertTrue(denied?.contains("Allow microphone access") == true)
     }
 
     func testTryItBlockerReportsActiveDownloadInsteadOfMissingService() {
@@ -225,7 +322,7 @@ final class OnboardingPolicyTests: XCTestCase {
             microphoneAccess: .authorized,
             hasTranscriptionService: false
         )
-        XCTAssertTrue(unconfigured?.contains("No transcription service is ready yet") == true)
+        XCTAssertTrue(unconfigured?.contains("Choose a transcription service") == true)
     }
 
     func testTryItBlockerNamesAccessibilityPaneFirst() {
@@ -237,7 +334,7 @@ final class OnboardingPolicyTests: XCTestCase {
             hasTranscriptionService: false
         )
         XCTAssertTrue(blocker?.contains("Device Control and Data Access") == true)
-        XCTAssertTrue(blocker?.contains("menu bar") == true)
+        XCTAssertTrue(blocker?.contains("Enable typing") == true)
     }
 
     func testScopedAccessAllowsTryItAndDoesNotMaskMissingMic() {
@@ -260,7 +357,7 @@ final class OnboardingPolicyTests: XCTestCase {
             microphoneAccess: .authorized,
             hasTranscriptionService: true
         )
-        XCTAssertTrue(blocker?.contains("dictation key hasn't started") == true)
+        XCTAssertTrue(blocker?.contains("dictation key hasn’t started") == true)
     }
 
     // MARK: - Progress dots & deep links

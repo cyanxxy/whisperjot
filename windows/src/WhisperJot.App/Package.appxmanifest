@@ -10,7 +10,7 @@
   <Identity
     Name="io.github.cyanxxy.whisperjot"
     Publisher="CN=Mansour Damanpak"
-    Version="0.3.0.0" />
+    Version="0.3.5.0" />
 
   <Properties>
     <DisplayName>WhisperJot</DisplayName>
@@ -19,8 +19,9 @@
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
-    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <!-- Windows App SDK versioning overview, 2026-12-30. Match WindowsMinVersion. -->
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
   <Resources>

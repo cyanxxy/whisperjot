@@ -167,6 +167,10 @@ if ($Format -in 'Exe', 'All') {
 
     $setupExe = Join-Path $releaseDir "WhisperJot-$version-$Arch-setup.exe"
     if (-not (Test-Path $setupExe)) { throw "Expected installer not found at $setupExe" }
+    # Inno Setup VersionInfoProductTextVersion defaults to AppVersion (2026-12-30).
+    if ((Get-Item $setupExe).VersionInfo.ProductVersion -cne $version) {
+        throw "Setup product version does not match $version."
+    }
     $sizeMb = [math]::Round((Get-Item $setupExe).Length / 1MB, 1)
     Write-Host "OK: $setupExe ($sizeMb MB)"
 }
@@ -195,6 +199,14 @@ if ($Format -in 'Msix', 'All') {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
     try {
+        # Microsoft Learn, package manifest Identity (2026-12-30). Check the
+        # built four-part version before giving the package its release name.
+        $manifest = [System.Xml.XmlDocument]::new()
+        $stream = $zip.GetEntry('AppxManifest.xml').Open()
+        try { $manifest.Load($stream) } finally { $stream.Dispose() }
+        if ($manifest.Package.Identity.Version -cne "$version.0") {
+            throw "MSIX identity version does not match $version.0."
+        }
         $entryNames = $zip.Entries | ForEach-Object { ($_.FullName -split '/')[-1] }
         foreach ($dll in $requiredDlls) {
             if ($entryNames -notcontains $dll) { throw "$dll is missing from $($msix.Name)" }

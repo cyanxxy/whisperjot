@@ -307,10 +307,11 @@ jobs:
 
       # On the disposable runner, exercise the installed app without starting
       # dictation. Inno Setup command-line parameters, checked 2026-12-27.
-      - name: Install, check protocol registration, and uninstall
+      - name: Check setup, protocol registration and sign-in cleanup
         if: github.event_name == 'push' || inputs.windows_format != 'Msix'
         timeout-minutes: 4
         run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub runner.' }
           $setup = @(Get-ChildItem artifacts/release -Filter '*-setup.exe')
           if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer.' }
           $target = Join-Path $env:RUNNER_TEMP 'WhisperJot-install-test'
@@ -318,13 +319,19 @@ jobs:
           $install = Start-Process $setup[0].FullName -ArgumentList "$silent /SP- /DIR=`"$target`"" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Setup failed ($($install.ExitCode))." }
           $app = Join-Path $target 'WhisperJot.exe'
-          foreach ($file in 'WhisperJot.exe', 'transcribe.dll', 'msvcp140.dll', 'unins000.exe') {
-            if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed file: $file" }
+          try {
+            foreach ($file in 'WhisperJot.exe', 'transcribe.dll', 'msvcp140.dll', 'unins000.exe') {
+              if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed file: $file" }
+            }
+            # Re-registering here would hide a missing or failed setup action.
+            $handler = @(python ./scripts/check_registration.py installed $app)
+            if ($LASTEXITCODE -ne 0) { throw 'Installed registration check failed.' }
+          } finally {
+            $remove = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList $silent -Wait -PassThru
+            if ($remove.ExitCode -ne 0 -or (Test-Path $app)) { throw 'Uninstall failed.' }
           }
-          $check = Start-Process $app -ArgumentList '--register-protocol' -Wait -PassThru
-          if ($check.ExitCode -ne 0) { throw "Installed app failed ($($check.ExitCode))." }
-          $remove = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList $silent -Wait -PassThru
-          if ($remove.ExitCode -ne 0 -or (Test-Path $app)) { throw 'Uninstall failed.' }
+          python ./scripts/check_registration.py removed @handler
+          if ($LASTEXITCODE -ne 0) { throw 'Uninstall left registry entries behind.' }
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -359,12 +366,34 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag_name }}
           MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          WINDOWS_ARCH: ${{ github.event_name == 'push' && 'both' || inputs.windows_arch }}
+          WINDOWS_FORMAT: ${{ github.event_name == 'push' && 'Exe' || inputs.windows_format }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v?[0-9]+[.][0-9]+[.][0-9]+$ ]]
           if [ "$MACOS_RESULT" = success ]; then
             for suffix in .pkg .dmg -macOS-arm64.zip; do
               test -s "WhisperJot-${RELEASE_TAG#v}$suffix"
             done
+          fi
+          if [ "$WINDOWS_RESULT" = success ]; then
+            expected=()
+            for arch in x64 arm64; do
+              if [[ "$WINDOWS_ARCH" != both && "$WINDOWS_ARCH" != "$arch" ]]; then continue; fi
+              base="WhisperJot-${RELEASE_TAG#v}-$arch"
+              if [ "$WINDOWS_FORMAT" != Msix ]; then expected+=("$base-setup.exe"); fi
+              if [ "$WINDOWS_FORMAT" != Exe ]; then expected+=("$base.msix"); fi
+            done
+            for file in "${expected[@]}"; do
+              if [ ! -s "$file" ]; then echo "::error::Missing or empty $file"; exit 1; fi
+            done
+            # The upload includes dist/*, so a stale extra installer would also ship.
+            shopt -s nullglob
+            installers=(*.exe *.msix)
+            if (( ${#expected[@]} == 0 || ${#installers[@]} != ${#expected[@]} )); then
+              echo "::error::Unexpected Windows installer selection."
+              exit 1
+            fi
           fi
           sha256sum -- * > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt

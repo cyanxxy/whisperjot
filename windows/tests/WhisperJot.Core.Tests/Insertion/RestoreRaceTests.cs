@@ -23,11 +23,9 @@ public sealed class RestoreRaceTests
     {
         internal FakeClipboard Board { get; } = new();
         public uint SequenceNumber => Board.SequenceNumber;
-        public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
-            Board.ReadAsync(cancellationToken);
-        public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default) =>
-            Board.WriteTextAsync(text, sessionMarker, cancellationToken);
-        public Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+        public Task<ClipboardContents?> ReadIfCurrentAsync(uint expected, CancellationToken cancellationToken) =>
+            Board.ReadIfCurrentAsync(expected, cancellationToken);
+        public Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string? marker, uint expected,
             ClipboardContents snapshot, CancellationToken cancellationToken) =>
             Board.WriteIfCurrentAsync(text, marker, expected, snapshot, cancellationToken);
         public Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default)

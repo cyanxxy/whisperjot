@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -59,13 +60,34 @@ internal static class TextElements
     public static bool IsWhitespace(string element) =>
         element.Length > 0 && Rune.IsWhiteSpace(Rune.GetRuneAt(element, 0));
 
-    /// <summary>Whether a grapheme cluster is an uppercase letter (as Swift's <c>Character.isUppercase</c>).</summary>
-    public static bool IsUppercase(string element) =>
-        element.Length > 0 && Rune.IsUpper(Rune.GetRuneAt(element, 0));
+    // Rune.IsUpper/IsLower cover Lu/Ll only. Swift also includes the
+    // Other_Uppercase and Other_Lowercase ranges (UCD 17 PropList, 2026-12-30).
+    public static bool IsUppercase(string element)
+    {
+        if (element.Length == 0)
+        {
+            return false;
+        }
+        var rune = Rune.GetRuneAt(element, 0);
+        return Rune.IsUpper(rune) || rune.Value is >= 0x2160 and <= 0x216F or >= 0x24B6 and <= 0x24CF
+            or >= 0x1F130 and <= 0x1F149 or >= 0x1F150 and <= 0x1F169 or >= 0x1F170 and <= 0x1F189;
+    }
 
-    /// <summary>Whether a grapheme cluster is a lowercase letter (as Swift's <c>Character.isLowercase</c>).</summary>
-    public static bool IsLowercase(string element) =>
-        element.Length > 0 && Rune.IsLower(Rune.GetRuneAt(element, 0));
+    public static bool IsLowercase(string element)
+    {
+        if (element.Length == 0)
+        {
+            return false;
+        }
+        var rune = Rune.GetRuneAt(element, 0);
+        return Rune.IsLower(rune) || rune.Value is 0x00AA or 0x00BA or >= 0x02B0 and <= 0x02B8
+            or >= 0x02C0 and <= 0x02C1 or >= 0x02E0 and <= 0x02E4 or 0x0345 or 0x037A or 0x10FC
+            or >= 0x1D2C and <= 0x1D6A or 0x1D78 or >= 0x1D9B and <= 0x1DBF or 0x2071 or 0x207F
+            or >= 0x2090 and <= 0x209C or >= 0x2170 and <= 0x217F or >= 0x24D0 and <= 0x24E9
+            or >= 0x2C7C and <= 0x2C7D or >= 0xA69C and <= 0xA69D or 0xA770 or >= 0xA7F1 and <= 0xA7F4
+            or >= 0xA7F8 and <= 0xA7F9 or >= 0xAB5C and <= 0xAB5F or 0xAB69 or 0x10780 or >= 0x10783 and <= 0x10785
+            or >= 0x10787 and <= 0x107B0 or >= 0x107B2 and <= 0x107BA or >= 0x1E030 and <= 0x1E06D;
+    }
 
     /// <summary>
     /// Whether a rune is in Foundation's <c>CharacterSet.alphanumerics</c>:
@@ -81,7 +103,7 @@ internal static class TextElements
     };
 
     /// <summary>
-    /// Lowercase, as Swift's <c>String.lowercased()</c>. Folding to upper case
+    /// Simple invariant lowercase. Folding to upper case
     /// instead (CA1308) would not do: the folded word is compared with
     /// lowercase lists shared with macOS and handed to a lexicon that expects it.
     /// </summary>
@@ -89,8 +111,17 @@ internal static class TextElements
     public static string Lowercased(string text) => text.ToLowerInvariant();
 #pragma warning restore CA1308
 
+    // Compare canonical spellings without changing the displayed text.
+    // Normalize before casing so I + dot and İ take the same expansion
+    // (.NET String.Normalize and Unicode SpecialCasing, 2026-12-30).
+    public static string Folded(string text) =>
+        Lowercased(text.Normalize().Replace("\u0130", "i\u0307", StringComparison.Ordinal)).Normalize();
+
     /// <summary>How many grapheme clusters <paramref name="text"/> has.</summary>
     public static int Length(string text) => new StringInfo(text).LengthInTextElements;
+
+    // Swift Character.isNewline and .NET SearchValues.Create, 2026-12-30.
+    public static readonly SearchValues<char> LineBreaks = SearchValues.Create("\n\r\v\f\u0085\u2028\u2029");
 
     /// <summary>Trims whitespace but not line breaks, as a quoted CSV cell may end in one.</summary>
     public static string TrimSpaces(string text)
@@ -107,6 +138,6 @@ internal static class TextElements
         }
         return text[start..end];
 
-        static bool IsSpace(char c) => char.IsWhiteSpace(c) && c is not ('\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029');
+        static bool IsSpace(char c) => char.IsWhiteSpace(c) && !LineBreaks.Contains(c);
     }
 }

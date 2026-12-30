@@ -21,14 +21,14 @@ namespace WhisperJot.Core.Transcription;
 // macOS client was probed with (2026-08-20). Every name is explicit because the
 // two surfaces mix conventions: generateContent is camelCase, while
 // interactions is snake_case throughout.
-// shared/vectors/gemini-requests.json pins the serialized bodies.
+// GeminiClientTests pins the serialized bodies.
 
 /// <summary>POST v1beta/interactions: audio in, transcript out.</summary>
 /// <remarks>
 /// <c>continuation_token</c> is a top-level request field, "passed back unchanged
 /// in CreateInteraction" (api-reference/interactions-api, read 2026-11-05). It is
 /// omitted on a first request, so those bodies stay byte-identical to the ones
-/// shared/vectors/gemini-requests.json pins.
+/// GeminiClientTests pins.
 /// </remarks>
 internal sealed record InteractionsRequest(
     [property: JsonPropertyName("model")] string Model,
@@ -37,10 +37,12 @@ internal sealed record InteractionsRequest(
     [property: JsonPropertyName("continuation_token")] string? ContinuationToken = null,
     [property: JsonPropertyName("store")] bool Store = false);
 
+// System.Text.Json writes byte memory directly as base64 (Microsoft Learn,
+// .NET 8 runtime changes, checked 2026-12-30). A string would escape each +.
 internal sealed record InteractionsAudioInput(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("mime_type")] string MimeType,
-    [property: JsonPropertyName("data")] string Data);
+    [property: JsonPropertyName("data")] ReadOnlyMemory<byte> Data);
 
 internal sealed record InteractionsGenerationConfig(
     [property: JsonPropertyName("transcription_config")] TranscriptionConfig TranscriptionConfig);
@@ -72,7 +74,7 @@ internal sealed record GeminiPart(
     [property: JsonPropertyName("text")] string Text);
 
 internal sealed record GeminiGenerationConfig(
-    [property: JsonPropertyName("temperature")] int Temperature,
+    [property: JsonPropertyName("temperature")] int? Temperature,
     [property: JsonPropertyName("thinkingConfig")] ThinkingConfig? ThinkingConfig = null);
 
 /// <summary>

@@ -85,7 +85,7 @@ public sealed class TimingVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task A_late_wake_cannot_start_a_resend()
     {
         var errors = new List<string>();
@@ -137,7 +137,7 @@ public sealed class TimingVerificationTests
                     reply.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1)))
                 .Respond(HttpStatusCode.OK, """{"text":"late"}""");
             using var http = new HttpClient(handler);
-            var service = new ObservedService(Service(new OpenRouterEngine(http, () => null, time: clock), http, clock));
+            var service = new ObservedService(Service(new OpenRouterEngine(http, () => "fixture", time: clock), http, clock));
             using var h = new CoordinatorHarness(transcriptionOverride: service, currentProvider: () => TranscriptionProvider.OpenRouter);
             Assert.True(h.Handle(HotkeyIntent.Begin));
             h.Pump();
@@ -171,7 +171,7 @@ public sealed class TimingVerificationTests
             .Respond(HttpStatusCode.OK, """{"text":""}""", Consume)
             .Respond(HttpStatusCode.OK, """{"text":"last"}""", Consume);
         using var http = new HttpClient(handler);
-        var service = Service(new OpenAIEngine(http, () => null, time: clock), http, clock);
+        var service = Service(new OpenAIEngine(http, () => "fixture", time: clock), http, clock);
         var task = service.TranscribeAsync("fixture", TimeSpan.FromSeconds(8), DictationContext.Empty, TestContext.Current.CancellationToken);
         Assert.Single(handler.Requests);
         clock.Advance(TimeSpan.FromMilliseconds(500));
@@ -272,7 +272,7 @@ public sealed class TimingVerificationTests
             FakeEncoder.Upload, "fixture", GeminiConfig.DefaultEndpoint, TranscriptionMode.Smart,
             [], [], TimeSpan.FromSeconds(32), cancellationToken);
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Cancellation_before_a_buffered_reply_stops_new_continuations()
     {
         var errors = new List<string>();
@@ -339,7 +339,7 @@ public sealed class TimingVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Buffered_replies_at_or_after_expiry_cannot_add_words()
     {
         var errors = new List<string>();

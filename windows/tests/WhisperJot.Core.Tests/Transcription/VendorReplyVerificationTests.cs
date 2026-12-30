@@ -105,15 +105,15 @@ public sealed class VendorReplyVerificationTests
 
     private static (ITranscriptionEngine Engine, IAudioEncoder Encoder) MakeEngine(TranscriptionProvider provider, HttpClient http)
     {
-        static string? NoKey() => null;
+        static string? FixtureKey() => "fixture";
         return provider switch
         {
-            TranscriptionProvider.OpenAI => (new OpenAIEngine(http, NoKey), new FlacEncoder()),
-            TranscriptionProvider.Microsoft => (new MicrosoftEngine(http, NoKey, () => "fixture", () => true), new FlacEncoder()),
-            TranscriptionProvider.ElevenLabs => (new ElevenLabsEngine(http, NoKey, () => true), new FlacEncoder()),
-            TranscriptionProvider.Xai => (new GrokEngine(http, NoKey, () => true), new FlacEncoder()),
-            TranscriptionProvider.Meta => (new MetaEngine(http, NoKey), new WavEncoder()),
-            TranscriptionProvider.OpenRouter => (new OpenRouterEngine(http, NoKey), new OpenRouterEncoder(() => OpenRouterApi.DefaultModel)),
+            TranscriptionProvider.OpenAI => (new OpenAIEngine(http, FixtureKey), new FlacEncoder()),
+            TranscriptionProvider.Microsoft => (new MicrosoftEngine(http, FixtureKey, () => "fixture", () => true), new FlacEncoder()),
+            TranscriptionProvider.ElevenLabs => (new ElevenLabsEngine(http, FixtureKey, () => true), new FlacEncoder()),
+            TranscriptionProvider.Xai => (new GrokEngine(http, FixtureKey, () => true), new FlacEncoder()),
+            TranscriptionProvider.Meta => (new MetaEngine(http, FixtureKey), new WavEncoder()),
+            TranscriptionProvider.OpenRouter => (new OpenRouterEngine(http, FixtureKey), new OpenRouterEncoder(() => OpenRouterApi.DefaultModel)),
             _ => throw new InvalidOperationException(),
         };
     }

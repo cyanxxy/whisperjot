@@ -199,21 +199,56 @@ public sealed class HistoryStore
     /// truth, so the fix goes there first; the raw transcript is kept as the
     /// model produced it.
     /// </summary>
-    public bool UpdateTranscript(DictationRecord record, string text)
+    public bool UpdateTranscript(DictationRecord record, string text) => SaveCorrection(record, text).Saved;
+
+    /// <summary>
+    /// Compare and save under the same guard as Retry. On conflict the editor
+    /// can ask to replace that exact version, then compare again on confirmation.
+    /// A refusal without a conflict leaves the draft available for another try.
+    /// </summary>
+    public (bool Saved, DictationRecord? Conflict) SaveCorrection(DictationRecord record, string text)
     {
         ArgumentNullException.ThrowIfNull(record);
-        return WithCurrentMeta(record.Folder, meta =>
+        return WithCurrentMeta<(bool, DictationRecord?)>(record.Folder, meta =>
         {
-            if (meta is null)
+            if (meta is null || DictationRecord.RecordId(meta.Id) != record.Id
+                || Find(record.Id) is not { } indexed || indexed.Folder != record.Folder)
             {
                 _logger.CorrectionWithoutMeta(record.Id);
-                return false;
+                return (false, null);
             }
-            // The first transcript may have made it only to SQLite.
-            var corrected = meta with { RawTranscript = meta.RawTranscript ?? record.RawTranscript, CleanedTranscript = text };
-            return Persist(corrected, record.Folder, requireFile: true);
+            meta = WithIndexedTranscript(meta, indexed);
+            var current = DictationRecord.From(meta, record.Folder);
+            if (current.DisplayText != record.DisplayText || current.RawTranscript != record.RawTranscript)
+            {
+                return (false, current);
+            }
+            var corrected = meta with { CleanedTranscript = text, CorrectionId = Guid.NewGuid() };
+            return (Persist(corrected, record.Folder, requireFile: true), null);
         });
     }
+
+    // A refused first write can leave SQLite holding the only transcript.
+    // Keep its partial flag with the words so retention cannot purge their audio.
+    internal SessionMeta ReconcileTranscript(SessionMeta meta, string folder)
+    {
+        if (meta.RawTranscript is null && Find(DictationRecord.RecordId(meta.Id)) is { } indexed
+            && PathKey.Same(indexed.Folder, folder))
+        {
+            return WithIndexedTranscript(meta, indexed);
+        }
+        return meta;
+    }
+
+    private static SessionMeta WithIndexedTranscript(SessionMeta meta, DictationRecord indexed) =>
+        meta.RawTranscript is null && indexed.RawTranscript is not null
+            ? meta with
+            {
+                RawTranscript = indexed.RawTranscript, CleanedTranscript = indexed.CleanedTranscript,
+                Status = indexed.Status, ErrorCode = indexed.ErrorCode, ErrorMessage = indexed.ErrorMessage,
+                PipelineSeconds = indexed.PipelineSeconds,
+            }
+            : meta;
 
     // Insertion, manual Retry and corrections all finish on different threads.
     // Keep the read, file replacement and index notification together.
@@ -241,7 +276,17 @@ public sealed class HistoryStore
         ArgumentNullException.ThrowIfNull(meta);
         return WithCurrentMeta(folder, current =>
         {
-            if (current is not null && !string.Equals(current.CleanedTranscript, cleanedBefore, StringComparison.Ordinal))
+            if (current is null)
+            {
+                return Directory.Exists(folder) ? RetryWrite.WriteFailed : RetryWrite.Deleted;
+            }
+            if (current.Id != meta.Id)
+            {
+                return RetryWrite.Deleted;
+            }
+            current = ReconcileTranscript(current, folder);
+            if (current.CorrectionId != meta.CorrectionId
+                || !string.Equals(current.CleanedTranscript, cleanedBefore, StringComparison.Ordinal))
             {
                 return RetryWrite.Corrected;
             }
@@ -450,15 +495,7 @@ public sealed class HistoryStore
     /// </summary>
     private void RepairMeta(SessionMeta meta, DictationRecord indexed, string folder)
     {
-        var repaired = meta with
-        {
-            Status = indexed.Status,
-            RawTranscript = indexed.RawTranscript,
-            CleanedTranscript = indexed.CleanedTranscript,
-            ErrorCode = indexed.ErrorCode,
-            ErrorMessage = indexed.ErrorMessage,
-            PipelineSeconds = indexed.PipelineSeconds,
-        };
+        var repaired = WithIndexedTranscript(meta, indexed);
         try
         {
             SessionMetaFile.Write(repaired, folder);

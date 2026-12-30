@@ -21,6 +21,9 @@ public interface ITranscriptionEngine
     /// <summary>Recorded in History as the model that produced the text.</summary>
     string ModelId { get; }
 
+    /// <summary>Pin any mutable choices before encoding. Fixed engines already represent one choice.</summary>
+    ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => this;
+
     /// <summary>
     /// Whether the same audio always gets the same answer, as an on-device
     /// model's does. Then nothing is re-sent, neither after an empty answer nor

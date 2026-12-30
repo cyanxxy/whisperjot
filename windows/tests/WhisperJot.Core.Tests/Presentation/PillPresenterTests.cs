@@ -121,6 +121,24 @@ public sealed class PillPresenterTests
         Assert.Equal(DictationCoordinator.MicrophoneAccessHint, content.Text);
     }
 
+    [Theory]
+    [InlineData(0, 10000000)]
+    [InlineData(9999999, 1)]
+    [InlineData(10000000, 10000000)]
+    [InlineData(595000000, 5000000)]
+    public void Clock_ticks_at_the_next_whole_second(long elapsed, long remaining)
+    {
+        Assert.Equal(TimeSpan.FromTicks(remaining), PillPresenter.UntilTimerChanges(TimeSpan.FromTicks(elapsed)));
+    }
+
+    [Fact]
+    public void A_failed_request_does_not_promise_automatic_retry_or_assume_a_daily_limit()
+    {
+        Assert.Contains("retry from History", Show(new Failed(DictationFailure.BadRequest)).Text, StringComparison.Ordinal);
+        Assert.Contains("account", Show(new Failed(DictationFailure.QuotaExhausted)).Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("shortly", Show(new Failed(DictationFailure.RateLimited)).Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Every_failure_has_copy()
     {

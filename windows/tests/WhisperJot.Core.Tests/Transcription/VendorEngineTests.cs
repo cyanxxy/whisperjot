@@ -282,7 +282,7 @@ public sealed class VendorEngineTests
     }
 
     [Fact]
-    public async Task No_stored_key_sends_no_auth_header()
+    public async Task No_stored_key_sends_no_audio()
     {
         var handler = new RecordingHandler().Respond(HttpStatusCode.Unauthorized, "");
         var engine = new GrokEngine(new HttpClient(handler), () => null, () => true, time: new FakeTimeProvider());
@@ -290,6 +290,6 @@ public sealed class VendorEngineTests
         var error = await Assert.ThrowsAsync<TranscriptionException>(() => engine.TranscribeAsync(Flac, [], Deadline, Token));
 
         Assert.Equal(TranscriptionErrorKind.Auth, error.Kind);
-        Assert.False(handler.Requests[0].Headers.ContainsKey("Authorization"));
+        Assert.Empty(handler.Requests);
     }
 }

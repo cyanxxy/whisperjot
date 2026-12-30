@@ -34,31 +34,55 @@ def bind_activation():
         key = {"history": "HistoryTag", "general": "GeneralTag"}.get(tag, f'"{tag}"')
         if window.count(f"[{key}] = () =>") != 1:
             raise ValueError(f"review page factory: {tag}")
-    pending, = [line for line in app.splitlines() if "private Queue<AppActivationArguments>? _startupRedirects" in line]
-    subscription = app[app.index("        var queue = DispatcherQueue.GetForCurrentThread();"):
-                       app.index("        var identity = WhisperJotServices.LoadIdentity();")]
-    initial = app[app.index("            if (!_services.Settings.Current.HasCompletedOnboarding"):
-                  app.index("\n        }\n        catch (Exception e)")]
+    start = app.index("            if (_instance.GetActivatedEventArgs()")
+    initial = app[start:app.index("\n        }", start)]
     route = app[app.index("    private void Open(AppActivationArguments"):
                 app.index('    [System.Diagnostics.CodeAnalysis.SuppressMessage', app.index("    private void Show(string?"))]
     show = window[window.index("    public void ShowPage("):].split("\n    }", 1)[0] + "\n    }"
     general, = [line for line in window.splitlines() if "private const string GeneralTag =" in line]
-    if (app.count("_instance.Activated +=") != 1 or "Open(activation)" not in subscription
-            or app.index("_instance.Activated +=") > app.index("await _services.StartAsync();")
+    if (program.count("current.Activated +=") != 1
+            or program.index("current.Activated +=") > program.index("AppInstance.FindOrRegisterForKey(")
             or app.index("await _services.StartAsync();") > app.index(initial)):
         raise ValueError("review activation subscription or the startup await")
     return ((HERE / "Activation.cs").read_text().replace("/* entry */", program)
             .replace("/* tags */", ", ".join(f'"{tag}"' for tag in tags))
-            .replace("/* pending redirects */", pending)
-            .replace("/* subscription */", subscription).replace("/* initial */", initial)
+            .replace("/* initial */", initial)
             .replace("/* route */", route).replace("/* show page */", general + "\n" + show))
+
+
+def bind_setup():
+    page = (APP / "Pages/TranscriptionPage.xaml.cs").read_text()
+    methods = []
+    for signature in ("    private void SaveAzureResource()", "    private async void SaveKey()"):
+        methods.append(page[page.index(signature):].split("\n    }", 1)[0] + "\n    }")
+    handlers = "\n".join(methods).replace("async void SaveKey()", "async Task SaveKey()")
+    startup = (SRC / "WhisperJot.Platform.Windows/LaunchAtSignIn.cs").read_text()
+    startup = startup[startup.index("public sealed class LaunchAtSignIn"):]
+    return ((HERE / "Setup.cs").read_text().replace("/* save handlers */", handlers)
+            .replace("/* sign in */", startup.replace("Environment.ProcessPath", "FakeProcess.ProcessPath")))
+
+
+def bind_shutdown():
+    tray = (SRC / "WhisperJot.Platform.Windows/TrayIcon.cs").read_text()
+    messages = tray[tray.index("            if (message == PInvoke.WM_QUERYENDSESSION)"):
+                    tray.index("            if (tray.Handle(message, wParam, lParam))")]
+    end = tray[tray.index("    private void EndSession()"):tray.index("    private static bool PumpOne(")]
+    app = (APP / "App.xaml.cs").read_text()
+    if ("Quit, QuitDeadline, TimeProvider.System," not in app
+            or app.index("_services?.BeginTermination();") > app.index("_main?.Close();")
+            or app.index("await _services.DisposeAsync().AsTask().WaitAsync(QuitDeadline)") > app.index("_tray?.Dispose();")):
+        raise ValueError("review tray lifetime during orderly quit")
+    return ((HERE / "Shutdown.cs").read_text().replace("/* messages */", messages)
+            .replace("/* end session */", end))
 
 
 def check_lifetime():
     services = (SRC / "WhisperJot.Platform.Windows/WhisperJotServices.cs").read_text()
     steps = ["var held = DataFolderLock.TryAcquire(layout)", "store = new SettingsStore",
              "await store.WaitForSettingsAsync(", "return new WhisperJotServices(", "History = new HistoryStore",
-             "public async ValueTask DisposeAsync()", "await _lifetime.CancelAsync()", "RetryQueue.Dispose()",
+             "Coordinator.BeginTermination()", "RetryQueue.BeginTermination()", "_lifetime.Cancel()",
+             "public async ValueTask DisposeAsync()", "        BeginTermination();", "await Coordinator.PrepareForTerminationAsync()",
+             "await startup.Task;", "RetryQueue.Dispose()",
              "_http.Dispose()", "_folderLock.Dispose()"]
     factory = services[services.index("public static async Task<WhisperJotServices> CreateAsync"):services.index("    private WhisperJotServices(")]
     if "held.Dispose();" not in factory or "throw new IOException" not in factory:
@@ -89,6 +113,8 @@ def build(directory):
         shutil.copy(item, directory)
     check_lifetime()
     (directory / "Activation.cs").write_text(bind_activation())
+    (directory / "Setup.cs").write_text(bind_setup())
+    (directory / "Shutdown.cs").write_text(bind_shutdown())
     subprocess.run([DOTNET, "build", path, "--nologo", "-v:q"], cwd=directory, timeout=120, check=True)
     return directory / "bin/Debug/net10.0/Probe.dll"
 

@@ -20,6 +20,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.History;
 
@@ -120,11 +121,28 @@ public sealed record SessionMeta
     /// <summary>Seconds from the start where the audio may have a seam (device change).</summary>
     public IReadOnlyList<double> GapMarkers { get; init; } = [];
 
+    /// <summary>A loss at the start, or a terminal capture fault, can leave no positive gap offset.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CaptureInterrupted { get; init; }
+
+    /// <summary>Unlike a model stopping early, missing input persists through a complete Retry.</summary>
+    [JsonIgnore]
+    public bool HasCaptureLoss => CaptureInterrupted || GapMarkers.Any(gap => gap > 0)
+        || ErrorCode is "engine_died" or "disk_write" or "audio_gap";
+
+    internal string? TranscriptCode(bool partial) => partial ? PartialTranscriptCode
+        : ErrorCode is "engine_died" or "disk_write" ? ErrorCode
+        : HasCaptureLoss ? "audio_gap" : null;
+
     /// <summary>What the service heard.</summary>
     public string? RawTranscript { get; init; }
 
     /// <summary>What was (or would have been) inserted.</summary>
     public string? CleanedTranscript { get; init; }
+
+    /// <summary>A correction can restore the same words while a retry is in flight.</summary>
+    [JsonPropertyName("correctionID")]
+    public Guid? CorrectionId { get; init; }
 
     /// <summary>Stable failure code (see <see cref="Transcription.FailureMapping"/>).</summary>
     public string? ErrorCode { get; init; }
@@ -142,6 +160,50 @@ public sealed record SessionMeta
     /// before it was recorded.
     /// </summary>
     public string? Provider { get; init; }
+
+    /// <summary>For a broker, the selected model identifies who receives the recording.</summary>
+    public string? RequestedModel { get; init; }
+
+    /// <summary>Fingerprint of a configurable gateway or Azure resource, never the URL itself.</summary>
+    [JsonPropertyName("endpointID")]
+    public string? EndpointId { get; init; }
+
+    /// <summary>Missing means background work may not send text to a second service.</summary>
+    [JsonPropertyName("toneEndpointID")]
+    public string? ToneEndpointId { get; init; }
+
+    /// <summary>Earliest allowed retry, including fractional seconds.</summary>
+    public DateTimeOffset? RetryNotBefore { get; init; }
+
+    /// <summary>Bind the recording at capture or after a successful explicit retry.</summary>
+    public SessionMeta Bind(TranscriptionSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        return this with
+        {
+            Provider = selection.Provider.StableId(),
+            RequestedModel = selection.RequestedModel,
+            EndpointId = selection.EndpointId,
+            ToneEndpointId = selection.ToneEndpointId,
+        };
+    }
+
+    /// <summary>Legacy recordings have only the provider. New rows must match every saved destination.</summary>
+    public bool MayGoTo(TranscriptionSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        return MayGoTo(selection.Provider)
+            && (RequestedModel is null || RequestedModel == selection.RequestedModel)
+            && (EndpointId is null || EndpointId == selection.EndpointId);
+    }
+
+    /// <summary>Only a user-initiated retry can newly authorize sending text to Gemini.</summary>
+    public TranscriptionSelection ForAutomaticRetry(TranscriptionSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        return ToneEndpointId is not null && ToneEndpointId == selection.ToneEndpointId
+            ? selection : selection.WithoutCleanup();
+    }
 
     /// <summary>
     /// Whether a background retry may send this recording to <paramref name="current"/>.
@@ -242,8 +304,20 @@ public static class SessionMetaFile
         var stamped = meta.SchemaVersion is null
             ? meta with { SchemaVersion = SessionMeta.CurrentSchemaVersion }
             : meta;
-        AtomicFile.Write(
-            FileLayout.MetaJson(folder), JsonSerializer.SerializeToUtf8Bytes(stamped, CoreJsonContext.Default.SessionMeta));
+        try
+        {
+            AtomicFile.Write(
+                FileLayout.MetaJson(folder), JsonSerializer.SerializeToUtf8Bytes(stamped, CoreJsonContext.Default.SessionMeta));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+            && meta.Status == SessionStatus.Failed && (meta.RetryNotBefore.HasValue
+                || meta.ErrorCode is "quota" or "manual_retry" or "account_action" or "retry_exhausted"))
+        {
+            // If the previous queued file survives a failed replacement, it
+            // must not bypass a newly received restriction on the next launch.
+            SetRecoveryPermit(folder, false);
+            throw;
+        }
     }
 
     /// <summary>The meta in <paramref name="folder"/>, or null if it is missing or unreadable.</summary>
@@ -254,11 +328,15 @@ public static class SessionMetaFile
     internal static void SetRecoveryPermit(string folder, bool permitted) =>
         File.WriteAllBytes(Path.Combine(folder, "auto-recover"), permitted ? new byte[] { 1 } : Array.Empty<byte>());
 
-    private static bool Permitted(string folder)
+    internal static bool Permitted(string folder, bool required = true)
     {
         try
         {
             return File.ReadAllBytes(Path.Combine(folder, "auto-recover")) is [1];
+        }
+        catch (FileNotFoundException)
+        {
+            return !required;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -304,6 +382,9 @@ public static class SessionMetaFile
                 { RequiresRecoveryPermit: true, Status: SessionStatus.Recording or SessionStatus.Recorded
                     or SessionStatus.Transcribing } meta when !Permitted(folder) =>
                     (meta with { Status = SessionStatus.Cancelled, ErrorCode = "cancel_pending" }, null),
+                { Status: SessionStatus.QueuedForRetry or SessionStatus.Failed } meta
+                    when !Permitted(folder, meta.RequiresRecoveryPermit == true) =>
+                    (meta with { Status = SessionStatus.Failed, ErrorCode = "manual_retry", ErrorMessage = null }, null),
                 var meta => (meta, null),
             };
         }

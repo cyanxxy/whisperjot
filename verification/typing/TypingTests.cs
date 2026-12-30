@@ -167,7 +167,7 @@ public sealed class TypingTests
     private static async Task RoundTripAsync(string text, CancellationToken token)
     {
         using var run = new Run();
-        int units = await run.DriveAsync(() => run.Keyboard.TypeTextAsync(text, static () => true, token), token);
+        int units = await run.DriveAsync(() => run.Keyboard.TypeTextAsync(text, static () => ValueTask.FromResult(true), token), token);
         Assert.Equal(text.Length, units);
         Assert.Equal(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'), run.Text.ToString());
         Assert.Empty(run.Held);
@@ -373,5 +373,51 @@ public sealed class TypingTests
             }
         }
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
+    }
+
+    [Fact]
+    public async Task A_partial_batch_finishes_the_scalar_before_returning_a_suffix()
+    {
+        const string sample = "a😀b";
+        var token = TestContext.Current.CancellationToken;
+        for (int accepted = 3; accepted <= 5; accepted++)
+        {
+            using var run = new Run { Count = (i, n) => i == 0 ? accepted : n };
+            var count = await run.Keyboard.TypeTextAsync(sample, static () => ValueTask.FromResult(true), token);
+            Assert.Equal(3, count);
+            Assert.Equal("a😀", run.Text.ToString());
+            Assert.Equal(6, run.Batches.Sum(batch => batch.Keys.Length));
+        }
+    }
+
+    [Fact]
+    public async Task A_partial_release_is_retried_after_a_short_press_or_newline()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var run = new Run { Count = (i, n) => i == 0 ? 2 : i == 1 ? 1 : n };
+        Assert.False(await run.Keyboard.PressPasteAsync(PasteChord.CtrlShiftV, token));
+        Assert.Empty(run.Held);
+        run.Batches.Clear();
+        Assert.Equal(2, await run.Keyboard.TypeTextAsync("\r\nx", static () => ValueTask.FromResult(true), token));
+        Assert.Equal("\n", run.Text.ToString());
+        Assert.Empty(run.Held);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Focus_is_rechecked_inside_the_same_window_between_batches(bool password)
+    {
+        using var run = new Run();
+        run.Between = _ =>
+        {
+            if (password) { run.Focus.Verdict = FocusVerdict.SecureField; }
+            else { run.Keyboard.FocusedWindowId = 123; }
+        };
+        var text = Sample(33);
+        var outcome = await run.InsertAsync(text, TestContext.Current.CancellationToken);
+        Assert.Equal(password ? InsertionOutcome.BlockedSecureField : InsertionOutcome.FrontmostChanged, outcome);
+        Assert.Equal(text[..32], run.Text.ToString());
+        Assert.Equal("original", run.Board.CurrentText);
     }
 }

@@ -114,12 +114,56 @@ public sealed class LearningVerificationTests
     [Fact]
     public void Undo_without_later_edits() => CheckUndo(laterEdits: false);
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Undo_preserves_newer_manual_choices() => CheckUndo(laterEdits: true);
+
+    [Theory]
+    [InlineData(DictionarySource.Manual, true)]
+    [InlineData(DictionarySource.Manual, false)]
+    [InlineData(DictionarySource.Csv, true)]
+    [InlineData(DictionarySource.Csv, false)]
+    [InlineData(DictionarySource.Auto, true)]
+    [InlineData(DictionarySource.Auto, false)]
+    public void Merged_undo_only_reverts_the_field_still_owned_by_learning(DictionarySource source, bool spellingFirst)
+    {
+        using var temp = new TempLayout();
+        var time = new FakeTimeProvider();
+        using var dictionary = new DictionaryStore(temp.Layout, time);
+        using var evidence = new LearningStore(temp.Layout, time);
+        var coordinator = new EditLearningCoordinator(dictionary, evidence, () => true, time: time);
+        if (source != DictionarySource.Auto)
+        {
+            dictionary.Save([new DictionaryEntry(Guid.NewGuid(), "Kubernetes", null, false, time.GetUtcNow(), source, false)]);
+        }
+        LearnedWords Learn(bool spelling) => Assert.IsType<LearnedWords>(coordinator.LearnFromFix(
+            spelling ? "deploy cooper netties today" : "deploy kubernetes today", "deploy Kubernetes today"));
+        var first = Learn(spellingFirst);
+        var id = Assert.Single(first.Entries).Id;
+        if (spellingFirst)
+        {
+            Assert.True(dictionary.Update(id, "Kubernetes", "KubeAlias"));
+        }
+        else
+        {
+            dictionary.ToggleCasing(id);
+            dictionary.ToggleCasing(id);
+        }
+        dictionary.ToggleStar(id);
+        var chosen = Assert.Single(dictionary.Entries);
+        var merged = first.Merging(Learn(!spellingFirst));
+        var undone = coordinator.Undo(merged);
+        Assert.True(undone.Saved);
+        Assert.Equal(id, Assert.Single(undone.Entries).Id);
+        Assert.Equal(spellingFirst, undone.CasingTurnedOn.Contains(id));
+        Assert.Equal(!spellingFirst, undone.MisspellingAdded.Contains(id));
+        using var reopened = new DictionaryStore(temp.Layout, time);
+        Assert.Equal(chosen, Assert.Single(reopened.Entries));
+        Assert.True(evidence.Load().IsDeclined(chosen.Term));
+    }
 
     // .NET NormalizationForm.FormD (2026-12-26). Compare the same canonical
     // spellings used by the Swift oracle, including both storage directions.
-    [Fact(Explicit = true)]
+    [Fact]
     public void Canonical_spellings_share_one_dictionary_entry_and_one_decline()
     {
         using var temp = new TempLayout();

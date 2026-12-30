@@ -70,4 +70,37 @@ public sealed class PcmFileWriterTests : IDisposable
         File.WriteAllBytes(path, [1, 2]);
         Assert.Throws<IOException>(() => new PcmFileWriter(path));
     }
+
+    [Fact]
+    public void Refusing_part_of_a_packet_preserves_the_committed_prefix_and_next_sample()
+    {
+        foreach (var cut in new[] { 0, 1, 2, 3, 511, 512, 1599, 1600, 1601, 3197, 3198, 3199 })
+        {
+            var path = Path.Combine(_folder, $"{cut}.pcm");
+            using (var writer = new PcmFileWriter(new PartialWriteStream(path, cut)))
+            {
+                writer.Write([0x0102]);
+                Assert.Throws<IOException>(() => writer.Write(new short[1600]));
+                Assert.True(writer.CanContinue);
+                Assert.Equal(1, writer.FramesWritten);
+                Assert.Equal(2, new FileInfo(path).Length);
+                writer.Write([0x0304]);
+                Assert.Equal(2, writer.FramesWritten);
+            }
+            Assert.Equal(new byte[] { 2, 1, 4, 3 }, File.ReadAllBytes(path));
+        }
+    }
+
+    [Fact]
+    public void A_failed_rollback_forbids_further_appends()
+    {
+        var path = FileLayout.AudioPcm(_folder);
+        using var writer = new PcmFileWriter(new PartialWriteStream(path, 1, refuseRollback: true));
+        writer.Write([1]);
+        Assert.Throws<IOException>(() => writer.Write([2]));
+        Assert.False(writer.CanContinue);
+        Assert.Throws<IOException>(() => writer.Write([3]));
+        Assert.Equal(1, writer.FramesWritten);
+        Assert.Equal(3, new FileInfo(path).Length);
+    }
 }

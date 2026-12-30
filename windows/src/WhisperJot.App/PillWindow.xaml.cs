@@ -26,6 +26,7 @@ using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
+using WhisperJot.Core.Transcription;
 using WhisperJot.Platform.Windows;
 
 namespace WhisperJot.App;
@@ -42,6 +43,7 @@ public sealed partial class PillWindow : Window
     private readonly HeldBackgroundNotice _notices = new();
     private readonly DispatcherQueueTimer _dismissTimer;
     private readonly DispatcherQueueTimer _meterTimer;
+    private readonly DispatcherQueueTimer _statusTimer;
     private readonly MeterMotion _meterMotion = new();
     private readonly MeterBar[] _meterBars = new MeterBar[MeterMotion.BarCount];
     private readonly Brush[] _brandBrushes;
@@ -54,6 +56,7 @@ public sealed partial class PillWindow : Window
     private bool _meterAnimated;
     /// <summary>Null while the meter is hidden; otherwise whether it shows the transcribing chase.</summary>
     private bool? _meterTranscribing;
+    private long _processingStarted;
     private DictationState? _shownState;
     private string? _shownHint;
     private bool _visible;
@@ -117,6 +120,17 @@ public sealed partial class PillWindow : Window
         _dismissTimer.Tick += (_, _) => Rest();
         _meterTimer = DispatcherQueue.CreateTimer();
         _meterTimer.Tick += (_, _) => DrawMeter();
+        // A one-shot tick for the next text change, independent of animations
+        // and mic delivery (Microsoft DispatcherQueueTimer, 2026-12-30).
+        _statusTimer = DispatcherQueue.CreateTimer();
+        _statusTimer.IsRepeating = false;
+        _statusTimer.Tick += (_, _) =>
+        {
+            if (UpdateStatus())
+            {
+                Place(DesiredSize(Body), Spring.DefaultSpatial);
+            }
+        };
 
         _coordinator.Changed += OnCoordinatorChanged;
         settings.Changed += OnSettingsChanged;
@@ -129,6 +143,8 @@ public sealed partial class PillWindow : Window
         Closed += (_, _) =>
         {
             _meterTimer.Stop();
+            _dismissTimer.Stop();
+            _statusTimer.Stop();
             StopMoving();
             _coordinator.Changed -= OnCoordinatorChanged;
             settings.Changed -= OnSettingsChanged;
@@ -207,8 +223,12 @@ public sealed partial class PillWindow : Window
     /// </summary>
     private void Rest()
     {
+        if (!_coordinator.State.IsAtRest)
+        {
+            return; // a startup or dismissal callback overtaken by a new recording
+        }
         _dismissTimer.Stop();
-        if (_coordinator.State.IsAtRest && _notices.TakeHeld() is { } held)
+        if (_notices.TakeHeld() is { } held)
         {
             Render(held);
             return;
@@ -314,7 +334,11 @@ public sealed partial class PillWindow : Window
         }
         var processing = content.Kind == PillKind.Processing;
         var locked = content.Kind == PillKind.ListeningLocked;
-        var text = processing ? "Transcribing…" : content.Text;
+        if (processing && before != PillKind.Processing)
+        {
+            // Finalizing, transcribing and inserting share one deadline.
+            _processingStarted = TimeProvider.System.GetTimestamp();
+        }
         IdleBar.Visibility = Visibility.Collapsed;
         IdleButton.Visibility = Visibility.Collapsed;
         Body.Visibility = Visibility.Visible;
@@ -324,8 +348,8 @@ public sealed partial class PillWindow : Window
         NoticeIcon.Visibility = Shown(content.Kind == PillKind.Notice);
         ErrorIcon.Visibility = Shown(content.Kind == PillKind.Error);
         StopMark.Visibility = Shown(locked);
-        Message.Text = text ?? "";
-        Message.Visibility = Shown(!string.IsNullOrEmpty(text));
+        Message.Text = content.Text ?? "";
+        Message.Visibility = Shown(processing || !string.IsNullOrEmpty(content.Text));
         if (listening || processing)
         {
             StartMeter(transcribing: processing);
@@ -334,7 +358,7 @@ public sealed partial class PillWindow : Window
         {
             StopMeter();
         }
-        DrawTimer();
+        UpdateStatus();
         DrawHalo(listening);
 
         var size = DesiredSize(Body);
@@ -416,25 +440,51 @@ public sealed partial class PillWindow : Window
         }
     }
 
-    /// <summary>How long it has been listening: at once hands-free, after a while when held. True when it came or went.</summary>
-    private bool DrawTimer()
+    /// <summary>
+    /// Recompute from the current session on every tick, even one queued
+    /// before Stop. Only a change of layout needs another measurement.
+    /// </summary>
+    private bool UpdateStatus()
     {
-        var elapsed = TimeProvider.System.GetElapsedTime(_meterStarted);
-        var shown = _shownKind == PillKind.ListeningLocked
-            || (_shownKind == PillKind.Listening && elapsed >= PillPresenter.TimerAppearsAfter);
-        if (shown)
+        _statusTimer.Stop();
+        var wasVisible = TimerText.Visibility;
+        if (IsListening(_shownKind))
         {
-            TimerText.Text = PillPresenter.Timer(elapsed);
+            var elapsed = TimeProvider.System.GetElapsedTime(_meterStarted);
+            var shown = _shownKind == PillKind.ListeningLocked || elapsed >= PillPresenter.TimerAppearsAfter;
+            TimerText.Visibility = Shown(shown);
+            if (shown)
+            {
+                TimerText.Text = PillPresenter.Timer(elapsed);
+            }
+            _statusTimer.Interval = shown ? PillPresenter.UntilTimerChanges(elapsed) : PillPresenter.TimerAppearsAfter - elapsed;
+            _statusTimer.Start();
+            return wasVisible != TimerText.Visibility;
         }
-        var changed = TimerText.Visibility != Shown(shown);
-        TimerText.Visibility = Shown(shown);
-        return changed;
+        TimerText.Visibility = Visibility.Collapsed;
+        if (_shownKind == PillKind.Processing)
+        {
+            var remaining = TimeoutPolicy.SlowStateUI - TimeProvider.System.GetElapsedTime(_processingStarted);
+            if (remaining > TimeSpan.Zero)
+            {
+                _statusTimer.Interval = remaining;
+                _statusTimer.Start();
+            }
+            var text = PillPresenter.Processing(remaining <= TimeSpan.Zero);
+            if (Message.Text != text)
+            {
+                Message.Text = text;
+                return true;
+            }
+        }
+        return wasVisible != TimerText.Visibility;
     }
 
     /// <summary>Stops everything that draws on its own: nothing ticks between dictations.</summary>
     private void StopDrawing()
     {
         StopMeter();
+        _statusTimer.Stop();
         DrawHalo(listening: false);
         DrawSweep(processing: false, width: 0);
     }
@@ -480,10 +530,6 @@ public sealed partial class PillWindow : Window
         if (_meterTranscribing is not { } transcribing)
         {
             return;
-        }
-        if (DrawTimer())
-        {
-            Place(DesiredSize(Body), Spring.DefaultSpatial);
         }
         var level = _coordinator.MicLevel;
         var now = TimeProvider.System.GetElapsedTime(_meterStarted);

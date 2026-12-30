@@ -105,11 +105,27 @@ def windows_gate():
     raw, clean = base + original, base + kept
     ratio_ok = And(5 * clean >= raw, 5 * clean <= 8 * raw)
     # Every cleaned word was in the raw text, so containment is one.
+    # Keep the previous set-based rule as a counterexample.
     allowed = And(Not(lost_set_member), ratio_ok)
     verify("dropping some negations while keeping one escapes the set check", negation,
            allowed == (kept > 0))
     verify("dropping the sole negation is caught", And(negation, original == 1), Not(allowed))
     witness("one retained not hides one removed not", And(negation, original == 2, kept == 1, allowed))
+
+    # After filler removal and contraction expansion each clause either
+    # retains its one negation or has none. Different verbs are fixed in
+    # order, so equality of those streams is equality at each position.
+    before = Ints("not_call not_write not_sign")
+    after = Ints("clean_call clean_write clean_sign")
+    clauses = And(*[Or(bit == 0, bit == 1) for bit in before + after])
+    equal_stream = And(*[a == b for a, b in zip(before, after)])
+    unchanged = Or(And(sum(before) == 0, sum(after) == 0), equal_stream)
+    verify("a removed negation always fails the ordered check",
+           And(clauses, sum(after) < sum(before)), Not(unchanged))
+    verify("moving a negation between clauses fails even at equal counts",
+           And(clauses, before[0] != after[0], sum(before) == sum(after)), Not(unchanged))
+    verify("counts alone miss a change of clause", And(clauses, sum(before) == sum(after)),
+           equal_stream, negative=True)
 
     # Unchanged surrounding words plus a numeric replacement with one
     # or two content words. Even if none match, containment is >= one half.
@@ -121,6 +137,15 @@ def windows_gate():
            numeric, 2 * base >= base + new)
     verify("a containment check alone cannot guarantee an unchanged value",
            numeric, Implies(2 * base >= base + new, old == new), negative=True)
+
+    # Each integer identifies an entire extracted quantity, including
+    # sign and unit. No correction marker is present in these examples.
+    a, b, x, y = Ints("amount_a amount_b answer_a answer_b")
+    ordered = And(a == x, b == y)
+    verify("swapping distinct amounts fails the ordered check",
+           And(a != b, x == b, y == a), Not(ordered))
+    verify("matching the set of amounts can accept a swap",
+           And(a != b, Or(ordered, And(a == y, b == x))), ordered, negative=True)
 
     # Three recorded rejections with no intervening reset, measured in
     # ticks. A trip exactly a day old is already outside the open window.

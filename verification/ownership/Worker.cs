@@ -46,6 +46,8 @@ internal sealed class Worker
         if (args is ["activation"])
         {
             Environment.ExitCode = Activation.Check() ? 0 : 1;
+            await Setup.CheckAsync();
+            Shutdown.Check();
             return;
         }
         var layout = new FileLayout(args.Single());

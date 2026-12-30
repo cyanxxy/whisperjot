@@ -69,11 +69,8 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
 
     private void OnHistoryChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
 
-    /// <summary>The empty list names the dictation key, which General can change while this is open.</summary>
-    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(() =>
-    {
-        EmptyLine.Text = EmptyText(_shownQuery);
-    });
+    // A cached page can name a different Retry destination after a settings change.
+    private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e) => DispatcherQueue.TryEnqueue(Refresh);
 
     private string EmptyText(string query) =>
         HistoryRowPresenter.Empty(query, _services.Settings.Current.HotkeyKey.DisplayName());
@@ -86,6 +83,8 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
 
     private void OnSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
+        // Invalidate reads immediately, including during the debounce interval.
+        _refreshGeneration++;
         // What the last action did is no longer what the user is looking at.
         Say("", InfoBarSeverity.Informational);
         _searchDebounce.Stop();
@@ -119,7 +118,7 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         var now = DateTimeOffset.Now;
         var rows = new List<HistoryRow>();
         string? lastDay = null;
-        var chosen = _services.Settings.Current.TranscriptionProvider;
+        var chosen = _services.CaptureSelection();
         foreach (var record in _services.History.Records(query.Length == 0 ? null : query))
         {
             var day = HistoryRowPresenter.Day(record.StartedAt.ToLocalTime(), now, CultureInfo.CurrentCulture);
@@ -166,6 +165,11 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
     private HistoryRow? RowFor(object sender) =>
         (sender as FrameworkElement)?.Tag is string id ? _rows.FirstOrDefault(row => row.Id == id) : null;
 
+    // A row can still be on screen between a write and the next refresh.
+    private DictationRecord? CurrentRecord(HistoryRow row) =>
+        !_closed && _services.History.Find(row.Id) is { } current && current.Folder == row.Record.Folder
+            ? current : null;
+
     /// <summary>
     /// Opens the transcript for correcting. A saved fix replaces the text in
     /// History and, with Learn words from my fixes on, teaches the Dictionary
@@ -173,11 +177,17 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
     /// </summary>
     private async void OnFix(object sender, RoutedEventArgs e)
     {
-        if (RowFor(sender) is not { HasText: true } row)
+        if (RowFor(sender) is not { HasText: true } row || CurrentRecord(row) is not { DisplayText.Length: > 0 } record)
         {
             return;
         }
-        var original = row.Record.DisplayText;
+        var original = record.DisplayText;
+        var hint = new TextBlock
+        {
+            Text = "Fix the words it got wrong. With learning on, corrected names and terms go into your Dictionary.",
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+        };
         var editor = new TextBox
         {
             Text = original,
@@ -193,63 +203,61 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
             Content = new StackPanel
             {
                 Spacing = (double)Application.Current.Resources["JotSpacingS"],
-                Children =
-                {
-                    editor,
-                    new TextBlock
-                    {
-                        Text = "Fix the words it got wrong. Names and terms you correct are added to your Dictionary.",
-                        TextWrapping = TextWrapping.Wrap,
-                        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                    },
-                },
+                Children = { editor, hint },
             },
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        string? savedText = null;
+        // WinUI ContentDialog.PrimaryButtonClick, Microsoft Learn 2026-12-30.
+        // Defer dismissal until the write finishes. Cancel keeps the same draft.
+        dialog.PrimaryButtonClick += async (_, args) =>
         {
-            return;
-        }
-        var fixedText = editor.Text.Trim();
-        if (fixedText.Length == 0 || fixedText == original)
-        {
-            return;
-        }
-        // A retry can finish while the dialog is open. Saving still lets the
-        // user's version win, but only once they know it replaces new text.
-        var current = await Task.Run(() => SessionMetaFile.TryRead(row.Record.Folder) is { } meta
-            ? DictationRecord.From(meta, row.Record.Folder).DisplayText
-            : original);
-        if (current != original)
-        {
-            if (fixedText == current)
+            var fixedText = editor.Text.Trim();
+            if (fixedText.Length == 0 || fixedText == record.DisplayText)
             {
                 return;
             }
-            if (!await Dialogs.ConfirmAsync(
-                    XamlRoot, "This text changed while you were editing",
-                    "A retry finished and replaced it. Save your version over the new text?", "Save mine", "Keep the new text"))
+            var deferral = args.GetDeferral();
+            editor.IsReadOnly = true;
+            try
             {
-                Say("Kept the new text; your edit wasn't saved.", InfoBarSeverity.Informational);
-                return;
+                var result = await Task.Run(() => _services.History.SaveCorrection(record, fixedText));
+                if (result.Conflict is { } current)
+                {
+                    if (current.DisplayText == fixedText)
+                    {
+                        return;
+                    }
+                    record = current;
+                    hint.Text = "This dictation changed while you were editing. Save your version over the new text?";
+                    dialog.PrimaryButtonText = "Save mine";
+                    dialog.CloseButtonText = "Keep the new text";
+                    args.Cancel = true;
+                    return;
+                }
+                if (!result.Saved)
+                {
+                    hint.Text = "Couldn't save this fix. Try again or copy your draft before closing.";
+                    args.Cancel = true;
+                    return;
+                }
+                savedText = fixedText;
             }
-        }
-        var (saved, learned) = await Task.Run(() =>
-        {
-            if (!_services.History.UpdateTranscript(row.Record, fixedText))
+            finally
             {
-                return (false, (LearnedWords?)null);
+                editor.IsReadOnly = false;
+                deferral.Complete();
             }
-            return (true, _services.Learning.LearnFromFix(original, fixedText));
-        });
-        if (!saved)
+        };
+        await dialog.ShowAsync();
+        if (savedText is not { } correction)
         {
-            Say("Couldn't save that fix; the original text is unchanged.", InfoBarSeverity.Error);
             return;
         }
         Say("Saved.", InfoBarSeverity.Success);
+        var learned = await Task.Run(() => _services.Learning.LearnFromFix(original, correction));
         if (learned is not null)
         {
             ShowLearned(learned);
@@ -270,8 +278,13 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
     {
         if (_shownLearned is { } learned)
         {
-            _shownLearned = null;
             var undone = _services.Learning.Undo(learned);
+            if (!undone.Saved)
+            {
+                Say("Couldn't save all the changes. Try Undo again.", InfoBarSeverity.Error);
+                return;
+            }
+            _shownLearned = null;
             Say(LearnedNotice.Undone(undone), InfoBarSeverity.Informational);
         }
         LearnedBar.IsOpen = false;
@@ -281,12 +294,12 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
 
     private void OnCopy(object sender, RoutedEventArgs e)
     {
-        if (RowFor(sender) is not { HasText: true } row)
+        if (RowFor(sender) is not { HasText: true } row || CurrentRecord(row) is not { DisplayText.Length: > 0 } record)
         {
             return;
         }
         var package = new DataPackage();
-        package.SetText(row.Record.DisplayText);
+        package.SetText(record.DisplayText);
         try
         {
             Clipboard.SetContent(package);
@@ -300,8 +313,16 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
 
     private async void OnRetry(object sender, RoutedEventArgs e)
     {
-        if (RowFor(sender) is not { } row || sender is not Button button)
+        if (RowFor(sender) is not { CanRetry: true } row || sender is not Button button
+            || CurrentRecord(row) is not { } record)
         {
+            return;
+        }
+        var selection = _services.CaptureSelection();
+        if (!row.Matches(selection) || record != row.Record)
+        {
+            Say("The dictation or service changed. Check the refreshed row and press Retry again.", InfoBarSeverity.Informational);
+            Refresh();
             return;
         }
         button.IsEnabled = false;
@@ -309,7 +330,7 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         RetryOutcome outcome;
         try
         {
-            outcome = await _services.RetryQueue.RetrySingleAsync(row.Record);
+            outcome = await _services.RetryQueue.RetrySingleAsync(record, selection);
         }
         catch (ObjectDisposedException)
         {
@@ -318,7 +339,7 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
         finally
         {
             // The list may have given this button to another row meanwhile.
-            button.IsEnabled = RowFor(button)?.CanRetry ?? true;
+            button.IsEnabled = RowFor(button)?.CanRetry ?? false;
         }
         var (message, severity) = outcome switch
         {
@@ -326,15 +347,16 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
             RetryOutcome.RecoveredPartly => ("Transcribed, but some words may still be missing.", InfoBarSeverity.Warning),
             RetryOutcome.QueuedForNetwork or RetryOutcome.WaitingForOriginalService or RetryOutcome.Offline =>
                 (HistoryRowPresenter.OfflineNotice(outcome), InfoBarSeverity.Informational),
-            RetryOutcome.Blocked => ("Your service refused it; check your key in Transcription.", InfoBarSeverity.Error),
-            RetryOutcome.Failed or RetryOutcome.FailedKeptText => ("That didn't work; the details are on the row.", InfoBarSeverity.Error),
+            RetryOutcome.Blocked => ("The service refused this request. Check your account and Transcription settings.", InfoBarSeverity.Error),
+            RetryOutcome.Failed => ("Couldn't transcribe this recording.", InfoBarSeverity.Error),
+            RetryOutcome.FailedKeptText => ("Couldn't replace the transcript. Your text is unchanged.", InfoBarSeverity.Error),
             RetryOutcome.KeptCorrection => ("Kept your fix; the retry finished after you edited it.", InfoBarSeverity.Informational),
             RetryOutcome.AudioGone or RetryOutcome.AudioGoneKeptText =>
                 ("The recording is no longer kept, so it can't be retried.", InfoBarSeverity.Warning),
             RetryOutcome.Busy or RetryOutcome.InFlight => ("Busy with another retry; try again in a moment.", InfoBarSeverity.Informational),
             RetryOutcome.SaveFailed => ("Could not save the new transcript. The recording is still in History. Try again.", InfoBarSeverity.Error),
             RetryOutcome.TryAgainLater =>
-                ("Another program has this dictation open; the recording is safe, try again in a moment.", InfoBarSeverity.Warning),
+                ("Couldn't read this recording. Try again in a moment.", InfoBarSeverity.Warning),
             RetryOutcome.FromNewerVersion => ("A newer version of the app saved this dictation; retry it there.", InfoBarSeverity.Warning),
             _ => ("", InfoBarSeverity.Informational),
         };
@@ -344,8 +366,14 @@ public sealed partial class HistoryPage : UserControl, IWindowPage
 
     private void OnDelete(object sender, RoutedEventArgs e)
     {
-        if (RowFor(sender) is { } row)
+        if (RowFor(sender) is { } row && CurrentRecord(row) is { } record)
         {
+            if (record != row.Record || SessionMetaFile.TryRead(record.Folder) is { } meta && DictationRecord.RecordId(meta.Id) != row.Id)
+            {
+                Say("This dictation changed. Check the refreshed row before deleting it.", InfoBarSeverity.Warning);
+                Refresh();
+                return;
+            }
             Say(
                 _services.History.Delete(row.Id, removeFolder: true) switch
                 {

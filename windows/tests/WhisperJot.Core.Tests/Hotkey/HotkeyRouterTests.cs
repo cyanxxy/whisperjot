@@ -113,9 +113,28 @@ public sealed class HotkeyRouterTests
         Hotkey(true, 0);
         Assert.Equal(HotkeyIntent.Finalize, _router.Resync(keyPhysicallyDown: false, At(3)).Intent);
         Assert.False(_router.KeyIsDown);
+        Assert.False(_router.IsTrackedDown(RightCtrl));
         Assert.False(_router.Processor.IsSessionActive); // recording must not run forever
         Assert.False(Down(KeyClass.Space, Space, 4).Consume); // Space types again
         Assert.Equal(HotkeyIntent.Begin, Hotkey(true, 5).Effects.Intent); // the next press is a press
+    }
+
+    [Theory]
+    [InlineData(KeyClass.Space, Space, 0.1)]
+    [InlineData(KeyClass.Space, Space, 0.6)]
+    [InlineData(KeyClass.Escape, Esc, 0.6)]
+    [InlineData(KeyClass.Other, LetterA, 0.1)]
+    public void Repairing_a_lost_binding_release_keeps_passed_keys_held(KeyClass keyClass, int id, double delay)
+    {
+        Assert.Equal(RouteDecision.Pass, Down(keyClass, id, 0));
+        Hotkey(true, 1);
+        _router.ForgetReleasedKeys(key => key == id);
+        Assert.Equal(HotkeyIntent.Finalize, _router.Resync(keyPhysicallyDown: false, At(2)).Intent);
+
+        Assert.Equal(HotkeyIntent.Begin, Hotkey(true, 3).Effects.Intent);
+        Assert.Equal(RouteDecision.Pass, Down(keyClass, id, 3 + delay));
+        Assert.Equal(RouteDecision.Pass, Up(keyClass, id, 3.8));
+        Assert.Equal(HotkeyIntent.Finalize, Hotkey(false, 4).Effects.Intent);
     }
 
     [Fact]
@@ -205,8 +224,25 @@ public sealed class HotkeyRouterTests
         Hotkey(true, 0);
         Down(KeyClass.Escape, Esc, 0.5); // its release is lost (hook off)
         _router.Resync(keyPhysicallyDown: false, At(1));
+        // Resync only knows the modifier was released. After an absence the
+        // hook explicitly retires swallowed keys that are no longer down.
+        _router.ForgetReleasedKeys(_ => false, afterAbsence: true);
         Assert.False(Down(KeyClass.Escape, Esc, 3).Consume); // no session: a fresh Esc is the app's
         Assert.False(Up(KeyClass.Escape, Esc).Consume);
+    }
+
+    [Fact]
+    public void A_retired_double_tap_timer_cannot_close_a_new_window_on_the_same_recording()
+    {
+        _router.DoubleTapLockEnabled = true;
+        Hotkey(true, 0);
+        var first = Hotkey(false, 0.05).Effects;
+        Hotkey(true, 1);
+        var next = Hotkey(false, 1.05).Effects;
+        Assert.Equal(first.Press, next.Press);
+        Assert.NotEqual(first.TimerId, next.TimerId);
+        Assert.Null(_router.DoubleTapTimeout(first, At(1.1)).Intent);
+        Assert.Equal(HotkeyIntent.LockIn, Hotkey(true, 1.15).Effects.Intent);
     }
 
     [Fact]

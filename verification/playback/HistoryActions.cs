@@ -17,6 +17,7 @@ using WhisperJot.Core.History;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.App.Pages;
 
@@ -148,6 +149,60 @@ public sealed class HistoryActionLifetimeTests : RetryFixture
     }
 
     [Fact]
+    public async Task Cached_actions_never_back_out_an_edit_that_has_not_painted_yet()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var settings = new SettingsStore(Layout, Clock);
+        using var queue = MakeQueue();
+        var row = Record(MakeRow(SessionStatus.Inserted, transcript: "old"));
+        var page = new HistoryPage(Store, settings, Clock.GetLocalNow());
+        page.Request("");
+        await page.CompleteAsync(0, token);
+        Assert.True(Store.UpdateTranscript(row, "saved edit"));
+        Assert.Equal(("saved edit", true, false), page.Copy(row.Id, true));
+        await page.RetryAsync(new HistoryPage.Button { Tag = row.Id }, queue);
+        Assert.Equal(0, Stub.CallCount);
+        page.Delete(row.Id);
+        Assert.Equal("saved edit", Store.Find(row.Id)?.DisplayText);
+        await page.CompleteAsync(2, token);
+        await page.CompleteAsync(1, token);
+        Assert.Equal("saved edit", Assert.Single(page.Shown).Text);
+    }
+
+    [Theory]
+    [InlineData(TranscriptionProvider.Gemini)]
+    [InlineData(TranscriptionProvider.Microsoft)]
+    [InlineData(TranscriptionProvider.OpenRouter)]
+    public async Task Retry_waits_for_a_new_destination_on_the_same_service(TranscriptionProvider provider)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var settings = new SettingsStore(Layout, Clock);
+        settings.Update(s => s with { TranscriptionProvider = provider });
+        TranscriptionSelection Current() => TranscriptionSelection.Capture(settings.Current, currentSettings: () => settings.Current);
+        using var queue = new RetryQueue(Store, Stub, Network, () => 0, () => provider, Clock) { CurrentSelection = Current };
+        var folder = MakeRow(SessionStatus.QueuedForRetry, code: "offline");
+        Store.Persist(Meta(folder).Bind(Current()), folder);
+        var page = new HistoryPage(Store, settings, Clock.GetLocalNow());
+        page.Request("");
+        await page.CompleteAsync(0, token);
+        var row = Assert.Single(page.Shown);
+        Assert.Contains("retries automatically", row.Status);
+        settings.Update(s => s with
+        {
+            EndpointOverride = "https://gateway.example/test", MicrosoftResource = "other",
+            ModelOverrides = new Dictionary<string, string>(StringComparer.Ordinal) { ["openRouter"] = "openai/gpt-transcribe" },
+        });
+        await page.RetryAsync(new HistoryPage.Button { Tag = row.Id }, queue);
+        Assert.Equal(0, Stub.CallCount);
+        await page.CompleteAsync(1, token);
+        Assert.DoesNotContain("automatically", Assert.Single(page.Shown).Status);
+        await page.RetryAsync(new HistoryPage.Button { Tag = row.Id }, queue);
+        Assert.Equal(1, Stub.CallCount);
+        Assert.True(Meta(folder).MayGoTo(Current()));
+        await page.CompleteAsync(2, token);
+    }
+
+    [Fact]
     public async Task Retry_destination_matches_the_service_named_on_the_visible_row()
     {
         var token = TestContext.Current.CancellationToken;
@@ -169,13 +224,26 @@ public sealed class HistoryActionLifetimeTests : RetryFixture
             // MainWindow reuses the History page. OnShown schedules a new
             // refresh. Its prior rows remain visible until ShowRows runs.
             page.OnShown();
-            if (updated) { await page.CompleteAsync(1, token); }
+            // Settings started read 1, then OnShown started read 2.
+            await page.CompleteAsync(1, token);
+            if (updated) { await page.CompleteAsync(2, token); }
             var shown = Assert.Single(page.Shown);
             Assert.True(shown.CanRetry);
             if (!updated) { Assert.Contains("Retry to use " + first.DisplayName(), shown.Status); }
             using var queue = new RetryQueue(Store, Stub, Network, () => 0, () => settings.Current.TranscriptionProvider, Clock);
             int before = Stub.CallCount;
             await page.RetryAsync(new HistoryPage.Button { Tag = row.Id }, queue);
+            if (!updated)
+            {
+                // A stale local label must never send a recording to a cloud
+                // service. Wait for the new label and explicitly click again.
+                Assert.Equal(before, Stub.CallCount);
+                await page.CompleteAsync(2, token);
+                await page.CompleteAsync(3, token);
+                shown = Assert.Single(page.Shown);
+                Assert.True(shown.CanRetry);
+                await page.RetryAsync(new HistoryPage.Button { Tag = row.Id }, queue);
+            }
             Assert.Equal(before + 1, Stub.CallCount);
             Assert.True(Stub.SeenContext?.WasAskedForAgain);
             Assert.Equal(next, Stub.SeenContext?.Provider);
@@ -185,8 +253,7 @@ public sealed class HistoryActionLifetimeTests : RetryFixture
                 stale.Add($"{first}->{next}, refreshed={updated}");
                 if (first.RunsOnThisPc() && !next.RunsOnThisPc()) { localToCloud++; }
             }
-            if (!updated) { await page.CompleteAsync(1, token); }
-            await page.CompleteAsync(2, token);
+            await page.CompleteAsync(updated ? 3 : 4, token);
             Assert.Equal("Hello.", Assert.Single(page.Shown).Text);
             Assert.Equal(HistoryDeletion.Deleted, Store.Delete(row.Id, true));
             cases++;

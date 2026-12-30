@@ -19,8 +19,8 @@ namespace WhisperJot.Core.Audio;
 /// <param name="FramesWritten">Samples on disk (one frame is one 16-bit mono sample).</param>
 /// <param name="Duration">Audio length on disk.</param>
 /// <param name="GapMarkers">
-/// Seconds from the start where a device switch or engine rebuild left a seam:
-/// nothing was recorded between the notice and the new engine's first buffer.
+/// Offsets in the saved audio where a restart, device discontinuity, refused
+/// write or incomplete drain may have left words out.
 /// </param>
 /// <param name="PeakLevel">
 /// Peak metered level on the scale of <see cref="IAudioCapture.LevelChanged"/>.
@@ -37,7 +37,11 @@ public sealed record AudioCaptureResult(
     TimeSpan Duration,
     IReadOnlyList<double> GapMarkers,
     float PeakLevel = 1.0f,
-    bool PeakIsTrustworthy = true);
+    bool PeakIsTrustworthy = true)
+{
+    /// <summary>A packet was lost before the first successful write. A restart at zero alone is harmless.</summary>
+    public bool LostOpeningAudio { get; init; }
+}
 
 /// <summary>
 /// A microphone capture that writes 16 kHz mono s16le PCM straight to disk.
@@ -80,7 +84,7 @@ public interface IAudioCapture
     /// disk before any network I/O" holds per chunk. It runs on the writer
     /// thread: it must not block.
     /// </param>
-    /// <param name="cancellationToken">Abandons the wait for the device; the engine still needs StopAsync.</param>
+    /// <param name="cancellationToken">Cancels a pending open; the engine still needs StopAsync.</param>
     Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null, CancellationToken cancellationToken = default);
 
     /// <summary>

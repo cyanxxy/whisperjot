@@ -119,7 +119,7 @@ public sealed class ContinuationVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Rate_limit_wait_must_fit_the_remaining_decode_budget()
     {
         var clock = new FakeTimeProvider();
@@ -137,7 +137,7 @@ public sealed class ContinuationVerificationTests
             $"32s budget, 29s elapsed, 4s hint, {handler.Requests.Count} requests, result {heard}");
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Canonical_spellings_produce_equivalent_joins()
     {
         foreach (var tail in new[] { "é", "e\u0301" })

@@ -3,11 +3,11 @@
 **Mac implementation, 2026-12-30.** Audit baseline `fec7e480b8ecdd5f455a983fe11ccff77fb44659`.
 The scope covers Gemini batch, Mac Live, Windows tone matching,
 OpenRouter and Telegram TinyASR. The Mac changes cover the applicable
-Gemini and OpenRouter fixes and T1–T6. Windows remains at the audit
-baseline. Windows-only work, including the optional tone pass, remains
-a proposal. The specs below describe the original evidence and target
-behavior. See [verification](../../../verification/transcription/README.md)
-for the current Mac checks.
+Gemini and OpenRouter fixes and T1–T6. The [Windows implementation](../windows/README.md)
+covers buffered requests, destination selection, recovery and optional
+tone matching. Live streaming and TinyASR remain outside the Windows build.
+The specs below describe the original evidence and target behavior.
+See [verification](../../../verification/transcription/README.md) for the offline checks.
 
 Start with **where the recording goes** and **whether the answer is
 complete**. For example, an OpenRouter settings edit can change the model

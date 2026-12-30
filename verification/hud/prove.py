@@ -39,15 +39,21 @@ def display_time():
     verify("a wall-clock step can turn an accidental tap into an audible cancel",
            And(valid, now - start <= 500_000, step > 0), now + step - start <= 500_000,
            negative=True)
+    # The Windows clock schedules one tick at the next second boundary.
+    wait = 1_000_000 - (last - start) % 1_000_000
+    verify("one-shot timer targets exactly the next second", valid,
+           And(wait > 0, wait <= 1_000_000, last + wait - start == (old + 1) * 1_000_000))
     animated, level, hint, tick = Bools("animated level hint tick")
-    # OnCoordinatorChanged also draws when a hint changes, even with no meter.
-    redraw = Or(hint, And(animated, tick), And(Not(animated), level))
-    shown = If(redraw, elapsed, old)
+    shown = If(Or(hint, tick), elapsed, old)
+    verify("a clock tick refreshes without motion or levels",
+           And(valid, tick, Not(level), Not(hint)), shown == elapsed)
+    # Negative control: the old display relied on animation frames or levels.
+    previous = If(Or(hint, And(animated, tick), And(Not(animated), level)), elapsed, old)
     verify("animated timer catches a missing level on its next frame",
-           And(valid, animated, tick, Not(level)), shown == elapsed)
+           And(valid, animated, tick, Not(level)), previous == elapsed)
     verify("unchanged reduced-motion display misses a second boundary",
            And(valid, Not(animated), Not(level), Not(hint), now - last == 1_100_000),
-           shown == elapsed, negative=True)
+           previous == elapsed, negative=True)
 
 
 def processing():

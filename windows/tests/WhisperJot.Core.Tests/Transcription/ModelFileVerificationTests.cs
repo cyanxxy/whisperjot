@@ -78,7 +78,7 @@ public sealed class ModelFileVerificationTests
         foreach (var item in imports.List())
         {
             var saved = LocalModels.Choose(new SettingsSnapshot(), item);
-            imports.Remove(item);
+            await imports.RemoveAsync(item, token);
             Assert.Null(LocalModels.Chosen(saved.TranscriptionProvider, saved, imports.List(), "en"));
             Assert.False(GgufCatalog.IsInstalled(box.Root, item));
         }
@@ -112,7 +112,7 @@ public sealed class ModelFileVerificationTests
                 {
                     var model = await imports.ImportAsync(source, null, token);
                     Assert.True(GgufCatalog.IsInstalled(box.Root, Assert.Single(imports.List())));
-                    imports.Remove(model);
+                    await imports.RemoveAsync(model, token);
                     accepted++;
                 }
                 catch (GgufInstallException)
@@ -156,7 +156,7 @@ public sealed class ModelFileVerificationTests
                 var copy = await imports.ImportAsync(source, progress, cancel.Token);
                 Assert.Equal(3, calls);
                 Assert.Single(imports.List());
-                imports.Remove(copy);
+                await imports.RemoveAsync(copy, token);
             }
             Assert.Empty(Directory.GetFiles(GgufCatalog.Directory(box.Root)));
             Assert.Equal(data, await File.ReadAllBytesAsync(source, token));
@@ -172,7 +172,7 @@ public sealed class ModelFileVerificationTests
         string source = Source("large.gguf");
         var original = await File.ReadAllBytesAsync(source, token);
         var model = await imports.ImportAsync(source, null, token);
-        imports.Remove(model);
+        await imports.RemoveAsync(model, token);
         string installed = GgufCatalog.FilePath(box.Root, model);
         string manifest = Path.ChangeExtension(installed, ".json");
         Directory.CreateDirectory(manifest);
@@ -226,7 +226,7 @@ public sealed class ModelFileVerificationTests
         Assert.Equal(first.DisplayName, second.DisplayName);
         Assert.NotEqual(first.Id, second.Id);
         var saved = LocalModels.Choose(new SettingsSnapshot(), first);
-        imports.Remove(first);
+        await imports.RemoveAsync(first, token);
         Assert.Equal(second.Id, Assert.Single(imports.List()).Id);
         Assert.Null(LocalModels.Chosen(saved.TranscriptionProvider, saved, imports.List(), "en"));
         Assert.True(File.Exists(a) && File.Exists(b));

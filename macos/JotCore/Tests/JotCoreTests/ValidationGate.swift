@@ -78,8 +78,13 @@ public enum ValidationGate {
                 return .fail("ai_selfreference")
             }
         }
-        guard !rawWords.isEmpty else { return .ok }
-        if lostNegation(raw: rawWords, cleaned: cleanWords) { return .fail("negation_lost") }
+        let original = meaningTokens(raw)
+        let proposed = meaningTokens(cleaned)
+        if changedNegation(original, proposed, source: raw) { return .fail("negation_lost") }
+
+        guard !rawWords.isEmpty else {
+            return proposed.contains(where: isNumber) ? .fail("quantity_changed") : .ok
+        }
 
         let ratio = Double(cleanWords.count) / Double(rawWords.count)
         // Expansion is most dangerous on short raws (hallucinated content), so the
@@ -101,31 +106,154 @@ public enum ValidationGate {
         if containment < minContainment && trigram < minTrigramSimilarity {
             return .fail("content_divergence_c\(String(format: "%.2f", containment))_t\(String(format: "%.2f", trigram))")
         }
+        let amounts = quantities(proposed, corrections: false)
+        if quantities(original, corrections: false) != amounts && quantities(original, corrections: true) != amounts,
+           meaningTokens(cleaned, matchingCommandsIn: original) != original {
+            return .fail("quantity_changed")
+        }
         return .ok
     }
 
-    /// "Do not send it" → "Send it": every other check passes, and the message
-    /// says the opposite. Only when the negation is all that went, give or take
-    /// a filler: a self-correction ("don't — actually, do send it") takes other
-    /// words with it.
-    private static func lostNegation(raw: [String], cleaned: [String]) -> Bool {
-        let removed = Set(raw).subtracting(cleaned)
-        guard !removed.isDisjoint(with: negations) else { return false }
-        return removed.isSubset(of: negations.union(negationCompany))
-            && Set(cleaned).subtracting(raw).isSubset(of: negationCompany)
-    }
-
-    /// Words that negate on their own, in the languages that have such a word.
-    /// A contraction arrives in two pieces: "don't" is "don" and "t".
+    // Keep an ordered token stream for the two things similarity cannot
+    // guarantee. Content words alone erase the sign, currency and decimal.
+    // Foundation NSRegularExpression / ICU regexp syntax, checked 2026-12-30.
+    private static let tokenPattern = try? NSRegularExpression(
+        pattern: #"[\p{L}\p{M}]+(?:'[tT]\b)?|\d+(?:[.,:٫٬/]\d+)*|[.,]\d+|[+±−%‰٪°/²³\p{Sc}-]|[.,?]|\r?\n(?:\r?\n)?"#
+    )
+    private static let digits = Dictionary(uniqueKeysWithValues: numberWords + [
+        ("twee", "2"), ("drie", "3"), ("quatorze", "14"), ("dos", "2"), ("دو", "۲")
+    ])
     private static let negations: Set<String> = [
-        "not", "never", "no", "cannot", "t", "don", "doesn", "didn", "won", "wouldn", "shouldn", "couldn", "isn", "aren",
-        "wasn", "weren", "hasn", "haven", "hadn", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
+        "not", "never", "no", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
         "nunca", "jamás", "niet", "geen", "nooit", "non", "não", "не", "никогда",
     ]
-    private static let negationCompany: Set<String> = [
-        "do", "does", "did", "can", "will", "would", "should", "could", "is", "are", "was", "were", "has", "have", "had",
-        "um", "uh", "uhm", "er", "erm", "ah", "hmm",
+    private static let fillers: Set<String> = ["um", "uh", "uhm", "er", "erm", "ah", "hmm"]
+    private static let weekdays: Set<String> = [
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
     ]
+    private static let punctuation: [String: [String]] = [
+        ".": ["period"], ",": ["comma"], "?": ["question", "mark"],
+        "\n": ["new", "line"], "\n\n": ["new", "paragraph"]
+    ]
+
+    private static func meaningTokens(_ text: String, matchingCommandsIn raw: [String] = []) -> [String] {
+        let source = text.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "\r\n", with: "\n")
+        let matches = tokenPattern?.matches(in: source, range: NSRange(source.startIndex..., in: source)) ?? []
+        let originals = matches.compactMap { Range($0.range, in: source).map { String(source[$0]) } }
+        let words = originals.map { $0.lowercased() }
+        var result: [String] = []
+        var i = 0
+        while i < words.count {
+            let word = words[i]
+            i += 1
+            // A spoken command can look like a unit. On a quantity mismatch,
+            // expand only the corresponding mark and require an exact replay.
+            if let command = punctuation[word] {
+                if let previous = result.last, isNumber(previous), raw.dropFirst(result.count).starts(with: command) {
+                    result += command
+                }
+                continue
+            }
+            if fillers.contains(word) { continue }
+            if word == "cannot" || word.hasSuffix("n't") {
+                let stem = word == "cannot" ? "can" : String(word.dropLast(3))
+                result.append(stem == "ca" ? "can" : stem == "wo" ? "will" : stem)
+                result.append("not")
+            } else if let value = digits[word] {
+                let next = i < words.count && words[i] == "-" ? i + 1 : i
+                if value.count == 2, value != "10", value.last == "0",
+                   next < words.count, let units = digits[words[next]], units.count == 1, units != "0" {
+                    result.append(String(value.prefix(1)) + units)
+                    i = next + 1
+                } else if i + 1 < words.count, let minutes = digits[words[i]], minutes.count == 2,
+                          ["am", "pm"].contains(words[i + 1]) {
+                    result.append(value + ":" + minutes)
+                    i += 1
+                } else {
+                    result.append(value)
+                }
+            } else if let previous = result.last, isNumber(previous) || previous == "°" || previous == "/",
+                      word.count <= 3, word != "am", word != "pm", !negations.contains(word) {
+                // Unit symbols are case-sensitive (mW and MW).
+                result.append(originals[i - 1])
+            } else {
+                result.append(word)
+            }
+        }
+        return result
+    }
+
+    private static func isNumber(_ word: String) -> Bool {
+        word.unicodeScalars.last?.properties.generalCategory == .decimalNumber
+    }
+
+    // Treat the following word as a possible unit, including unfamiliar
+    // ones. A correction can retire only the amount it immediately replaces.
+    private static func quantities(_ words: [String], corrections: Bool) -> [String] {
+        var result: [String] = []
+        var last: Int?
+        for i in words.indices where isNumber(words[i]) {
+            var start = i
+            while start > 0, isPrefix(words[start - 1]) { start -= 1 }
+            if corrections, let last, start - last <= 6 {
+                var between = words[(last + 1)..<start]
+                // A repeated unit can precede the correction ("2 kg, actually 3 kg").
+                if i + 1 < words.count, between.first == words[i + 1] {
+                    between = between.dropFirst()
+                    if between.suffix(3).elementsEqual(["nee", "sorry", "om"]) { between = between.suffix(3) }
+                }
+                if ["actually", "actually no", "actually no number", "no wait", "no sorry", "i mean",
+                    "scratch that", "nee sorry om"].contains(between.joined(separator: " ")) {
+                    result.removeLast()
+                }
+            }
+            var end = i + 1
+            if end < words.count, ["%", "‰", "٪", "°"].contains(words[end]) { end += 1 }
+            if end < words.count, !isNumber(words[end]) { end += 1 }
+            if end < words.count, ["²", "³"].contains(words[end]) { end += 1 }
+            if end + 1 < words.count, words[end] == "/" { end += 2 }
+            result.append(words[start..<end].joined(separator: " "))
+            last = i
+        }
+        return result
+    }
+
+    private static func isPrefix(_ word: String) -> Bool {
+        ["+", "-", "−", "±", "minus", "plus", "negative", "positive", "usd", "eur", "gbp"].contains(word)
+            || word.unicodeScalars.first?.properties.generalCategory == .currencySymbol
+    }
+
+    private static func changedNegation(_ raw: [String], _ cleaned: [String], source: String) -> Bool {
+        guard raw.contains(where: negations.contains) || cleaned.contains(where: negations.contains) else { return false }
+        if raw == cleaned { return false }
+        // "Don't call him, actually do call him": require a restatement
+        // of the same words, so an unrelated "actually" cannot excuse a loss.
+        if let i = raw.firstIndex(of: "actually"), raw.dropFirst(i + 1).elementsEqual(cleaned),
+           raw[..<i].filter({ $0 != "not" }) == cleaned, raw[..<i].filter({ $0 == "not" }).count == 1 {
+            return false
+        }
+        // A correction marker's "no" is not a negated clause. Otherwise
+        // compare the surrounding words too: even one "not" can move.
+        if cleaned.contains(where: negations.contains) { return true }
+        for i in raw.indices where negations.contains(raw[i]) {
+            guard raw[i] == "no", i > 0, i + 1 < raw.count else { return true }
+            if raw[i + 1] == "sorry", i + 2 < raw.count {
+                // Only collapse "Monday, no sorry, Tuesday" or two numbers
+                // in one clause. A separate apology cannot reverse an answer.
+                let old = raw[i - 1], new = raw[i + 2]
+                let sameKind = (weekdays.contains(old) && weekdays.contains(new)) || (isNumber(old) && isNumber(new))
+                let marker = #"[\p{L}\d][ \t,]+no[ \t,]+sorry[ \t,]+[\p{L}\d]"#
+                return !sameKind || source.range(of: marker, options: [.regularExpression, .caseInsensitive]) == nil
+                    || !raw[..<(i - 1)].elementsEqual(cleaned.prefix(i - 1))
+                    || !raw[(i + 2)...].elementsEqual(cleaned.dropFirst(i - 1))
+            }
+            if raw[i + 1] == "wait", isNumber(raw[i - 1]), i + 2 < raw.count, isNumber(raw[i + 2]) { continue }
+            if raw[i - 1] == "actually", i >= 2, isNumber(raw[i - 2]),
+               isNumber(raw[i + 1]) || raw[i + 1] == "number" { continue }
+            return true
+        }
+        return false
+    }
 
     // MARK: - Text plumbing
 
@@ -186,8 +314,11 @@ public enum ValidationGate {
     private static let numberWords: [(String, String)] = [
         ("zero", "0"), ("one", "1"), ("two", "2"), ("three", "3"), ("four", "4"),
         ("five", "5"), ("six", "6"), ("seven", "7"), ("eight", "8"), ("nine", "9"),
-        ("ten", "10"), ("eleven", "11"), ("twelve", "12"), ("twenty", "20"),
-        ("thirty", "30"), ("forty", "40"), ("fifty", "50"), ("hundred", "100"),
+        ("ten", "10"), ("eleven", "11"), ("twelve", "12"), ("thirteen", "13"),
+        ("fourteen", "14"), ("fifteen", "15"), ("sixteen", "16"), ("seventeen", "17"),
+        ("eighteen", "18"), ("nineteen", "19"), ("twenty", "20"), ("thirty", "30"),
+        ("forty", "40"), ("fifty", "50"), ("sixty", "60"), ("seventy", "70"),
+        ("eighty", "80"), ("ninety", "90"), ("hundred", "100"),
     ]
 
     static func trigramSimilarity(_ a: String, _ b: String) -> Double {

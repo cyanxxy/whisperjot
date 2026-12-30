@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -44,10 +45,16 @@ internal static class Program
         {
             return exitCode;
         }
+        // Subscribe before publishing the key. Redirects can arrive before
+        // XAML even owns a dispatcher (AppInstance.Activated, Microsoft
+        // Learn single-instance WinUI guide, 2026-12-30).
+        var current = AppInstance.GetCurrent();
+        var redirects = new ActivationQueue();
+        current.Activated += (_, activation) => redirects.Receive(activation);
         var main = AppInstance.FindOrRegisterForKey(InstanceKey);
         if (!main.IsCurrent)
         {
-            var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
+            var activation = current.GetActivatedEventArgs();
             InstanceRedirect.AllowForeground(main.ProcessId);
             InstanceRedirect.WaitPumpingCom(Task.Run(() => main.RedirectActivationToAsync(activation).AsTask()));
             return 0;
@@ -56,7 +63,7 @@ internal static class Program
         {
             SynchronizationContext.SetSynchronizationContext(
                 new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-            _ = new App(main);
+            _ = new App(main, redirects);
         });
         return 0;
     }
@@ -123,5 +130,33 @@ internal static class Program
             return true;
         }
         return false;
+    }
+}
+
+/// <summary>Background callbacks append. Only the UI thread drains, after the initial link.</summary>
+internal sealed class ActivationQueue
+{
+    private readonly ConcurrentQueue<AppActivationArguments> _pending = new();
+    private Action? _notify;
+
+    internal void Receive(AppActivationArguments activation)
+    {
+        _pending.Enqueue(activation);
+        Volatile.Read(ref _notify)?.Invoke();
+    }
+
+    internal void Start(DispatcherQueue queue, Action<AppActivationArguments> open)
+    {
+        void Drain()
+        {
+            while (_pending.TryDequeue(out var activation))
+            {
+                open(activation);
+            }
+        }
+        // Publish the wakeup before checking the queue. An overlapping
+        // arrival may schedule an extra drain, never a second delivery.
+        Interlocked.Exchange(ref _notify, () => queue.TryEnqueue(Drain));
+        Drain();
     }
 }

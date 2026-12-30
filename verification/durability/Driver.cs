@@ -18,19 +18,20 @@ using WhisperJot.Core.Audio;
 
 namespace WhisperJot.Platform.Windows;
 
-// The two generated classes differ only in which file writer they use.
 public sealed partial class WasapiCapture
 {
     private static void CheckWrite() { }
 
     internal static async Task<(byte[] Sent, AudioCaptureResult? Result)> CollectAsync(
-        string path, short[] samples, bool close)
+        string path, short[] samples, bool close, FileStream? stream = null, int expectedFailures = 0)
     {
         var capture = new WasapiCapture(NullLogger.Instance, TimeProvider.System)
         {
             _captureThread = null,
-            _writer = new PcmFileWriter(path),
+            _writer = stream is null ? new PcmFileWriter(path) : new PcmFileWriter(stream),
         };
+        int failures = 0;
+        capture.WriteFailed += (_, _) => failures++;
         using var output = new MemoryStream();
         capture._sink = bytes => output.Write(bytes.Span);
         for (int offset = 0; offset < samples.Length; offset += 1600)
@@ -55,6 +56,7 @@ public sealed partial class WasapiCapture
             throw new InvalidOperationException("unexpected continuation past exit boundary");
         }
         var result = await capture.StopAsync();
+        if (failures != expectedFailures) { throw new InvalidOperationException($"unexpected terminal faults: {failures}"); }
         if (!capture._stopRequested) { throw new InvalidOperationException("stop was not requested"); }
         return (output.ToArray(), result);
     }

@@ -53,7 +53,8 @@ public sealed class LearningEvidence
     internal LearningEvidence(IEnumerable<PendingCorrection> pending, IEnumerable<string> declined)
     {
         _pending = [.. pending];
-        _declined = [.. declined];
+        // Older files may hold the same refusal in more than one normalization form.
+        _declined = [.. declined.Select(TextElements.Folded).Reverse().Distinct(StringComparer.Ordinal).Reverse()];
     }
 
     /// <summary>Sightings not yet learned.</summary>
@@ -66,15 +67,15 @@ public sealed class LearningEvidence
     public bool IsDeclined(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
-        return _declined.Contains(TextElements.Lowercased(term));
+        return _declined.Contains(TextElements.Folded(term));
     }
 
     /// <summary>Forget every pending sighting of <paramref name="term"/> and never learn it again.</summary>
     public void Decline(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
-        var folded = TextElements.Lowercased(term);
-        _pending.RemoveAll(p => string.Equals(TextElements.Lowercased(p.Correction.Right), folded, StringComparison.Ordinal));
+        var folded = TextElements.Folded(term);
+        _pending.RemoveAll(p => string.Equals(TextElements.Folded(p.Correction.Right), folded, StringComparison.Ordinal));
         _declined.Remove(folded);
         _declined.Add(folded);
     }
@@ -83,7 +84,7 @@ public sealed class LearningEvidence
     public void Allow(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
-        _declined.Remove(TextElements.Lowercased(term));
+        _declined.Remove(TextElements.Folded(term));
     }
 
     /// <summary>Re-allows all previously undone terms.</summary>
@@ -160,47 +161,40 @@ public sealed class LearningStore : IDisposable
     public IReadOnlyList<LearnedCorrection> Record(IReadOnlyCollection<LearnedCorrection> corrections, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(corrections);
-        return corrections.Count == 0 ? [] : Change(evidence => EditLearner.Accumulate(corrections, evidence, now));
+        // Never learn against an empty stand-in. The unread file may contain a refusal.
+        return corrections.Count == 0 || !_file.TryReload() ? []
+            : Change(evidence => EditLearner.Accumulate(corrections, evidence, now)).Result;
     }
 
     /// <summary>A fix made in History: accepted at once, never against an undo.</summary>
     public IReadOnlyList<LearnedCorrection> RecordExplicit(IReadOnlyCollection<LearnedCorrection> corrections)
     {
         ArgumentNullException.ThrowIfNull(corrections);
-        return corrections.Count == 0 ? [] : Change(evidence => EditLearner.AcceptExplicit(corrections, evidence));
+        return corrections.Count == 0 || !_file.TryReload() ? []
+            : Change(evidence => EditLearner.AcceptExplicit(corrections, evidence)).Result;
     }
 
-    /// <summary>Never learn <paramref name="term"/> again.</summary>
-    public void Decline(string term)
+    /// <summary>Never learn <paramref name="term"/> again. True when saved to disk.</summary>
+    public bool Decline(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
-        Change(evidence =>
-        {
-            evidence.Decline(term);
-            return true;
-        });
+        return Change(evidence => evidence.Decline(term));
     }
 
-    /// <summary>Re-allows a previously undone <paramref name="term"/>.</summary>
-    public void Allow(string term)
+    /// <summary>Re-allows a previously undone <paramref name="term"/>. True when saved to disk.</summary>
+    public bool Allow(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
-        Change(evidence =>
-        {
-            evidence.Allow(term);
-            return true;
-        });
+        return Change(evidence => evidence.Allow(term));
     }
 
-    /// <summary>Clears the never-learn-again list while keeping pending sightings.</summary>
-    public void AllowAll() => Change(evidence =>
-    {
-        evidence.AllowAll();
-        return true;
-    });
+    /// <summary>Clears the never-learn-again list while keeping pending sightings. True when saved to disk.</summary>
+    public bool AllowAll() => Change(static evidence => evidence.AllowAll());
 
-    /// <summary>Wipes pending evidence and the undo list (Delete all History).</summary>
-    public void Reset() => Update(document => document.Pending.Count == 0 && document.Declined.Count == 0 ? document : new LearningDocument());
+    /// <summary>Wipes pending evidence and the undo list. True when saved to disk.</summary>
+    public bool Reset() =>
+        // Even an empty stand-in needs a reset queued for replay after a refused read.
+        Update(static _ => new LearningDocument());
 
     /// <inheritdoc />
     public void Dispose() => _file.Dispose();
@@ -209,28 +203,35 @@ public sealed class LearningStore : IDisposable
     /// Runs <paramref name="change"/> on a fresh copy of the evidence and stores
     /// the result; a concurrent writer makes it run again on the newer copy.
     /// </summary>
-    private TResult Change<TResult>(Func<LearningEvidence, TResult> change)
+    private (TResult Result, bool Saved) Change<TResult>(Func<LearningEvidence, TResult> change)
     {
         TResult result = default!;
-        Update(document =>
+        var saved = Update(document =>
         {
             var evidence = FromDocument(document);
             result = change(evidence);
             return new LearningDocument { Pending = [.. evidence.Pending], Declined = [.. evidence.Declined] };
         });
-        return result;
+        return (result, saved);
     }
 
-    private void Update(Func<LearningDocument, LearningDocument> change)
+    private bool Change(Action<LearningEvidence> change) => Change(evidence =>
     {
-        var (before, after) = _file.Update(change);
-        if (!ReferenceEquals(before, after))
+        change(evidence);
+        return true;
+    }).Saved;
+
+    private bool Update(Func<LearningDocument, LearningDocument> change)
+    {
+        var result = _file.Commit(change);
+        if (!ReferenceEquals(result.Before, result.After))
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
+        return result.Saved;
     }
 
-    private static LearningEvidence FromDocument(LearningDocument document) => new(document.Pending, document.Declined);
+    private static LearningEvidence FromDocument(LearningDocument document) => new(document.Pending ?? [], document.Declined ?? []);
 }
 
 /// <summary>Stable names for <see cref="LearnedCorrectionKind"/> in learning.json.</summary>

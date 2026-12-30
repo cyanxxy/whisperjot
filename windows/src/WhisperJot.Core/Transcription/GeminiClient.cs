@@ -61,6 +61,21 @@ public sealed class GeminiClient
         _network = network;
     }
 
+    internal GeminiClient ForRequest(TranscriptionSelection? selection, bool cleanup = false)
+    {
+        if (selection is null)
+        {
+            return this;
+        }
+        string? ReadKey()
+        {
+            var key = _apiKey();
+            return (cleanup ? selection.CanClean() : selection.IsAuthorized())
+                ? key : throw new TranscriptionException(TranscriptionErrorKind.RetryManually);
+        }
+        return new GeminiClient(_http, ReadKey, _time, _logger as ILogger<GeminiClient>, _network);
+    }
+
     /// <summary>
     /// Transcription via <c>POST {endpoint}/v1beta/interactions</c>: a different
     /// surface from generateContent, with its own envelope and the model named in
@@ -106,6 +121,7 @@ public sealed class GeminiClient
         bool HasWords() => !string.IsNullOrWhiteSpace(transcript.ToString());
         for (var round = 0; round <= MaxContinuations; round++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var remaining = deadline - _time.GetElapsedTime(started);
             if (remaining <= MinContinuationDeadline)
             {
@@ -120,10 +136,16 @@ public sealed class GeminiClient
             try
             {
                 var body = BuildInteractionsBody(audio, model, mode, customVocabulary, languageCodes, token);
+                if (body.Length > AudioLimits.RequestCeilingBytes(Settings.TranscriptionProvider.Gemini))
+                {
+                    throw AudioLimits.UnsupportedMedia();
+                }
+                remaining = deadline - _time.GetElapsedTime(started);
                 var reply = await PostAsync(
                         "v1beta/interactions", body, endpoint, remaining, model, modelIsInPath: false, cancellationToken)
                     .ConfigureAwait(false);
-                response = GeminiResponses.ParseInteraction(reply, model);
+                cancellationToken.ThrowIfCancellationRequested();
+                response = GeminiResponses.ParseInteractionForRequest(reply, model);
             }
             catch (TranscriptionException e)
             {
@@ -137,7 +159,7 @@ public sealed class GeminiClient
                 throw;
             }
             if (transcript.Length > 0 && response.Text.Length > 0
-                && char.IsAsciiLetter(transcript[^1]) && char.IsAsciiLetter(response.Text[0]))
+                && char.IsAsciiLetter(transcript[^1]) && char.IsAsciiLetter(response.Text.Normalize()[0]))
             {
                 transcript.Append(' ');
             }
@@ -171,23 +193,33 @@ public sealed class GeminiClient
         var body = BuildCleanupBody(prompt, model);
         var reply = await PostAsync($"v1beta/models/{model}:generateContent", body, endpoint, deadline, model, modelIsInPath: true, cancellationToken)
             .ConfigureAwait(false);
-        return GeminiResponses.ExtractText(reply);
+        var visible = GeminiResponses.ExtractText(reply);
+        return string.IsNullOrWhiteSpace(visible) ? throw EngineJson.Unparseable() : visible;
     }
 
     /// <summary>Cheap key validation for onboarding and Settings.</summary>
     public async Task<KeyCheck> ValidateKeyAsync(Uri endpoint, CancellationToken cancellationToken)
     {
         var url = GeminiConfig.Combine(endpoint, "v1beta/models?pageSize=1");
-        var reply = await HttpTransport.TryGetAsync(_http, () => Request(HttpMethod.Get, url), ValidateKeyTimeout, _time, cancellationToken, _network)
-            .ConfigureAwait(false);
-        return reply switch
+        // Google models.list and API key setup, checked 2026-12-30. A valid
+        // listing is only a key check. Never surface the endpoint's own text.
+        HttpReply reply;
+        try
         {
-            null => new KeyCheck.Unreachable(),
-            { Status: 200 } => new KeyCheck.Valid(),
-            // A bad key is 400 API_KEY_INVALID on this API, not 401 (measured).
-            // Treating only 401 as a rejection would call it unreachable.
-            { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
-            _ => new KeyCheck.Rejected(GeminiResponses.ErrorMessage(reply.Body)),
+            reply = await HttpTransport.SendAsync(_http, () => Request(HttpMethod.Get, url), ValidateKeyTimeout, _time, cancellationToken, _network)
+                .ConfigureAwait(false);
+        }
+        catch (TranscriptionException e)
+        {
+            return e.Kind == TranscriptionErrorKind.Auth
+                ? new KeyCheck.Rejected("Enter a Gemini API key.") : new KeyCheck.Unreachable();
+        }
+        return reply.Status switch
+        {
+            200 => GeminiResponses.IsModelList(reply.Body) ? new KeyCheck.Valid() : new KeyCheck.Unreachable(),
+            401 => new KeyCheck.Rejected("Check your key. A new key may take a minute to activate."),
+            var status when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
+            _ => new KeyCheck.Rejected($"The configured Gemini endpoint refused the key check (HTTP {reply.Status})."),
         };
     }
 
@@ -202,7 +234,7 @@ public sealed class GeminiClient
         var config = BuildTranscriptionConfig(mode, customVocabulary, languageCodes);
         var request = new InteractionsRequest(
             model,
-            [new InteractionsAudioInput("audio", audio.MimeType, Convert.ToBase64String(audio.Data.Span))],
+            [new InteractionsAudioInput("audio", audio.MimeType, audio.Data)],
             config is null ? null : new InteractionsGenerationConfig(config),
             continuationToken);
         return JsonSerializer.SerializeToUtf8Bytes(request, GeminiJsonContext.Default.InteractionsRequest);
@@ -229,6 +261,8 @@ public sealed class GeminiClient
         };
     }
 
+    internal static bool SupportsLocale(string code) => GeminiLocales.ContainsKey(code) || GeminiLocales.ContainsValue(code);
+
     // Gemini transcribe language table, checked 2026-12-25.
     private static readonly Dictionary<string, string> GeminiLocales = new(StringComparer.Ordinal)
     {
@@ -248,12 +282,15 @@ public sealed class GeminiClient
 
     internal static byte[] BuildCleanupBody(string prompt, string model)
     {
-        var thinking = model.StartsWith("gemini-2", StringComparison.Ordinal)
+        // Google's Gemini 3.6 migration guide, 2026-12-30, also deprecates
+        // sampling parameters for 3.5 Flash-Lite. Keep the 2.x controls.
+        var legacy = model.StartsWith("gemini-2", StringComparison.Ordinal);
+        var thinking = legacy
             ? new ThinkingConfig(ThinkingBudget: 0)
             : new ThinkingConfig(ThinkingLevel: "low");
         var request = new GenerateContentRequest(
             [new GeminiContent("user", [new GeminiPart(prompt)])],
-            new GeminiGenerationConfig(Temperature: 0, ThinkingConfig: thinking));
+            new GeminiGenerationConfig(Temperature: legacy ? 0 : null, ThinkingConfig: thinking));
         return JsonSerializer.SerializeToUtf8Bytes(request, GeminiJsonContext.Default.GenerateContentRequest);
     }
 
@@ -277,23 +314,33 @@ public sealed class GeminiClient
         string path, byte[] body, Uri endpoint, TimeSpan deadline, string modelLabel, bool modelIsInPath, CancellationToken cancellationToken)
     {
         var url = GeminiConfig.Combine(endpoint, path);
+        var started = _time.GetTimestamp();
         for (var attempt = 0; ; attempt++)
         {
-            var reply = await HttpTransport.SendAsync(_http, () => JsonPost(url, body), deadline, _time, cancellationToken, _network)
+            var remaining = deadline - _time.GetElapsedTime(started);
+            var reply = await HttpTransport.SendAsync(_http, () => JsonPost(url, body), remaining, _time, cancellationToken, _network)
                 .ConfigureAwait(false);
             if (reply.Status == 200)
             {
                 return reply.Body;
             }
-            if (reply.Status == 429 && attempt == 0
-                && GeminiResponses.RetryDelaySeconds(reply.Body, reply.RetryAfter) is double seconds
-                && TimeSpan.FromSeconds(seconds) <= HttpTransport.MaxInlineRetryWait)
+            var error = GeminiResponses.RequestError(reply.Status, reply.Body, modelLabel, modelIsInPath);
+            if (error.Kind == TranscriptionErrorKind.RateLimitedTransient
+                && GeminiResponses.RetryDelaySeconds(reply.Body, reply.RetryAfter) is double seconds)
             {
-                TranscriptionLog.WaitingForRetryDelay(_logger, seconds);
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, seconds)), _time, cancellationToken).ConfigureAwait(false);
-                continue;
+                error = HttpTransport.Throttle(_time.GetUtcNow(), seconds);
+                if (attempt == 0 && seconds >= 0 && seconds <= HttpTransport.MaxInlineRetryWait.TotalSeconds
+                    && TimeSpan.FromSeconds(seconds) is var wait && _time.GetElapsedTime(started) + wait < deadline)
+                {
+                    TranscriptionLog.WaitingForRetryDelay(_logger, seconds);
+                    await Task.Delay(wait, _time, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (_time.GetElapsedTime(started) < deadline)
+                    {
+                        continue;
+                    }
+                }
             }
-            var error = GeminiResponses.HttpError(reply.Status, reply.Body, modelLabel, modelIsInPath);
             TranscriptionLog.HttpFailed(_logger, modelLabel, reply.Status, error.Kind);
             throw error;
         }
@@ -309,12 +356,12 @@ public sealed class GeminiClient
 
     private HttpRequestMessage Request(HttpMethod method, Uri url)
     {
-        var request = new HttpRequestMessage(method, url);
-        // A header, never ?key=: query strings leak into logs and proxies.
-        if (_apiKey() is { Length: > 0 } key)
+        if (_apiKey()?.Trim() is not { Length: > 0 } key)
         {
-            request.Headers.TryAddWithoutValidation("x-goog-api-key", key);
+            throw new TranscriptionException(TranscriptionErrorKind.Auth);
         }
+        var request = new HttpRequestMessage(method, url);
+        request.Headers.TryAddWithoutValidation("x-goog-api-key", key);
         return request;
     }
 }

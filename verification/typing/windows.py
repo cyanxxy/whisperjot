@@ -25,6 +25,13 @@ def isolate():
             raise ValueError(f"review typing adapter boundary at {original}")
         adapter = adapter.replace(original, model)
     keyboard = (PLATFORM / "SendInputKeyboard.cs").read_text()
+    # The focused-window identity comes from a managed field in this fixture.
+    start = keyboard.index("    public unsafe long? FocusedWindowId")
+    end = keyboard.index("    /// <inheritdoc/>", start)
+    if keyboard[start:end].count("PInvoke.GetGUIThreadInfo(0, ref info)") != 1:
+        raise ValueError("review keyboard focus query")
+    keyboard = keyboard[:start] + "    public long? FocusedWindowId { get; set; }\n" + keyboard[end:]
+    keyboard = keyboard.replace("using Windows.Win32.UI.WindowsAndMessaging;", "")
     if any(token in adapter + keyboard for token in ("PInvoke", "DllImport", "LibraryImport", "unsafe", "extern ")):
         raise ValueError("review event isolation before compiling")
     return adapter, keyboard
@@ -32,15 +39,21 @@ def isolate():
 
 def clipboard_source():
     source = (PLATFORM / "Win32Clipboard.cs").read_text()
-    methods = source[source.index("    public uint SequenceNumber"):source.index("    /// <summary>Destroys the owner window")]
-    # Preserve the read, conditional write and restore logic. The fixture
+    methods = source[source.index("    private static readonly TimeSpan OperationDeadline"):source.index("    private const uint RunMessage")]
+    methods += source[source.index("    private const int OpenAttempts"):source.index("    // Registered formats")]
+    methods += source[source.index("    public uint SequenceNumber"):source.index("    /// <summary>Destroys the owner window")]
+    methods += source[source.index("    private async Task<T> WithClipboardAsync"):source.index("    /// <summary>Whether a format")]
+    # Preserve the owner queue, timer, read, conditional write and restore logic. The fixture
     # supplies an isolated clipboard per test in place of the native calls.
     for original, model in [
         ("PInvoke.GetClipboardSequenceNumber()", "Revision"),
         ("PInvoke.EnumClipboardFormats", "NextFormat"),
         ("PInvoke.EmptyClipboard()", "Clear()"),
         ("(uint)CLIPBOARD_FORMAT.CF_UNICODETEXT", "TextFormat"),
-        ("private unsafe ClipboardContents", "private ClipboardContents"),
+        ("Marshal.GetLastPInvokeError()", "EnumerationError"),
+        ("PInvoke.OpenClipboard(_owner)", "Open()"),
+        ("PInvoke.CloseClipboard()", "Close()"),
+        ("PInvoke.PostThreadMessage(_ownerThreadId, RunMessage, default, default)", "Dispatch()"),
         ("private static bool WriteTextOpen", "private bool WriteTextOpen"),
         ("private static bool RestoreOpen", "private bool RestoreOpen"),
     ]:
@@ -75,7 +88,7 @@ def run(tmp):
                  HERE / "Recorder.cs", HERE / "TypingTests.cs"]:
         shutil.copy(item, tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "12"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "26"],
                           cwd=tmp, timeout=120).returncode
 
 

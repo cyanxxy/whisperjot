@@ -18,7 +18,7 @@ namespace WhisperJot.Core.History;
 
 /// <summary>
 /// Re-sends the rows that were waiting for a service once the user has settled
-/// on it again. Rows made for another one stay (<see cref="SessionMeta.MayGoTo"/>).
+/// on it again. Rows made for another one stay (<see cref="SessionMeta.MayGoTo(TranscriptionProvider)"/>).
 /// </summary>
 /// <remarks>
 /// Never at once: the service list is a WinUI RadioButtons, whose selection
@@ -84,7 +84,7 @@ public sealed class ServiceSwitchDrain : IDisposable
         var chosen = _chosen();
         if (Interlocked.Exchange(ref _settled, (int)chosen) != (int)chosen && _serviceReady(chosen))
         {
-            _requestDrain(DrainTrigger.ApiKeyChanged);
+            _requestDrain(DrainTrigger.TranscriptionConfigChanged);
         }
     }
 }

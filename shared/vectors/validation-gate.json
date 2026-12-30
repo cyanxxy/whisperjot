@@ -83,6 +83,10 @@
     {
       "input" : "Fifty hundred",
       "output" : "50 100"
+    },
+    {
+      "input" : "thirteen fourteen fifteen sixteen seventeen eighteen nineteen sixty seventy eighty ninety",
+      "output" : "13 14 15 16 17 18 19 60 70 80 90"
     }
   ],
   "strip" : [
@@ -321,9 +325,10 @@
       "raw" : "don't send it"
     },
     {
-      "accepted" : true,
+      "accepted" : false,
       "cleaned" : "It's not ready.",
-      "raw" : "it's not not ready"
+      "raw" : "it's not not ready",
+      "reason" : "negation_lost"
     },
     {
       "accepted" : false,
@@ -373,6 +378,1064 @@
       "cleaned" : "今天天气非常好，我觉得我们应该一起去公园散步然后吃午饭。",
       "raw" : "今天天气",
       "reason" : "expansion_ratio_6.50"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is 17 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is 17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is -17 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is -17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is 1.7 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is 1.7 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is 170 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is 170 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is 17% today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is 17% today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is $17 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is $17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is €17 today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is €17 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is -17 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 1.7 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 170 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is 17% today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is $17 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The reported value is €17 today.",
+      "raw" : "The reported value is 17.50 today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The reported value is 17.50 today.",
+      "raw" : "The reported value is 17.50 today."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will not call. We will write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will not call. We will write. We will sign.",
+      "raw" : "We will not call. We will write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will not write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will not write. We will sign.",
+      "raw" : "We will call. We will not write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will not call. We will not write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call. We will write. We will sign.",
+      "raw" : "We will not call. We will not write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will not write. We will sign.",
+      "raw" : "We will not call. We will not write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will not call. We will not write. We will sign.",
+      "raw" : "We will not call. We will not write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will write. We will not sign.",
+      "raw" : "We will call. We will write. We will not sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will not call. We will write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call. We will write. We will sign.",
+      "raw" : "We will not call. We will write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will not sign.",
+      "raw" : "We will not call. We will write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will not call. We will write. We will not sign.",
+      "raw" : "We will not call. We will write. We will not sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will not write. We will sign.",
+      "raw" : "We will call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will not sign.",
+      "raw" : "We will call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will not write. We will not sign.",
+      "raw" : "We will call. We will not write. We will not sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call. We will write. We will sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will not write. We will sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call. We will not write. We will sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will not sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call. We will write. We will not sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will not write. We will not sign.",
+      "raw" : "We will not call. We will not write. We will not sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will not call. We will not write. We will not sign.",
+      "raw" : "We will not call. We will not write. We will not sign."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will never call. We will write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will never call. We will write. We will sign.",
+      "raw" : "We will never call. We will write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will never write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will never write. We will sign.",
+      "raw" : "We will call. We will never write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will never call. We will never write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will never call. We will write. We will sign.",
+      "raw" : "We will never call. We will never write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will never write. We will sign.",
+      "raw" : "We will never call. We will never write. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will never call. We will never write. We will sign.",
+      "raw" : "We will never call. We will never write. We will sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will write. We will never sign.",
+      "raw" : "We will call. We will write. We will never sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will never call. We will write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will never call. We will write. We will sign.",
+      "raw" : "We will never call. We will write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will never sign.",
+      "raw" : "We will never call. We will write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will never call. We will write. We will never sign.",
+      "raw" : "We will never call. We will write. We will never sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will never write. We will sign.",
+      "raw" : "We will call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will never sign.",
+      "raw" : "We will call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will call. We will never write. We will never sign.",
+      "raw" : "We will call. We will never write. We will never sign."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will never call. We will write. We will sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will never write. We will sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will never call. We will never write. We will sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will write. We will never sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will never call. We will write. We will never sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will never write. We will never sign.",
+      "raw" : "We will never call. We will never write. We will never sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will never call. We will never write. We will never sign.",
+      "raw" : "We will never call. We will never write. We will never sign."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 13 dollars today.",
+      "raw" : "Please transfer thirteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 14 dollars today.",
+      "raw" : "Please transfer thirteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 14 dollars today.",
+      "raw" : "Please transfer fourteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 15 dollars today.",
+      "raw" : "Please transfer fourteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 15 dollars today.",
+      "raw" : "Please transfer fifteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 16 dollars today.",
+      "raw" : "Please transfer fifteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 16 dollars today.",
+      "raw" : "Please transfer sixteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 17 dollars today.",
+      "raw" : "Please transfer sixteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 17 dollars today.",
+      "raw" : "Please transfer seventeen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 18 dollars today.",
+      "raw" : "Please transfer seventeen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 18 dollars today.",
+      "raw" : "Please transfer eighteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 19 dollars today.",
+      "raw" : "Please transfer eighteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 19 dollars today.",
+      "raw" : "Please transfer nineteen dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 20 dollars today.",
+      "raw" : "Please transfer nineteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 60 dollars today.",
+      "raw" : "Please transfer sixty dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 61 dollars today.",
+      "raw" : "Please transfer sixty dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 70 dollars today.",
+      "raw" : "Please transfer seventy dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 71 dollars today.",
+      "raw" : "Please transfer seventy dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 80 dollars today.",
+      "raw" : "Please transfer eighty dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 81 dollars today.",
+      "raw" : "Please transfer eighty dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 90 dollars today.",
+      "raw" : "Please transfer ninety dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 91 dollars today.",
+      "raw" : "Please transfer ninety dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 99 dollars today.",
+      "raw" : "Please transfer ninety-nine dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 100 dollars today.",
+      "raw" : "Please transfer ninety-nine dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Please transfer 62 dollars today.",
+      "raw" : "Please transfer sixty two dollars today."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer 63 dollars today.",
+      "raw" : "Please transfer sixty two dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer sixteen dollars today.",
+      "raw" : "Please transfer fifteen dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Please transfer ninety dollars today.",
+      "raw" : "Please transfer sixty dollars today.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The answer is yes. Sorry I missed your call.",
+      "raw" : "The answer is no. Sorry I missed your call.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The answer is yes sorry I missed your call.",
+      "raw" : "The answer is no sorry I missed your call.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The deploy is at 5pm on Tuesday.",
+      "raw" : "The deploy is at five pm on Monday no sorry Tuesday."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet Tuesday.",
+      "raw" : "Meet Monday, no, sorry, Tuesday."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet Tuesday.",
+      "raw" : "Meet Monday, no. Sorry, Tuesday.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet Friday. Call Tuesday.",
+      "raw" : "Meet Monday, no sorry Tuesday. Call Tuesday.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 6.",
+      "raw" : "Meet at 5 no sorry 6."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet at 6.",
+      "raw" : "Meet at 5. No, sorry, 6.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 5.",
+      "raw" : "Meet at 5 period"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 5, please.",
+      "raw" : "Meet at five comma please"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 5?",
+      "raw" : "Meet at 5 question mark"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 5\nThanks.",
+      "raw" : "Meet at 5 new line thanks"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 5\n\nThanks.",
+      "raw" : "Meet at 5 new paragraph thanks"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet at 6.",
+      "raw" : "Meet at 5 period",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet at 5 kg.",
+      "raw" : "Meet at 5 period",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Order 5 items.",
+      "raw" : "Order 5 new line items.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Send 5 kg.",
+      "raw" : "Send 5 mg period",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Send 20 then 17.",
+      "raw" : "Send 17 then 20.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Send 17.",
+      "raw" : "Send 17 and 17.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The dose was 17 kg.",
+      "raw" : "The dose was 17 mg.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The dose was 17 mg.",
+      "raw" : "The dose was 17mg."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The output is 17 MW.",
+      "raw" : "The output is 17 mW.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The output is 17 m³.",
+      "raw" : "The output is 17 m².",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We drove at 17 km/s.",
+      "raw" : "We drove at 17 km/h.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "There was a wait today.",
+      "raw" : "There was no wait today.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "17.",
+      "raw" : "",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The temperature is 17 degrees.",
+      "raw" : "The temperature is −17 degrees.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "The temperature is -17 degrees.",
+      "raw" : "The temperature is +17 degrees.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will call. We will not sign.",
+      "raw" : "We will not call. We will sign.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We will not call.",
+      "raw" : "We will call.",
+      "reason" : "negation_lost"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "We will not call or write.",
+      "raw" : "We won’t call or write."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Do not call.",
+      "raw" : "Um, do not call."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Meet at 3.",
+      "raw" : "Meet at 2 actually 3."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Meet at 2.",
+      "raw" : "Meet at 2 actually 3.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "At 3 kg.",
+      "raw" : "At 2 kg, actually 3 kg."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "Send 6. Meet at 3.",
+      "raw" : "Send 5. Meet at 2 actually 3.",
+      "reason" : "quantity_changed"
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "Let's meet at 3.",
+      "raw" : "Let's meet at two no wait three."
+    },
+    {
+      "accepted" : true,
+      "cleaned" : "The call is at 9:30am.",
+      "raw" : "The call is at nine thirty am."
+    },
+    {
+      "accepted" : false,
+      "cleaned" : "We need 23 boxes.",
+      "raw" : "We need twenty two boxes.",
+      "reason" : "quantity_changed"
     }
   ]
 }

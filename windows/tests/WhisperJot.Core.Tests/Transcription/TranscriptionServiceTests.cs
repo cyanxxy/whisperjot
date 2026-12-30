@@ -317,6 +317,24 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
         Assert.Equal([["weird<entry>", "Spanner"], ["weird<entry>"], [], []], sent);
     }
 
+    [Theory]
+    [InlineData("payload_too_large")]
+    [InlineData("unsupported_media_type")]
+    [InlineData("unimplemented")]
+    public async Task Media_refused_inside_an_interaction_stops_all_hint_retries(string code)
+    {
+        _policy.Current = _policy.Current with { Mode = TranscriptionMode.Verbatim, Languages = new SpokenLanguages(["en"]) };
+        _dictionary.Vocabulary.Add("Kubernetes");
+        _handler.Respond(HttpStatusCode.OK,
+            $$"""{"status":"failed","errors":[{"code":"api_error"},{"code":"urn:{{code}}","message":"SENTINEL"}]}""");
+
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Transcribe(new DictationContext(ScreenTerms: ["Spanner"])));
+
+        Assert.True(AudioLimits.IsLimit(error));
+        Assert.DoesNotContain("SENTINEL", error.Detail, StringComparison.Ordinal);
+        Assert.Single(_handler.Requests);
+    }
+
     [Fact]
     public async Task An_accepted_cleanup_is_inserted_with_the_dictionary_on_top()
     {
@@ -324,7 +342,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
         _dictionary.Rules.Add(new ReplacementRule("cooper netties", "Kubernetes"));
         _handler
             .Respond(HttpStatusCode.OK, Completed)
-            .Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"CLEAN: Cooper netties rocks."}]}}]}""");
+            .Respond(HttpStatusCode.OK, """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"CLEAN: Cooper netties rocks."}]}}]}""");
 
         var result = await Transcribe(new DictationContext(TargetProcessName: "outlook"));
 
@@ -339,7 +357,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
         _policy.Current = _policy.Current with { CleanupPass = true };
         _handler
             .Respond(HttpStatusCode.OK, Completed)
-            .Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"Cooper netties rocks."}]}}]}""");
+            .Respond(HttpStatusCode.OK, """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Cooper netties rocks."}]}}]}""");
 
         await Transcribe(new DictationContext(ScreenTerms: ["Spanner"]));
 
@@ -354,7 +372,7 @@ public sealed class GeminiTranscriptionServiceTests : IDisposable
         {
             _handler
                 .Respond(HttpStatusCode.OK, Completed)
-                .Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"Sure! Here is a poem about clusters and the sea."}]}}]}""");
+                .Respond(HttpStatusCode.OK, """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Sure! Here is a poem about clusters and the sea."}]}}]}""");
         }
         var service = Service();
         var results = new List<TranscriptionResult>();
@@ -478,7 +496,7 @@ public sealed class EngineTranscriptionServiceTests : IDisposable
         _dictionary.Rules.Add(new ReplacementRule("helo", "hello"));
 
         var withoutKey = await Transcribe(Service(new FakeEngine().Answer("helo world"), hasGeminiKey: false));
-        _gemini.Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"Helo world."}]}}]}""");
+        _gemini.Respond(HttpStatusCode.OK, """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."}]}}]}""");
         var withKey = await Transcribe(Service(new FakeEngine().Answer("helo world")));
 
         Assert.Equal(new TranscriptionResult("helo world", "hello world", "fake-model"), withoutKey);

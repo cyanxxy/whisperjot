@@ -85,15 +85,16 @@ def identity():
 
 def reset():
     old, readable, writable, replay, confirm = Bools("old readable writable later_change confirm")
-    # A successful unrelated write persists a dirty in-memory value. With
-    # an unreadable initial document, Reset of the empty stand-in is a no-op.
-    reset_recorded = And(confirm, readable, old)
-    survives = And(old, Not(And(reset_recorded, Or(writable, replay))))
+    # Even an empty stand-in queues a reset. A later successful write
+    # replays it, but only a successful immediate write earns confirmation.
+    acknowledged = And(confirm, readable, writable)
+    survives = And(old, Not(Or(acknowledged, And(confirm, replay))))
     verify("a cancelled wipe preserves stored evidence", Not(confirm), survives == old)
-    verify("a readable writable reset clears old evidence", And(confirm, readable, writable), Not(survives))
-    verify("a later durable change flushes an in-memory reset", And(confirm, readable, replay), Not(survives))
-    verify("resetting an unreadable stand-in leaves the older evidence on replay",
-           And(confirm, old, Not(readable), replay), Not(survives), negative=True)
+    verify("an acknowledged reset clears old evidence", acknowledged, Not(survives))
+    verify("a later durable change flushes even a deferred reset", And(confirm, replay), Not(survives))
+    lost_reset = And(old, Not(Or(acknowledged, And(confirm, readable, replay))))
+    verify("skipping reset of an unreadable stand-in leaves the older evidence on replay",
+           And(confirm, old, Not(readable), replay), Not(lost_reset), negative=True)
     verify("an unpersisted reset can be lost when closing",
            And(confirm, old, readable, Not(writable), Not(replay)), Not(survives), negative=True)
 

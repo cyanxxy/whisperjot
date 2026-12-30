@@ -47,7 +47,7 @@ public sealed class PreferenceTests
         internal readonly FileLayout Layout = new(Path.Combine(Path.GetTempPath(), $"jot-pref-{Guid.NewGuid():N}"));
         internal string PathName => Path.Combine(Layout.Root, "settings.json");
         internal SettingsStore Open() => new(Layout, Clock);
-        internal Runtime Consumer(SettingsStore store) => new(store.Current, new RetentionPolicy(Layout, Clock));
+        internal Runtime Consumer(SettingsStore store) => new(store, new RetentionPolicy(Layout, Clock));
         internal string SaveAudio(int age, bool transcript = true)
         {
             var meta = new SessionMeta
@@ -240,6 +240,7 @@ public sealed class PreferenceTests
                 continue;
             }
             valid++;
+            Assert.Single(images);
             Assert.Equal(InfoBarSeverity.Success, page.ResultBar.Severity);
             Assert.Equal("test-transcription", images[^1].TranscribeModelOverride);
             Assert.Equal("test-cleanup", images[^1].CleanupModelOverride);
@@ -250,6 +251,55 @@ public sealed class PreferenceTests
             }
         }
         Assert.True(split == 0, $"split commits: {split}/{valid} accepted forms");
+    }
+
+    [Fact]
+    public void Refusing_the_only_advanced_write_warns_and_a_retry_saves_every_field()
+    {
+        using var root = new Sandbox();
+        using var store = root.Open();
+        store.Update(s => s with { TranscriptionProvider = TranscriptionProvider.OpenAI });
+        var page = new AdvancedPage(new WhisperJotServices(store));
+        var original = File.ReadAllBytes(root.PathName);
+        Directory.CreateDirectory(root.PathName + ".tmp");
+        page.TranscribeModelBox.Text = "first";
+        page.CleanupModelBox.Text = "second";
+        page.ServiceModelBox.Text = "third";
+        page.Apply();
+        page.Drain();
+        Assert.Equal(InfoBarSeverity.Warning, page.ResultBar.Severity);
+        Assert.Contains("saving", page.ResultBar.Description, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(original, File.ReadAllBytes(root.PathName));
+        Assert.Equal("third", store.Current.ModelOverride(TranscriptionProvider.OpenAI));
+
+        Directory.Delete(root.PathName + ".tmp");
+        page.Apply();
+        page.Drain();
+        Assert.Equal(InfoBarSeverity.Success, page.ResultBar.Severity);
+        using var reopened = root.Open();
+        Assert.Equal("first", reopened.Current.TranscribeModelOverride);
+        Assert.Equal("second", reopened.Current.CleanupModelOverride);
+        Assert.Equal("third", reopened.Current.ModelOverride(TranscriptionProvider.OpenAI));
+    }
+
+    [Fact]
+    public void A_pending_callback_and_sweep_cannot_act_after_shutdown()
+    {
+        using var root = new Sandbox();
+        using var store = root.Open();
+        var runtime = root.Consumer(store);
+        var original = runtime.Router.Key;
+        store.Changed += (_, e) => runtime.Queue(e);
+        store.Update(s => s with { AudioRetentionDays = -1 });
+        runtime.Flush();
+        Assert.Single(runtime.Sweeps);
+        store.Update(s => s with { HotkeyKey = HotkeyKey.RightAlt });
+        runtime.Stop();
+        var audio = root.SaveAudio(0);
+        runtime.Flush();
+        runtime.Drain();
+        Assert.Equal(original, runtime.Router.Key);
+        Assert.True(File.Exists(audio));
     }
 
     [Fact]

@@ -53,7 +53,7 @@ public sealed class DrainOnSettingsChangeTests : IDisposable
 
         _time.Advance(TimeSpan.FromSeconds(1));
 
-        Assert.Equal([(DrainTrigger.ApiKeyChanged, TranscriptionProvider.Parakeet)], _drains);
+        Assert.Equal([(DrainTrigger.TranscriptionConfigChanged, TranscriptionProvider.Parakeet)], _drains);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public sealed class DrainOnSettingsChangeTests : IDisposable
         Choose(TranscriptionProvider.Gemini);
         _time.Advance(ServiceSwitchDrain.Settle * 3);
         Assert.Equal(
-            [(DrainTrigger.ApiKeyChanged, TranscriptionProvider.OpenAI), (DrainTrigger.ApiKeyChanged, TranscriptionProvider.Gemini)],
+            [(DrainTrigger.TranscriptionConfigChanged, TranscriptionProvider.OpenAI), (DrainTrigger.TranscriptionConfigChanged, TranscriptionProvider.Gemini)],
             _drains);
     }
 

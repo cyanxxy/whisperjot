@@ -103,7 +103,9 @@ public sealed partial class GeneralPage : UserControl, IWindowPage
     {
         if (!_loading)
         {
-            _settings.Update(s => s with { DoubleTapLock = DoubleTapToggle.IsOn });
+            // Read now: an edit made while settings.json is unreadable is replayed later.
+            var on = DoubleTapToggle.IsOn;
+            _settings.Update(s => s with { DoubleTapLock = on });
         }
     }
 

@@ -37,11 +37,14 @@ internal sealed class Picker(MemoryFile? file)
     internal Task<MemoryFile?> PickSaveFileAsync() => Task.FromResult(file);
 }
 
+internal enum UnicodeEncoding { Utf8 }
+
 internal static class FileIO
 {
     internal static Task<byte[]> ReadBufferAsync(MemoryFile file) => Task.FromResult(file.Bytes);
-    internal static Task WriteTextAsync(MemoryFile file, string text)
+    internal static Task WriteTextAsync(MemoryFile file, string text, UnicodeEncoding encoding)
     {
+        Assert.Equal(UnicodeEncoding.Utf8, encoding);
         file.Write(text);
         return Task.CompletedTask;
     }

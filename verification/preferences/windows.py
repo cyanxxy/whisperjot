@@ -58,10 +58,10 @@ def page(name):
 
 def subscriber():
     services = (PLATFORM / "WhisperJotServices.cs").read_text()
-    for key in ["Settings.Changed += OnSettingsChanged;", "_retentionDays = settings.AudioRetentionDays;"]:
+    for key in ["Settings.Changed += OnSettingsChanged;", "_lastSettings = settings;"]:
         if services.count(key) != 1:
             raise ValueError(f"review subscriber: {key}")
-    effect = between(services, "    private void OnSettingsChanged(", "        var before = Interlocked.Exchange(ref _lastSettings,")
+    effect = between(services, "    private void OnSettingsChanged(", "        if (before.LocalModelIdleMinutes")
     sweep = between(services, "    private void PurgeExpiredAudio()", "    /// <summary>\n    /// Checks <paramref")
     sweep = replace_once(sweep, "_ = Task.Run(() =>", "Sweeps.Enqueue(() =>")
     sweep = replace_once(sweep, "}, CancellationToken.None);", "});")
@@ -108,7 +108,7 @@ def run(tmp):
     (tmp / "Adapters.cs").write_text(replace_once(code, "/* subscriber */", subscriber()))
     shutil.copy(HERE / "PreferenceTests.cs", tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "10"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "13"],
                           cwd=tmp, timeout=150).returncode
 
 

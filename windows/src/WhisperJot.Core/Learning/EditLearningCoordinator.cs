@@ -34,24 +34,56 @@ public sealed record LearnedWords(
     IReadOnlySet<Guid> CasingTurnedOn,
     IReadOnlySet<Guid> MisspellingAdded)
 {
+    /// <summary>For an Undo receipt, whether all refusals and reversals reached disk.</summary>
+    public bool Saved { get; init; } = true;
+
+    // A promoted learned row can still inherit casing from the term's shape.
+    // Restoring an explicit false would change how a later rename behaves.
+    internal IReadOnlySet<Guid> InheritedCasing { get; init; } = new HashSet<Guid>();
+
     /// <summary>The word the notice names.</summary>
     public string Headline => Entries.Count > 0 ? Entries[0].Term : "";
 
     /// <summary>
     /// This batch and <paramref name="other"/>, a later one, as one notice: a
-    /// second fix must not take away the first one's Undo. An entry the first
-    /// batch added stays an added one, whatever the second then did to it, so
-    /// undoing removes it.
+    /// second fix must not take away the first one's Undo. An intervening
+    /// manual edit gives the user ownership of the field they changed.
     /// </summary>
     public LearnedWords Merging(LearnedWords other)
     {
         ArgumentNullException.ThrowIfNull(other);
         var combined = Entries.ToList();
+        var added = Added().Concat(other.Added()).ToHashSet();
+        var casing = CasingTurnedOn.ToHashSet();
+        var spelling = MisspellingAdded.ToHashSet();
+        var inherited = InheritedCasing.ToHashSet();
         foreach (var entry in other.Entries)
         {
             var index = combined.FindIndex(e => e.Id == entry.Id);
             if (index >= 0)
             {
+                var previous = combined[index];
+                if (previous.EnforceCasing != entry.EnforceCasing || previous.CasingIsChosen != entry.CasingIsChosen)
+                {
+                    casing.Remove(entry.Id);
+                    inherited.Remove(entry.Id);
+                }
+                if (previous.Misspelling != entry.Misspelling || previous.MisspellingIsLearned != entry.MisspellingIsLearned)
+                {
+                    spelling.Remove(entry.Id);
+                }
+                // Only remove a newly learned row if the later fix accounts for
+                // every change to it, including a star or an explicit casing choice.
+                if (previous.Source == DictionarySource.Auto && other.UpdatedInPlace(entry)
+                    && previous with
+                    {
+                        EnforceCasing = other.CasingTurnedOn.Contains(entry.Id) ? entry.EnforceCasing : previous.EnforceCasing,
+                        Misspelling = other.MisspellingAdded.Contains(entry.Id) ? entry.Misspelling : previous.Misspelling,
+                        MisspellingIsLearned = other.MisspellingAdded.Contains(entry.Id) ? entry.MisspellingIsLearned : previous.MisspellingIsLearned,
+                    } != entry)
+                {
+                    added.Remove(entry.Id);
+                }
                 combined[index] = entry;
             }
             else
@@ -59,11 +91,13 @@ public sealed record LearnedWords(
                 combined.Add(entry);
             }
         }
-        var added = Added().Concat(other.Added()).ToHashSet();
         return new LearnedWords(
             combined,
-            CasingTurnedOn.Union(other.CasingTurnedOn).Except(added).ToHashSet(),
-            MisspellingAdded.Union(other.MisspellingAdded).Except(added).ToHashSet());
+            casing.Union(other.CasingTurnedOn).Except(added).ToHashSet(),
+            spelling.Union(other.MisspellingAdded).Except(added).ToHashSet())
+        {
+            InheritedCasing = inherited.Union(other.InheritedCasing).Except(added).ToHashSet(),
+        };
     }
 
     /// <summary>Whether <paramref name="entry"/> was the user's already and only updated in place.</summary>
@@ -153,34 +187,39 @@ public sealed class EditLearningCoordinator
     {
         ArgumentNullException.ThrowIfNull(learned);
         var undone = new List<DictionaryEntry>();
+        var saved = true;
         foreach (var entry in learned.Entries.DistinctBy(e => e.Id))
         {
-            if (_dictionary.UndoIfUnchanged(entry, learned.CasingTurnedOn.Contains(entry.Id),
-                learned.MisspellingAdded.Contains(entry.Id)))
+            // Leave the word in place if its refusal would be lost on restart.
+            if (!_evidence.Decline(entry.Term))
+            {
+                saved = false;
+                continue;
+            }
+            var result = _dictionary.UndoIfUnchanged(entry, learned.CasingTurnedOn.Contains(entry.Id),
+                learned.MisspellingAdded.Contains(entry.Id), learned.InheritedCasing.Contains(entry.Id));
+            saved &= result.Saved;
+            if (result.Changed)
             {
                 undone.Add(entry);
             }
-            _evidence.Decline(entry.Term);
         }
         _logger.Undid(undone.Count);
         var ids = undone.Select(e => e.Id).ToHashSet();
         return new LearnedWords(undone, learned.CasingTurnedOn.Intersect(ids).ToHashSet(),
-            learned.MisspellingAdded.Intersect(ids).ToHashSet());
+            learned.MisspellingAdded.Intersect(ids).ToHashSet()) { Saved = saved };
     }
 
     /// <summary>
     /// Removes a learned entry and keeps it from being learned again, or the
-    /// next identical fix would bring it straight back. False for an entry the
-    /// user typed or imported, which is not touched.
+    /// next identical fix would bring it straight back. True only when both
+    /// changes are saved. Entries the user typed or imported are left alone.
     /// </summary>
     public bool Forget(Guid id)
     {
-        if (_dictionary.RemoveLearned(id) is not { } removed)
-        {
-            return false;
-        }
-        _evidence.Decline(removed.Term);
-        return true;
+        var entry = _dictionary.Entries.FirstOrDefault(e => e.Id == id && e.Source == DictionarySource.Auto);
+        return entry is not null && _evidence.Decline(entry.Term)
+            && _dictionary.UndoIfUnchanged(entry, casing: false, spelling: false) is (true, true);
     }
 
     /// <summary>
@@ -193,6 +232,7 @@ public sealed class EditLearningCoordinator
         var entries = new List<DictionaryEntry>();
         var newlyAdded = new HashSet<Guid>();
         var casingTurnedOn = new HashSet<Guid>();
+        var inheritedCasing = new HashSet<Guid>();
         var misspellingAdded = new HashSet<Guid>();
 
         void Record(DictionaryEntry entry)
@@ -216,12 +256,16 @@ public sealed class EditLearningCoordinator
                 newlyAdded.Add(added.Id);
                 Record(added);
             }
-            else if (isCasing && _dictionary.EnforceLearnedCasing(correction.Right) is { } existing)
+            else if (isCasing && _dictionary.LearnCasing(correction.Right) is ({ } existing, var inherited))
             {
                 Record(existing);
                 if (!newlyAdded.Contains(existing.Id))
                 {
                     casingTurnedOn.Add(existing.Id);
+                    if (inherited)
+                    {
+                        inheritedCasing.Add(existing.Id);
+                    }
                 }
             }
             else if (!isCasing && RuleForm(correction) is { } rule
@@ -234,7 +278,7 @@ public sealed class EditLearningCoordinator
                 }
             }
         }
-        return new LearnedWords(entries, casingTurnedOn, misspellingAdded);
+        return new LearnedWords(entries, casingTurnedOn, misspellingAdded) { InheritedCasing = inheritedCasing };
     }
 
     /// <summary>

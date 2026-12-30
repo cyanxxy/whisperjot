@@ -29,15 +29,15 @@ class Runtime:
     armed: bool = False
 
 
-def runtime(*, rearm_detector=False, ignore_busy=False):
+def runtime(*, rearm_busy=True, ignore_busy=False):
     # A and B are installed. One-shot timer delivery consumes the timer
-    # even when Wait(0) cannot acquire the gate. Acquisition, model choice
+    # unless the busy callback reschedules it. Acquisition, model choice
     # and entering native work are collapsed. Successful loads only.
     def moves(q):
         yield "change idle", replace(q, enabled=not q.enabled, armed=not q.enabled)
         if q.armed:
             unload = not q.holder or ignore_busy
-            yield "timer", replace(q, model="" if unload else q.model, armed=False)
+            yield "timer", replace(q, model="" if unload else q.model, armed=not unload and rearm_busy)
         if not q.holder:
             for model in ("A", "B"):
                 yield f"decode {model}", replace(q, model=model, holder=model)
@@ -45,7 +45,7 @@ def runtime(*, rearm_detector=False, ignore_busy=False):
                 yield f"unload {model}", replace(q, model="" if q.model == model else q.model)
             yield "detect speech", replace(q, holder="detector")
         else:
-            rearm = q.holder != "detector" or rearm_detector
+            rearm = q.holder != "detector"
             yield "finish", replace(q, holder="", armed=q.enabled if rearm else q.armed)
 
     def errors(q):
@@ -67,7 +67,7 @@ class Request:
     saved: str = ""
 
 
-def attribution(*, snapshot=False):
+def attribution(*, snapshot=True):
     # The receipt is written after the engine returns. A selection change
     # can occur before loading, during the run, or before the receipt.
     def moves(q):
@@ -91,8 +91,10 @@ def attribution(*, snapshot=False):
 
 
 if __name__ == "__main__":
-    if runtime(rearm_detector=True)[1] or attribution(snapshot=True)[1]:
-        raise RuntimeError("review the timer or model-snapshot control")
+    if "lost idle deadline" not in runtime(rearm_busy=False)[1]:
+        raise RuntimeError("the missed-timer control did not fail")
+    if "model attribution" not in attribution(snapshot=False)[1]:
+        raise RuntimeError("the live-selection control did not fail")
     if "freed during active run" not in runtime(ignore_busy=True)[1]:
         raise RuntimeError("the active-session control did not fail")
     failed = False

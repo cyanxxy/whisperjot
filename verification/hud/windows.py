@@ -26,7 +26,7 @@ def source():
     startup = between(view, "        DispatcherQueue.TryEnqueue(() =>\n        {\n            Rest();",
                       "    private static double Token(")
     handlers = view[view.index("    private void OnSettingsChanged("):]
-    if handlers.count("TimeProvider.System") != 5 or "_dismissTimer.Tick +=" not in timers:
+    if handlers.count("TimeProvider.System") != 7 or "_dismissTimer.Tick +=" not in timers:
         raise ValueError("review timer ownership")
     handlers = handlers.replace("TimeProvider.System", "_clock")
     code = (HERE / "Windows.cs").read_text()
@@ -43,7 +43,7 @@ def run(tmp):
     path = project_file(tmp)
     (tmp / "Display.cs").write_text(source())
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "5"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "6"],
                           cwd=tmp, timeout=120).returncode
 
 

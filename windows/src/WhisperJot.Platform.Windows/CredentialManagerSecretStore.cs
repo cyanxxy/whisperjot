@@ -49,18 +49,39 @@ public sealed class CredentialManagerSecretStore : ISecretStore
     public event EventHandler<SecretChangedEventArgs>? Changed;
 
     /// <inheritdoc/>
-    public unsafe string? Read(SecretAccount account)
+    public string? Read(SecretAccount account) => ReadCredential(account, includeKey: true).Key;
+
+    // CREDENTIALW.LastWritten records the last modification by any process
+    // (Microsoft Learn, 2026-12-30). An event raised after CredWrite leaves
+    // a window in which a retry can read a new key under the old version.
+    internal long Version(SecretAccount account)
+    {
+        try
+        {
+            return ReadCredential(account, includeKey: false).Version;
+        }
+        catch (Win32Exception)
+        {
+            // An inaccessible key is distinct from a missing one. Neither
+            // authorizes dispatch if the key becomes readable mid-request.
+            return long.MinValue;
+        }
+    }
+
+    private unsafe (string? Key, long Version) ReadCredential(SecretAccount account, bool includeKey)
     {
         if (!PInvoke.CredRead(Target(account), CRED_TYPE.CRED_TYPE_GENERIC, out var credential))
         {
             var error = Marshal.GetLastPInvokeError();
             return error == (int)WIN32_ERROR.ERROR_NOT_FOUND
-                ? null
+                ? (null, 0)
                 : throw new Win32Exception(error, $"Reading the {account.Label()} failed.");
         }
         try
         {
-            return Encoding.UTF8.GetString(credential->CredentialBlob, (int)credential->CredentialBlobSize);
+            var stamp = credential->LastWritten;
+            var version = ((long)stamp.dwHighDateTime << 32) | (uint)stamp.dwLowDateTime;
+            return (includeKey ? Encoding.UTF8.GetString(credential->CredentialBlob, (int)credential->CredentialBlobSize) : null, version);
         }
         finally
         {

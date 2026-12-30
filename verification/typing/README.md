@@ -1,7 +1,11 @@
 # Windows typing and paste delivery
 
-The original typing failures are recorded below. The current adapter
-checks the target between batches and accounts for accepted input events.
+The sections on focus changes, paste-only destinations and partial
+acceptance record the original failures. The current adapter checks the
+focused window and password verdict between batches, counts accepted
+key-downs, and tries to complete a split surrogate pair immediately. The
+recorder also refuses a release after a short paste or Shift+Enter and
+checks the retry.
 
 ## Clipboard reads and writes
 
@@ -11,6 +15,14 @@ calls. They change the sequence while rendering a delayed format, lock
 the board immediately after the write, insert a competing copy after
 each open and refuse a text write after clearing the board. The last
 case checks both restoration and the typing fallback.
+
+The probe compiles the owner queue and deadline logic too. A gated fake
+owner pauses inside EmptyClipboard while the virtual deadline expires or
+the caller cancels. Both temporary and permanent writes must roll back
+before close. Another case expires the timer during close after a write
+committed. The probe checks unreadable formats, enumeration errors,
+incorrect text readback and a competing copy before a success receipt.
+Removing rollback in a scratch copy caused seven cases to fail.
 
 On a Windows PC, copy formatted text from Office, then dictate multiline
 text into a plain editor. Check that the first paste succeeds and that
@@ -107,7 +119,7 @@ a successful second release and produced exactly one paste.
 
 ## Symbolic and native checks
 
-[prove.py](prove.py) checks 21 arithmetic obligations with Z3. It uses
+[prove.py](prove.py) checks 24 arithmetic obligations with Z3. It uses
 nonnegative UTF-16 lengths, positive batch sizes and well-formed UTF-16.
 For an arbitrary cursor, the next boundary advances by one to the
 requested width plus one. Only a CRLF or surrogate pair requires that
@@ -119,8 +131,8 @@ a width of 32 and length at most 2³¹ − 32.
 
 Other obligations bound event counts, classify first and fallback
 delivery, and describe partial-count duplication and foreground splits
-for ordinary single-unit letters. Five controls require counterexamples
-after breaking surrogate, CRLF, prefix coverage, newline or paste-only
+for ordinary single-unit letters. Six controls require counterexamples
+after breaking surrogate, CRLF, prefix coverage, key-down accounting, newline or paste-only
 handling. The proofs concern the translated rules and do not show native
 machine-code equivalence.
 
@@ -135,7 +147,7 @@ real application behavior or cross-process scheduling.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run both commands from the repository root.
-The portable suite has seven keyboard tests and five clipboard cases.
+The portable suite has 11 keyboard cases and 15 clipboard cases.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

@@ -36,9 +36,14 @@ public sealed class PcmFileWriter : IDisposable
 
     /// <summary>Creates <paramref name="path"/>, which must not exist yet: a session never appends to another's audio.</summary>
     public PcmFileWriter(string path)
+        : this(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 0))
     {
-        _stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 0);
     }
+
+    internal PcmFileWriter(FileStream stream) => _stream = stream;
+
+    /// <summary>False if a failed append could not be rolled back to the last complete packet.</summary>
+    public bool CanContinue { get; private set; } = true;
 
     /// <summary>Samples written so far.</summary>
     public long FramesWritten { get; private set; }
@@ -62,7 +67,26 @@ public sealed class PcmFileWriter : IDisposable
         {
             return;
         }
-        _stream.Write(MemoryMarshal.AsBytes(samples));
+        if (!CanContinue)
+        {
+            throw new IOException("The recording could not be restored after a failed write.");
+        }
+        try
+        {
+            _stream.Write(MemoryMarshal.AsBytes(samples));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A failed append can leave even half a sample behind. Restore both
+            // length and position before permitting another packet (Microsoft
+            // Learn, FileStream.SetLength and Position, checked 2026-12-30).
+            CanContinue = false;
+            var committed = FramesWritten * sizeof(short);
+            _stream.SetLength(committed);
+            _stream.Position = committed;
+            CanContinue = true;
+            throw;
+        }
         FramesWritten += samples.Length;
         _peakRms = Math.Max(_peakRms, AudioLevelCurve.Rms(samples));
     }

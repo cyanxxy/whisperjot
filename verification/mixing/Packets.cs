@@ -112,14 +112,21 @@ public sealed class PacketTests
             string path = Path.Combine(sandbox.Sandbox, $"frames-{mask}.pcm");
             var (result, glitches) = await capture.CaptureFlagsAsync(path, mask, lengths, token);
             var expected = new List<short>();
+            var markers = new List<double>();
             int missed = 0;
             for (int i = 0; i < lengths.Length; i++)
             {
                 int flags = (mask >> (2 * i)) & 3;
-                if (i != 0 && (flags & 1) != 0) { missed++; }
+                if (i != 0 && (flags & 1) != 0)
+                {
+                    missed++;
+                    markers.Add(expected.Count / 16000.0);
+                }
                 expected.AddRange(Enumerable.Repeat((short)((flags & 2) != 0 ? 0 : 8000 + i), lengths[i]));
             }
             Assert.Equal(missed, glitches);
+            Assert.Equal(markers, result.GapMarkers);
+            Assert.False(result.LostOpeningAudio);
             Assert.Equal(expected.Count, result.FramesWritten);
             var pcm = await File.ReadAllBytesAsync(path, token);
             Assert.Equal(expected.ToArray(), MemoryMarshal.Cast<byte, short>(pcm).ToArray());

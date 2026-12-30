@@ -49,6 +49,25 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.False(File.Exists(SettingsPath), "reading defaults must not write a file");
     }
 
+    [Theory]
+    [InlineData("\"spokenLanguages\":null")]
+    [InlineData("\"spokenLanguages\":[null]")]
+    [InlineData("\"microsoftResource\":null")]
+    [InlineData("\"modelOverrides\":null")]
+    [InlineData("\"dictationLanguage\":null")]
+    [InlineData("\"gateTrips\":null")]
+    public void Invalid_selection_fields_block_startup_without_replacing_preferences(string field)
+    {
+        var json = "{\"transcriptionProvider\":\"openAI\"," + field + "}";
+        File.WriteAllText(SettingsPath, json);
+        using var store = Open();
+        Assert.False(store.TryLoadSettings());
+        Assert.Equal(json, File.ReadAllText(SettingsPath));
+        File.WriteAllText(SettingsPath, """{"transcriptionProvider":"openAI"}""");
+        Assert.True(store.TryLoadSettings());
+        Assert.Equal(TranscriptionProvider.OpenAI, store.Current.TranscriptionProvider);
+    }
+
     [Fact]
     public void Changes_persist_and_announce_themselves()
     {
@@ -68,6 +87,23 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(TranscriptionProvider.OpenAI, reopened.Current.TranscriptionProvider);
         Assert.Contains("\"openAI\"", File.ReadAllText(SettingsPath), StringComparison.Ordinal);
         Assert.False(File.Exists(SettingsPath + ".tmp"));
+    }
+
+    [Fact]
+    public void A_refused_save_can_be_retried_without_another_change_notification()
+    {
+        using var store = Open();
+        var announcements = 0;
+        store.Changed += (_, _) => announcements++;
+        Directory.CreateDirectory(SettingsPath + ".tmp");
+        Assert.False(store.UpdateAndSave(s => s with { CleanupModelOverride = "test-model" }));
+        Assert.False(File.Exists(SettingsPath));
+        Assert.Equal("test-model", store.Current.CleanupModelOverride);
+        Directory.Delete(SettingsPath + ".tmp");
+        Assert.True(store.UpdateAndSave(s => s));
+        Assert.Equal(1, announcements);
+        using var reopened = Open();
+        Assert.Equal("test-model", reopened.Current.CleanupModelOverride);
     }
 
     [Fact]

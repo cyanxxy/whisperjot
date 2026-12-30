@@ -91,6 +91,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
     /// </remarks>
     public async Task<InsertionOutcome> InsertAsync(string text, DictationContext context, CancellationToken cancellationToken)
     {
+        var initialRevision = _paster.SequenceNumber;
         try
         {
             return await RunLadderAsync(text, context, cancellationToken);
@@ -98,7 +99,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.LadderFailed(_log, e);
-            return await CopyAsync(text);
+            return await CopyAsync(text, initialRevision, cancellationToken);
         }
     }
 
@@ -107,7 +108,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
         if (startedIn.CopyOnly)
         {
             Log.CopyOnly(_log);
-            return await CopyAsync(text);
+            return await CopyAsync(text, expected: null, cancellationToken);
         }
         // First, before the target is chosen: a held Alt is often an Alt+Tab
         // in progress, and the app in front once it is let go is the target.
@@ -116,35 +117,43 @@ public sealed partial class InsertionCoordinator : ITextInserter
             // Still held: whatever went out would combine with it, and be
             // reported as inserted. The clipboard is honest.
             Log.ModifierHeld(_log);
-            return await CopyAsync(text);
+            return await CopyAsync(text, expected: null, cancellationToken);
         }
         var target = _foreground.Current;
         long window;
+        long? focusedWindow;
         for (var retarget = 0; ; retarget++)
         {
             if (target.TargetProcessId is null)
             {
                 // The lock screen or the secure desktop: nothing can take keys.
                 Log.NoWindow(_log);
-                return await CopyAsync(text);
+                return await CopyAsync(text, expected: null, cancellationToken);
             }
             if (target.TargetProcessId != startedIn.TargetProcessId)
             {
                 Log.InsertingIntoAppInFront(_log);
             }
             window = _foreground.WindowId;
-            switch (await InspectAsync(target, cancellationToken))
+            focusedWindow = _keyboard.FocusedWindowId;
+            var inspected = await InspectAsync(target, cancellationToken);
+            // A focus result already queued at lock can still name the same
+            // window after unlock. SendInput orders only one call at a time
+            // (Microsoft Learn, SendInput, checked 2026-12-30).
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (inspected)
             {
                 case FocusVerdict.SecureField:
                     Log.SecureField(_log);
                     return InsertionOutcome.BlockedSecureField; // History only, never the clipboard
                 case FocusVerdict.Elsewhere or FocusVerdict.Unknown:
                     Log.FocusUnavailable(_log);
-                    return await CopyAsync(text);
+                    return await CopyAsync(text, expected: null, cancellationToken);
             }
             // Checking focus takes time; an Alt+Tab meanwhile moves the target, not the words to the clipboard.
             var now = _foreground.Current;
-            if (window != 0 && window == _foreground.WindowId && now.TargetProcessId == target.TargetProcessId)
+            if (window != 0 && window == _foreground.WindowId && now.TargetProcessId == target.TargetProcessId
+                && focusedWindow == _keyboard.FocusedWindowId)
             {
                 break;
             }
@@ -159,26 +168,62 @@ public sealed partial class InsertionCoordinator : ITextInserter
         {
             // An elevated window drops our input without an error.
             Log.InputBlocked(_log);
-            return await CopyAsync(text);
+            return await CopyAsync(text, expected: null, cancellationToken);
         }
         if (_foreground.IsShellSurface)
         {
             // The desktop or a taskbar: it would swallow the words and look inserted.
             Log.ShellSurface(_log);
-            return await CopyAsync(text);
+            return await CopyAsync(text, expected: null, cancellationToken);
         }
-        bool StillTarget() => _foreground.ProcessId == target.TargetProcessId && _foreground.WindowId == window;
+        bool StillTarget() => _foreground.ProcessId == target.TargetProcessId && _foreground.WindowId == window
+            && _keyboard.FocusedWindowId == focusedWindow && !_keyboardState.ModifierHeld;
+
+        // A browser can move focus to a password field without changing HWND.
+        // Recheck UI Automation after the clipboard wait and between batches.
+        var verdict = FocusVerdict.InTarget;
+        async Task<FocusVerdict> RecheckAsync()
+        {
+            if (!StillTarget())
+            {
+                return FocusVerdict.Elsewhere;
+            }
+            var result = await _focus.InspectAsync(target, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return result == FocusVerdict.InTarget && !StillTarget() ? FocusVerdict.Elsewhere : result;
+        }
+
+        var firstBatch = true;
+        async ValueTask<bool> BeforeBatchAsync()
+        {
+            if (firstBatch)
+            {
+                firstBatch = false;
+                return StillTarget();
+            }
+            verdict = await RecheckAsync();
+            return verdict == FocusVerdict.InTarget;
+        }
+
+        InsertionOutcome? Interrupted() => verdict switch
+        {
+            FocusVerdict.SecureField => InsertionOutcome.BlockedSecureField,
+            FocusVerdict.InTarget when StillTarget() => null,
+            _ => InsertionOutcome.FrontmostChanged,
+        };
+
         if (ShouldType(text, target))
         {
-            var typed = await _keyboard.TypeTextAsync(text, StillTarget, cancellationToken);
+            var beforeTyping = _paster.SequenceNumber;
+            var typed = await _keyboard.TypeTextAsync(text, BeforeBatchAsync, cancellationToken);
             if (typed == text.Length)
             {
                 Log.Typed(_log);
                 return InsertionOutcome.Inserted;
             }
-            if (!StillTarget())
+            if (Interrupted() is { } stopped)
             {
-                return InsertionOutcome.FrontmostChanged;
+                return stopped;
             }
             if (typed > 0)
             {
@@ -186,7 +231,7 @@ public sealed partial class InsertionCoordinator : ITextInserter
                 // taking input partway), so a paste would insert the whole thing
                 // a second time. Type what is missing instead.
                 var rest = text[typed..];
-                if (await _keyboard.TypeTextAsync(rest, StillTarget, cancellationToken) == rest.Length)
+                if (await _keyboard.TypeTextAsync(rest, BeforeBatchAsync, cancellationToken) == rest.Length)
                 {
                     Log.TypedTheRest(_log, typed, text.Length);
                     return InsertionOutcome.Inserted;
@@ -196,32 +241,41 @@ public sealed partial class InsertionCoordinator : ITextInserter
                 // would need a terminal state of its own, and those are pinned
                 // across both apps by the shared state machine.
                 Log.TypingStoppedPartway(_log, typed, text.Length);
-                return StillTarget() ? await CopyAsync(text) : InsertionOutcome.FrontmostChanged;
+                return Interrupted() ?? await CopyAsync(text, beforeTyping, cancellationToken);
             }
             Log.TypingRefused(_log);
         }
-        var paste = await _paster.TryPasteAsync(text, AppQuirks.PasteChordFor(target.TargetProcessName), StillTarget, cancellationToken);
-        if (paste == PasteResult.Interrupted)
+        var (paste, revision) = await _paster.TryPasteAsync(text, AppQuirks.PasteChordFor(target.TargetProcessName),
+            RecheckAsync, cancellationToken);
+        switch (paste)
         {
-            return InsertionOutcome.FrontmostChanged;
+            case PasteResult.SecureField:
+                Log.SecureField(_log);
+                return InsertionOutcome.BlockedSecureField;
+            case PasteResult.Interrupted:
+                return InsertionOutcome.FrontmostChanged;
+            case PasteResult.Posted:
+                Log.Pasted(_log);
+                return InsertionOutcome.Inserted;
         }
-        if (paste == PasteResult.Posted)
+        // The clipboard wait or a failed press may have outlasted the focus
+        // check. A fallback must also respect a copy made while typing.
+        verdict = await RecheckAsync();
+        if (Interrupted() is { } interrupted)
         {
-            Log.Pasted(_log);
-            return InsertionOutcome.Inserted;
+            return interrupted;
         }
-        if (AppQuirks.MustPaste(target.TargetProcessName))
+        if (!AppQuirks.MustPaste(target.TargetProcessName))
         {
-            return StillTarget() ? await CopyAsync(text) : InsertionOutcome.FrontmostChanged;
+            firstBatch = true;
+            if (await _keyboard.TypeTextAsync(text, BeforeBatchAsync, cancellationToken) == text.Length)
+            {
+                Log.TypedAfterPasteFailed(_log);
+                return InsertionOutcome.Inserted;
+            }
+            Log.PasteFailed(_log);
         }
-        // The clipboard was busy: type it instead, line breaks and all.
-        if (await _keyboard.TypeTextAsync(text, StillTarget, cancellationToken) == text.Length)
-        {
-            Log.TypedAfterPasteFailed(_log);
-            return InsertionOutcome.Inserted;
-        }
-        Log.PasteFailed(_log);
-        return StillTarget() ? await CopyAsync(text) : InsertionOutcome.FrontmostChanged;
+        return Interrupted() ?? await CopyAsync(text, revision, cancellationToken);
     }
 
     /// <summary>
@@ -261,10 +315,18 @@ public sealed partial class InsertionCoordinator : ITextInserter
         return true;
     }
 
-    private async Task<InsertionOutcome> CopyAsync(string text)
+    private async Task<InsertionOutcome> CopyAsync(string text, uint? expected, CancellationToken cancellationToken)
     {
-        return await _paster.CopyOnlyAsync(text, CancellationToken.None)
-            ? InsertionOutcome.FellBackToClipboard : InsertionOutcome.FrontmostChanged;
+        try
+        {
+            return await _paster.CopyIfCurrentAsync(text, expected, cancellationToken)
+                ? InsertionOutcome.FellBackToClipboard : InsertionOutcome.FrontmostChanged;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Log.CopyFailed(_log, e);
+            return InsertionOutcome.FrontmostChanged;
+        }
     }
 
     private static bool ShouldType(string text, DictationContext target) =>
@@ -289,6 +351,9 @@ public sealed partial class InsertionCoordinator : ITextInserter
 
         [LoggerMessage(Level = LogLevel.Error, Message = "The insertion ladder failed, trying the clipboard")]
         public static partial void LadderFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Clipboard copy failed, leaving the transcript in History")]
+        public static partial void CopyFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The window in front runs as administrator and drops input from this app: clipboard only")]
         public static partial void InputBlocked(ILogger logger);

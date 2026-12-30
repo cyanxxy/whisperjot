@@ -82,8 +82,10 @@ public sealed class HotkeyRouter
     /// <summary>The grammar.</summary>
     public HotkeyProcessor Processor { get; } = new();
 
+    private int? _bindingDown;
+
     /// <summary>Edge detector for the dictation key.</summary>
-    public bool KeyIsDown { get; private set; }
+    public bool KeyIsDown => _bindingDown.HasValue;
 
     private volatile HotkeySession _session = new(null, null);
 
@@ -113,8 +115,12 @@ public sealed class HotkeyRouter
         var wasDown = KeyIsDown;
         Key = newKey;
         Processor.SpaceLockMinimumHold = newKey.SpaceLockMinimumHold();
-        KeyIsDown = false;
-        return wasDown || Processor.IsKeyHeld ? Processor.Handle(HotkeyEvent.HotkeyUp, now) : HotkeyEffects.None;
+        _bindingDown = null;
+        var effects = wasDown || Processor.IsKeyHeld ? Processor.Handle(HotkeyEvent.HotkeyUp, now) : HotkeyEffects.None;
+        // Neither a tap of the old binding nor this synthetic release can be
+        // the first tap of a double tap on the new one.
+        Processor.InvalidateTapWindow();
+        return effects;
     }
 
     /// <summary>The coordinator refused <paramref name="press"/>'s begin: the grammar's session is phantom.</summary>
@@ -134,10 +140,19 @@ public sealed class HotkeyRouter
         {
             return HotkeyEffects.None;
         }
-        KeyIsDown = false;
-        _down.Clear();
+        // ForgetReleasedKeys already checked the other keys individually
+        // (GetAsyncKeyState, Microsoft Learn, 2026-12-30). A held key's next
+        // repeat must keep the original pass or swallow decision.
+        if (_bindingDown is int id)
+        {
+            _down.Remove(id);
+            _bindingDown = null;
+        }
         return Processor.Handle(HotkeyEvent.HotkeyUp, now);
     }
+
+    /// <summary>Whether the router has seen <paramref name="keyId"/> go down and not yet up.</summary>
+    public bool IsTrackedDown(int keyId) => _down.Contains(keyId);
 
     /// <summary>
     /// Forgets keys that are no longer down. A release lost while the hook was
@@ -162,9 +177,18 @@ public sealed class HotkeyRouter
         _down.RemoveWhere(key => !_swallowed.Contains(key) && !isPhysicallyDown(key));
     }
 
-    /// <summary>The double-tap timer fired.</summary>
-    public HotkeyEffects DoubleTapTimeout(TimeSpan now)
+    /// <summary>
+    /// The double-tap timer armed by <paramref name="armedBy"/> fired. A timer
+    /// from an earlier press or an earlier window of this press changes
+    /// nothing: the hook posts the callback, and a disarm can come too late
+    /// to stop it.
+    /// </summary>
+    public HotkeyEffects DoubleTapTimeout(HotkeyEffects armedBy, TimeSpan now)
     {
+        if (armedBy.Press != Processor.Press || armedBy.TimerId != Processor.TimerId)
+        {
+            return HotkeyEffects.None;
+        }
         RetireEndedPress(_session);
         return Processor.Handle(HotkeyEvent.DoubleTapTimeout, now);
     }
@@ -181,7 +205,7 @@ public sealed class HotkeyRouter
             {
                 return RouteDecision.Pass; // the key's own autorepeat
             }
-            KeyIsDown = true;
+            _bindingDown = stroke.KeyId;
             return new RouteDecision(Consume: false, Processor.Handle(HotkeyEvent.HotkeyDown, now));
         }
         // Autorepeats are echoes, not intent: a key held from before the session
@@ -216,7 +240,7 @@ public sealed class HotkeyRouter
             {
                 return RouteDecision.Pass;
             }
-            KeyIsDown = false;
+            _bindingDown = null;
             RetireEndedPress(_session);
             return new RouteDecision(Consume: false, Processor.Handle(HotkeyEvent.HotkeyUp, now));
         }

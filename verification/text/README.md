@@ -22,6 +22,11 @@ prefixes to survive and check whole credits, non-final credits and 169
 ordered pairs. Batch and live replays check ASCII hyphen, mathematical
 minus and positive values at insertion and after rebuilding History.
 
+The [Windows filter](../../windows/src/WhisperJot.Core/Formatting/LocalTranscriptHygiene.cs)
+has the same short-credit and single-pass rules. Its [unit tests](../../windows/tests/WhisperJot.Core.Tests/Formatting/LocalTranscriptHygieneTests.cs)
+replay the 832 joins and 169 ordered pairs, including leading signs and
+whole-credit controls. These tests exercise the helper in isolation.
+
 ## Mac preview fidelity
 
 [TranscriptDiff.removals](../../macos/JotCore/Sources/FormattingPipeline/TranscriptDiff.swift)
@@ -33,12 +38,14 @@ preview could show `use 50` for `use 50 %` or `use C++` for `use C#`.
 
 Word alignment still ignores punctuation. The separate display check
 keeps standalone symbols and punctuation inside identifiers, while
-allowing changes in case, spacing and sentence punctuation. A mismatch
-skips the animation. The [coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
-still supplies the full final transcript. Either input exceeding 4,096
+allowing changes in case, spacing and sentence punctuation. Surviving
+runs take their exact text from the final answer. A mismatch or ambiguous
+token count skips the animation. The [coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
+publishes the text and runs together. Either input exceeding 4,096
 UTF-8 bytes or 256 tokens also skips animation to bound work on the UI
-thread. The replay checks segments during insertion for twelve changes
-and four filler-only controls. It does not measure pixels or VoiceOver.
+thread. The replay receives the correction on the main queue and checks
+it after teardown for twelve changes, four filler-only controls and a
+capitalized question. It does not measure pixels or VoiceOver.
 
 ### Leading whitespace in the diff helper
 
@@ -51,49 +58,49 @@ already trims the preview.
 
 ## Windows optional cleanup can change meaning
 
-The current working tree uses [ValidationGate](../../windows/src/WhisperJot.Core/Formatting/ValidationGate.cs)
-on Windows when the optional cleanup pass is enabled. The Mac version
-of that gate in this checkout is under tests. These Windows findings
-apply to the optional second pass with a scripted response.
+The [Windows gate](../../windows/src/WhisperJot.Core/Formatting/ValidationGate.cs)
+now rejects the changed quantities and negations below. Its Swift
+counterpart is a test oracle for the optional Windows tone pass.
 
 The [Windows tests](../../windows/tests/WhisperJot.Core.Tests/Transcription/CleanupVerificationTests.cs)
 run a fake first engine and an in-memory HTTP handler through the real
 [cleanup pass](../../windows/src/WhisperJot.Core/Transcription/GeminiCleanupPass.cs),
-service, session coordinator, History index and insertion spy. The
-[cleanup prompt](../../windows/src/WhisperJot.Core/Formatting/PromptV1.cs)
-asks to preserve the speaker's words. The tests use direct statements
-without corrections, fillers or configured word replacements.
+service, session coordinator, History index and insertion spy. Each reply
+has a successful `STOP` finish reason. After reindexing, the tests check
+the raw and cleaned fields, insertion and the saved model identifier.
+Only an accepted reply may add the cleanup model to that identifier, even
+when the original and the proposed text are identical.
 
 ### Numeric changes
 
-Use the frame `The reported value is … today.` with eight representations
-that change the value, unit, currency or sign. In all 56 unequal pairs the
-gate accepted the changed value. The eight identical controls passed.
-The original string survived in the raw History field. The cleaned field
-and insertion spy received the changed answer.
-
-The gate checks word-count ratios, containment and trigram overlap. Two
-unchanged surrounding words already suffice for the containment threshold
-when the replacement adds at most two new numeric tokens. Some signs and
-units disappear from the content-word representation altogether. The
-trigram check rejects only when containment is also low.
+The frame `The reported value is … today.` has eight variants that change
+the value, unit, currency or sign. Previously all 56 unequal pairs passed
+the similarity thresholds. The gate now checks ordered quantities before
+acceptance. All 56 must fall back and all eight identical controls must
+pass. The next word can be a unit, so changing it can also cause fallback.
 
 ### Removing one occurrence of a negation
 
 Start with `We will not call. We will not write. We will sign.` and supply
-`We will not call. We will write. We will sign.` as cleanup. The gate
-accepts the reversal of the second clause. Its set difference cannot see
-that one occurrence of `not` disappeared while another survived.
+`We will not call. We will write. We will sign.` as cleanup. The previous
+set comparison missed the second loss whenever another `not` survived.
 
 The tests cover all combinations of three clauses in which each negation
 is absent, retained or removed, once for `not` and once for `never`.
-All 16 unchanged controls passed. All 14 cases removing the last occurrence
-fell back to the original text. All 24 cases retaining at least one
-occurrence while dropping another delivered the changed assertion.
+All 38 removals must fall back, including the 24 that a set comparison
+missed. All 16 unchanged controls must pass. The gate compares the
+surrounding words after normalizing fillers and contractions. This can
+reject a legitimate rewrite elsewhere in a negated transcript.
+
+The [shared vectors](../../shared/vectors/validation-gate.json) also cover
+moving a negation, swapping amounts, changing units, explicit corrections
+and number words. The [hand-authored corpus](../../shared/eval/README.md)
+checks accepted multilingual cleanups independently. These cases do not
+establish preservation of meaning for arbitrary speech.
 
 ## What the proof covers
 
-[prove.py](prove.py) checks 16 arithmetic obligations, four negative
+[prove.py](prove.py) checks 19 symbolic obligations, six negative
 controls and two witnesses with Z3.
 
 - **Ordered alignment.** A common subsequence can skip either first token
@@ -113,9 +120,10 @@ controls and two witnesses with Z3.
 - **Cleanup.** The suffix checks assume the credit has been matched. They
   check the short-credit rule and trailing trim, retaining the old
   two-sided trim as a counterexample.
-  The gate checks assume no answer-pattern or self-reference rejection
-  and no explicit self-correction. They reason about exact integer token
-  counts and set membership, without modeling arbitrary natural language.
+  The gate model keeps the former set-based counterexample and similarity
+  bounds. It also checks negation position for three fixed clauses and
+  order for two extracted amounts. Tokenization, unit recognition and
+  correction detection are outside these symbolic checks.
 - **Automatic disabling.** The model and 36 .NET schedules check three
   rejected responses with both time intervals chosen from zero, one hour,
   twelve hours and a day plus or minus one tick or exactly one day.
@@ -133,5 +141,6 @@ uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 
   python -m verification.text.prove
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter 'TranscriptDiffTests|TranscriptVerificationTests|TextPipelineVerificationTests'
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
-  --filter-class '*CleanupVerificationTests' --minimum-expected-tests 3)
+  --filter-class '*CleanupVerificationTests' '*ValidationGateTests' '*CleanupEvalTests' \
+  '*LocalTranscriptHygieneTests' '*ReplacementEngineTests' --minimum-expected-tests 50)
 ```

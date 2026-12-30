@@ -26,10 +26,11 @@ def folder():
     verify("a completed handoff ends earlier write authority", And(state, epoch > started), Not(authorized))
     verify("a released folder has no authorized pending writer", And(state, current == 0), Not(authorized))
     success, disposed, changed, manual = Bools("success disposed text_changed manual")
-    # Manual success checks for a correction. The no-text timeout paths
-    # and automatic success paths can publish without checking ownership.
+    # Controls model the old manual-success-only guard. Shutdown now
+    # revokes work before handoff, even on failure or automatic recovery.
     publish = Not(And(manual, success, changed))
     late = And(state, disposed, epoch > started, current != pending, current > 0, changed)
+    verify("revoked work cannot publish after handoff", late, Not(And(Not(disposed), publish)))
     verify("manual success preserves a successor's changed words", And(late, manual, success), Not(publish))
     verify("automatic completion can publish without an ownership check",
            And(late, Not(manual), success), Implies(publish, authorized), negative=True)
@@ -59,13 +60,18 @@ def launches():
     redirect, display, startup = Ints("enqueue display startup")
     order = And(redirect < display, Distinct(redirect, display, startup))
     initial, next_page = Ints("initial redirected")
-    final = If(startup > display, initial, next_page)
+    # A notification before startup leaves the redirect in the FIFO.
+    # The first drain runs after the cold activation on the owner thread.
+    drain = If(display < startup, startup + 1, display)
+    final = If(startup > drain, initial, next_page)
+    verify("an early redirect is applied after the initial link", order, And(drain > startup, final == next_page))
+    legacy = If(startup > display, initial, next_page)
     verify("a redirect delivered after startup keeps its requested page",
            And(order, startup < display), final == next_page)
     verify("the older link wins exactly when startup completes last",
-           And(order, initial != next_page), (final == initial) == (startup > display))
+           And(order, initial != next_page), (legacy == initial) == (startup > display))
     verify("delivery before startup can reverse the requested order",
-           And(order, initial != next_page), final == next_page, negative=True)
+           And(order, initial != next_page), legacy == next_page, negative=True)
 
 
 if __name__ == "__main__":

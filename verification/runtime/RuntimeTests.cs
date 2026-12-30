@@ -266,6 +266,10 @@ public sealed class RuntimeTests
                 Assert.Single(Device.Sessions);
             };
             Assert.True(await f.Runtime.ContainsSpeechAsync(Input, token));
+            if (overlap) { f.Clock.Advance(f.Idle - TimeSpan.FromTicks(1)); }
+            Assert.Single(Device.Sessions);
+            f.Clock.Advance(TimeSpan.FromTicks(1));
+            Assert.Empty(Device.Sessions);
             f.Clock.Advance(TimeSpan.FromDays(1));
             if (f.Runtime.Status.Model != null || Device.Sessions.Count != 0)
             {

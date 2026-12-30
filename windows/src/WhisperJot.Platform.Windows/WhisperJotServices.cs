@@ -13,7 +13,6 @@
 // limitations under the License.
 
 using System.ComponentModel;
-using System.Net;
 using System.Reflection;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.History;
@@ -43,6 +42,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly SynchronizationContext _owner;
     private readonly ILogger _log;
     private readonly HttpClient _http;
+    private readonly CredentialManagerSecretStore _credentials;
     /// <summary>For model downloads: no automatic decompression, which would break byte ranges.</summary>
     private readonly HttpClient _downloads;
     private readonly Win32Clipboard _clipboard;
@@ -58,11 +58,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     private readonly SemaphoreSlim _detectorGate = new(1, 1);
     /// <summary>Stops what nobody waits for when the app quits.</summary>
     private readonly CancellationTokenSource _lifetime = new();
+    private TaskCompletionSource? _startupFinished;
     private IReadOnlyList<GgufModel>? _imported;
 
     private ITimer? _retentionTimer;
-    private int _retentionDays;
-    /// <summary>The settings as last seen, to tell which change came in.</summary>
     private SettingsSnapshot _lastSettings;
     private readonly ServiceSwitchDrain _switchDrain;
     private int _disposed;
@@ -109,19 +108,11 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         Learning = new EditLearningCoordinator(
             Dictionary, LearningEvidence, () => Settings.Current.LearnFromEdits,
             logger: loggers.CreateLogger<EditLearningCoordinator>(), time: time);
-        Secrets = new CredentialManagerSecretStore(Identity.SecretStoreService);
+        _credentials = new CredentialManagerSecretStore(Identity.SecretStoreService);
         _network = new NetworkReachability();
 
         // One long-lived client; PooledConnectionLifetime picks up DNS changes.
-        var handler = new SocketsHttpHandler
-        {
-            ConnectTimeout = TimeoutPolicy.Connect,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            // Not Brotli: its decoder had an out-of-bounds write (CVE-2026-111497,
-            // GHSA-p3jp-9v83-76w9, checked 2026-11-16), and Native AOT links the
-            // decoder into the executable. The services' JSON is small; gzip does.
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-        };
+        var handler = ProviderHttp.CreateHandler();
         // Deadlines are enforced per request (TimeoutPolicy), so the client's own timeout is off.
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         var models = new FileLayoutRoot(Layout.Root);
@@ -155,7 +146,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             ContextProvider = ForegroundWindow.CaptureContext,
             Time = time,
             NoiseHandlingEnabled = () => Settings.Current.NoiseHandling,
-            CurrentProvider = () => Settings.Current.TranscriptionProvider,
+            CurrentSelection = CaptureSelection,
             SecureFieldProbe = focus.IsPasswordFieldFocusedAsync,
             Logger = loggers.CreateLogger<DictationCoordinator>(),
         });
@@ -168,11 +159,16 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
             () => Settings.Current.TranscriptionProvider, time, loggers.CreateLogger<RetryQueue>())
         {
             ActiveSessionFolder = () => Coordinator.ActiveSessionFolder,
+            CurrentSelection = CaptureSelection,
         };
         Coordinator.RetryQueue = RetryQueue;
         Recovery = new RecoveryScanner(
             History, Transcription, () => Settings.Current.AudioRetentionDays,
-            () => Settings.Current.TranscriptionProvider, loggers.CreateLogger<RecoveryScanner>());
+            () => Settings.Current.TranscriptionProvider, loggers.CreateLogger<RecoveryScanner>())
+        {
+            CurrentSelection = CaptureSelection,
+            Time = time,
+        };
 
         _time = time;
         _retention = new RetentionPolicy(Layout, time, loggers.CreateLogger<RetentionPolicy>());
@@ -181,7 +177,6 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _switchDrain = new ServiceSwitchDrain(
             () => Settings.Current.TranscriptionProvider, IsServiceReadyOrUnknown, RetryQueue.RequestDrain, time);
         RetryQueue.SwitchDrain = _switchDrain;
-        _retentionDays = settings.AudioRetentionDays;
         Hook = new KeyboardHook(settings.HotkeyKey, OnHotkeyIntent, time, loggers.CreateLogger<KeyboardHook>());
         Hook.SetDoubleTapLock(settings.DoubleTapLock);
         Settings.Changed += OnSettingsChanged;
@@ -214,7 +209,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public LearningStore LearningEvidence { get; }
 
     /// <summary>API keys, in Credential Manager.</summary>
-    public ISecretStore Secrets { get; }
+    public ISecretStore Secrets => _credentials;
 
     /// <summary>The transcription service the user picked.</summary>
     public RoutingTranscriptionService Transcription { get; }
@@ -238,50 +233,78 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        await Hook.StartAsync();
-        await _workstation.StartAsync(cancellationToken);
-        // Recovery reindexes History from disk first, off this thread.
-        await Recovery.ScanAndRecoverAsync(cancellationToken);
-        await RetryQueue.StartAsync(cancellationToken);
-        PrewarmIfChosen(Settings.Current);
-        // As on macOS: at launch, then every six hours, and whenever the setting changes.
-        _retentionTimer = _time.CreateTimer(_ => PurgeExpiredAudio(), null, TimeSpan.Zero, RetentionInterval);
+        // A stage can complete normally even after quit (for example an
+        // empty reindex). Gate each subsequent stage on the service lifetime.
+        // Microsoft Learn, CreateLinkedTokenSource, 2026-12-30.
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var token = startup.Token;
+        _startupFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            await Hook.StartAsync();
+            token.ThrowIfCancellationRequested();
+            await _workstation.StartAsync(token);
+            token.ThrowIfCancellationRequested();
+            await Recovery.ScanAndRecoverAsync(token);
+            token.ThrowIfCancellationRequested();
+            await RetryQueue.StartAsync(token);
+            token.ThrowIfCancellationRequested();
+            PrewarmIfChosen(Settings.Current);
+            _retentionTimer = _time.CreateTimer(_ => PurgeExpiredAudio(), null, TimeSpan.Zero, RetentionInterval);
+        }
+        catch (TranscriptionException error) when (token.IsCancellationRequested)
+        {
+            // A transport can finish with its own timeout after quit.
+            throw new OperationCanceledException("Startup was cancelled.", error, token);
+        }
+        finally
+        {
+            _startupFinished.SetResult();
+        }
     }
 
     /// <summary>
     /// Deletes every History row and recording. The session in flight keeps its
     /// folder, so its words are not lost under it. Owner thread.
     /// </summary>
-    /// <returns>How many recordings would not go because another program has them open.</returns>
-    public int DeleteAllHistory()
+    /// <returns>The number of recordings left behind and whether clearing learning evidence persisted.</returns>
+    public (int Stayed, bool EvidenceCleared) DeleteAllHistory()
     {
         var stayed = History.DeleteAll(removeFolders: true, sparingFolder: Coordinator.ActiveSessionFolder);
         // Wiping History also forgets the paste-last buffer, which is holding the
         // text of a dictation the user just asked to have removed from this PC.
         Coordinator.ClearLastResult();
         // The evidence is made of words from those dictations; the undo list goes with it, as on macOS.
-        LearningEvidence.Reset();
-        return stayed;
+        return (stayed, LearningEvidence.Reset());
     }
+
+    /// <summary>Invalidates checks for a first key, which has no stored credential to delete yet.</summary>
+    public long KeyRemovalGeneration { get; private set; }
 
     /// <summary>Removes every saved API key from Credential Manager.</summary>
     public void RemoveAllKeys()
     {
+        KeyRemovalGeneration++;
         foreach (var account in Enum.GetValues<SecretAccount>())
         {
             Secrets.Delete(account);
         }
     }
 
-    /// <summary>Sweeps recordings past the retention window, off the calling thread.</summary>
+    /// <summary>
+    /// Sweeps recordings past the retention window, off the calling thread,
+    /// under the setting when it runs: one queued before a change must not
+    /// apply the old choice to audio recorded since.
+    /// </summary>
     private void PurgeExpiredAudio()
     {
-        var days = Volatile.Read(ref _retentionDays);
         _ = Task.Run(() =>
         {
             try
             {
-                var purged = _retention.PurgeExpiredAudio(days);
+                var purged = _retention.PurgeExpiredAudio(() =>
+                    Volatile.Read(ref _disposed) == 0 ? Settings.Current.AudioRetentionDays : RetentionPolicy.KeepForever);
                 if (purged > 0)
                 {
                     Log.AudioPurged(_log, purged);
@@ -302,6 +325,10 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public Task<KeyCheck> CheckKeyAsync(TranscriptionProvider provider, string key, CancellationToken cancellationToken)
     {
         var trimmed = key.Trim();
+        if (trimmed.Length == 0)
+        {
+            return Task.FromResult<KeyCheck>(new KeyCheck.Rejected("Enter an API key."));
+        }
         string? Pinned() => Settings.Current.ModelOverride(provider);
         return provider switch
         {
@@ -460,7 +487,9 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// <exception cref="GgufInstallException">It cannot be used; the message is for the user.</exception>
     public async Task<GgufModel> ImportAsync(string path, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var model = await Imports.ImportAsync(path, progress, cancellationToken).ConfigureAwait(false);
+        // File opens, header validation and durable renames can block even
+        // when all asynchronous reads complete synchronously.
+        var model = await Task.Run(() => Imports.ImportAsync(path, progress, cancellationToken), cancellationToken).ConfigureAwait(false);
         _imported = null;
         OnLocalModelArrived(model);
         return model;
@@ -474,7 +503,7 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         await _speechRuntime.UnloadAsync(model, cancellationToken).ConfigureAwait(false);
         if (model.IsImported)
         {
-            Imports.Remove(model);
+            await Task.Run(() => Imports.RemoveAsync(model, cancellationToken), cancellationToken).ConfigureAwait(false);
             _imported = null;
         }
         else
@@ -507,6 +536,22 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     public Task<IReadOnlyList<OpenRouterModel>> OpenRouterModelsAsync(CancellationToken cancellationToken) =>
         OpenRouterApi.TranscriptionModelsAsync(_http, cancellationToken);
 
+    // CancelAsync would post the linked token's callback after a queued
+    // startup continuation, allowing a new upload during quit.
+    /// <summary>Stop accepting work before closing any window that may save settings.</summary>
+    public void BeginTermination()
+    {
+        if (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        Coordinator.BeginTermination();
+        RetryQueue.BeginTermination();
+        _lifetime.Cancel();
+        Settings.Changed -= OnSettingsChanged;
+        _switchDrain.Dispose();
+    }
+
     /// <summary>Lets an in-flight recording reach the disk, then releases everything.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -514,15 +559,17 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         {
             return;
         }
-        Coordinator.BeginTermination();
-        Settings.Changed -= OnSettingsChanged;
+        BeginTermination();
         ModelDownloads.CancelAll();
-        await _lifetime.CancelAsync();
-        _switchDrain.Dispose();
         _retentionTimer?.Dispose();
+        await Coordinator.PrepareForTerminationAsync();
+        // Keep ownership through any disk work that was already running.
+        if (_startupFinished is { } startup)
+        {
+            await startup.Task;
+        }
         _workstation.Dispose();
         Hook.Dispose();
-        await Coordinator.PrepareForTerminationAsync();
         Coordinator.Dispose();
         RetryQueue.Dispose();
         _speechRuntime.Dispose();
@@ -539,23 +586,46 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
         _detectorGate.Dispose();
     }
 
+    /// <summary>Resolve the user's selected destination before capture, recovery or a History action.</summary>
+    public TranscriptionSelection CaptureSelection()
+    {
+        var settings = Settings.Current;
+        return TranscriptionSelection.Capture(settings,
+            settings.TranscriptionProvider == TranscriptionProvider.Gguf ? Imported : [],
+            DictationLanguages.System(), () => Settings.Current, _credentials.Version);
+    }
+
+    private string? ReadKey(SecretAccount account)
+    {
+        try
+        {
+            return Secrets.Read(account);
+        }
+        catch (Win32Exception error)
+        {
+            // CredReadW (Microsoft Learn, 2026-12-30). Missing returns null
+            // in the adapter. Other failures do not mean the key is invalid.
+            throw new TranscriptionException(TranscriptionErrorKind.RetryManually, innerException: error);
+        }
+    }
+
     private RoutingTranscriptionService BuildTranscription(ILoggerFactory loggers, TimeProvider time, FileLayoutRoot models)
     {
         // The reachability goes to every client: it is what tells a host that
         // does not resolve from a network that is not there (HttpTransport.Map).
-        var gemini = new GeminiClient(_http, () => Secrets.Read(SecretAccount.Gemini), time, loggers.CreateLogger<GeminiClient>(), _network);
+        var gemini = new GeminiClient(_http, () => ReadKey(SecretAccount.Gemini), time, loggers.CreateLogger<GeminiClient>(), _network);
         var cleanup = new GeminiCleanupPass(gemini, Dictionary, Settings, time, loggers.CreateLogger<GeminiCleanupPass>());
         // FLAC for Gemini, as on macOS: half the bytes, and ten minutes fit inline.
         var geminiService = new GeminiTranscriptionService(
             gemini, cleanup, Settings, Dictionary, new FlacEncoder(), time, loggers.CreateLogger<GeminiTranscriptionService>());
-        // Keys, the model pinned in Advanced, the Azure resource and the Smart
-        // switch are all read per request, so a change applies at once.
-        Func<string?> Key(SecretAccount account) => () => Secrets.Read(account);
+        // ForRequest freezes choices before encoding. A credential is read
+        // only at dispatch, after the destination has been resolved.
+        Func<string?> Key(SecretAccount account) => () => ReadKey(account);
         Func<string?> Pinned(TranscriptionProvider provider) => () => Settings.Current.ModelOverride(provider);
         bool Clean() => Settings.Current.SmartTranscription;
         SpokenLanguages Languages() => new(Settings.Current.SpokenLanguageCodes);
         EngineTranscriptionService Service(ITranscriptionEngine engine, IAudioEncoder encoder) => new(
-            engine, encoder, cleanup, Settings, Dictionary, () => Secrets.Has(SecretAccount.Gemini), time,
+            engine, encoder, cleanup, Settings, Dictionary, () => HasKeyOrUnknown(SecretAccount.Gemini), time,
             loggers.CreateLogger<EngineTranscriptionService>());
 
         var flac = new FlacEncoder();
@@ -639,12 +709,14 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
     /// Locked or going to sleep: the recording ends now rather than behind the
     /// lock screen, and the hook is renewed, since the secure desktop takes
     /// the keyboard and the dictation key's release may never reach it.
-    /// Raised on the watcher's thread.
+    /// Raised on the watcher's thread. The lock is posted first: the refresh
+    /// runs on the hook thread and can post the repaired release at once, and
+    /// that release must not finalize ahead of the copy-only stop.
     /// </summary>
     private void OnWorkstationLeft(object? sender, EventArgs e)
     {
-        Hook.Refresh();
         _owner.Post(_ => Coordinator.WorkstationLocked(), null);
+        Hook.Refresh();
     }
 
     /// <summary>
@@ -672,28 +744,59 @@ public sealed partial class WhisperJotServices : IAsyncDisposable
 
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)
     {
-        Hook.SetKey(e.Settings.HotkeyKey);
-        Hook.SetDoubleTapLock(e.Settings.DoubleTapLock);
-        if (Interlocked.Exchange(ref _retentionDays, e.Settings.AudioRetentionDays) != e.Settings.AudioRetentionDays)
+        // The tone pass can change settings on a worker. Serialize effects on
+        // the owner and read there, since callbacks can arrive out of order.
+        // Microsoft SynchronizationContext.Post (.NET 10, 2026-12-30).
+        if (SynchronizationContext.Current == _owner)
+        {
+            ApplySettings();
+        }
+        else
+        {
+            _owner.Post(_ => ApplySettings(), null);
+        }
+    }
+
+    private void ApplySettings()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        var before = _lastSettings;
+        var current = Settings.Current;
+        if (ReferenceEquals(before, current))
+        {
+            return;
+        }
+        _lastSettings = current;
+        if (before.HotkeyKey != current.HotkeyKey)
+        {
+            Hook.SetKey(current.HotkeyKey);
+        }
+        if (before.DoubleTapLock != current.DoubleTapLock)
+        {
+            Hook.SetDoubleTapLock(current.DoubleTapLock);
+        }
+        if (before.AudioRetentionDays != current.AudioRetentionDays)
         {
             PurgeExpiredAudio();
         }
-        var before = Interlocked.Exchange(ref _lastSettings, e.Settings);
-        if (before.LocalModelIdleMinutes != e.Settings.LocalModelIdleMinutes)
+        if (before.LocalModelIdleMinutes != current.LocalModelIdleMinutes)
         {
             _speechRuntime.IdleChanged();
         }
-        if (LocalModels.LoadsDifferently(before, e.Settings))
+        if (LocalModels.LoadsDifferently(before, current))
         {
             // Not for every switch: a model let go while idle is not loaded again by turning sounds off.
-            PrewarmIfChosen(e.Settings);
+            PrewarmIfChosen(current);
         }
-        if (before.TranscriptionProvider != e.Settings.TranscriptionProvider)
+        if (before.TranscriptionProvider != current.TranscriptionProvider)
         {
             _switchDrain.ServiceChanged();
         }
-        else if (DrainTriggerRules.ForConfigChange(before, e.Settings) is { } trigger
-            && IsServiceReadyOrUnknown(e.Settings.TranscriptionProvider))
+        else if (DrainTriggerRules.ForConfigChange(before, current) is { } trigger
+            && IsServiceReadyOrUnknown(current.TranscriptionProvider))
         {
             // (A local model still to be downloaded drains when it arrives.)
             // Rows waiting on the service's model or endpoint: this is what they waited for.

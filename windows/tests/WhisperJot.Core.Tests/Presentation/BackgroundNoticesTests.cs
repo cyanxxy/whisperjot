@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using WhisperJot.Core.Presentation;
+using WhisperJot.Core.Session;
 using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Presentation;
@@ -24,6 +25,34 @@ public sealed class BackgroundNoticesTests
     {
         Assert.Contains("API key", BackgroundNotices.Blocked(TranscriptionErrorKind.Auth).Text, StringComparison.Ordinal);
         Assert.Contains("tomorrow", BackgroundNotices.Blocked(TranscriptionErrorKind.RateLimitedDaily).Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(TranscriptionErrorKind.AccountAction, "account")]
+    [InlineData(TranscriptionErrorKind.RetryManually, "retry from History")]
+    public void Only_a_daily_limit_mentions_tomorrow(TranscriptionErrorKind kind, string instruction)
+    {
+        var message = BackgroundNotices.Blocked(kind).Text;
+        Assert.Contains(instruction, message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("tomorrow", message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Distinct_missing_words_warnings_precede_the_newest_background_result()
+    {
+        var queue = new HeldBackgroundNotice();
+        var gap = BackgroundNotices.WordsMissing(MissingWords.MicrophoneDroppedOut);
+        var partial = BackgroundNotices.WordsMissing(MissingWords.ModelStoppedEarly);
+        queue.Offer(BackgroundTopic.Partial, gap, pillIsFree: false);
+        queue.Offer(BackgroundTopic.Recovered, BackgroundNotices.Recovered(false), pillIsFree: false);
+        queue.Offer(BackgroundTopic.Partial, partial, pillIsFree: false);
+        queue.Offer(BackgroundTopic.Partial, gap, pillIsFree: false);
+        queue.TranscriptionSucceeded();
+
+        Assert.Equal(gap, queue.Offer(BackgroundTopic.Drained, BackgroundNotices.Drained(1), pillIsFree: true));
+        Assert.Equal(partial, queue.TakeHeld());
+        Assert.Equal(BackgroundNotices.Drained(1), queue.TakeHeld());
+        Assert.Null(queue.TakeHeld());
     }
 
     [Fact]

@@ -26,16 +26,17 @@ test processes can see each other's temporary Dictionary entries.
 
 **The original run recorded 96 findings and 15 conditional risks across both platforms.**
 The table and case descriptions below preserve that baseline. For the fixes
-checked since then, see the [GitHub issue checks](#github-issue-checks) and
-[macOS priority fixes](#macos-priority-fixes).
-The full verification command still exits unsuccessfully for open cases. Regular test runs omit
-the explicit failure cases and generated traces.
+checked since then, see the [GitHub issue checks](#github-issue-checks),
+[macOS priority fixes](#macos-priority-fixes) and
+[Windows reliability changes](../docs/design/windows/README.md).
+The table records the original observations. Regular test runs omit
+explicit fault cases and generated traces.
 
 Counts group reproductions of the same behavior across platforms.
 Several tests can demonstrate one finding. The conditional risks are
 listed separately below the table.
 
-| Area | Count | Open findings |
+| Area | Count | Original findings |
 | --- | ---: | --- |
 | [Settings during use](preferences/README.md) | 5 | On both platforms, an old cleanup can delete newer audio and a pending tap can lock after a settings change. Windows can apply a stale notification, replay a disabled switch incorrectly or confirm an incomplete Advanced save. |
 | [Startup and settings](startup/README.md) | 3 | Windows can route a new dictation to Gemini when settings cannot be read. Replaying a deferred Dictionary addition can change its ID and lose later edits. Mac migration can leave recordings in the previous folder after a transient move failure. |

@@ -22,6 +22,13 @@ using WhisperJot.Core.Transcription.Gguf;
 
 namespace WhisperJot.Core.Settings;
 
+/// <summary>One committed change to a <see cref="JsonDocumentFile{T}"/>.</summary>
+/// <param name="Before">The document before the change.</param>
+/// <param name="After">The document after it (the same instance when nothing changed).</param>
+/// <param name="Saved">Whether the file now holds <paramref name="After"/> or a later document, read back as written.</param>
+internal readonly record struct DocumentChange<T>(T Before, T After, bool Saved)
+    where T : class;
+
 /// <summary>
 /// One immutable document kept in memory and mirrored to a JSON file. Updates
 /// swap the value atomically (compare-and-swap), so readers never see a torn
@@ -31,14 +38,22 @@ namespace WhisperJot.Core.Settings;
 internal sealed class JsonDocumentFile<T> : IDisposable
     where T : class
 {
+    /// <summary>A document and its place in commit order, swapped as one.</summary>
+    private sealed record Entry(T Value, long Version);
+
     private readonly string _path;
     private readonly bool _quarantineCorrupt;
     private readonly JsonTypeInfo<T> _typeInfo;
     private readonly Func<T> _defaults;
+    private readonly Func<T, T, T?>? _reconcile;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
-    private T _current;
+    private Entry _current;
+
+    // The latest version the file is known to hold, written and read back
+    // (or loaded). Written under _writeGate; read anywhere.
+    private long _savedVersion;
 
     // The file exists but could not be read (a scanner or backup agent held it,
     // a permission, a cloud file not yet hydrated). Its contents are unknown,
@@ -52,42 +67,61 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     private readonly List<Func<T, T>> _unwrittenChanges = [];
 
     public JsonDocumentFile(string path, JsonTypeInfo<T> typeInfo, Func<T> defaults, ILogger logger, TimeProvider time,
-        bool quarantineCorrupt = true)
+        bool quarantineCorrupt = true, Func<T, T, T?>? reconcile = null)
     {
         _path = Path.GetFullPath(path);
         _quarantineCorrupt = quarantineCorrupt;
         _typeInfo = typeInfo;
         _defaults = defaults;
+        _reconcile = reconcile;
         _logger = logger;
         _time = time;
-        (_current, _diskUnread) = Load();
+        var (value, unread) = Load();
+        _current = new Entry(value, 0);
+        _diskUnread = unread;
+        _savedVersion = unread ? -1 : 0;
     }
 
     public bool TryReload() => !_diskUnread || UpdateWhileUnread(static value => value) is null;
 
-    public T Current => Volatile.Read(ref _current);
+    public T Current => Volatile.Read(ref _current).Value;
 
     /// <summary>Applies <paramref name="change"/> and persists; returns the value before and after.</summary>
     public (T Before, T After) Update(Func<T, T> change)
     {
+        var committed = Commit(change);
+        return (committed.Before, committed.After);
+    }
+
+    /// <summary>
+    /// Like <see cref="Update"/>, also reporting whether the write succeeded.
+    /// A failed write leaves the change in memory for the next save.
+    /// </summary>
+    public DocumentChange<T> Commit(Func<T, T> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
         if (_diskUnread && UpdateWhileUnread(change) is { } held)
         {
             return held;
         }
-        T before, after;
+        Entry before, after;
         do
         {
             before = Volatile.Read(ref _current);
-            after = change(before);
-            if (ReferenceEquals(before, after))
+            var value = change(before.Value);
+            if (ReferenceEquals(before.Value, value))
             {
-                return (before, after);
+                return new(before.Value, value, IsSaved(before.Version));
             }
+            after = new Entry(value, before.Version + 1);
         }
         while (!ReferenceEquals(Interlocked.CompareExchange(ref _current, after, before), before));
-        Persist();
-        return (before, after);
+        return new(before.Value, after.Value, Persist(after.Version));
     }
+
+    /// <summary>Writes the document now unless the file already holds it.</summary>
+    /// <returns>Whether the file holds the document now, read back as written.</returns>
+    public bool Save() => TryReload() && Persist(Volatile.Read(ref _current).Version);
 
     public void Dispose() => _writeGate.Dispose();
 
@@ -97,7 +131,7 @@ internal sealed class JsonDocumentFile<T> : IDisposable
     /// what the file holds and the caller carries on as usual (null), so
     /// neither the user's document nor the changes made meanwhile are lost.
     /// </summary>
-    private (T Before, T After)? UpdateWhileUnread(Func<T, T> change)
+    private DocumentChange<T>? UpdateWhileUnread(Func<T, T> change)
     {
         _writeGate.Wait();
         try
@@ -107,32 +141,49 @@ internal sealed class JsonDocumentFile<T> : IDisposable
                 return null;
             }
             var (loaded, unread) = Load();
+            var replayed = _unwrittenChanges.Count > 0;
+            if (!unread && replayed)
+            {
+                foreach (var kept in _unwrittenChanges)
+                {
+                    loaded = kept(loaded);
+                }
+                if (_reconcile is not null)
+                {
+                    // A replay can skip a provisional row whose term was
+                    // already on disk. Keep unresolved edits available.
+                    var merged = _reconcile(loaded, Current);
+                    unread = merged is null;
+                    loaded = merged ?? loaded;
+                }
+            }
             if (unread)
             {
                 var before = Volatile.Read(ref _current);
-                var after = change(before);
-                if (!ReferenceEquals(before, after))
+                var after = change(before.Value);
+                if (ReferenceEquals(before.Value, after))
                 {
-                    _unwrittenChanges.Add(change);
-                    Volatile.Write(ref _current, after);
-                    _logger.DocumentWriteWithheld(Path.GetFileName(_path));
+                    return new(before.Value, after, false);
                 }
-                return (before, after);
+                _unwrittenChanges.Add(change);
+                Volatile.Write(ref _current, new Entry(after, before.Version + 1));
+                _logger.DocumentWriteWithheld(Path.GetFileName(_path));
+                return new(before.Value, after, false);
             }
-            foreach (var kept in _unwrittenChanges)
-            {
-                loaded = kept(loaded);
-            }
-            var replayed = _unwrittenChanges.Count > 0;
             _unwrittenChanges.Clear();
             // The value goes in before the flag clears, so an update that sees
             // the flag clear works on the replayed document, never the stand-in.
-            Volatile.Write(ref _current, loaded);
+            var reloaded = new Entry(loaded, Volatile.Read(ref _current).Version + 1);
+            Volatile.Write(ref _current, reloaded);
             _diskUnread = false;
             if (replayed)
             {
                 // The operation that reopened the file can itself be a no-op.
                 PersistCurrent();
+            }
+            else
+            {
+                Volatile.Write(ref _savedVersion, reloaded.Version);
             }
             return null;
         }
@@ -142,12 +193,19 @@ internal sealed class JsonDocumentFile<T> : IDisposable
         }
     }
 
-    private void Persist()
+    private bool IsSaved(long version) => Volatile.Read(ref _savedVersion) >= version;
+
+    /// <summary>Writes the latest document unless one at or past <paramref name="version"/> is already on disk.</summary>
+    private bool Persist(long version)
     {
         _writeGate.Wait();
         try
         {
-            PersistCurrent();
+            if (!IsSaved(version))
+            {
+                PersistCurrent();
+            }
+            return IsSaved(version);
         }
         finally
         {
@@ -165,7 +223,15 @@ internal sealed class JsonDocumentFile<T> : IDisposable
             {
                 Directory.CreateDirectory(directory);
             }
-            AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(latest, _typeInfo));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(latest.Value, _typeInfo);
+            AtomicFile.Write(_path, bytes);
+            // A sync client or another writer can replace the file under us;
+            // only what reads back counts as saved (Microsoft File.ReadAllBytes, 2026-12-30).
+            if (!File.ReadAllBytes(_path).AsSpan().SequenceEqual(bytes))
+            {
+                throw new IOException("The file did not read back as written.");
+            }
+            Volatile.Write(ref _savedVersion, latest.Version);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

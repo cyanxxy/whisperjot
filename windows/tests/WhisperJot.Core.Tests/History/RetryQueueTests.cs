@@ -27,6 +27,51 @@ public sealed class RetryQueueTests : RetryFixture
     private static TranscriptionException Error(TranscriptionErrorKind kind, string? detail = null, string? model = null) =>
         new(kind, detail, model);
 
+    [Theory]
+    [InlineData(TranscriptionErrorKind.Offline, RetryOutcome.Offline)]
+    [InlineData(TranscriptionErrorKind.RateLimitedTransient, RetryOutcome.FailedKeptText)]
+    public async Task Failed_manual_retry_preserves_words_saved_only_in_the_index(
+        TranscriptionErrorKind error, RetryOutcome expected)
+    {
+        var folder = MakeRow(SessionStatus.QueuedForRetry, "offline");
+        var blocked = Directory.CreateDirectory(FileLayout.MetaJson(folder) + ".tmp");
+        using var queue = MakeQueue();
+        var token = TestContext.Current.CancellationToken;
+        await queue.DrainAsync(cancellationToken: token);
+        var visible = Assert.Single(Store.Records());
+        Assert.Equal("Hello.", visible.DisplayText);
+        Assert.Null(Meta(folder).RawTranscript);
+        blocked.Delete();
+
+        Stub.Answer(folder, Throws(Error(error)));
+        Assert.Equal(expected, await queue.RetrySingleAsync(visible, token));
+        Assert.Equal("Hello.", Assert.Single(Store.Records()).DisplayText);
+        Store.Reindex();
+        Assert.Equal("Hello.", Meta(folder).CleanedTranscript);
+        Assert.Equal(SessionStatus.Recovered, Meta(folder).Status);
+    }
+
+    [Theory]
+    [InlineData(true, RetryOutcome.FailedKeptText, "Hello.")]
+    [InlineData(false, RetryOutcome.Recovered, "Replacement.")]
+    public async Task Only_a_complete_retry_can_replace_a_complete_index_only_transcript(
+        bool partial, RetryOutcome expected, string displayed)
+    {
+        var folder = MakeRow(SessionStatus.QueuedForRetry, "offline");
+        var blocked = Directory.CreateDirectory(FileLayout.MetaJson(folder) + ".tmp");
+        using var queue = MakeQueue();
+        var token = TestContext.Current.CancellationToken;
+        await queue.DrainAsync(cancellationToken: token);
+        Assert.Null(Meta(folder).RawTranscript);
+        blocked.Delete();
+
+        Stub.Answer(folder, () => new TranscriptionResult("replacement", "Replacement.", "test", partial));
+        Assert.Equal(expected, await queue.RetrySingleAsync(Assert.Single(Store.Records()), token));
+        Store.Reindex();
+        Assert.Equal(displayed, Meta(folder).CleanedTranscript);
+        Assert.Equal(displayed, Assert.Single(Store.Records()).DisplayText);
+    }
+
     [Fact]
     public async Task Switching_service_stops_the_current_drain()
     {
@@ -513,7 +558,7 @@ public sealed class RetryQueueTests : RetryFixture
     }
 
     [Fact]
-    public async Task Manual_retry_of_an_interruption_hitting_auth_becomes_key_retryable()
+    public async Task Manual_retry_of_an_older_interruption_hitting_auth_stays_manual()
     {
         var row = MakeRow(SessionStatus.QueuedForRetry, "recovered");
         Stub.Answer(row, Throws(Error(TranscriptionErrorKind.Auth)));
@@ -521,8 +566,10 @@ public sealed class RetryQueueTests : RetryFixture
 
         Assert.Equal(RetryOutcome.Blocked, await queue.RetrySingleAsync(Record(row), TestContext.Current.CancellationToken));
 
-        Assert.Equal("auth", Meta(row).ErrorCode);
-        Assert.Contains(Store.RetryableRecords(["auth"]), r => PathEquals(r.Folder, row));
+        Assert.Equal(RecoveryTriage.RecoveredCode, Meta(row).ErrorCode);
+        Assert.DoesNotContain(Store.RetryableRecords(["auth"]), r => PathEquals(r.Folder, row));
+        await queue.DrainAsync(DrainTrigger.ApiKeyChanged, TestContext.Current.CancellationToken);
+        Assert.Equal(1, Stub.CallCount);
     }
 
     [Fact]
@@ -842,6 +889,27 @@ public sealed class RecoveryScannerTests : RetryFixture
         await Scanner().ScanAndRecoverAsync(TestContext.Current.CancellationToken);
         Assert.Equal(0, Stub.CallCount);
         Assert.Equal("recovered", Meta(row).ErrorCode);
+    }
+
+    [Fact]
+    public async Task An_inaccessible_older_interruption_stays_manual_after_restart()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var older = MakeRow(SessionStatus.Recording, ageSeconds: 100);
+        var newest = MakeRow(SessionStatus.Recording, ageSeconds: 10);
+        var first = new RecoveryScanner(Store, Stub, () => RetentionDays, () => Chosen)
+        {
+            AudioAvailable = folder => folder == older ? null : FileLayout.HasAudio(folder),
+        };
+        await first.ScanAndRecoverAsync(token);
+        Assert.Equal(SessionStatus.Recovered, Meta(newest).Status);
+        Assert.Equal(RecoveryTriage.RecoveredCode, Meta(older).ErrorCode);
+        await Scanner().ScanAndRecoverAsync(token);
+        using var queue = MakeQueue();
+        await queue.StartAsync(token);
+        Assert.Equal(1, Stub.CallCount);
+        Assert.Equal(SessionStatus.QueuedForRetry, Meta(older).Status);
+        Assert.True(FileLayout.HasAudio(older));
     }
 
     [Fact]

@@ -16,6 +16,7 @@ using System.Globalization;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Presentation;
 using WhisperJot.Core.Settings;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Presentation;
 
@@ -24,7 +25,7 @@ public sealed class HistoryRowPresenterTests
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
 
     private static DictationRecord Row(SessionStatus status, string? transcript = null, string? code = null, TimeSpan? age = null) => new(
-        Id: "id", Folder: "folder", StartedAt: Now - (age ?? TimeSpan.FromMinutes(1)), Status: status,
+        Id: DictationRecord.RecordId(Guid.Empty), Folder: "folder", StartedAt: Now - (age ?? TimeSpan.FromMinutes(1)), Status: status,
         TargetAppName: null, TargetProcessName: null, DurationSeconds: 3, RawTranscript: transcript,
         CleanedTranscript: transcript, ErrorCode: code, ErrorMessage: null, PipelineSeconds: null);
 
@@ -109,7 +110,12 @@ public sealed class HistoryRowPresenterTests
     [InlineData(SessionStatus.Failed, "bad_request", TranscriptionProvider.OpenAI, "Couldn't process this one")]
     public void A_row_waiting_for_another_service_says_which(SessionStatus status, string code, TranscriptionProvider chosen, string line)
     {
-        var view = HistoryRowPresenter.For(Row(status, code: code), audioExists: true, Now, TranscriptionProvider.Parakeet.StableId(), chosen);
+        var meta = new SessionMeta
+        {
+            Id = Guid.Empty, StartedAt = Now, Status = status, ErrorCode = code, Provider = TranscriptionProvider.Parakeet.StableId(),
+        };
+        var selection = TranscriptionSelection.Capture(new SettingsSnapshot { TranscriptionProvider = chosen });
+        var view = HistoryRowPresenter.For(Row(status, code: code), audioExists: true, Now, meta, selection);
         Assert.Equal(line, view.Status);
     }
 
@@ -142,5 +148,47 @@ public sealed class HistoryRowPresenterTests
     {
         Assert.Equal("Cancelled recording — audio deleted by your retention setting",
             HistoryRowPresenter.For(Row(SessionStatus.Cancelled), audioExists: false, Now).Status);
+    }
+
+    [Theory]
+    [InlineData("auth", SessionStatus.Failed)]
+    [InlineData("quota", SessionStatus.Failed)]
+    [InlineData("retry_after", SessionStatus.Failed)]
+    [InlineData("offline", SessionStatus.QueuedForRetry)]
+    [InlineData("waiting_model", SessionStatus.QueuedForRetry)]
+    public void Every_automatic_claim_checks_the_bound_destination_and_recording(string code, SessionStatus status)
+    {
+        var selection = TranscriptionSelection.Capture(new SettingsSnapshot { TranscriptionProvider = TranscriptionProvider.OpenRouter });
+        var row = Row(status, code: code);
+        var meta = new SessionMeta { Id = Guid.Empty, StartedAt = Now, Status = status, ErrorCode = code }.Bind(selection);
+        HistoryRowView View(SessionMeta? saved, bool? audio = true) => HistoryRowPresenter.For(row, audio, Now, saved, selection);
+
+        Assert.Contains("retries", View(meta).Status, StringComparison.Ordinal);
+        Assert.Contains("Waiting for another-model", View(meta with { RequestedModel = "another-model" }).Status, StringComparison.Ordinal);
+        Assert.Contains("original endpoint", View(meta with { EndpointId = "other" }).Status, StringComparison.Ordinal);
+        Assert.Contains("Original service unavailable", View(meta with { Provider = "unknown" }).Status, StringComparison.Ordinal);
+        Assert.Equal("Recording details unavailable", View(null).Status);
+        Assert.Equal("Recording details unavailable", View(meta with { Id = Guid.NewGuid() }).Status);
+        Assert.Equal("Recording details unavailable", View(meta with { ErrorCode = "recovered" }).Status);
+        Assert.StartsWith("Automatic retries stopped", View(meta with { RetryAttempts = RetryQueue.MaxAttempts }).Status, StringComparison.Ordinal);
+        Assert.StartsWith("Automatic retries stopped", View(meta with { FirstRetryAt = Now - RetryQueue.RetryWindow }).Status, StringComparison.Ordinal);
+        Assert.StartsWith("Retry eligible from", View(meta with { RetryNotBefore = Now.AddMinutes(2) }).Status, StringComparison.Ordinal);
+        Assert.Contains("retries", View(meta with { RetryNotBefore = Now }).Status, StringComparison.Ordinal);
+        Assert.Equal("Audio unavailable", View(meta, false).Status);
+        Assert.Equal("Audio unavailable", View(meta, null).Status);
+        Assert.False(View(meta, null).CanRetry);
+        Assert.False(View(meta, false).CanRetry);
+    }
+
+    [Theory]
+    [InlineData("manual_retry", "service settings")]
+    [InlineData("account_action", "account access or credits")]
+    public void Instructions_for_manual_action_require_audio(string code, string reason)
+    {
+        var row = Row(SessionStatus.Failed, code: code);
+        var line = HistoryRowPresenter.For(row, true, Now).Status;
+        Assert.Contains(reason, line, StringComparison.Ordinal);
+        Assert.Contains("press Retry", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("Retry", HistoryRowPresenter.For(row, false, Now).Status, StringComparison.Ordinal);
     }
 }

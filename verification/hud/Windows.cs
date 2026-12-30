@@ -22,28 +22,42 @@ using WhisperJot.Core.Transcription;
 
 public sealed class DisplayTests
 {
-    // Microsoft DispatcherQueueTimer reference, reviewed 2026-12-26.
+    // Microsoft DispatcherQueueTimer reference, reviewed 2026-12-30.
     // The test chooses each tick explicitly. Stopped timers stay stopped.
-    private sealed class DispatcherQueueTimer
+    // IsRepeating defaults to true; a one-shot ticks once after Interval;
+    // a new Interval restarts a running timer. FireIfDue delivers a tick
+    // only once Interval has passed on the scripted clock since Start.
+    private sealed class DispatcherQueueTimer(TimeProvider clock)
     {
+        private TimeSpan _interval;
+        private DateTimeOffset _due;
         public event EventHandler? Tick;
         public bool IsRepeating { get; set; } = true;
-        public TimeSpan Interval { get; set; }
+        public TimeSpan Interval
+        {
+            get => _interval;
+            set { _interval = value; if (Running) { Start(); } }
+        }
         internal bool Running { get; private set; }
-        public void Start() => Running = true;
+        public void Start() { Running = true; _due = clock.GetUtcNow() + _interval; }
         public void Stop() => Running = false;
         public void Fire()
         {
             if (!Running) { return; }
             if (!IsRepeating) { Stop(); }
+            else { _due = clock.GetUtcNow() + _interval; }
             Tick?.Invoke(this, EventArgs.Empty);
+        }
+        public void FireIfDue()
+        {
+            if (Running && clock.GetUtcNow() >= _due) { Fire(); }
         }
     }
 
-    private sealed class Dispatcher
+    private sealed class Dispatcher(TimeProvider clock)
     {
         private readonly Queue<Action> _actions = [];
-        internal DispatcherQueueTimer CreateTimer() => new();
+        internal DispatcherQueueTimer CreateTimer() => new(clock);
         internal void TryEnqueue(Action callback) => _actions.Enqueue(callback);
         internal void Drain() { while (_actions.TryDequeue(out var a)) { a(); } }
     }
@@ -121,7 +135,7 @@ public sealed class DisplayTests
         private readonly DictationCoordinator _coordinator;
         private readonly PillPresenter _presenter = new(() => "local", () => true, () => "Ctrl");
         private readonly FakeTimeProvider _clock;
-        private readonly Dispatcher DispatcherQueue = new();
+        private readonly Dispatcher DispatcherQueue;
         private readonly Compositor Motion = new();
         private Compositor CompositionTarget => Motion;
         private readonly WindowSpy OverlayWindow = new();
@@ -131,6 +145,7 @@ public sealed class DisplayTests
         internal Window(CoordinatorHarness h, bool animations, bool idle)
         {
             _clock = h.Time;
+            DispatcherQueue = new(h.Time);
             _coordinator = h.Coordinator;
             _services = new Services(h.Coordinator) { ShowIdleIndicator = idle };
             Motion.Enabled = animations;
@@ -145,8 +160,15 @@ public sealed class DisplayTests
 
         internal void Tap() => OnTapped(this, new TappedRoutedEventArgs());
         internal void Flush() => DispatcherQueue.Drain();
-        internal void Tick() { _meterTimer.Fire(); CompositionTarget.Frame(); }
+        internal void Tick()
+        {
+            _meterTimer.Fire();
+            _statusTimer.FireIfDue();
+            CompositionTarget.Frame();
+        }
         internal void Dismiss() => _dismissTimer.Fire();
+        internal void LateStatusTick() => UpdateStatus();
+        internal void LateDismissal() => Rest();
         internal void SetIdle(bool show)
         {
             _services.ShowIdleIndicator = show;
@@ -209,6 +231,7 @@ public sealed class DisplayTests
             if (secondLock) { h.Handle(HotkeyIntent.LockIn); }
             h.Pump();
             p.Dismiss();
+            p.LateDismissal();
             Assert.False(p.Dismissing);
             Assert.Equal(secondLock ? PillKind.ListeningLocked : PillKind.Listening, p.Kind);
             Assert.Equal(animate, p.MeterRunning);
@@ -308,6 +331,51 @@ public sealed class DisplayTests
             h.Pump();
         }
         Assert.True(missing == 0, $"no change after the slow deadline in {missing}/4 transcriptions");
+    }
+
+    [Fact]
+    public void A_slow_message_survives_the_next_stage_and_resets_for_the_next_wait()
+    {
+        var wrong = new List<string>();
+        foreach (bool animate in new[] { false, true })
+        foreach (bool locked in new[] { false, true })
+        {
+            using var h = new CoordinatorHarness();
+            h.Capture.StopDelay = TimeoutPolicy.SlowStateUI + TimeSpan.FromSeconds(1);
+            h.Transcription.Delay = TimeSpan.FromSeconds(15);
+            var p = new Window(h, animate, true);
+            Start(h, p, locked);
+            h.Handle(HotkeyIntent.Finalize);
+            h.Pump();
+            p.Tick();
+            Assert.IsType<DictationState.Finalizing>(h.State);
+            var waits = new List<string> { p.Status };
+            h.Elapse(TimeoutPolicy.SlowStateUI - TimeSpan.FromMilliseconds(100));
+            p.Tick();
+            waits.Add(p.Status);
+            h.Elapse(TimeSpan.FromMilliseconds(200));
+            p.Tick();
+            Assert.IsType<DictationState.Finalizing>(h.State);
+            waits.Add(p.Status);
+            h.WaitUntil(() => h.State is DictationState.Transcribing);
+            Assert.IsType<DictationState.Transcribing>(h.State);
+            p.Tick();
+            waits.Add(p.Status);
+            h.Handle(HotkeyIntent.Cancel);
+            h.Pump();
+            h.Capture = new(h.Time);
+            Start(h, p, locked);
+            h.Handle(HotkeyIntent.Finalize);
+            h.WaitUntil(() => h.State is DictationState.Transcribing);
+            p.Tick();
+            p.LateStatusTick();
+            waits.Add(p.Status);
+            string[] expected = ["Transcribing…", "Transcribing…", "Still working…", "Still working…", "Transcribing…"];
+            if (!waits.SequenceEqual(expected)) { wrong.Add($"motion={animate}, locked={locked}: {string.Join(" → ", waits)}"); }
+            h.Handle(HotkeyIntent.Cancel);
+            h.Pump();
+        }
+        Assert.True(wrong.Count == 0, $"slow status wrong in {wrong.Count}/4 waits. " + string.Join(" | ", wrong));
     }
 
     [Fact]

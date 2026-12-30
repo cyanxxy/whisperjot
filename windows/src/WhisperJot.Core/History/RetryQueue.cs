@@ -183,6 +183,7 @@ public sealed class RetryQueue : IDisposable
     private readonly ILogger _logger;
     private int _busy;
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly CancellationToken _stopping;
 
     /// <summary>Bit per <see cref="DrainTrigger"/> waiting to run.</summary>
     private int _pending;
@@ -190,6 +191,9 @@ public sealed class RetryQueue : IDisposable
     private int _lastStatus;
     private int _connectionGeneration;
     private readonly ConcurrentQueue<string> _lateArrivals = new();
+
+    /// <summary>Resolve the current destination once per row, before any work suspends.</summary>
+    public Func<TranscriptionSelection>? CurrentSelection { get; init; }
 
     /// <summary>Creates the queue and starts watching the network.</summary>
     /// <param name="store">The History index.</param>
@@ -219,6 +223,7 @@ public sealed class RetryQueue : IDisposable
         _audioRetentionDays = audioRetentionDays;
         _currentProvider = currentProvider;
         _time = time ?? TimeProvider.System;
+        _stopping = _lifetime.Token;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         _lastStatus = (int)network.Status;
         // Watching from creation, not from Start(): the app starts the queue only
@@ -310,7 +315,12 @@ public sealed class RetryQueue : IDisposable
     /// row, including ones with text (the user asks for a second opinion, not
     /// for the stored transcript back).
     /// </summary>
-    public async Task<RetryOutcome> RetrySingleAsync(DictationRecord record, CancellationToken cancellationToken = default)
+    public Task<RetryOutcome> RetrySingleAsync(DictationRecord record, CancellationToken cancellationToken = default) =>
+        RetrySingleAsync(record, CurrentSelection?.Invoke(), cancellationToken);
+
+    /// <summary>Use the exact choice the user just confirmed on the visible row.</summary>
+    public async Task<RetryOutcome> RetrySingleAsync(
+        DictationRecord record, TranscriptionSelection? selection, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         if (!TryEnter(cancellationToken))
@@ -319,12 +329,20 @@ public sealed class RetryQueue : IDisposable
         }
         try
         {
-            var provider = _currentProvider();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, cancellationToken);
+            var provider = selection?.Provider ?? _currentProvider();
             // History shows a row as soon as it has a transcript, while the
             // coordinator is still inserting it. A re-upload then races the
             // coordinator's own final meta write.
             return IsInFlight(record) ? RetryOutcome.InFlight
-                : await ProcessManualAsync(record, provider, cancellationToken).ConfigureAwait(false);
+                : await ProcessManualAsync(record, provider, selection, linked.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (_stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+            && error is OperationCanceledException or TranscriptionException)
+        {
+            // A provider can finish with its own failure after the folder
+            // has changed owners. It cannot change the new owner's row.
+            return RetryOutcome.Busy;
         }
         finally
         {
@@ -348,11 +366,20 @@ public sealed class RetryQueue : IDisposable
             && TimeZoneInfo.ConvertTime(last, zone).Date != TimeZoneInfo.ConvertTime(now, zone).Date;
     }
 
+    /// <summary>Close admission before asynchronous capture teardown and cancel outstanding sends.</summary>
+    public void BeginTermination()
+    {
+        if (!_stopping.IsCancellationRequested)
+        {
+            _lifetime.Cancel();
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
         _network.StatusChanged -= OnNetworkStatusChanged;
-        _lifetime.Cancel();
+        BeginTermination();
         _lifetime.Dispose();
     }
 
@@ -377,9 +404,10 @@ public sealed class RetryQueue : IDisposable
             {
                 // A new path can retry a connection failure in the same cycle.
                 // Null marks an unrelated failure, suppressed for the whole cycle.
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, cancellationToken);
                 var attempted = new Dictionary<string, int?>(StringComparer.Ordinal);
                 TranscriptionProvider? previous = null;
-                while (HasPending)
+                while (HasPending && !_stopping.IsCancellationRequested)
                 {
                     HashSet<string>? late = null;
                     while (_lateArrivals.TryDequeue(out var id))
@@ -394,8 +422,13 @@ public sealed class RetryQueue : IDisposable
                     }
                     previous = provider;
                     await RunDrainAsync(trigger ?? DrainTrigger.NetworkRestored, trigger is null ? late : null, provider,
-                        attempted, cancellationToken).ConfigureAwait(false);
+                        attempted, linked.Token).ConfigureAwait(false);
                 }
+            }
+            catch (Exception error) when (_stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                && error is OperationCanceledException or TranscriptionException)
+            {
+                return;
             }
             finally
             {
@@ -429,7 +462,11 @@ public sealed class RetryQueue : IDisposable
     {
         // "quota" rows are always fetched; ProcessQueued decides whether this
         // trigger or a new quota day lets them go.
-        var codes = new SortedSet<string>(trigger.FailedCodes(), StringComparer.Ordinal) { "quota" };
+        var codes = new SortedSet<string>(trigger.FailedCodes(), StringComparer.Ordinal) { "quota", "retry_after" };
+        if (trigger == DrainTrigger.ApiKeyChanged)
+        {
+            codes.Add("account_action");
+        }
         var retryable = _store.RetryableRecords(codes).Where(r => only is null || only.Contains(r.Id)).ToList();
         if (retryable.Count == 0)
         {
@@ -529,7 +566,14 @@ public sealed class RetryQueue : IDisposable
         }
         // A spent daily quota stays spent until the quota day turns over:
         // re-sending on every network flap just re-hits the wall.
-        if (meta is { Status: SessionStatus.Failed, ErrorCode: "quota" } && !trigger.MayLiftQuota()
+        if (meta.RetryNotBefore > _time.GetUtcNow())
+        {
+            return QueuedResult.Skipped;
+        }
+        // Every newly observed quota failure stamps LastRetryAt, even for
+        // providers without a configurable endpoint. Keep legacy launch behavior.
+        var mayLiftQuota = trigger == DrainTrigger.ApiKeyChanged || (trigger.MayLiftQuota() && meta.LastRetryAt is null);
+        if (meta is { Status: SessionStatus.Failed, ErrorCode: "quota" } && !mayLiftQuota
             && !IsNewQuotaDay(meta.LastRetryAt ?? meta.StartedAt, _time.GetUtcNow()))
         {
             return QueuedResult.Skipped;
@@ -538,7 +582,7 @@ public sealed class RetryQueue : IDisposable
         // purged): recover the words instead of dead-ending on missing audio.
         if (meta.RawTranscript is not null)
         {
-            var recovered = meta with { Status = SessionStatus.Recovered, ErrorCode = meta.IsPartial ? meta.ErrorCode : null };
+            var recovered = meta with { Status = SessionStatus.Recovered, ErrorCode = meta.TranscriptCode(meta.IsPartial) };
             if (!_store.Persist(recovered, folder))
             {
                 return QueuedResult.Skipped;
@@ -546,14 +590,22 @@ public sealed class RetryQueue : IDisposable
             _store.PurgeIfOwned(recovered, folder, _audioRetentionDays());
             return QueuedResult.Recovered;
         }
-        if (!File.Exists(FileLayout.AudioPcm(folder)))
+        var audio = FileLayout.HasAudio(folder);
+        if (audio is null)
+        {
+            return QueuedResult.Skipped;
+        }
+        if (audio == false)
         {
             Fail(meta, folder, "audio_purged", null);
             return QueuedResult.Failed;
         }
         // Waits, promise intact, for the service it was made for; Retry in
         // History sends it to the one chosen now.
-        if (!meta.MayGoTo(provider) || _currentProvider() != provider)
+        var selection = CurrentSelection?.Invoke();
+        if (!meta.MayGoTo(provider) || _currentProvider() != provider
+            || (selection is not null && (selection.Provider != provider || !meta.MayGoTo(selection)))
+            || (selection is null && (meta.RequestedModel is not null || meta.EndpointId is not null)))
         {
             SwitchDrain?.Skipped(meta.Provider);
             return QueuedResult.Skipped;
@@ -567,7 +619,7 @@ public sealed class RetryQueue : IDisposable
         var generation = ConnectionGeneration;
         try
         {
-            var transcribed = await TranscribeAsync(meta, folder, provider, cancellationToken).ConfigureAwait(false);
+            var transcribed = await TranscribeAsync(meta, folder, provider, selection, cancellationToken).ConfigureAwait(false);
             return Finish(transcribed, folder) ? QueuedResult.Recovered : QueuedResult.Skipped;
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
@@ -577,11 +629,20 @@ public sealed class RetryQueue : IDisposable
                 case RetryDisposition.Offline:
                     return QueuedResult.Offline;
                 case RetryDisposition.Throttled:
+                    if (error is TranscriptionException { RetryNotBefore: { } date })
+                    {
+                        SaveWait(meta, folder, "retry_after", date, ((TranscriptionException)error).Detail);
+                    }
                     return QueuedResult.Throttled;
                 case RetryDisposition.AccountWall wall:
-                    // Not this row's fault: its status is untouched so the promise
-                    // survives. Stamp the attempt so a quota row waits for a new day.
-                    _store.Persist(meta with { LastRetryAt = _time.GetUtcNow() }, folder);
+                    if (wall.Code is "quota" or "account_action")
+                    {
+                        SaveWait(meta, folder, wall.Code, detail: wall.Error.Detail);
+                    }
+                    else
+                    {
+                        _store.Persist(meta with { LastRetryAt = _time.GetUtcNow() }, folder);
+                    }
                     return QueuedResult.Blocked(wall.Error);
                 case RetryDisposition.ConfigWall config:
                     Fail(meta, folder, "model", config.Message);
@@ -635,7 +696,7 @@ public sealed class RetryQueue : IDisposable
     }
 
     /// <summary>The user's manual Retry of one row: force a re-transcription from audio.</summary>
-    private async Task<RetryOutcome> ProcessManualAsync(DictationRecord record, TranscriptionProvider provider, CancellationToken cancellationToken)
+    private async Task<RetryOutcome> ProcessManualAsync(DictationRecord record, TranscriptionProvider provider, TranscriptionSelection? selection, CancellationToken cancellationToken)
     {
         var folder = record.Folder;
         var (meta, failure) = SessionMetaFile.Read(folder);
@@ -659,8 +720,18 @@ public sealed class RetryQueue : IDisposable
             }
             return record.DisplayText.Length > 0 ? RetryOutcome.AudioGoneKeptText : RetryOutcome.AudioGone;
         }
-        var hadText = meta.RawTranscript is not null;
-        if (!File.Exists(FileLayout.AudioPcm(folder)))
+        if (DictationRecord.RecordId(meta.Id) != record.Id)
+        {
+            return RetryOutcome.Deleted;
+        }
+        meta = _store.ReconcileTranscript(meta, folder);
+        var hadText = meta.RawTranscript is not null || record.DisplayText.Length > 0;
+        var audio = FileLayout.HasAudio(folder);
+        if (audio is null)
+        {
+            return RetryOutcome.TryAgainLater;
+        }
+        if (audio == false)
         {
             if (hadText)
             {
@@ -672,11 +743,19 @@ public sealed class RetryQueue : IDisposable
 
         // Asking again starts a new budget, or a day-old row would be given up
         // on at the very reconnect the notice promised to send it on.
-        meta = meta with { RetryAttempts = null, FirstRetryAt = null };
-        var attempt = meta with { Provider = provider.StableId() };
+        var sameTarget = selection is null ? meta.MayGoTo(provider) && meta.EndpointId is null && meta.RequestedModel is null
+            : meta.MayGoTo(selection);
+        var manualOnly = meta.Status == SessionStatus.Cancelled
+            || meta.ErrorCode is "manual_retry" or "meta_unreadable" or RecoveryTriage.RecoveredCode;
+        meta = meta with { RetryAttempts = null, FirstRetryAt = null, RetryNotBefore = null };
+        var attempt = selection is null ? meta with { Provider = provider.StableId() } : meta.Bind(selection);
         try
         {
-            var transcribed = await TranscribeAsync(attempt, folder, provider, cancellationToken, askedForAgain: true).ConfigureAwait(false);
+            var transcribed = await TranscribeAsync(attempt, folder, provider, selection, cancellationToken, askedForAgain: true).ConfigureAwait(false);
+            if (!Directory.Exists(folder))
+            {
+                return RetryOutcome.Deleted;
+            }
             // A second opinion that stopped early replaces only a transcript
             // that had as well, and heard less.
             if (transcribed.IsPartial && meta.RawTranscript is { } had
@@ -704,6 +783,10 @@ public sealed class RetryQueue : IDisposable
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
+            if (!Directory.Exists(folder))
+            {
+                return RetryOutcome.Deleted;
+            }
             var disposition = RetryDisposition.Classify(error, IsOnline);
             if (hadText)
             {
@@ -721,6 +804,19 @@ public sealed class RetryQueue : IDisposable
                         return RetryOutcome.FailedKeptText;
                 }
             }
+            // The one-shot choice did not succeed. In particular, never turn
+            // an older manual-only interruption into an automatic upload.
+            if (!sameTarget || manualOnly)
+            {
+                if (disposition is RetryDisposition.AccountWall blocked)
+                {
+                    DrainBlocked?.Invoke(this, new RetryBlockedEventArgs(blocked.Error));
+                    return RetryOutcome.Blocked;
+                }
+                return disposition is RetryDisposition.Offline
+                    ? sameTarget ? RetryOutcome.Offline : RetryOutcome.WaitingForOriginalService
+                    : RetryOutcome.Failed;
+            }
             switch (disposition)
             {
                 case RetryDisposition.Offline:
@@ -729,23 +825,13 @@ public sealed class RetryQueue : IDisposable
                     {
                         return RetryOutcome.Deleted;
                     }
-                    return meta.MayGoTo(provider) ? RetryOutcome.QueuedForNetwork : RetryOutcome.WaitingForOriginalService;
+                    return RetryOutcome.QueuedForNetwork;
                 case RetryDisposition.Throttled:
-                    Fail(meta, folder, "rate_limit", null);
+                    var date = (error as TranscriptionException)?.RetryNotBefore;
+                    SaveWait(meta, folder, date.HasValue ? "retry_after" : "rate_limit", date, (error as TranscriptionException)?.Detail);
                     return RetryOutcome.Failed;
                 case RetryDisposition.AccountWall wall:
-                    // A row already queued keeps its promise; anything else
-                    // (including an older crash interruption, which no automatic
-                    // drain picks up) becomes a failed row the lifting signal
-                    // will re-send.
-                    if (meta.Status == SessionStatus.QueuedForRetry && meta.ErrorCode != "recovered")
-                    {
-                        _store.Persist(meta, folder);
-                    }
-                    else
-                    {
-                        Fail(meta, folder, wall.Code, null);
-                    }
+                    SaveWait(meta, folder, wall.Code, detail: wall.Error.Detail);
                     DrainBlocked?.Invoke(this, new RetryBlockedEventArgs(wall.Error));
                     return RetryOutcome.Blocked;
                 case RetryDisposition.ConfigWall config:
@@ -783,7 +869,8 @@ public sealed class RetryQueue : IDisposable
     }
 
     private async Task<SessionMeta> TranscribeAsync(
-        SessionMeta meta, string folder, TranscriptionProvider provider, CancellationToken cancellationToken, bool askedForAgain = false)
+        SessionMeta meta, string folder, TranscriptionProvider provider, TranscriptionSelection? selection,
+        CancellationToken cancellationToken, bool askedForAgain = false)
     {
         var pcm = FileLayout.AudioPcm(folder);
         var duration = meta.AudioDurationSeconds is double seconds
@@ -792,9 +879,12 @@ public sealed class RetryQueue : IDisposable
         var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName)
         {
             Provider = provider,
+            Selection = (selection is null || askedForAgain ? selection : meta.ForAutomaticRetry(selection))?.ForRecording(folder, meta.Id),
             WasAskedForAgain = askedForAgain,
         };
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         TranscriptionSucceeded?.Invoke(this, EventArgs.Empty);
         // Recovered, not awaiting a chip: the text was never put on the
         // clipboard, so nothing may promise "ready to paste".
@@ -803,8 +893,9 @@ public sealed class RetryQueue : IDisposable
             RawTranscript = result.RawTranscript,
             CleanedTranscript = result.CleanedTranscript,
             ModelId = result.ModelId,
+            RetryNotBefore = null,
             Status = SessionStatus.Recovered,
-            ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : null,
+            ErrorCode = meta.TranscriptCode(result.IsPartial),
             ErrorMessage = null,
         };
     }
@@ -819,6 +910,13 @@ public sealed class RetryQueue : IDisposable
         _store.PurgeIfOwned(meta, folder, _audioRetentionDays());
         return true;
     }
+
+    private void SaveWait(SessionMeta meta, string folder, string code, DateTimeOffset? retry = null, string? detail = null) =>
+        _store.Persist(meta with
+        {
+            Status = SessionStatus.Failed, ErrorCode = code, ErrorMessage = detail,
+            FirstRetryAt = null, LastRetryAt = _time.GetUtcNow(), RetryNotBefore = retry,
+        }, folder);
 
     private void Fail(SessionMeta meta, string folder, string code, string? message) =>
         _store.Persist(meta with { Status = SessionStatus.Failed, ErrorCode = code, ErrorMessage = message }, folder);

@@ -15,6 +15,7 @@
 using System.Globalization;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Settings;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Presentation;
 
@@ -33,11 +34,11 @@ public sealed record HistoryRowView(string Status, string Detail, bool CanRetry,
 /// </summary>
 public static class HistoryRowPresenter
 {
-    /// <summary>Only a queued recording for the selected service will automatically retry on reconnect.</summary>
+    /// <summary>The selection may have changed since Retry started. Leave eligibility to the refreshed row.</summary>
     public static string OfflineNotice(RetryOutcome outcome) => outcome switch
     {
-        RetryOutcome.QueuedForNetwork => "Offline. This recording will retry when you're back online.",
-        RetryOutcome.WaitingForOriginalService => "Offline. Switch back to the original service or press Retry when online.",
+        RetryOutcome.QueuedForNetwork => "Offline. This recording is queued.",
+        RetryOutcome.WaitingForOriginalService => "Offline. Press Retry when online to use the current selection.",
         RetryOutcome.Offline => "Offline. Your text is unchanged. Press Retry when online.",
         _ => throw new ArgumentOutOfRangeException(nameof(outcome)),
     };
@@ -46,32 +47,76 @@ public static class HistoryRowPresenter
     /// <param name="record">The History row.</param>
     /// <param name="audioExists">Whether its recording is still on disk.</param>
     /// <param name="now">The presentation time.</param>
-    /// <param name="madeFor">The service the recording was made for (<see cref="SessionMeta.Provider"/>), if known.</param>
-    /// <param name="chosen">The service chosen now.</param>
+    /// <param name="meta">The current file for a waiting row, when readable.</param>
+    /// <param name="chosen">The selection manual Retry would use.</param>
     public static HistoryRowView For(
-        DictationRecord record, bool audioExists, DateTimeOffset now, string? madeFor = null,
-        TranscriptionProvider chosen = TranscriptionProvider.Gemini)
+        DictationRecord record, bool? audioExists, DateTimeOffset now, SessionMeta? meta = null,
+        TranscriptionSelection? chosen = null)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (RetriesItself(record) && TranscriptionProviderInfo.TryParse(madeFor, out var service) && service != chosen)
+        var canRetry = audioExists == true;
+        var problem = record.Status == SessionStatus.Failed;
+        string status;
+        if (!canRetry && record.Status is SessionStatus.QueuedForRetry or SessionStatus.Failed)
         {
-            return new HistoryRowView(
-                $"Waiting for {service.DisplayName()} — Retry to use {chosen.DisplayName()}", Detail: "", audioExists, IsProblem: false);
+            status = "Audio unavailable";
         }
-        // Retry needs something to work with: the audio to transcribe again, or
-        // a transcript to clean up again. Neither is a dead-end button.
-        var canRetry = audioExists || record.RawTranscript is not null;
-        return new HistoryRowView(
-            StatusLine(record, audioExists), Detail(record), canRetry, IsProblem: record.Status == SessionStatus.Failed);
+        else if (record.Status == SessionStatus.QueuedForRetry && record.ErrorCode != RecoveryTriage.RecoveredCode
+            || problem && record.ErrorCode is "auth" or "quota" or "retry_after")
+        {
+            status = Waiting(record, meta, chosen, now);
+        }
+        else
+        {
+            status = Status(record, audioExists);
+        }
+        if (record.IsPartial || (record.RawTranscript is not null
+            && (record.ErrorCode is "audio_gap" or "disk_write" or "engine_died" || meta?.HasCaptureLoss == true)))
+        {
+            status = status.Length == 0 ? "Some words may be missing" : $"{status} — some words may be missing";
+        }
+        return new HistoryRowView(status, Detail(record), canRetry, problem);
     }
 
-    /// <summary>Whether the retry queue picks this row up on its own once what it waits for is there.</summary>
-    private static bool RetriesItself(DictationRecord record) => record.Status switch
+    private static string Waiting(DictationRecord record, SessionMeta? meta, TranscriptionSelection? chosen, DateTimeOffset now)
     {
-        SessionStatus.QueuedForRetry => record.ErrorCode != RecoveryTriage.RecoveredCode,
-        SessionStatus.Failed => record.ErrorCode is "auth" or "quota",
-        _ => false,
-    };
+        if (meta is null || chosen is null || DictationRecord.RecordId(meta.Id) != record.Id
+            || meta.Status != record.Status || meta.ErrorCode != record.ErrorCode)
+        {
+            return "Recording details unavailable";
+        }
+        if (meta.RawTranscript is not null)
+        {
+            return "Transcript saved — use Copy to grab the text";
+        }
+        if (meta.RetryAttempts >= RetryQueue.MaxAttempts
+            || meta.FirstRetryAt is { } first && now - first >= RetryQueue.RetryWindow)
+        {
+            return "Automatic retries stopped — press Retry to try again";
+        }
+        if (!meta.MayGoTo(chosen))
+        {
+            if (!meta.MayGoTo(chosen.Provider))
+            {
+                var reason = TranscriptionProviderInfo.TryParse(meta.Provider, out var service)
+                    ? $"Waiting for {service.DisplayName()}" : "Original service unavailable";
+                return $"{reason} — Retry to use {chosen.Provider.DisplayName()}";
+            }
+            var target = meta.RequestedModel is { } model && model != chosen.RequestedModel ? model : "the original endpoint";
+            return $"Waiting for {target} — Retry to use the current selection";
+        }
+        if (meta.RetryNotBefore is { } earliest && earliest > now)
+        {
+            return $"Retry eligible from {earliest.ToLocalTime():G}";
+        }
+        return record.ErrorCode switch
+        {
+            "auth" => "API key was rejected — retries once you fix it in Settings",
+            "quota" => "Daily quota reached — retries after the quota resets",
+            "retry_after" or "waiting_model" => "Queued — retries automatically",
+            _ => "Waiting for network — retries automatically",
+        };
+    }
 
     /// <summary>The day a row is listed under.</summary>
     /// <param name="started">When the dictation started, in local time.</param>
@@ -124,18 +169,7 @@ public static class HistoryRowPresenter
     private static string Detail(DictationRecord record) =>
         record.Status == SessionStatus.Failed ? record.ErrorMessage ?? "" : "";
 
-    private static string StatusLine(DictationRecord record, bool audioExists)
-    {
-        var status = Status(record, audioExists);
-        return (record.IsPartial, status.Length) switch
-        {
-            (false, _) => status,
-            (true, 0) => "Some words may be missing",
-            _ => $"{status} — some words may be missing",
-        };
-    }
-
-    private static string Status(DictationRecord record, bool audioExists) => record.Status switch
+    private static string Status(DictationRecord record, bool? audioExists) => record.Status switch
     {
         SessionStatus.Inserted => "",
         SessionStatus.CopiedToClipboard => "Copied to the clipboard",
@@ -143,10 +177,10 @@ public static class HistoryRowPresenter
         SessionStatus.Recovered => "Recovered — use Copy to grab the text",
         SessionStatus.HeldSecure => "Kept — a password field blocked insertion",
         // Older crash interruptions are never sent on their own (RecoveryScanner).
-        SessionStatus.QueuedForRetry when record.ErrorCode == "recovered" => "Recovered recording — Retry to transcribe it",
-        SessionStatus.QueuedForRetry => "Waiting for network — retries automatically",
+        SessionStatus.QueuedForRetry => "Recovered recording — Retry to transcribe it",
         // Only claim the audio is kept when it is.
-        SessionStatus.Cancelled => audioExists
+        SessionStatus.Cancelled when audioExists is null => "Cancelled recording — audio unavailable",
+        SessionStatus.Cancelled => audioExists == true
             ? "Cancelled recording — audio kept"
             : "Cancelled recording — audio deleted by your retention setting",
         SessionStatus.Failed => Failure(record),
@@ -162,8 +196,8 @@ public static class HistoryRowPresenter
         "tooNoisy" => "Too noisy — no speech heard",
         "bad_request" => "Couldn't process this one",
         "model" => "Model not available — see Settings",
-        "auth" => "API key was rejected — retries once you fix it in Settings",
-        "quota" => "Daily quota reached — retries automatically tomorrow",
+        "account_action" => "Check account access or credits, then press Retry",
+        "manual_retry" => "Check your service settings, then press Retry",
         "retry_exhausted" => "Couldn't transcribe after several tries — Retry to try again",
         "audio_unreadable" => "This recording's audio couldn't be read",
         _ => "Transcription failed",

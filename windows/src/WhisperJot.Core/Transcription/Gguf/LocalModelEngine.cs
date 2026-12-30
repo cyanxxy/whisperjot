@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System.Buffers.Binary;
+using WhisperJot.Core.Formatting;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.Transcription.Gguf;
@@ -86,6 +87,14 @@ public sealed class LocalModelEngine : ITranscriptionEngine
     public string ModelId => _model()?.Id ?? NoModel;
 
     /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection)
+    {
+        var model = selection is null ? _model() : selection.LocalModel;
+        var language = selection is null && model is not null ? _language(model) : selection?.LocalLanguage;
+        return new LocalModelEngine(() => model, _ => language, _root, _runtime, _time);
+    }
+
+    /// <inheritdoc />
     public bool AnswersTheSameTwice => true;
 
     /// <inheritdoc />
@@ -137,7 +146,7 @@ public sealed class LocalModelEngine : ITranscriptionEngine
             var heard = await _runtime.TranscribeAsync(model, samples, keywords, _language(model), budget, abandoned.Token)
                 .WaitAsync(budget, _time, cancellationToken)
                 .ConfigureAwait(false);
-            return new EngineTranscript(heard.Text.Trim(), heard.StoppedEarly);
+            return new EngineTranscript(LocalTranscriptHygiene.Apply(heard.Text), heard.StoppedEarly);
         }
         catch (TimeoutException e)
         {

@@ -74,9 +74,10 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
         service != TranscriptionProvider.Gemini && !service.RunsOnThisPc();
 
     /// <summary>
-    /// The endpoint and model fields are applied together, and only when every
-    /// one is valid: the endpoint receives the API key, and a model name is
-    /// spliced into the request path.
+    /// The endpoint and model fields are applied together, in one write, and
+    /// only when every one is valid: the endpoint receives the API key, and a
+    /// model name is spliced into the request path. "Applied" means the file
+    /// holds them, so a relaunch keeps every one.
     /// </summary>
     private void OnApply(object sender, RoutedEventArgs e)
     {
@@ -84,7 +85,8 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
         var endpoint = EndpointBox.Text.Trim();
         var transcribe = TranscribeModelBox.Text.Trim();
         var cleanup = CleanupModelBox.Text.Trim();
-        var serviceModel = Pins(service) ? ServiceModelBox.Text.Trim() : "";
+        var pins = Pins(service);
+        var serviceModel = pins ? ServiceModelBox.Text.Trim() : "";
         var problem =
             (endpoint.Length > 0 ? GeminiConfig.EndpointOverrideProblem(endpoint) : null)
             ?? (transcribe.Length > 0 ? GeminiConfig.ModelOverrideProblem(transcribe) : null)
@@ -95,17 +97,25 @@ public sealed partial class AdvancedPage : UserControl, IWindowPage
             Say(problem, InfoBarSeverity.Error);
             return;
         }
-        _settings.Update(s => s with
+        var saved = _settings.UpdateAndSave(s =>
         {
-            EndpointOverride = endpoint.Length > 0 ? endpoint : null,
-            TranscribeModelOverride = transcribe.Length > 0 ? transcribe : null,
-            CleanupModelOverride = cleanup.Length > 0 ? cleanup : null,
+            var gemini = s with
+            {
+                EndpointOverride = endpoint.Length > 0 ? endpoint : null,
+                TranscribeModelOverride = transcribe.Length > 0 ? transcribe : null,
+                CleanupModelOverride = cleanup.Length > 0 ? cleanup : null,
+            };
+            return pins ? gemini.WithModelOverride(service, serviceModel) : gemini;
         });
-        if (Pins(service))
+        if (saved)
         {
-            _settings.SetModelOverride(service, serviceModel);
+            Say("Applied. The next dictation uses these.", InfoBarSeverity.Success);
         }
-        Say("Applied. The next dictation uses these.", InfoBarSeverity.Success);
+        else
+        {
+            Say("These settings are active, but saving couldn't be confirmed. Apply again to retry.",
+                InfoBarSeverity.Warning);
+        }
     }
 
     private void OnOpenLog(object sender, RoutedEventArgs e)

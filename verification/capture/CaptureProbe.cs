@@ -142,6 +142,7 @@ public sealed class CaptureVerificationTests
             }
             Assert.Equal(consecutive == 3 ? 1 : 0, alerts);
             Assert.Equal(expected.Count / 1600, levels);
+            Assert.Equal((mask & 1) != 0, result.LostOpeningAudio);
             Assert.Equal<double>(gaps, result.GapMarkers);
             var pcm = await File.ReadAllBytesAsync(path, token);
             Assert.Equal(expected.ToArray(), MemoryMarshal.Cast<byte, short>(pcm).ToArray());
@@ -182,6 +183,22 @@ public sealed class CaptureVerificationTests
             }
         }
         Assert.True(violations.Count == 0, string.Join(" | ", violations));
+    }
+
+    [Fact]
+    public async Task Reopen_follows_only_committed_packets_even_when_the_backlog_includes_refusals()
+    {
+        using var sandbox = new CoordinatorHarness();
+        Directory.CreateDirectory(sandbox.Sandbox);
+        foreach (int failed in new[] { 0, 1, 2 })
+        {
+            var engine = new WasapiCapture(NullLogger.Instance, sandbox.Time);
+            var path = Path.Combine(sandbox.Sandbox, $"queued-{failed}.pcm");
+            var result = await engine.ReplayAsync(path, 3, 0, 1 << failed, TestContext.Current.CancellationToken);
+            Assert.Equal(14_400, result.FramesWritten);
+            Assert.Equal(failed == 0, result.LostOpeningAudio);
+            Assert.Equal<double>(new[] { failed / 10.0, 0.2 }.Distinct(), result.GapMarkers);
+        }
     }
 
     [Fact]

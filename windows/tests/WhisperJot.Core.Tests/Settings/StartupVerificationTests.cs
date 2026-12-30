@@ -77,7 +77,7 @@ public sealed class StartupVerificationTests
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
 
-    [Theory(Explicit = true)]
+    [Theory]
     [InlineData("add")]
     [InlineData("edit")]
     [InlineData("star")]

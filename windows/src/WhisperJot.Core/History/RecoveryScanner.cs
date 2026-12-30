@@ -18,6 +18,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.History;
 
@@ -34,6 +35,14 @@ public sealed class RecoveryScanner
     private readonly Func<int> _audioRetentionDays;
     private readonly Func<TranscriptionProvider> _currentProvider;
     private readonly ILogger _logger;
+
+    /// <summary>Resolve the current destination once per row, before any work suspends.</summary>
+    public Func<TranscriptionSelection>? CurrentSelection { get; init; }
+
+    internal Func<string, bool?> AudioAvailable { get; init; } = FileLayout.HasAudio;
+
+    /// <summary>Clock for quota failure timestamps.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>Creates the scanner.</summary>
     /// <param name="store">The History index.</param>
@@ -95,7 +104,7 @@ public sealed class RecoveryScanner
             }
 
             // The clock may have moved either way since the last launch.
-            if (meta.RunId == SessionMeta.CurrentRunId
+            if (DictationRecord.RecordId(meta.Id) != record.Id || meta.RunId == SessionMeta.CurrentRunId
                 || meta.Status is not (SessionStatus.Recording or SessionStatus.Recorded or SessionStatus.Transcribing))
             {
                 continue;
@@ -107,11 +116,21 @@ public sealed class RecoveryScanner
             // pins it against the macOS implementation: these rules decide
             // whether a user's words come back.
             var pcm = FileLayout.AudioPcm(folder);
-            var provider = _currentProvider();
+            var selection = CurrentSelection?.Invoke();
+            var provider = selection?.Provider ?? _currentProvider();
+            var matches = selection is null ? meta.MayGoTo(provider) && meta.RequestedModel is null && meta.EndpointId is null
+                : meta.MayGoTo(selection);
+            var audio = AudioAvailable(folder);
+            if (audio is null && meta.RawTranscript is null && isMostRecent)
+            {
+                continue;
+            }
+            // An inaccessible older recording still needs its manual-only
+            // marker, or the next launch could promote it to newest.
             switch (RecoveryTriage.Decide(
                 hasTranscript: meta.RawTranscript is not null,
-                hasAudio: File.Exists(pcm),
-                isMostRecent: isMostRecent && meta.MayGoTo(provider)))
+                hasAudio: audio != false,
+                isMostRecent: isMostRecent && matches))
             {
                 case RecoveryDisposition.SurfaceStoredTranscript:
                 {
@@ -136,7 +155,7 @@ public sealed class RecoveryScanner
                     continue;
 
                 case RecoveryDisposition.AutoTranscribe:
-                    await RecoverMostRecentAsync(record, meta, folder, pcm, provider, cancellationToken).ConfigureAwait(false);
+                    await RecoverMostRecentAsync(record, meta, folder, pcm, provider, selection, cancellationToken).ConfigureAwait(false);
                     continue;
 
                 default:
@@ -144,6 +163,10 @@ public sealed class RecoveryScanner
                     // Older interruptions: keep the audio, mark for a manual
                     // retry (quota-respectful).
                     var (code, message) = RecoveryTriage.ManualRetryLabels(meta.ErrorCode, meta.ErrorMessage);
+                    if (isMostRecent && !matches && (meta.RequestedModel is not null || meta.EndpointId is not null))
+                    {
+                        (code, message) = ("waiting_model", null);
+                    }
                     _store.Persist(
                         meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = code, ErrorMessage = message },
                         folder);
@@ -154,7 +177,8 @@ public sealed class RecoveryScanner
     }
 
     private async Task RecoverMostRecentAsync(
-        DictationRecord record, SessionMeta meta, string folder, string pcm, TranscriptionProvider provider, CancellationToken cancellationToken)
+        DictationRecord record, SessionMeta meta, string folder, string pcm, TranscriptionProvider provider,
+        TranscriptionSelection? selection, CancellationToken cancellationToken)
     {
         try
         {
@@ -166,8 +190,11 @@ public sealed class RecoveryScanner
             var context = new DictationContext(TargetProcessName: meta.TargetProcessName, TargetAppName: meta.TargetAppName)
             {
                 Provider = provider,
+                Selection = selection is null ? null : meta.ForAutomaticRetry(selection).ForRecording(folder, meta.Id),
             };
+            cancellationToken.ThrowIfCancellationRequested();
             var result = await _transcription.TranscribeAsync(pcm, duration, context, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             // Text ready; the user decides in History. Never on the clipboard.
             var recovered = meta with
             {
@@ -175,7 +202,8 @@ public sealed class RecoveryScanner
                 CleanedTranscript = result.CleanedTranscript,
                 ModelId = result.ModelId,
                 Status = SessionStatus.Recovered,
-                ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : meta.ErrorCode,
+                ErrorCode = meta.TranscriptCode(result.IsPartial),
+                ErrorMessage = null, RetryNotBefore = null,
             };
             // Deleted while the upload ran (Delete All at launch): stay deleted.
             if (!_store.Persist(recovered, folder))
@@ -206,10 +234,12 @@ public sealed class RecoveryScanner
         {
             RetryDisposition.Offline => meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = "offline" },
             RetryDisposition.Transient transient => meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = transient.Code },
+            RetryDisposition.Throttled when error is TranscriptionException { RetryNotBefore: { } date } =>
+                meta with { Status = SessionStatus.Failed, ErrorCode = "retry_after", ErrorMessage = ((TranscriptionException)error).Detail, RetryNotBefore = date },
             RetryDisposition.Throttled => meta with { Status = SessionStatus.QueuedForRetry, ErrorCode = "rate_limit" },
             // Failed with "auth"/"quota": re-sent on the next launch, key change
             // or (quota) new quota day, exactly when they can succeed.
-            RetryDisposition.AccountWall wall => meta with { Status = SessionStatus.Failed, ErrorCode = wall.Code },
+            RetryDisposition.AccountWall wall => meta with { Status = SessionStatus.Failed, ErrorCode = wall.Code, ErrorMessage = wall.Error.Detail, LastRetryAt = Time.GetUtcNow() },
             RetryDisposition.ConfigWall config =>
                 meta with { Status = SessionStatus.Failed, ErrorCode = "model", ErrorMessage = config.Message },
             RetryDisposition.Permanent permanent =>

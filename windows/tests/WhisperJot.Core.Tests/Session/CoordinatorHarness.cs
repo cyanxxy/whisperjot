@@ -206,7 +206,8 @@ internal sealed class CoordinatorHarness : IDisposable
         bool rootIsAFile = false,
         ITranscriptionService? transcriptionOverride = null,
         Func<TranscriptionProvider>? currentProvider = null,
-        Func<DictationContext, CancellationToken, Task<bool>>? secureFieldProbe = null)
+        Func<DictationContext, CancellationToken, Task<bool>>? secureFieldProbe = null,
+        Func<TranscriptionSelection>? currentSelection = null)
     {
         Sandbox = Path.Combine(Path.GetTempPath(), $"whisperjot-tests-{Guid.NewGuid():N}");
         if (rootIsAFile)
@@ -224,6 +225,7 @@ internal sealed class CoordinatorHarness : IDisposable
         {
             Time = Time,
             CurrentProvider = currentProvider,
+            CurrentSelection = currentSelection,
             NoiseHandlingEnabled = () => noiseHandling,
             BeginRefusal = () => beginRefusal,
             ScreenTerms = screenTerms,

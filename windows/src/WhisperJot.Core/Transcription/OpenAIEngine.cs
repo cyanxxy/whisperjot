@@ -125,6 +125,18 @@ public sealed class OpenAIEngine : ITranscriptionEngine
         _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
     }
 
+    private OpenAIEngine(OpenAIEngine source, TranscriptionSelection? selection)
+    {
+        _http = source._http.ForRequest(selection);
+        var model = selection?.ModelId ?? source.ModelId;
+        _modelOverride = () => model;
+        var languages = selection?.Policy.Languages ?? source._languages();
+        _languages = () => languages;
+    }
+
+    /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => new OpenAIEngine(this, selection);
+
     /// <inheritdoc />
     public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), OpenAIApi.DefaultModel);
 

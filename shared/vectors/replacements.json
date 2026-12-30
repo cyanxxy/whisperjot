@@ -272,6 +272,50 @@
       ]
     },
     {
+      "input" : "कमी कम निकम",
+      "name" : "spacing marks on either side",
+      "output" : "कमी काम निकम",
+      "rules" : [
+        {
+          "right" : "काम",
+          "wrong" : "कम"
+        }
+      ]
+    },
+    {
+      "input" : "می‌خواهم می می‍خواهم",
+      "name" : "Persian join controls",
+      "output" : "می‌خواهم X می‍خواهم",
+      "rules" : [
+        {
+          "right" : "X",
+          "wrong" : "می"
+        }
+      ]
+    },
+    {
+      "input" : "catⅫ cat Ⅻcat",
+      "name" : "letter numbers",
+      "output" : "catⅫ dog Ⅻcat",
+      "rules" : [
+        {
+          "right" : "dog",
+          "wrong" : "cat"
+        }
+      ]
+    },
+    {
+      "input" : "cat⃝ cat",
+      "name" : "enclosing marks",
+      "output" : "cat⃝ dog",
+      "rules" : [
+        {
+          "right" : "dog",
+          "wrong" : "cat"
+        }
+      ]
+    },
+    {
       "input" : "my iphone's case, two iphones",
       "name" : "possessive keeps its apostrophe",
       "output" : "my iPhone's case, two iphones",

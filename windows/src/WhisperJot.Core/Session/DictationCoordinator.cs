@@ -50,6 +50,9 @@ public sealed record DictationCoordinatorDependencies(
     /// <summary>The service chosen now, recorded with each dictation at key-down.</summary>
     public Func<TranscriptionProvider>? CurrentProvider { get; init; }
 
+    /// <summary>Capture the complete request before the microphone opens.</summary>
+    public Func<TranscriptionSelection>? CurrentSelection { get; init; }
+
     /// <summary>
     /// Why a session must not start right now (a password field has focus),
     /// shown as the coaching hint; null when it may. Injected because the real
@@ -212,8 +215,11 @@ public sealed partial class DictationCoordinator : IDisposable
     private IAudioCapture? _capture;
     private CancellationTokenSource? _capTimers;
 
-    /// <summary>The in-flight transcription; cancelled when the user cancels the session.</summary>
+    /// <summary>The in-flight transcription and subsequent placement.</summary>
     private CancellationTokenSource? _inFlight;
+
+    /// <summary>Quit waits for key releases and the placement receipt, never for a network reply.</summary>
+    private Task _placement = Task.CompletedTask;
 
     /// <summary>
     /// The engine stop a finalize kicked off, still draining. An Esc in that
@@ -230,6 +236,7 @@ public sealed partial class DictationCoordinator : IDisposable
 
     /// <summary>The engine start in progress (or done) for a session; a finalize waits for it before stopping.</summary>
     private (Guid SessionId, Task Start)? _starting;
+    private CancellationTokenSource? _opening;
 
     /// <summary>Set once the app has asked to quit: a finalize then stops at "recorded on disk".</summary>
     private bool _isTerminating;
@@ -255,7 +262,8 @@ public sealed partial class DictationCoordinator : IDisposable
 
     private DictationState _state = new Idle();
     private float _micLevel;
-    private string? _lastResult;
+    private (Guid Id, string Folder, string Fallback)? _lastResult;
+    private Task _secureFieldCheck = Task.CompletedTask;
     private string? _coachingHint;
 
     /// <summary>Creates a coordinator owned by <paramref name="owner"/>.</summary>
@@ -290,7 +298,20 @@ public sealed partial class DictationCoordinator : IDisposable
     public float MicLevel => _micLevel;
 
     /// <summary>The last inserted text, for "paste last".</summary>
-    public string? LastResult => _lastResult;
+    public string? LastResult
+    {
+        get
+        {
+            if (_lastResult is not { } last || !Directory.Exists(last.Folder))
+            {
+                return null;
+            }
+            // A correction or retry can supersede the words after delivery.
+            // Retain a fallback for a refused write, never for a different row.
+            var saved = SessionMetaFile.TryRead(last.Folder);
+            return saved is null || saved.Id == last.Id ? saved?.CleanedTranscript ?? last.Fallback : null;
+        }
+    }
 
     /// <summary>A one-line hint for the pill, or null.</summary>
     public string? CoachingHint => _coachingHint;
@@ -314,7 +335,7 @@ public sealed partial class DictationCoordinator : IDisposable
     /// True while quitting now would strand audio: a live engine whose file is
     /// still open, or a stop or meta write that has not landed.
     /// </summary>
-    public bool NeedsTerminationGrace => _capture is not null || _pendingTeardowns.Count > 0;
+    public bool NeedsTerminationGrace => _capture is not null || _pendingTeardowns.Count > 0 || !_placement.IsCompleted;
 
     /// <summary>
     /// Stops timers and in-flight network work. Call after
@@ -323,6 +344,9 @@ public sealed partial class DictationCoordinator : IDisposable
     public void Dispose()
     {
         StopCapTimers();
+        _opening?.Cancel();
+        _opening?.Dispose();
+        _opening = null;
         _inFlight?.Cancel();
         _inFlight?.Dispose();
         _inFlight = null;
@@ -408,6 +432,8 @@ public sealed partial class DictationCoordinator : IDisposable
     {
         AssertOnOwner();
         _isTerminating = true;
+        _opening?.Cancel();
+        _inFlight?.Cancel();
     }
 
     /// <summary>
@@ -428,6 +454,7 @@ public sealed partial class DictationCoordinator : IDisposable
         {
             await _pendingTeardowns.Values.First();
         }
+        await _placement;
     }
 
     /// <summary>
@@ -436,15 +463,33 @@ public sealed partial class DictationCoordinator : IDisposable
     /// or until a key-up the hook can no longer see (held), then insert into
     /// whatever is in front after unlock. It is finalized now: what was said
     /// is kept and transcribed, and the words go to the clipboard and History,
-    /// never typed, since an unlock can come before they are ready.
+    /// never typed, since an unlock can come before they are ready. A session
+    /// already stopping or waiting for its words is left running but is
+    /// copy-only too: its release can reach the owner first (the hook sees it
+    /// on its way to the secure desktop, or repairs it on refresh), and the
+    /// user is just as far from the window by the time the words arrive.
+    /// Once placement begins, stop before the next press and keep the full text in History.
     /// </summary>
     public void WorkstationLocked()
     {
         AssertOnOwner();
-        if (_state is Warming or Recording && _session is { } session)
+        if (_state is Inserting)
+        {
+            _inFlight?.Cancel();
+            return;
+        }
+        if (_state is not (Warming or Recording or Finalizing or Transcribing) || _session is not { } session)
+        {
+            return;
+        }
+        _session = session with { Context = session.Context with { CopyOnly = true } };
+        // A release can already be waiting for this open. Cancel synchronously
+        // before WASAPI starts streaming (Microsoft Learn, CancellationTokenSource.Cancel
+        // and IAudioClient::Start, checked 2026-12-30).
+        _opening?.Cancel();
+        if (_state is Warming or Recording)
         {
             Log.LockedMidSession(_log);
-            _session = session with { Context = session.Context with { CopyOnly = true } };
             FinalizeSession();
         }
     }
@@ -504,6 +549,8 @@ public sealed partial class DictationCoordinator : IDisposable
         _ => "One moment — the last dictation hasn't finished",
     };
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Selection callbacks are platform adapters. Refuse capture and finish the press on any failure.")]
     private bool BeginSession(int? press)
     {
         if (_isTerminating)
@@ -538,6 +585,26 @@ public sealed partial class DictationCoordinator : IDisposable
         // longer an assignment here reaching around it.
         Apply(new HotkeyBegin());
 
+        TranscriptionSelection? selection;
+        DictationContext context;
+        try
+        {
+            selection = _deps.CurrentSelection?.Invoke();
+            context = _deps.ContextProvider() with
+            {
+                Provider = selection?.Provider ?? _deps.CurrentProvider?.Invoke(),
+                Selection = selection,
+            };
+        }
+        catch (Exception)
+        {
+            // A failed choice must never open the microphone with a fallback destination.
+            Log.SelectionFailed(_log);
+            _coachingHint = "Couldn’t start recording. Check Settings › Transcription and try again.";
+            Apply(new EngineFailed(DictationFailure.BadRequest));
+            return false;
+        }
+
         var id = Guid.NewGuid();
         var startedAt = _deps.Time.GetUtcNow();
         string folder;
@@ -554,7 +621,6 @@ public sealed partial class DictationCoordinator : IDisposable
             return false;
         }
 
-        var context = _deps.ContextProvider() with { Provider = _deps.CurrentProvider?.Invoke() };
         var meta = new SessionMeta
         {
             Id = id,
@@ -566,12 +632,15 @@ public sealed partial class DictationCoordinator : IDisposable
             TargetAppName = context.TargetAppName,
             Provider = context.Provider?.StableId(),
         };
+        if (selection is not null)
+        {
+            meta = meta.Bind(selection);
+        }
         _session = new ActiveSession(id, folder, startedAt, context, meta);
         // Written, not announced: History lists a session once it has audio.
-        SetRecoveryPermit(_session, true);
         WriteMeta(_session);
         GatherScreenTerms(id, context);
-        ProbeSecureField(id, context);
+        _secureFieldCheck = ProbeSecureFieldAsync(id, context, CancellationToken.None);
         // A completed probe can cancel inline before there is an engine to stop.
         if (_session?.Id != id || _state is not Warming)
         {
@@ -626,14 +695,14 @@ public sealed partial class DictationCoordinator : IDisposable
         // must not be able to finalize this one.
         capture.WriteFailed += (_, _) => _owner.Post(_ =>
         {
-            if (ReferenceEquals(_capture, capture))
+            if (_session?.Id == sessionId && ReferenceEquals(_capture, capture))
             {
                 HandleWriteFailure();
             }
         }, null);
         capture.EngineDied += (_, e) => _owner.Post(_ =>
         {
-            if (ReferenceEquals(_capture, capture))
+            if (_session?.Id == sessionId && ReferenceEquals(_capture, capture))
             {
                 HandleEngineDeath(e.Message);
             }
@@ -661,40 +730,36 @@ public sealed partial class DictationCoordinator : IDisposable
         }
     }
 
-    private void ProbeSecureField(Guid sessionId, DictationContext context)
+    private async Task ProbeSecureFieldAsync(Guid sessionId, DictationContext context, CancellationToken cancellationToken)
     {
-        if (_deps.SecureFieldProbe is not { } probe)
+        var secure = false;
+        if (_deps.SecureFieldProbe is { } probe)
         {
-            return;
-        }
-        _ = ProbeAsync();
-
-        async Task ProbeAsync()
-        {
-            bool secure;
             try
             {
-                secure = await probe(context, CancellationToken.None);
+                // UI Automation runs off the owner and bounds its own wait. The
+                // insertion ladder checks focus separately at delivery.
+                secure = await probe(context, cancellationToken);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                // The insertion ladder checks focus again before any text lands.
                 Log.SecureFieldProbeFailed(_log, e);
-                return;
             }
-            // Finalizing and Transcribing too: a slow app can answer after a
-            // short dictation's key-up, and the recording must still not be
-            // uploaded or kept. Inserting is left to the ladder, which checks
-            // focus again before any text lands.
-            if (!secure || _session is not { } session || session.Id != sessionId
-                || _state is not (Warming or Recording or Finalizing or Transcribing))
-            {
-                return;
-            }
-            Log.SecureFieldRefused(_log);
-            _session = session with { InSecureField = true };
-            CancelSession(_deps.SecureFieldHint);
         }
+        if (_isTerminating || _session is not { } session || session.Id != sessionId
+            || _state is not (Warming or Recording or Finalizing or Transcribing))
+        {
+            return;
+        }
+        if (!secure)
+        {
+            // A crash before the verdict must not grant an automatic upload.
+            SetRecoveryPermit(session, true);
+            return;
+        }
+        Log.SecureFieldRefused(_log);
+        _session = session with { InSecureField = true };
+        CancelSession(_deps.SecureFieldHint);
     }
 
     private void GatherScreenTerms(Guid sessionId, DictationContext context)
@@ -732,16 +797,22 @@ public sealed partial class DictationCoordinator : IDisposable
         Justification = "Unawaited: whatever the engine throws while starting must end the session, not vanish.")]
     private async Task StartCaptureIfStillWarmingAsync(IAudioCapture capture, Guid sessionId, string folder)
     {
-        if (!IsStillWarming(capture, sessionId))
+        if (_isTerminating || !IsStillWarming(capture, sessionId))
         {
             Log.EngineStartSkipped(_log);
             return;
         }
-        var start = capture.StartAsync(FileLayout.AudioPcm(folder));
-        _starting = (sessionId, start);
+        using var opening = new CancellationTokenSource();
+        _opening = opening;
         try
         {
+            var start = capture.StartAsync(FileLayout.AudioPcm(folder), cancellationToken: opening.Token);
+            _starting = (sessionId, start);
             await start;
+        }
+        catch (OperationCanceledException) when (opening.IsCancellationRequested)
+        {
+            return; // the stop still owns the file and any captured audio
         }
         catch (Exception error) when (!IsStillWarming(capture, sessionId))
         {
@@ -774,7 +845,14 @@ public sealed partial class DictationCoordinator : IDisposable
             TrackTeardown(() => ReleaseFailedEngineThenDiscardAsync(capture, failed));
             return;
         }
-        if (!IsStillWarming(capture, sessionId))
+        finally
+        {
+            if (ReferenceEquals(_opening, opening))
+            {
+                _opening = null;
+            }
+        }
+        if (_isTerminating || !IsStillWarming(capture, sessionId))
         {
             return; // ended while the device opened; whoever ended it stops the engine
         }
@@ -873,7 +951,9 @@ public sealed partial class DictationCoordinator : IDisposable
 
     private void HandleWriteFailure()
     {
-        if (_state is not Recording)
+        // The writer and pump can publish a terminal fault before the owner's
+        // startup continuation runs. StopRecording already accepts Warming.
+        if (_state is not (Warming or Recording))
         {
             return;
         }
@@ -891,7 +971,7 @@ public sealed partial class DictationCoordinator : IDisposable
     /// </summary>
     private void HandleEngineDeath(string message)
     {
-        if (_state is not Recording)
+        if (_state is not (Warming or Recording))
         {
             return;
         }
@@ -1005,7 +1085,7 @@ public sealed partial class DictationCoordinator : IDisposable
             Log.EngineStopFailed(_log, e);
             var duration = FileLayout.EstimatedDuration(FileLayout.AudioPcm(session.Folder));
             var frames = (long)((duration?.TotalSeconds ?? 0) * FileLayout.SampleRate);
-            return new AudioCaptureResult(frames, duration ?? TimeSpan.Zero, [], PeakIsTrustworthy: false);
+            return new AudioCaptureResult(frames, duration ?? TimeSpan.Zero, [duration?.TotalSeconds ?? 0], PeakIsTrustworthy: false);
         }
     }
 
@@ -1071,7 +1151,7 @@ public sealed partial class DictationCoordinator : IDisposable
         }
         if (result.FramesWritten <= 0)
         {
-            if (heldFor < BlipHoldThreshold)
+            if (heldFor < BlipHoldThreshold && session.Meta.ErrorCode is not ("engine_died" or "disk_write"))
             {
                 // Released before the first buffer landed: not an error, and not
                 // worth storing.
@@ -1103,6 +1183,7 @@ public sealed partial class DictationCoordinator : IDisposable
             Status = SessionStatus.Recorded,
             AudioDurationSeconds = result.Duration.TotalSeconds,
             GapMarkers = result.GapMarkers,
+            CaptureInterrupted = result.LostOpeningAudio || meta.ErrorCode is "engine_died" or "disk_write",
             // Recorded unconditionally: this is the data that will calibrate the thresholds.
             NoiseFloorDbfs = roomFloorDb,
             SpeechPeakDbfs = speechPeakDb,
@@ -1186,6 +1267,14 @@ public sealed partial class DictationCoordinator : IDisposable
         var generation = RetryQueue?.ConnectionGeneration;
         try
         {
+            // Offline parking would also authorize a later upload. Await the
+            // key-down verdict before either path, even on a very short press.
+            await _secureFieldCheck.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (_isTerminating || _session?.Id != session.Id)
+            {
+                return;
+            }
             if (session.Context.Provider?.RunsOnThisPc() == false && RetryQueue?.IsOnline == false)
             {
                 throw new TranscriptionException(TranscriptionErrorKind.Offline);
@@ -1194,7 +1283,8 @@ public sealed partial class DictationCoordinator : IDisposable
                 FileLayout.AudioPcm(session.Folder), duration, CurrentContext(session), token);
             if (!token.IsCancellationRequested)
             {
-                await CompleteTranscriptionAsync(session.Id, result, startedAt);
+                _placement = CompleteTranscriptionAsync(session.Id, result, startedAt, token);
+                await _placement;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -1214,24 +1304,22 @@ public sealed partial class DictationCoordinator : IDisposable
         _session?.Id == session.Id ? _session.Context : session.Context;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
-        Justification = "Never lose words: an inserter bug degrades to the copied outcome; History keeps the text.")]
-    private async Task CompleteTranscriptionAsync(Guid sessionId, TranscriptionResult result, long startedAt)
+        Justification = "Never lose words: an inserter bug leaves the full text in History.")]
+    private async Task CompleteTranscriptionAsync(Guid sessionId, TranscriptionResult result, long startedAt, CancellationToken token)
     {
         if (_session is not { } session || session.Id != sessionId)
         {
             return; // stale completion
         }
-        // A gap at 0 s is the mic coming up, before anything was said.
-        var droppedOut = session.Meta.GapMarkers.Any(gap => gap > 0) || session.Meta.ErrorCode is "engine_died" or "disk_write";
         MissingWords? missing = result.IsPartial ? MissingWords.ModelStoppedEarly
-            : droppedOut ? MissingWords.MicrophoneDroppedOut
+            : session.Meta.HasCaptureLoss ? MissingWords.MicrophoneDroppedOut
             : null;
         UpdateMeta(meta => meta with
         {
             RawTranscript = result.RawTranscript,
             CleanedTranscript = result.CleanedTranscript,
             ModelId = result.ModelId,
-            ErrorCode = result.IsPartial ? SessionMeta.PartialTranscriptCode : meta.ErrorCode,
+            ErrorCode = meta.TranscriptCode(result.IsPartial),
             Status = SessionStatus.Transcribing,
         });
         Apply(new TranscriptReady());
@@ -1239,7 +1327,12 @@ public sealed partial class DictationCoordinator : IDisposable
         InsertionOutcome outcome;
         try
         {
-            outcome = await _deps.Insertion.InsertAsync(result.CleanedTranscript, session.Context, CancellationToken.None);
+            token.ThrowIfCancellationRequested();
+            outcome = await _deps.Insertion.InsertAsync(result.CleanedTranscript, CurrentContext(session), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            outcome = InsertionOutcome.FrontmostChanged;
         }
         catch (Exception e)
         {
@@ -1258,10 +1351,10 @@ public sealed partial class DictationCoordinator : IDisposable
         };
         // Inserting has no failure exit (the text exists and History has it),
         // so nothing may stand between the outcome and its transition.
-        _lastResult = result.CleanedTranscript;
+        _lastResult = (session.Id, session.Folder, result.CleanedTranscript);
         try
         {
-            _lastResult = HistoryStore.WithCurrentMeta(session.Folder, saved =>
+            HistoryStore.WithCurrentMeta(session.Folder, saved =>
             {
                 if (!Directory.Exists(session.Folder))
                 {
@@ -1327,7 +1420,14 @@ public sealed partial class DictationCoordinator : IDisposable
             Log.UnexpectedTranscriptionError(_log, error);
         }
         var mapping = FailureMapping.From(error);
-        UpdateMeta(meta => meta with { Status = SessionStatus.Failed, ErrorCode = mapping.ErrorCode, ErrorMessage = mapping.Detail });
+        UpdateMeta(meta => meta with
+        {
+            Status = SessionStatus.Failed,
+            ErrorCode = mapping.ErrorCode,
+            ErrorMessage = mapping.Detail,
+            RetryNotBefore = (error as TranscriptionException)?.RetryNotBefore,
+            LastRetryAt = kind == TranscriptionErrorKind.RateLimitedDaily ? _deps.Time.GetUtcNow() : null,
+        });
         Apply(new TranscriptFailed(mapping.Failure));
         _session = null;
         RaiseChanged();
@@ -1377,6 +1477,7 @@ public sealed partial class DictationCoordinator : IDisposable
             SetCoachingHint(hint);
             return;
         }
+        _opening?.Cancel();
         _inFlight?.Cancel(); // stop the network work too
         _inFlight?.Dispose();
         _inFlight = null;
@@ -1696,6 +1797,9 @@ public sealed partial class DictationCoordinator : IDisposable
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Begin refused: a secure field has focus")]
         public static partial void BeginRefused(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Cannot start dictation with the current settings")]
+        public static partial void SelectionFailed(ILogger logger);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Session folder could not be created")]
         public static partial void SessionFolderFailed(ILogger logger, Exception exception);

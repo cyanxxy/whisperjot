@@ -38,13 +38,14 @@ internal sealed class FakeClipboard : IClipboard
     /// <summary>A clipboard another app has wedged: the read throws instead of answering.</summary>
     public Exception? ReadThrows { get; set; }
 
-    public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
-        ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error) : Task.FromResult(Locked ? null : _contents with { Sequence = SequenceNumber });
+    public Task<ClipboardContents?> ReadIfCurrentAsync(uint expected, CancellationToken cancellationToken) =>
+        ReadThrows is { } error ? Task.FromException<ClipboardContents?>(error)
+            : Task.FromResult(Locked || expected != SequenceNumber ? null : _contents with { Sequence = SequenceNumber });
 
     /// <summary>Writes are refused while reads still answer (another app opened the clipboard between the two).</summary>
     public bool WritesRefused { get; set; }
 
-    public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default)
+    private Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default)
     {
         if (Locked || WritesRefused)
         {
@@ -55,7 +56,7 @@ internal sealed class FakeClipboard : IClipboard
         return Task.FromResult(true);
     }
 
-    public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+    public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string? marker, uint expected,
         ClipboardContents snapshot, CancellationToken cancellationToken)
     {
         if (SequenceNumber != expected || Locked)
@@ -100,6 +101,10 @@ internal sealed class FakeClipboard : IClipboard
 
 internal sealed class FakeKeyboard : IKeyboardOutput
 {
+    public long? FocusedWindowId { get; set; }
+    public Action? OnType { get; set; }
+    public Action? OnPress { get; set; }
+
     public bool TypingWorks { get; set; } = true;
 
     public bool PasteWorks { get; set; } = true;
@@ -112,21 +117,27 @@ internal sealed class FakeKeyboard : IKeyboardOutput
 
     public int Pastes { get; private set; }
 
-    public Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken)
+    public async Task<int> TypeTextAsync(string text, Func<ValueTask<bool>> stillTarget, CancellationToken cancellationToken)
     {
+        if (!await stillTarget())
+        {
+            return 0;
+        }
+        OnType?.Invoke();
         if (!TypingWorks)
         {
-            return Task.FromResult(0);
+            return 0;
         }
         var delivered = StopsAfter.TryDequeue(out var limit) ? Math.Min(limit, text.Length) : text.Length;
         Typed += text[..delivered];
-        return Task.FromResult(delivered);
+        return delivered;
     }
 
     public PasteChord? LastChord { get; private set; }
 
     public Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken)
     {
+        OnPress?.Invoke();
         if (PasteWorks)
         {
             Pastes++;
@@ -476,6 +487,112 @@ public sealed class InsertionCoordinatorTests : IDisposable
         Assert.Equal(InsertionOutcome.Inserted, await Insert("Line one.\nLine two."));
         Assert.Equal("Line one.\nLine two.", _keyboard.Typed);
         Assert.Equal(0, _keyboard.Pastes);
+    }
+
+    [Theory]
+    [InlineData("windowsterminal", true)]
+    [InlineData("notepad", true)]
+    [InlineData("notepad", false)]
+    public async Task Failed_paste_cannot_replace_a_new_copy(string target, bool copyDuringPress)
+    {
+        _foreground.ProcessName = target;
+        _keyboard.PasteWorks = false;
+        _keyboard.TypingWorks = false;
+        void Copy() => _clipboard.UserCopies("other");
+        if (copyDuringPress)
+        {
+            _keyboard.OnPress = Copy;
+        }
+        else
+        {
+            _keyboard.OnType = Copy;
+        }
+        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("two\nlines"));
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("other", _clipboard.CurrentText);
+        Assert.Equal(0, _clipboard.Restores);
+    }
+
+    [Fact]
+    public async Task Failed_terminal_paste_can_keep_its_own_text()
+    {
+        _foreground.ProcessName = "windowsterminal";
+        _keyboard.PasteWorks = false;
+        Assert.Equal(InsertionOutcome.FellBackToClipboard, await Insert("echo hello"));
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("echo hello", _clipboard.CurrentText);
+        var contents = await _clipboard.ReadIfCurrentAsync(_clipboard.SequenceNumber, TestContext.Current.CancellationToken);
+        Assert.NotNull(contents);
+        Assert.Null(contents.SessionMarker);
+        Assert.Null(_keyboard.Typed);
+    }
+
+    [Theory]
+    [InlineData(FocusVerdict.SecureField, InsertionOutcome.BlockedSecureField)]
+    [InlineData(FocusVerdict.Unknown, InsertionOutcome.FrontmostChanged)]
+    [InlineData(FocusVerdict.Elsewhere, InsertionOutcome.FrontmostChanged)]
+    public async Task A_focus_change_after_writing_prevents_the_press_and_restores(FocusVerdict verdict, InsertionOutcome expected)
+    {
+        _focus.Sequence.Enqueue(FocusVerdict.InTarget);
+        _focus.Verdict = verdict;
+        Assert.Equal(expected, await Insert("two\nlines"));
+        Assert.Equal(0, _keyboard.Pastes);
+        Assert.Null(_keyboard.Typed);
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+        Assert.Equal(1, _clipboard.Restores);
+    }
+
+    [Fact]
+    public async Task A_user_copy_during_the_final_password_check_prevents_the_press()
+    {
+        _focus.DuringInspection = () =>
+        {
+            if (_focus.Inspected.Count == 2)
+            {
+                _clipboard.UserCopies("other");
+            }
+        };
+        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("two\nlines"));
+        Assert.Equal(0, _keyboard.Pastes);
+        Assert.Null(_keyboard.Typed);
+        _time.Advance(ClipboardPaster.RestoreDelay);
+        await _paster.RestoreTask;
+        Assert.Equal("other", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task A_password_field_also_blocks_typing_after_a_busy_clipboard()
+    {
+        _clipboard.Locked = true;
+        _focus.Sequence.Enqueue(FocusVerdict.InTarget);
+        _focus.Verdict = FocusVerdict.SecureField;
+        Assert.Equal(InsertionOutcome.BlockedSecureField, await Insert("two\nlines"));
+        Assert.Null(_keyboard.Typed);
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+    }
+
+    [Fact]
+    public async Task An_unreadable_clipboard_cannot_be_reported_as_a_copy()
+    {
+        _clipboard.ReadThrows = new InvalidOperationException("owner unavailable");
+        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("words", Target with { CopyOnly = true }));
+        Assert.Equal("user's clipboard", _clipboard.CurrentText);
+        Assert.Null(_keyboard.Typed);
+    }
+
+    [Fact]
+    public async Task A_copy_made_during_a_partial_typing_attempt_wins()
+    {
+        _keyboard.StopsAfter.Enqueue(2);
+        _keyboard.StopsAfter.Enqueue(0);
+        _keyboard.OnType = () => _clipboard.UserCopies("other");
+        Assert.Equal(InsertionOutcome.FrontmostChanged, await Insert("words"));
+        Assert.Equal("wo", _keyboard.Typed);
+        Assert.Equal("other", _clipboard.CurrentText);
     }
 
     [Fact]

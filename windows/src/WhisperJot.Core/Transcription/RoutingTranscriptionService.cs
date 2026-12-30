@@ -42,6 +42,11 @@ public sealed class RoutingTranscriptionService : ITranscriptionService
         string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (context.Selection is { } choice && (choice.Provider != context.Provider || !choice.IsAuthorized()))
+        {
+            throw new TranscriptionException(TranscriptionErrorKind.RetryManually);
+        }
         if (context.Provider == TranscriptionProvider.Gemini)
         {
             return _gemini.TranscribeAsync(pcmPath, duration, context, cancellationToken);

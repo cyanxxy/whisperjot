@@ -24,7 +24,7 @@ def schedules():
             yield "".join(order)
 
 
-def lifecycle(order, *, observe_immediately=False):
+def lifecycle(order, *, observe_immediately=True):
     stopping = started = began = sent = False
     for event in order:
         if event == "Q":
@@ -86,14 +86,19 @@ def main():
     if len(set(admission())) != 176:
         raise RuntimeError("review service readiness inputs")
     failed = []
+    delayed = []
     for order in schedules():
         expected = "idle" if order.index("Q") < order.index("H") else "recorded" if order.index("Q") < order.index("U") else "inserted"
-        if lifecycle(order, observe_immediately=True) != expected:
-            raise RuntimeError(f"immediate shutdown control failed on {order}")
+        if lifecycle(order, observe_immediately=False) != expected:
+            delayed.append(order)
         observed = lifecycle(order)
         if observed != expected:
             failed.append(order)
             print(f"FAIL headless shutdown: {order} expected {expected}, observed {observed}")
+    if sorted(delayed) != ["HQUS", "QHSU", "QHUS"]:
+        raise RuntimeError(f"delayed shutdown control changed: {delayed}")
+    if not failed:
+        print("PASS headless shutdown: 12 schedules, 3 delayed-shutdown counterexamples")
     return int(bool(failed))
 
 

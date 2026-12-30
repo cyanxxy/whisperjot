@@ -43,7 +43,7 @@ public sealed class ClipboardVerificationTests
             Assert.True(await paster.PasteAsync("B", PasteChord.CtrlV, token));
             time.Advance(ClipboardPaster.RestoreDelay);
             await paster.RestoreTask;
-            var restored = await board.ReadAsync(token);
+            var restored = await board.ReadIfCurrentAsync(board.SequenceNumber, token);
             Assert.NotNull(restored);
             Assert.Null(restored.SessionMarker);
             Assert.Equal(marked ? 0 : formats.Count, restored.Formats.Count);
@@ -95,7 +95,7 @@ public sealed class ClipboardVerificationTests
                     default:
                         throw new InvalidDataException(line);
                 }
-                var content = await board.ReadAsync(token);
+                var content = await board.ReadIfCurrentAsync(board.SequenceNumber, token);
                 var marked = content?.SessionMarker is not null;
                 var text = expected == '-' ? null : char.ToUpperInvariant(expected).ToString();
                 Assert.True(marked == (expected is 'A' or 'B') && board.CurrentText == text,
@@ -109,22 +109,33 @@ public sealed class ClipboardVerificationTests
     private sealed class Board(FakeTimeProvider time) : IClipboard, IKeyboardOutput
     {
         internal FakeClipboard Contents { get; } = new("original");
+        internal bool CopyBeforeOpen { get; init; }
         internal bool RenderOnRead { get; init; }
         internal bool CopyAfterRead { get; init; }
         internal bool CopyAfterWrite { get; init; }
         internal bool LockAfterWrite { get; init; }
         internal bool DelayFirstRestore { get; init; }
+        internal bool RefuseFirstRestore { get; init; }
+        internal TaskCompletionSource<bool>? FirstPress { get; init; }
         internal TaskCompletionSource<bool> Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<string?> AtKeyDown { get; } = [];
         public uint SequenceNumber => Contents.SequenceNumber;
 
-        public async Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken)
+        public async Task<ClipboardContents?> ReadIfCurrentAsync(uint expected, CancellationToken cancellationToken)
         {
+            if (CopyBeforeOpen)
+            {
+                Contents.UserCopies("new copy");
+            }
+            if (expected != SequenceNumber)
+            {
+                return null;
+            }
             if (RenderOnRead)
             {
                 Contents.UserCopies("rendered");
             }
-            var result = await Contents.ReadAsync(cancellationToken);
+            var result = await Contents.ReadIfCurrentAsync(SequenceNumber, cancellationToken);
             if (CopyAfterRead)
             {
                 Contents.UserCopies("new copy");
@@ -132,10 +143,7 @@ public sealed class ClipboardVerificationTests
             return result;
         }
 
-        public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken) =>
-            Contents.WriteTextAsync(text, sessionMarker, cancellationToken);
-
-        public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+        public async Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string? marker, uint expected,
             ClipboardContents snapshot, CancellationToken cancellationToken)
         {
             var written = await Contents.WriteIfCurrentAsync(text, marker, expected, snapshot, cancellationToken);
@@ -152,6 +160,10 @@ public sealed class ClipboardVerificationTests
 
         public async Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken)
         {
+            if (RefuseFirstRestore && Waiting.TrySetResult(true))
+            {
+                return false;
+            }
             // Model a failed first OpenClipboard and its cancellable retry
             // gap. The next open succeeds. No system clipboard is involved.
             if (DelayFirstRestore && Waiting.TrySetResult(true))
@@ -164,14 +176,14 @@ public sealed class ClipboardVerificationTests
         public Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken)
         {
             AtKeyDown.Add(Contents.CurrentText);
-            return Task.FromResult(true);
+            return AtKeyDown.Count == 1 && FirstPress is not null ? FirstPress.Task : Task.FromResult(true);
         }
 
-        public Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken) =>
+        public Task<int> TypeTextAsync(string text, Func<ValueTask<bool>> stillTarget, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("The paste layer must not type");
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Second_paste_during_a_restore_retry_preserves_original_contents()
     {
         var time = new FakeTimeProvider();
@@ -191,7 +203,24 @@ public sealed class ClipboardVerificationTests
         Assert.Equal("original", board.Contents.CurrentText);
     }
 
-    [Fact(Explicit = true)]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_copy_before_the_snapshot_open_stops_delivery(bool copyOnly)
+    {
+        var time = new FakeTimeProvider();
+        var board = new Board(time) { CopyBeforeOpen = true };
+        using var paster = new ClipboardPaster(board, board, time);
+        var token = TestContext.Current.CancellationToken;
+        var delivered = copyOnly
+            ? await paster.CopyOnlyAsync("A", token)
+            : await paster.PasteAsync("A", PasteChord.CtrlV, token);
+        Assert.False(delivered);
+        Assert.Empty(board.AtKeyDown);
+        Assert.Equal("new copy", board.Contents.CurrentText);
+    }
+
+    [Fact]
     public async Task Copy_between_snapshot_and_transcript_write_is_not_lost()
     {
         var time = new FakeTimeProvider();
@@ -230,7 +259,7 @@ public sealed class ClipboardVerificationTests
         Assert.Equal("original", board.Contents.CurrentText);
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Paste_key_is_only_pressed_for_the_transcript()
     {
         var time = new FakeTimeProvider();
@@ -241,5 +270,49 @@ public sealed class ClipboardVerificationTests
         await paster.RestoreTask;
         Assert.Equal("new copy", board.Contents.CurrentText);
         Assert.Empty(board.AtKeyDown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refusing_an_entire_restore_attempt_keeps_the_snapshot(bool pasteAgain)
+    {
+        var time = new FakeTimeProvider();
+        var board = new Board(time) { RefuseFirstRestore = true };
+        using var paster = new ClipboardPaster(board, board, time);
+        var token = TestContext.Current.CancellationToken;
+        Assert.True(await paster.PasteAsync("A", PasteChord.CtrlV, token));
+        time.Advance(ClipboardPaster.RestoreDelay);
+        await board.Waiting.Task.WaitAsync(token);
+        if (pasteAgain)
+        {
+            Assert.True(await paster.PasteAsync("B", PasteChord.CtrlV, token));
+        }
+        time.Advance(ClipboardPaster.RestoreDelay);
+        await paster.RestoreTask.WaitAsync(token);
+        Assert.Equal("original", board.Contents.CurrentText);
+        Assert.Equal(1, board.Contents.Restores);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_late_press_completion_cannot_replace_the_newer_pastes_restore(bool accepted)
+    {
+        var time = new FakeTimeProvider();
+        var board = new Board(time) { FirstPress = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var paster = new ClipboardPaster(board, board, time);
+        var token = TestContext.Current.CancellationToken;
+        var first = paster.PasteAsync("A", PasteChord.CtrlV, token);
+        Assert.False(first.IsCompleted);
+        Assert.True(await paster.PasteAsync("B", PasteChord.CtrlV, token));
+        var restore = paster.RestoreTask;
+        board.FirstPress.SetResult(accepted);
+        Assert.Equal(accepted, await first);
+        Assert.Same(restore, paster.RestoreTask);
+        time.Advance(ClipboardPaster.RestoreDelay);
+        await restore;
+        Assert.Equal(["A", "B"], board.AtKeyDown);
+        Assert.Equal("original", board.Contents.CurrentText);
     }
 }

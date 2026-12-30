@@ -55,10 +55,13 @@ public static class ReplacementEngine
         // wrong form starts or ends with punctuation ("e.g.", "c++"). Escaped
         // literals with no quantifier: a user's rule cannot make this backtrack
         // beyond one try per rule per position.
+        // ICU regexp and Microsoft .NET character classes, checked 2026-12-30.
+        // .NET \w omits spacing and enclosing marks, letter numbers and join controls.
+        const string Word = @"[\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\u200C\u200D]";
         var alternatives = string.Join('|', candidates.Select(r => $"({Regex.Escape(r.Wrong)})"));
         return Regex.Replace(
             text,
-            $@"(?<![\w])(?:{alternatives})(?![\w])",
+            $@"(?<!{Word})(?:{alternatives})(?!{Word})",
             match =>
             {
                 var group = 1;

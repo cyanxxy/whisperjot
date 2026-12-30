@@ -88,7 +88,7 @@ def recovery():
     n, before, batch, accepted = Ints("length delivered_before batch accepted_units")
     valid = And(n > 0, 0 <= before, 1 <= batch, before + batch <= n, 0 <= accepted, accepted <= batch)
     # Ordinary BMP letters. Each accepted down/up pair delivers one letter.
-    # After a short call the adapter reports the prior complete batch total.
+    # Preserve the old broken count as a control alongside the shipping rule.
     short = And(valid, accepted < batch)
     reported = If(accepted == batch, before + batch, before)
     delivered = before + accepted
@@ -103,8 +103,18 @@ def recovery():
     witness("first batch duplicating one letter",
             And(short, n == 33, before == 0, batch == 32, accepted == 1), delivered + n - reported == 34)
 
+    # Each key-down delivers one UTF-16 unit even if its release was refused.
+    sent, = Ints("accepted_events")
+    counts = And(valid, sent >= 0, sent <= 2 * batch)
+    consumed = (sent + 1) / 2
+    verify("an odd short count includes the pending release's character",
+           And(counts, sent % 2 == 1), consumed == sent / 2 + 1)
+    verify("retrying the remaining units covers the input once",
+           And(counts, accepted == consumed), delivered + n - (before + consumed) == n)
+    verify("omit the pending key-down", And(counts, sent % 2 == 1),
+           consumed == sent / 2, negative=True)
     # A paste press consists of one or two modifiers followed by the paste
-    # key. On a short press the current adapter returns before the releases.
+    # key. Only the accepted prefix is released when the press is short.
     mods, down = Ints("modifiers accepted_down")
     partial = And(1 <= mods, mods <= 2, down > 0, down < mods + 1)
     verify("a short nonempty paste press contains only modifiers", partial, down <= mods)
@@ -117,9 +127,11 @@ def routing():
     # Here the first attempt either succeeds outright or delivers zero.
     attempt_paste = Not(And(direct, typed))
     fallback = And(attempt_paste, Not(pasted))
+    fallback_typing = And(fallback, Not(must))
     verify("paste-only applications always skip the initial typing path", must,
            And(Not(direct), attempt_paste))
-    verify("fallback typing reaches a paste-only destination exactly when its paste fails",
+    verify("paste-only destinations never take the typing fallback", must, Not(fallback_typing))
+    verify("an unguarded fallback would reach a paste-only destination exactly when its paste fails",
            must, fallback == Not(pasted))
     verify("omit the paste-only guard", And(must, short, Not(multiline)),
            Not(And(short, Not(multiline))), negative=True)

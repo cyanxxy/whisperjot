@@ -90,6 +90,25 @@ public sealed class PillPresenter
         return string.Create(CultureInfo.InvariantCulture, $"{seconds / 60}:{seconds % 60:00}");
     }
 
+    /// <summary>
+    /// How long until <see cref="Timer"/> next changes its text: the pill
+    /// redraws its clock then, whether or not the meter or an animation runs.
+    /// Always positive, so a tick that comes a little early asks again at once.
+    /// </summary>
+    /// <param name="elapsed">How long the dictation has run.</param>
+    public static TimeSpan UntilTimerChanges(TimeSpan elapsed)
+    {
+        var fraction = Math.Max(0, elapsed.Ticks) % TimeSpan.TicksPerSecond;
+        return TimeSpan.FromTicks(TimeSpan.TicksPerSecond - fraction);
+    }
+
+    /// <summary>
+    /// The line under the processing meter, with the macOS app's copy: it
+    /// changes once the wait passes <see cref="WhisperJot.Core.Transcription.TimeoutPolicy.SlowStateUI"/>.
+    /// </summary>
+    /// <param name="slow">The slow deadline has passed in this wait.</param>
+    public static string Processing(bool slow) => slow ? "Still working…" : "Transcribing…";
+
     /// <summary>The pill for <paramref name="state"/>.</summary>
     /// <param name="state">The coordinator's state.</param>
     /// <param name="coachingHint">The coordinator's hint, if any.</param>
@@ -155,10 +174,10 @@ public sealed class PillPresenter
             : $"Add your {_serviceName()} API key in Settings — recording saved to History",
         DictationFailure.ModelAccess when _serviceRunsHere() => $"Download {_serviceName()} in Settings › Transcription — recording saved to History",
         DictationFailure.ModelAccess => $"{_serviceName()} refused the model — check Settings › Advanced. Saved to History",
-        DictationFailure.BadRequest => $"{_serviceName()} rejected the request — saved to History",
-        DictationFailure.RateLimited => "Rate limited — History will retry it shortly",
+        DictationFailure.BadRequest => "Couldn't process this recording — retry from History",
+        DictationFailure.RateLimited => "Rate limited — recording saved to History",
         DictationFailure.NoMicrophone => "No microphone found — connect one to dictate",
-        DictationFailure.QuotaExhausted => $"Out of quota or credit on your {_serviceName()} key — saved to History",
+        DictationFailure.QuotaExhausted => "Check your service account and quota — saved to History",
         DictationFailure.Timeout => "Timed out — saved to History",
         DictationFailure.LocalModel => $"{_serviceName()} couldn't transcribe that — saved to History",
         DictationFailure.Validation => "Couldn't transcribe — saved to History",

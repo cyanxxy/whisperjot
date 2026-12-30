@@ -163,6 +163,8 @@ public static class TranscriptionProviderInfo
     /// </summary>
     public static string? ModelOverrideProblem(this TranscriptionProvider provider, string raw) =>
         provider == TranscriptionProvider.OpenRouter
-            ? Transcription.OpenRouterApi.ModelProblem(raw)
+            ? Transcription.OpenRouterApi.IsBatchOnly(raw)
+                ? "Choose a synchronous model. Batch models cannot accept a dictation."
+                : Transcription.OpenRouterApi.ModelProblem(raw)
             : Transcription.GeminiConfig.ModelOverrideProblem(raw);
 }

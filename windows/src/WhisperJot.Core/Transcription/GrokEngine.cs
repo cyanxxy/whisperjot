@@ -136,6 +136,20 @@ public sealed class GrokEngine : ITranscriptionEngine
         _languages = languages ?? (() => SpokenLanguages.Automatic);
     }
 
+    private GrokEngine(GrokEngine source, TranscriptionSelection? selection)
+    {
+        _http = source._http.ForRequest(selection);
+        var model = selection?.ModelId ?? source.ModelId;
+        _modelOverride = () => model;
+        var languages = selection?.Policy.Languages ?? source._languages();
+        _languages = () => languages;
+        var clean = selection is null ? source._clean() : selection.Policy.Mode == TranscriptionMode.Smart;
+        _clean = () => clean;
+    }
+
+    /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => new GrokEngine(this, selection);
+
     /// <inheritdoc />
     public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), GrokApi.DefaultModel);
 

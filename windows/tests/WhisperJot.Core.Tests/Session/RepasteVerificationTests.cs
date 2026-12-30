@@ -117,11 +117,18 @@ public sealed class RepasteVerificationTests : RetryFixture
             Assert.Equal(0, db.DeleteAll(removeFolders: true, sparingFolder: c.ActiveSessionFolder));
             c.ClearLastResult();
         }
+        // The key-down snapshot predates the transcript. The editor must
+        // confirm the current version before it can replace the visible text.
+        bool edited = false;
         h.Inserter.During = () =>
         {
             switch (action)
             {
-                case "insideEdit": Assert.True(db.UpdateTranscript(original, "fix")); break;
+                case "insideEdit":
+                    var stale = db.SaveCorrection(original, "fix");
+                    edited = !stale.Saved && stale.Conflict is { DisplayText: "clean" } current
+                        && db.UpdateTranscript(current, "fix");
+                    break;
                 case "insideDelete": Assert.Equal(HistoryDeletion.Deleted, db.Delete(original.Id, true)); break;
                 case "insideClear": Clear(); break;
             }
@@ -129,6 +136,8 @@ public sealed class RepasteVerificationTests : RetryFixture
         h.Handle(HotkeyIntent.Finalize);
         h.Settle();
         h.Inserter.During = null;
+        // The coordinator catches insertion errors, including test assertions.
+        Assert.Equal(action == "insideEdit", edited);
         switch (action)
         {
             case "edit": Assert.True(db.UpdateTranscript(Record(folder), "fix")); break;

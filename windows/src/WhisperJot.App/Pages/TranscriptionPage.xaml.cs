@@ -397,17 +397,16 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
     private void OnSaveKey(object sender, RoutedEventArgs e) => SaveKey();
 
     /// <summary>
-    /// Checks the key, then saves it. The check goes on if the user turns to
-    /// another service meanwhile: a good key is still saved for the one it was
-    /// typed for, and a refused one is still said to be when they come back.
+    /// Only commit a result for the credential and destination still on screen.
     /// </summary>
     private async void SaveKey()
     {
         var typed = KeyBox.Password;
         var key = ApiKeyText.Clean(typed);
         var service = Service;
-        if (service.SecretAccount() is not { } account)
+        if (_shown != service || service.SecretAccount() is not { } account)
         {
+            Refresh(); // A pending settings notification changed the destination.
             return;
         }
         if (ApiKeyText.Problem(key) is { } unusable)
@@ -422,6 +421,16 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
             return;
         }
         SaveAzureResource();
+        var selection = _services.CaptureSelection();
+        var removal = _services.KeyRemovalGeneration;
+        bool IsCurrent() => _shown == service && Service == service && selection.Provider == service
+            && removal == _services.KeyRemovalGeneration
+            && KeyBox.Password == typed && selection.IsAuthorized()
+            && (service != TranscriptionProvider.Microsoft
+                || string.Equals(AzureResourceBox.Text.Trim(), selection.MicrosoftResource, StringComparison.OrdinalIgnoreCase))
+            && (service != TranscriptionProvider.Gemini
+                || selection.Policy.Gemini == _services.Settings.Current.TranscriptionPolicy.Gemini);
+        const string Changed = "The key or settings changed while checking. Check again to save.";
         using var check = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         if (!_keyChecks.TryAdd(service, check))
         {
@@ -431,15 +440,25 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         Refresh();
         try
         {
+            if (!IsCurrent())
+            {
+                Note(service, Changed, InfoBarSeverity.Warning);
+                return;
+            }
             var result = await _services.CheckKeyAsync(service, key, check.Token);
             if (check.IsCancellationRequested)
             {
                 return; // the key was removed meanwhile
             }
-            if (result is KeyCheck.Rejected rejected)
+            if (!IsCurrent())
             {
-                // A key the service refused is never stored.
-                Note(service, $"{service.DisplayName()} rejected this key{(rejected.Message is { } m ? $": {m}" : ".")}", InfoBarSeverity.Error);
+                Note(service, Changed, InfoBarSeverity.Warning);
+                return;
+            }
+            if (result is KeyCheck.Rejected)
+            {
+                // A service or gateway can echo the submitted key in its error.
+                Note(service, $"{service.DisplayName()} rejected this key. Check the key and service settings.", InfoBarSeverity.Error);
                 return;
             }
             _services.Secrets.Save(account, key);
@@ -467,7 +486,7 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
         }
         catch (Exception ex) when (ex is Win32Exception or ArgumentException or NotSupportedException)
         {
-            Note(service, $"The key could not be saved: {ex.Message}", InfoBarSeverity.Error);
+            Note(service, "The key could not be saved. Check the key and Windows Credential Manager.", InfoBarSeverity.Error);
         }
         finally
         {
@@ -491,9 +510,9 @@ public sealed partial class TranscriptionPage : UserControl, IWindowPage
             _services.Secrets.Delete(account);
             Note(service, "Key removed.", InfoBarSeverity.Informational);
         }
-        catch (Win32Exception ex)
+        catch (Win32Exception)
         {
-            Note(service, $"The key could not be removed: {ex.Message}", InfoBarSeverity.Error);
+            Note(service, "The key could not be removed from Windows Credential Manager.", InfoBarSeverity.Error);
         }
     }
 }

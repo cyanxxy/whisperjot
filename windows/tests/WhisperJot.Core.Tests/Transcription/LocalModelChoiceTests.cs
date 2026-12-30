@@ -154,7 +154,7 @@ public sealed class ImportedModelsTests : IDisposable
 
         writer.Write("GGUF"u8);
         writer.Write(3u);
-        writer.Write(0ul);
+        writer.Write(1ul);
         writer.Write((ulong)entries.Length + 2);
         // A vocabulary with an empty token and an array of numbers: both are stepped over.
         Text("tokenizer.tokens");
@@ -174,6 +174,12 @@ public sealed class ImportedModelsTests : IDisposable
             writer.Write(8u);
             Text(value);
         }
+        Text("weight");
+        writer.Write(1u);
+        writer.Write(16ul);
+        writer.Write(0u); // F32
+        writer.Write(0ul);
+        while (stream.Length % 32 != 0) { writer.Write((byte)0); }
         writer.Write(new byte[64]);
         return stream.ToArray();
     }
@@ -226,7 +232,7 @@ public sealed class ImportedModelsTests : IDisposable
     public async Task A_removed_import_is_gone()
     {
         var model = await Import(Gguf(("general.architecture", "gigaam")));
-        Imports.Remove(model);
+        await Imports.RemoveAsync(model, TestContext.Current.CancellationToken);
         Assert.Empty(Imports.List());
         Assert.False(GgufCatalog.IsInstalled(_box.Root, model));
     }
@@ -237,6 +243,67 @@ public sealed class ImportedModelsTests : IDisposable
         var model = await Import(Gguf(("general.architecture", "whisper")));
         await File.WriteAllBytesAsync(GgufCatalog.FilePath(_box.Root, model), [1, 2, 3], TestContext.Current.CancellationToken);
         Assert.Empty(Imports.List());
+    }
+
+    [Theory]
+    [InlineData(0, 0, 16, 0, 0)] // no descriptors
+    [InlineData(1, 5, 16, 0, 0)] // more than GGML_MAX_DIMS
+    [InlineData(1, 1, -1, 0, 0)]
+    [InlineData(1, 1, long.MaxValue, 0, 0)]
+    [InlineData(1, 1, 16, 44, 0)] // unknown type
+    [InlineData(1, 1, 16, 8, 0)] // Q8_0 needs a row of 32
+    [InlineData(1, 1, 16, 0, 32)] // first offset must be zero
+    [InlineData(1, 1, 17, 0, 0)] // missing payload
+    public async Task Malformed_tensor_descriptors_are_refused(int count, int dimensions, long elements, int type, long offset)
+    {
+        var file = Gguf(("general.architecture", "whisper"));
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(8), count);
+        var shape = file.AsSpan().IndexOf("weight"u8) + "weight"u8.Length;
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(shape), dimensions);
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(shape + 4), elements);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(shape + 12), type);
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(shape + 16), offset);
+        await Assert.ThrowsAsync<GgufInstallException>(() => Import(file));
+        Assert.Empty(Imports.List());
+        Assert.Empty(Directory.GetFiles(GgufCatalog.Directory(_box.Root)));
+    }
+
+    [Fact]
+    public async Task Reimport_repairs_equal_length_damage_without_changing_the_source()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var file = Gguf(("general.architecture", "whisper"));
+        var model = await Import(file);
+        var installed = GgufCatalog.FilePath(_box.Root, model);
+        var damaged = file.ToArray();
+        damaged[^1] = 1;
+        await File.WriteAllBytesAsync(installed, damaged, token);
+        await Imports.ImportAsync(_source, null, token);
+        Assert.Equal(file, await File.ReadAllBytesAsync(installed, token));
+        Assert.Equal(file, await File.ReadAllBytesAsync(_source, token));
+        await Assert.ThrowsAsync<GgufInstallException>(() => Imports.ImportAsync(installed, null, token));
+        Assert.Equal(file, await File.ReadAllBytesAsync(installed, token));
+    }
+
+    [Fact]
+    public async Task Refusing_a_manifest_preserves_a_working_import_and_a_later_attempt_repairs_a_torn_manifest()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var file = Gguf(("general.architecture", "whisper"));
+        var model = await Import(file);
+        var installed = GgufCatalog.FilePath(_box.Root, model);
+        var receipt = Path.ChangeExtension(installed, ".json");
+        var prior = await File.ReadAllBytesAsync(receipt, token);
+        Directory.CreateDirectory(receipt + ".tmp");
+        await Assert.ThrowsAsync<GgufInstallException>(() => Imports.ImportAsync(_source, null, token));
+        Assert.Equal(prior, await File.ReadAllBytesAsync(receipt, token));
+        Assert.Equal(model.Id, Assert.Single(Imports.List()).Id);
+        Directory.Delete(receipt + ".tmp");
+        await File.WriteAllBytesAsync(receipt, prior[..^1], token);
+        Assert.Empty(Imports.List());
+        await Imports.ImportAsync(_source, null, token);
+        Assert.Equal(model.Id, Assert.Single(Imports.List()).Id);
+        Assert.Equal(file, await File.ReadAllBytesAsync(installed, token));
     }
 
     [Fact]

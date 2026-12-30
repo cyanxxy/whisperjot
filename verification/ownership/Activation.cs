@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using WhisperJot.Core.Identity;
 
@@ -62,8 +63,14 @@ internal sealed class AppInstance(AppActivationArguments first, bool mine)
     internal static AppInstance FindOrRegisterForKey(string key)
     {
         if (key != "main") { throw new InvalidOperationException(key); }
+        if (Owner == Current && ActivatedAtRegistration is { } item)
+        {
+            ActivatedAtRegistration = null;
+            Task.Run(() => Owner.Activated?.Invoke(Owner, item)).GetAwaiter().GetResult();
+        }
         return Owner;
     }
+    internal static AppActivationArguments? ActivatedAtRegistration;
     internal ValueTask RedirectActivationToAsync(AppActivationArguments item)
     {
         Activated?.Invoke(this, item);
@@ -141,7 +148,7 @@ internal sealed class App
 {
     internal static App Latest = null!;
     private readonly AppInstance _instance;
-    /* pending redirects */
+    private readonly ActivationQueue _redirects;
     private readonly Services _services = new(), _loggers = new();
     private MainWindow? _main;
     private object? _lastWindowBounds;
@@ -154,14 +161,15 @@ internal sealed class App
     private bool HasKey(Services services) => Ready;
     private void CompleteOnboarding() => _services.HasCompletedOnboarding = true;
 
-    internal App(AppInstance instance)
+    internal App(AppInstance instance, ActivationQueue redirects)
     {
         Latest = this;
         _instance = instance;
-        /* subscription */
+        _redirects = redirects;
     }
     internal void CompleteStartup()
     {
+        var queue = DispatcherQueue.GetForCurrentThread();
         /* initial */
     }
     /* route */
@@ -248,6 +256,11 @@ internal static class Activation
             }
             pairs++;
         }
+        AppInstance.ActivatedAtRegistration = Link("privacy");
+        var early = Start("history");
+        Require(early.Shown == 0, "pre-XAML activation reached a window");
+        early.CompleteStartup();
+        Require(early.Shown == 2 && early.Selected == "privacy", "redirect during registration");
         var waiting = Start("history");
         Redirect("dictionary");
         Redirect("privacy");
@@ -255,12 +268,16 @@ internal static class Activation
         Require(waiting.Shown == 0, "early redirects touched an uninitialized service");
         waiting.CompleteStartup();
         Require(waiting.Shown == 3 && waiting.Selected == "privacy", "redirect order");
+        var plain = Start(null);
+        plain.FirstRun();
+        plain.CompleteStartup();
+        Require(plain.Shown == 1 && plain.Selected == "transcription", "onboarding");
         foreach (string page in MainWindow.Tags)
         {
             var app = Start(page);
             app.FirstRun();
             app.CompleteStartup();
-            Require(app.Selected == "transcription", "onboarding");
+            Require(app.Selected == page, "first-run link");
             app._quitting = true;
             Redirect("history");
             DispatcherQueue.Active.Deliver();

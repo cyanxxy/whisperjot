@@ -49,19 +49,20 @@ def binding():
     copy = copy.replace("RoutedEventArgs e", "object e")
     actions_view = part(page, "    private async void OnRetry(", "    /// <summary>What the last action did;")
     shell = (APP / "MainWindow.xaml.cs").read_text()
-    if (actions_view.count("Refresh();") != 2 or actions_view.count("_services.RetryQueue.") != 1
+    if (actions_view.count("Refresh();") != 4 or actions_view.count("_services.RetryQueue.") != 1
             or "_pages.TryGetValue(tag, out var page)" not in shell
             or "void IWindowPage.OnShown() => Refresh();" not in page
-            or "EmptyLine.Text = EmptyText(_shownQuery);" not in page):
+            or "EmptyLine.Text = EmptyText(query);" not in page):
         raise ValueError("review cached History page and action lifetimes")
     actions_view = (actions_view.replace("async void OnRetry", "async Task OnRetry")
                     .replace("RoutedEventArgs e", "object e")
                     .replace("_services.RetryQueue.", "Queue.")
                     .replace("Refresh();", "Request(SearchBox.Text);"))
     settings = part(page, "    private void OnSettingsChanged(", "    private void OnFind(")
-    if "Refresh(" in settings or page.count("_services.Settings.Changed += OnSettingsChanged;") != 1:
+    if settings.count("DispatcherQueue.TryEnqueue(Refresh)") != 1 or page.count("_services.Settings.Changed += OnSettingsChanged;") != 1:
         raise ValueError("review History settings refresh and pending rows")
-    actions_view += settings + "    internal void OnShown() => Request(SearchBox.Text);\n"
+    actions_view += settings.replace("TryEnqueue(Refresh)", "TryEnqueue(() => Request(SearchBox.Text))")
+    actions_view += "    internal void OnShown() => Request(SearchBox.Text);\n"
     search = part(page, "    private void OnSearchChanged(", "    /// <summary>\n    /// Queries History")
     search = search.replace("AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args", "object sender, object args")
     history_lookup = part(page, "    private HistoryRow? RowFor(", "    /// <summary>\n    /// Opens the transcript")
@@ -81,23 +82,27 @@ def binding():
         # Replace construction of the native picker. Keep cancellation, file
         # I/O decisions, error handling, store calls and message formatting.
         actions.append(f"    public async Task {name}Async(Picker picker) {{\n" + body[body.index("        try\n"):] + "\n    }\n")
-    # Keep OnFix after the user presses Save through its success message.
-    # Run a chosen action between the two real worker operations.
-    edit = part(page, "        var fixedText = editor.Text.Trim();", "        if (learned is not null)")
-    barrier = "var (saved, learned) = await Task.Run("
-    if edit.count(barrier) != 1 or edit.count("await Task.Run(") != 2 or page.count("var original = row.Record.DisplayText;") != 1:
-        raise ValueError("review the fix dialog read and save boundaries")
-    edit = edit.replace(barrier, "var (saved, learned) = await SaveAsync(")
+    # Keep the actual asynchronous click handler and deferral. The test
+    # dialog chooses when a retry lands and whether to confirm a conflict.
+    edit = part(page, "        string? savedText = null;", "        Refresh();\n    }\n\n    private void ShowLearned(")
+    barrier = "var result = await Task.Run("
+    if (edit.count(barrier) != 1 or edit.count("dialog.PrimaryButtonClick +=") != 1
+            or page.count("var original = record.DisplayText;") != 1 or "Text = original," not in page):
+        raise ValueError("review the fix dialog and save boundary")
+    edit = edit.replace(barrier, "var result = await SaveAsync(")
+    undo = part(page, "    private void OnUndoLearned(", "    private void OnLearnedBarClosed(")
+    undo = undo.replace("RoutedEventArgs e", "object e")
     edit = ("internal sealed partial class Editor {\n"
             "public async Task FixAsync(HistoryRow row, string draft) {\n"
-            "var original = row.Record.DisplayText; var editor = new { Text = draft };\n" + edit + "    }\n}\n")
+            "var record = row.Record; var original = record.DisplayText; var dialog = this;\n"
+            "var editor = Draft; editor.Text = draft; var hint = Hint;\n" + edit + "    }\n" + undo + "}\n")
     page = (PAGES / "PrivacyPage.xaml.cs").read_text()
     services = (WIN / "src/WhisperJot.Platform.Windows/WhisperJotServices.cs").read_text()
     if 'Click="OnDeleteAllHistory"' not in (PAGES / "PrivacyPage.xaml").read_text():
         raise ValueError("review History deletion binding")
     wipe = part(page, "    private async void OnDeleteAllHistory(", "    private void Say(")
     wipe = wipe.replace("private async void OnDeleteAllHistory(object sender, RoutedEventArgs e)", "public async Task WipeAsync()")
-    command = services[services.index("    public int DeleteAllHistory()"):].split("\n    }", 1)[0]
+    command = services[services.index("    public (int Stayed, bool EvidenceCleared) DeleteAllHistory()"):].split("\n    }", 1)[0]
     if "LearningEvidence.Reset()" not in command or "_services.DeleteAllHistory()" not in wipe:
         raise ValueError("review evidence reset")
     wipe = "internal sealed partial class Privacy {\n" + wipe + command + "\n    }\n}\n"

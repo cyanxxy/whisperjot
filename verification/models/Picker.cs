@@ -23,16 +23,14 @@ namespace Microsoft.UI.Xaml
 
 namespace WhisperJot.Core.Transcription.Gguf
 {
-    // File.WriteAllTextAsync truncates an existing file before rewriting
-    // it (.NET 10 reference, checked 2026-12-26). Inject failure at three
-    // positions before the closing brace. All paths are under the fixture.
+    // Fail during the temporary manifest write at three persisted prefixes.
     internal static class ManifestWrite
     {
         internal static int Cut;
-        internal static async Task InterruptAsync(string path, string value, CancellationToken token)
+        internal static void Interrupt(Stream stream, ReadOnlySpan<byte> bytes)
         {
-            int length = Cut switch { 0 => 0, 1 => value.Length / 2, _ => value.Length - 1 };
-            await File.WriteAllTextAsync(path, value[..length], token);
+            int length = Cut switch { 0 => 0, 1 => bytes.Length / 2, _ => bytes.Length - 1 };
+            stream.Write(bytes[..length]);
             throw new IOException("fixture interrupted during manifest write");
         }
     }
@@ -129,7 +127,8 @@ namespace WhisperJot.App.Pages
                     }
                     catch (GgufInstallException error) when (error.InnerException is IOException)
                     {
-                        if (new ImportedModels(root).List().Count != 1) { lost++; }
+                        if (new ImportedModels(root).List().SingleOrDefault()?.DisplayName != stored.DisplayName) { lost++; }
+                        Require(Directory.GetFiles(GgufCatalog.Directory(root)).Length == 2, "staging cleanup");
                     }
                     Require(File.Exists(GgufCatalog.FilePath(root, stored)), "original model copy");
                     var repaired = await services.ImportAsync(beta, null, closing.Token);
@@ -142,6 +141,7 @@ namespace WhisperJot.App.Pages
                 }
                 var orders = await File.ReadAllLinesAsync(Path.Combine(args[0], "orders.txt"));
                 Require(orders.Length == 10, "interleaving coverage");
+                int unsafeOrders = 0;
                 var leftovers = new List<string>();
                 foreach (var line in orders)
                 {
@@ -149,15 +149,25 @@ namespace WhisperJot.App.Pages
                     var local = new FileLayoutRoot(Path.Combine(root.Root, fields[0]));
                     var import = new ImportedModels(local);
                     var prior = await import.ImportAsync(alpha, null, closing.Token);
+                    string file = GgufCatalog.FilePath(local, prior);
+                    string State() => (File.Exists(file) ? "1" : "0") + (File.Exists(Path.ChangeExtension(file, ".json")) ? "1" : "0");
+                    var control = new UnguardedImport(local) { Order = fields[0] };
+                    await control.ImportAsync(beta, null, closing.Token);
+                    await control.Removal;
+                    Require(fields[1] == State(), $"control {line} observed {State()}");
+                    if (State()[0] != State()[1]) { unsafeOrders++; }
+
+                    await import.ImportAsync(alpha, null, closing.Token);
                     var competing = new InterleavedImport(local) { Order = fields[0] };
                     var result = await competing.ImportAsync(beta, null, closing.Token);
                     Require(prior.Id == result.Id, "duplicate ID");
-                    string file = GgufCatalog.FilePath(local, prior);
-                    string state = (File.Exists(file) ? "1" : "0") + (File.Exists(Path.ChangeExtension(file, ".json")) ? "1" : "0");
-                    Require(fields[1] == state, $"order {line} observed {state}");
+                    await competing.Removal;
+                    string state = State();
+                    Require((fields[0][0] == 'X' ? "11" : "00") == state, $"order {line} observed {state}");
                     Require(import.List().Count == (state == "11" ? 1 : 0), "reopened list");
                     if (state[0] != state[1]) { leftovers.Add(line); }
                 }
+                Require(unsafeOrders == 4, "missing interleaving controls");
                 if (leftovers.Count != 0)
                 {
                     failures++;

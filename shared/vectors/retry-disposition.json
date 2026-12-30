@@ -169,6 +169,46 @@
     },
     {
       "error" : {
+        "kind" : "accountAction"
+      },
+      "expect" : {
+        "code" : "account_action",
+        "disposition" : "accountWall"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "accountAction"
+      },
+      "expect" : {
+        "code" : "account_action",
+        "disposition" : "accountWall"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
+        "kind" : "retryManually"
+      },
+      "expect" : {
+        "code" : "manual_retry",
+        "disposition" : "permanent"
+      },
+      "online" : true
+    },
+    {
+      "error" : {
+        "kind" : "retryManually"
+      },
+      "expect" : {
+        "code" : "manual_retry",
+        "disposition" : "permanent"
+      },
+      "online" : false
+    },
+    {
+      "error" : {
         "kind" : "timeout"
       },
       "expect" : {

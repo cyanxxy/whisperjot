@@ -19,6 +19,7 @@ using WhisperJot.Core.History;
 using WhisperJot.Core.Session;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Tests.Audio;
 using WhisperJot.Core.Transcription;
 using Decoder = WhisperJot.Core.Tests.Transcription.FlacEncoderTests.MiniFlacDecoder;
 
@@ -89,13 +90,13 @@ internal sealed class Worker : ITranscriptionService
         int[] cuts = [0, 1, 2, 3, 511, 512, 1599, 1600, 1601, 3197, 3198, 3199];
         foreach (int cut in cuts)
         {
-            ShortWriter.Prefix = cut;
             var path = Path.Combine(root, $"partial-{cut}.pcm");
-            var (sent, result) = await FaultCapture.CollectAsync(path, samples, true);
+            var stream = new PartialWriteStream(path, cut);
+            var (sent, result) = await WasapiCapture.CollectAsync(path, samples, true, stream);
             var raw = await File.ReadAllBytesAsync(path);
             var pcm = MemoryMarshal.AsBytes(samples.AsSpan()).ToArray();
             byte[] expected = [.. pcm[..3200], .. pcm[6400..]];
-            if (result is not { FramesWritten: 3200 } || !result.GapMarkers.SequenceEqual([0.1])
+            if (stream.Calls != 3 || result is not { FramesWritten: 3200 } || !result.GapMarkers.SequenceEqual([0.1])
                 || !sent.AsSpan().SequenceEqual(expected))
             {
                 throw new InvalidOperationException($"unexpected packet accounting at {cut}");
@@ -109,6 +110,15 @@ internal sealed class Worker : ITranscriptionService
             if (!decoded.AsSpan().SequenceEqual(sent)) { batchChanges++; }
             if (!raw.AsSpan().SequenceEqual(sent)) { affected++; }
             if (raw.Length % 2 == 1 && !raw.AsSpan(raw.Length - 1 - 4, 4).SequenceEqual(sent.AsSpan(6400 - 4, 4))) { misaligned++; }
+        }
+        var damaged = Path.Combine(root, "rollback.pcm");
+        var broken = new PartialWriteStream(damaged, 1, refuseRollback: true);
+        var (prefix, summary) = await WasapiCapture.CollectAsync(damaged, samples, true, broken, expectedFailures: 1);
+        var bytes = await File.ReadAllBytesAsync(damaged);
+        if (broken.Calls != 2 || summary is not { FramesWritten: 1600 } || !summary.GapMarkers.SequenceEqual([0.1])
+            || bytes.Length != 3201 || !bytes.AsSpan(0, 3200).SequenceEqual(prefix))
+        {
+            throw new InvalidDataException("A failed rollback must immediately end writes at the last committed packet.");
         }
         Console.WriteLine($"PCM partial write: {affected} divergent of {cuts.Length}, {misaligned} odd-byte tails, {batchChanges} altered FLAC uploads");
         if (affected != 0) { Environment.ExitCode = 1; }

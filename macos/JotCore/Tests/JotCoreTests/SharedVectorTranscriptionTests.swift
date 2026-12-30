@@ -148,7 +148,7 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         .offline, .network("connection reset"), .badRequest("malformed request"), .auth,
         .modelUnavailable(model: "gemini-x", detail: "models/gemini-x is not found"),
         .modelUnavailable(model: "gemini-x", detail: nil), .rateLimitedDaily, .rateLimitedTransient,
-        .timeout, .localModel("model failed to load"), .emptyTranscript, .safetyBlocked, .noSpeech,
+        .accountAction, .retryManually, .timeout, .localModel("model failed to load"), .emptyTranscript, .safetyBlocked, .noSpeech,
     ]
 
     /// Drives each error through `DictationCoordinator.failTranscription`, so the
@@ -241,6 +241,9 @@ final class SharedVectorTranscriptionTests: XCTestCase {
     """
 
     static let httpInputs: [(Int, String, Bool)] = [
+        (429, #"{"error":{"code":"rate_limit_exceeded","message":"Too many requests for this API key"}}"#, false),
+        (429, #"{"error":{"code":"quota_exceeded","message":"Limit for this API key"}}"#, false),
+        (400, #"{"error":{"code":"failed_precondition"}}"#, false),
         (400, #"{"error":{"code":"failed_precondition","message":"Enable billing"}}"#, false),
         (403, #"{"error":{"code":"authentication","message":"Invalid credentials"}}"#, false),
         (501, #"{"error":{"code":"unimplemented"}}"#, false),

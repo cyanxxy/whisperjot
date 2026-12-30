@@ -284,13 +284,17 @@ public sealed partial class GgufRuntime : ILocalSpeechRuntime, ISpeechDetector, 
         }
     }
 
-    /// <summary>Frees a model nobody has used for a while. A busy runtime is not idle, and starts the clock again itself.</summary>
+    /// <summary>Frees a model nobody has used for a while. A busy runtime is checked again later.</summary>
     private void GiveBackMemory()
     {
         try
         {
             if (!_gate.Wait(TimeSpan.Zero))
             {
+                // A detector or an unrelated removal may hold the gate without
+                // starting another run. ITimer.Change is one-shot here (.NET 10,
+                // checked 2026-12-30), so this callback must arrange the next one.
+                StartIdleClock();
                 return;
             }
         }

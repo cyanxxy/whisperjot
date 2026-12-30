@@ -152,6 +152,9 @@ public static class AudioLimits
             && detail.EndsWith(LimitAdvice, StringComparison.Ordinal);
     }
 
+    internal static TranscriptionException UnsupportedMedia() =>
+        new(TranscriptionErrorKind.BadRequest, "The service refused this recording's size or format. " + LimitAdvice);
+
     private static TranscriptionException TooLarge(TranscriptionProvider provider, int bytes, int ceiling) =>
         new(
             TranscriptionErrorKind.BadRequest,

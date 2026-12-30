@@ -61,15 +61,15 @@ public sealed class GeminiClientTests : IDisposable
     }
 
     [Theory]
-    [InlineData("gemini-2.5-flash-lite", """{"thinkingBudget":0}""")]
-    [InlineData("gemini-3.5-flash-lite", """{"thinkingLevel":"low"}""")]
-    public void Cleanup_thinking_config_follows_the_model_generation(string model, string thinking)
+    [InlineData("gemini-2.5-flash-lite", """{"temperature":0,"thinkingConfig":{"thinkingBudget":0}}""")]
+    [InlineData(GeminiConfig.DefaultCleanupModel, """{"thinkingConfig":{"thinkingLevel":"low"}}""")]
+    public void Cleanup_thinking_config_follows_the_model_generation(string model, string generationConfig)
     {
         var body = JsonNode.Parse(GeminiClient.BuildCleanupBody("PROMPT", model));
 
         var expected = JsonNode.Parse($$$"""
             {"contents":[{"role":"user","parts":[{"text":"PROMPT"}]}],
-             "generationConfig":{"temperature":0,"thinkingConfig":{{{thinking}}}}}
+             "generationConfig":{{{generationConfig}}}}
             """);
         Assert.True(JsonNode.DeepEquals(expected, body), body?.ToJsonString());
     }
@@ -128,6 +128,63 @@ public sealed class GeminiClientTests : IDisposable
         Assert.Equal(new EngineTranscript("the first half", IsPartial: true), heard);
     }
 
+    [Theory]
+    [InlineData(200, """{"status":"failed","errors":[null,{"code":"api_error"},{"code":"https://example.test/payment_required","message":"SENTINEL"}]}""", "account_action")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"quota_exceeded"},{"code":"authentication"},{"code":"payment_required"}]}""", "auth")]
+    [InlineData(200, """{"status":"error","errors":[{"code":"api_error"}],"error":{"details":[{"reason":"API_KEY_SERVICE_BLOCKED"}]}}""", "auth")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"permission_denied","message":"API_KEY_INVALID SENTINEL"}]}""", "auth")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"api_error"},{"code":"quota_exceeded","message":"SENTINEL API key"}]}""", "quota")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"invalid_request","message":"SENTINEL API key"}]}""", "bad_request")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"model_not_found","message":"SENTINEL API key"}]}""", "model")]
+    [InlineData(200, """{"status":"failed","errors":[{"code":"https://SENTINEL/api_error"}]}""", "network")]
+    [InlineData(200, """{"status":"SENTINEL"}""", "network")]
+    [InlineData(200, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"first"},{"type":"text","text":"\uD800"}]}]}""", "network")]
+    [InlineData(400, """{"error":{"code":"invalid_request","message":"SENTINEL for this API key"}}""", "bad_request")]
+    [InlineData(400, """{"error":{"code":"failed_precondition","message":"SENTINEL API key"}}""", "account_action")]
+    [InlineData(402, """{"error":{"message":"SENTINEL API key"}}""", "account_action")]
+    [InlineData(403, """{"error":{"details":[{"reason":"FREE_TIER_VERIFICATION_REQUIRED"}]}}""", "account_action")]
+    [InlineData(403, """{"error":{"code":"permission_denied","message":"Project has been denied access SENTINEL"}}""", "account_action")]
+    [InlineData(404, """{"error":{"code":"model_not_found","message":"SENTINEL billing API key"}}""", "model")]
+    [InlineData(429, """{"error":{"code":"too_many_requests","message":"SENTINEL API key"}}""", "rate_limit")]
+    public async Task Request_errors_use_the_strongest_fault_and_keep_provider_echoes_private(int status, string body, string expected)
+    {
+        _handler.Respond((HttpStatusCode)status, body);
+        var error = await Assert.ThrowsAsync<TranscriptionException>(() => Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        var mapped = FailureMapping.From(error);
+        Assert.Equal(expected, mapped.ErrorCode);
+        Assert.DoesNotContain("SENTINEL", $"{error.Detail} {error} {mapped.Detail}", StringComparison.Ordinal);
+        Assert.Single(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task Malformed_unicode_on_a_continuation_keeps_only_validated_words()
+    {
+        _handler
+            .Respond(HttpStatusCode.OK, """{"status":"incomplete","continuation_token":"t","steps":[{"type":"model_output","content":[{"type":"text","text":"first"}]}]}""")
+            .Respond(HttpStatusCode.OK, """{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"second"},{"type":"text","text":"\uDC00"}]}]}""");
+
+        var heard = await Client().TranscribeInteractionAsync(
+            FakeEncoder.Upload, "m", Endpoint, TranscriptionMode.Smart, [], [], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new EngineTranscript("first", IsPartial: true), heard);
+        Assert.Equal(2, _handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Cleanup_only_joins_visible_text_on_a_natural_stop()
+    {
+        _handler.Respond(HttpStatusCode.OK, """
+            {"candidates":[{"finishReason":"STOP","content":{"parts":[
+                {"thought":true,"text":"hidden"},{"text":"Hello "},{"thought":false,"text":"there."}
+            ]}}]}
+            """);
+        var text = await Client().CleanupAsync("p", GeminiConfig.DefaultCleanupModel, Endpoint,
+            GeminiCleanupPass.Deadline, TestContext.Current.CancellationToken);
+        Assert.Equal("Hello there.", text);
+    }
+
     [Fact]
     public async Task A_server_that_always_wants_continuing_is_capped()
     {
@@ -160,7 +217,7 @@ public sealed class GeminiClientTests : IDisposable
     [Fact]
     public async Task An_endpoint_override_keeps_its_path_prefix()
     {
-        _handler.Respond(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}""");
+        _handler.Respond(HttpStatusCode.OK, """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}""");
 
         await Client().CleanupAsync("p", "gemini-3.5-flash-lite", new Uri("https://proxy.example.com/gemini/"), TimeSpan.FromSeconds(2), CancellationToken.None);
 
@@ -270,7 +327,8 @@ public sealed class GeminiClientTests : IDisposable
     [InlineData(HttpStatusCode.ServiceUnavailable, "unreachable")]
     public async Task Key_check_tells_rejected_from_unreachable(HttpStatusCode status, string expected)
     {
-        _handler.Respond(status, """[{"error":{"message":"API key not valid."}}]""");
+        _handler.Respond(status, status == HttpStatusCode.OK
+            ? """{"models":[{"name":"models/example"}]}""" : """[{"error":{"message":"API key not valid."}}]""");
 
         var check = await Client().ValidateKeyAsync(Endpoint, CancellationToken.None);
 
@@ -283,14 +341,41 @@ public sealed class GeminiClientTests : IDisposable
         Assert.Equal(new Uri("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"), _handler.Requests[0].Uri);
     }
 
-    [Fact]
-    public async Task A_rejected_key_carries_the_server_message()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "HTTP 400")]
+    [InlineData(HttpStatusCode.Unauthorized, "minute")]
+    [InlineData(HttpStatusCode.Forbidden, "HTTP 403")]
+    public async Task A_rejected_key_only_carries_local_guidance(HttpStatusCode status, string guidance)
     {
-        _handler.Respond(HttpStatusCode.BadRequest, """[{"error":{"message":"API key not valid."}}]""");
+        _handler.Respond(status, """[{"error":{"message":"SENTINEL"}}]""");
 
-        var check = await Client().ValidateKeyAsync(Endpoint, CancellationToken.None);
+        var check = await Client().ValidateKeyAsync(Endpoint, TestContext.Current.CancellationToken);
 
-        Assert.Equal(new KeyCheck.Rejected("API key not valid."), check);
+        var refusal = Assert.IsType<KeyCheck.Rejected>(check);
+        Assert.Contains(guidance, refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SENTINEL", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public async Task Empty_keys_are_rejected_before_validation(string? key)
+    {
+        Assert.IsType<KeyCheck.Rejected>(await Client(key).ValidateKeyAsync(Endpoint, TestContext.Current.CancellationToken));
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("""{"models":[]}""")]
+    [InlineData("""{"models":[{"name":"example"}]}""")]
+    [InlineData("""{"models":[{"name":"models/"}]}""")]
+    [InlineData("""{"models":[{"name":"models/a"},null]}""")]
+    [InlineData("""{"models":[{"name":"models/\uD800"}]}""")]
+    [InlineData("""{"models":[{"name":"models/a"}],"error":{"message":"SENTINEL"}}""")]
+    public async Task An_unrecognizable_listing_cannot_validate_a_key(string body)
+    {
+        _handler.Respond(HttpStatusCode.OK, body);
+        Assert.IsType<KeyCheck.Unreachable>(await Client().ValidateKeyAsync(Endpoint, TestContext.Current.CancellationToken));
     }
 
     [Fact]

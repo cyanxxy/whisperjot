@@ -82,10 +82,12 @@ public sealed class PillTests
             }
             p.DispatcherQueue.Flush();
             Assert.Equal(first, p._displayed);
-            p.Rest();
-            p.Rest();
-            p.Rest();
             var warning = BackgroundNotices.WordsMissing(why);
+            p.Rest();
+            Assert.Equal(warning, p._displayed[^1]);
+            p.Rest();
+            if (drain) { Assert.Equal(BackgroundNotices.Drained(1), p._displayed[^1]); }
+            p.Rest();
             if (p._displayed.Count(item => item == warning) != 1)
             {
                 failures.Add($"{why} {result} drain={drain} last={p._displayed[^1].Text}");

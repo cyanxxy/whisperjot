@@ -74,6 +74,81 @@ final class SharedVectorFormattingTests: XCTestCase {
         ("今天天气", "今天天气非常好，我觉得我们应该一起去公园散步然后吃午饭。"),
     ]
 
+    // Keep the accepted controls in the same grid as the changed answers.
+    static var meaningPairs: [(String, String, Bool)] {
+        let amounts = ["17", "-17", "1.7", "170", "17%", "$17", "€17", "17.50"]
+        var cases: [(String, String, Bool)] = []
+        for raw in amounts {
+            for answer in amounts {
+                cases.append(("The reported value is \(raw) today.", "The reported value is \(answer) today.", raw == answer))
+            }
+        }
+        for word in ["not", "never"] {
+            func sentence(_ mask: Int) -> String {
+                ["call", "write", "sign"].enumerated().map { i, verb in
+                    mask & (1 << i) == 0 ? "We will \(verb)." : "We will \(word) \(verb)."
+                }.joined(separator: " ")
+            }
+            for raw in 0..<8 {
+                for kept in 0..<8 where kept & raw == kept {
+                    cases.append((sentence(raw), sentence(kept), raw == kept))
+                }
+            }
+        }
+        for (spoken, amount) in [
+            ("thirteen", 13), ("fourteen", 14), ("fifteen", 15), ("sixteen", 16),
+            ("seventeen", 17), ("eighteen", 18), ("nineteen", 19), ("sixty", 60),
+            ("seventy", 70), ("eighty", 80), ("ninety", 90), ("ninety-nine", 99), ("sixty two", 62),
+        ] {
+            let raw = "Please transfer \(spoken) dollars today."
+            cases.append((raw, "Please transfer \(amount) dollars today.", true))
+            cases.append((raw, "Please transfer \(amount + 1) dollars today.", false))
+        }
+        return cases + [
+            ("Please transfer fifteen dollars today.", "Please transfer sixteen dollars today.", false),
+            ("Please transfer sixty dollars today.", "Please transfer ninety dollars today.", false),
+            ("The answer is no. Sorry I missed your call.", "The answer is yes. Sorry I missed your call.", false),
+            ("The answer is no sorry I missed your call.", "The answer is yes sorry I missed your call.", false),
+            ("The deploy is at five pm on Monday no sorry Tuesday.", "The deploy is at 5pm on Tuesday.", true),
+            ("Meet Monday, no, sorry, Tuesday.", "Meet Tuesday.", true),
+            ("Meet Monday, no. Sorry, Tuesday.", "Meet Tuesday.", false),
+            ("Meet Monday, no sorry Tuesday. Call Tuesday.", "Meet Friday. Call Tuesday.", false),
+            ("Meet at 5 no sorry 6.", "Meet at 6.", true),
+            ("Meet at 5. No, sorry, 6.", "Meet at 6.", false),
+            ("Meet at 5 period", "Meet at 5.", true),
+            ("Meet at five comma please", "Meet at 5, please.", true),
+            ("Meet at 5 question mark", "Meet at 5?", true),
+            ("Meet at 5 new line thanks", "Meet at 5\nThanks.", true),
+            ("Meet at 5 new paragraph thanks", "Meet at 5\n\nThanks.", true),
+            ("Meet at 5 period", "Meet at 6.", false),
+            ("Meet at 5 period", "Meet at 5 kg.", false),
+            ("Order 5 new line items.", "Order 5 items.", false),
+            ("Send 5 mg period", "Send 5 kg.", false),
+            ("Send 17 then 20.", "Send 20 then 17.", false),
+            ("Send 17 and 17.", "Send 17.", false),
+            ("The dose was 17 mg.", "The dose was 17 kg.", false),
+            ("The dose was 17mg.", "The dose was 17 mg.", true),
+            ("The output is 17 mW.", "The output is 17 MW.", false),
+            ("The output is 17 m².", "The output is 17 m³.", false),
+            ("We drove at 17 km/h.", "We drove at 17 km/s.", false),
+            ("There was no wait today.", "There was a wait today.", false),
+            ("", "17.", false),
+            ("The temperature is −17 degrees.", "The temperature is 17 degrees.", false),
+            ("The temperature is +17 degrees.", "The temperature is -17 degrees.", false),
+            ("We will not call. We will sign.", "We will call. We will not sign.", false),
+            ("We will call.", "We will not call.", false),
+            ("We won’t call or write.", "We will not call or write.", true),
+            ("Um, do not call.", "Do not call.", true),
+            ("Meet at 2 actually 3.", "Meet at 3.", true),
+            ("Meet at 2 actually 3.", "Meet at 2.", false),
+            ("At 2 kg, actually 3 kg.", "At 3 kg.", true),
+            ("Send 5. Meet at 2 actually 3.", "Send 6. Meet at 3.", false),
+            ("Let's meet at two no wait three.", "Let's meet at 3.", true),
+            ("The call is at nine thirty am.", "The call is at 9:30am.", true),
+            ("We need twenty two boxes.", "We need 23 boxes.", false),
+        ]
+    }
+
     static let stripInputs = [
         "```\nHello there.\n```", "CLEAN: Hello there.", "Transcript: Hello.", "\"Hello there.\"",
         "She said \"hi\" to me.", "```swift\nlet x = 1\n```", "CLEAN: \"Quoted.\"", "  Transcript: hi  ",
@@ -82,6 +157,7 @@ final class SharedVectorFormattingTests: XCTestCase {
 
     static let normalizeInputs = [
         "meet at three", "Twenty-One", "ONE two Three", "someone", "it's ten past nine", "Fifty hundred",
+        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen sixty seventy eighty ninety",
     ]
 
     static let wordInputs = ["three o'clock", "Hello, WORLD! 42", "naïve café", "e.g. c++", "  ", "über-cool_stuff", "今天天气，Swiftテスト"]
@@ -92,8 +168,13 @@ final class SharedVectorFormattingTests: XCTestCase {
     ]
 
     func testValidationGateVectorMatchesSwift() throws {
+        let meaning = Self.meaningPairs
+        for (raw, cleaned, expected) in meaning {
+            XCTAssertEqual(ValidationGate.validate(raw: raw, cleaned: cleaned).accepted, expected, "\(raw) → \(cleaned)")
+        }
+        let pairs = Self.gatePairs + meaning.map { ($0.0, $0.1) }
         let vector = GateVector(
-            verdicts: Self.gatePairs.map { raw, cleaned in
+            verdicts: pairs.map { raw, cleaned in
                 let verdict = ValidationGate.validate(raw: raw, cleaned: cleaned)
                 return .init(raw: raw, cleaned: cleaned, accepted: verdict.accepted, reason: verdict.reason)
             },
@@ -139,6 +220,10 @@ final class SharedVectorFormattingTests: XCTestCase {
         ("accented wrong side", [("café", "Café Nero")], "meet at café now"),
         ("digits are not all caps", [("24/7", "around the clock")], "open 24/7 daily"),
         ("a script without case is not all caps", [("كوبرنيتيس", "kubectl")], "استخدم كوبرنيتيس الآن"),
+        ("spacing marks on either side", [("कम", "काम")], "कमी कम निकम"),
+        ("Persian join controls", [("می", "X")], "می\u{200C}خواهم می می\u{200D}خواهم"),
+        ("letter numbers", [("cat", "dog")], "catⅫ cat Ⅻcat"),
+        ("enclosing marks", [("cat", "dog")], "cat\u{20DD} cat"),
         ("possessive keeps its apostrophe", [("iphone", "iPhone")], "my iphone's case, two iphones"),
     ]
 

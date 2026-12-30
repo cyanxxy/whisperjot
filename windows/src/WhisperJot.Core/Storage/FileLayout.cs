@@ -79,6 +79,25 @@ public sealed class FileLayout
     /// <summary>The master recording in <paramref name="folder"/>.</summary>
     public static string AudioPcm(string folder) => Path.Combine(folder, "audio.pcm");
 
+    /// <summary>True for a complete PCM sample, false if empty or missing, null when inaccessible.</summary>
+    public static bool? HasAudio(string folder)
+    {
+        // File.Exists also returns false for access errors. A temporary refusal
+        // must not mark a recording purged (Microsoft Learn, FileInfo.Length, 2026-12-30).
+        try
+        {
+            return new FileInfo(AudioPcm(folder)).Length >= sizeof(short);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>The session's metadata in <paramref name="folder"/>.</summary>
     public static string MetaJson(string folder) => Path.Combine(folder, "meta.json");
 

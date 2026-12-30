@@ -37,7 +37,7 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
         _time = time ?? TimeProvider.System;
         _file = new JsonDocumentFile<SettingsSnapshot>(
             Path.Combine(layout.Root, "settings.json"),
-            SettingsJsonContext.Default.SettingsSnapshot,
+            PreferencesJsonContext.Default.SettingsSnapshot,
             static () => new SettingsSnapshot(),
             (ILogger?)logger ?? NullLogger.Instance,
             _time, quarantineCorrupt: false);
@@ -47,6 +47,9 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
     /// Raised after any user-visible change, with the new settings. Runtime
     /// surfaces (pill, hotkey hook, tray) re-render from it so a toggle takes
     /// effect the moment it flips. Gate-trip bookkeeping is exempt: nothing renders it.
+    /// It is raised on the thread that made the change, after the write
+    /// attempt and outside the file gate. Events can arrive out of order, so
+    /// live consumers read Current on their owner thread.
     /// </summary>
     public event EventHandler<SettingsChangedEventArgs>? Changed;
 
@@ -82,15 +85,33 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
 
     /// <summary>Changes settings, e.g. <c>store.Update(s =&gt; s with { SoundsEnabled = false })</c>.</summary>
     /// <returns>The settings after the change.</returns>
-    public SettingsSnapshot Update(Func<SettingsSnapshot, SettingsSnapshot> change)
+    public SettingsSnapshot Update(Func<SettingsSnapshot, SettingsSnapshot> change) => Commit(change).After;
+
+    /// <summary>
+    /// Changes settings in one write, like <see cref="Update"/>, for a form
+    /// that applies several fields together and must say whether it was saved.
+    /// </summary>
+    /// <returns>
+    /// Whether settings.json now holds the change, written and read back. When
+    /// it does not (the disk refused, or the file is unreadable), the change
+    /// still applies until the app quits and the next successful write saves it.
+    /// </returns>
+    public bool UpdateAndSave(Func<SettingsSnapshot, SettingsSnapshot> change)
+    {
+        var committed = Commit(change);
+        // Nothing new, but an earlier write may have been refused: this is the retry.
+        return committed.Saved || (ReferenceEquals(committed.Before, committed.After) && _file.Save());
+    }
+
+    private DocumentChange<SettingsSnapshot> Commit(Func<SettingsSnapshot, SettingsSnapshot> change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        var (before, after) = _file.Update(change);
-        if (!ReferenceEquals(before, after))
+        var committed = _file.Commit(change);
+        if (!ReferenceEquals(committed.Before, committed.After))
         {
-            Changed?.Invoke(this, new SettingsChangedEventArgs(after));
+            Changed?.Invoke(this, new SettingsChangedEventArgs(committed.After));
         }
-        return after;
+        return committed;
     }
 
     /// <summary>
@@ -102,29 +123,8 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
         : s with { SmartCleanupPass = false });
 
     /// <summary>Pins (or, with null or blank, clears) the model a service transcribes with.</summary>
-    public SettingsSnapshot SetModelOverride(TranscriptionProvider provider, string? model)
-    {
-        var value = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
-        return provider switch
-        {
-            // Chosen from the list of models on this PC (LocalModels.Choose), never typed.
-            TranscriptionProvider.Parakeet or TranscriptionProvider.Gguf => Current,
-            TranscriptionProvider.Gemini => Update(s => s with { TranscribeModelOverride = value }),
-            _ => Update(s =>
-            {
-                var overrides = new Dictionary<string, string>(s.ModelOverrides, StringComparer.Ordinal);
-                if (value is null)
-                {
-                    overrides.Remove(provider.StableId());
-                }
-                else
-                {
-                    overrides[provider.StableId()] = value;
-                }
-                return s with { ModelOverrides = overrides };
-            }),
-        };
-    }
+    public SettingsSnapshot SetModelOverride(TranscriptionProvider provider, string? model) =>
+        Update(s => s.WithModelOverride(provider, model));
 
     /// <summary>
     /// Records a validation-gate rejection and returns how many happened within
@@ -157,8 +157,15 @@ public sealed class SettingsStore : ITranscriptionPolicySource, IDisposable
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    RespectNullableAnnotations = true,
     WriteIndented = true)]
 [JsonSerializable(typeof(SettingsSnapshot))]
+internal sealed partial class PreferencesJsonContext : JsonSerializerContext;
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
 [JsonSerializable(typeof(DictionaryDocument))]
 [JsonSerializable(typeof(Learning.LearningDocument))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext;

@@ -145,8 +145,13 @@ public sealed partial class PrivacyPage : UserControl, IWindowPage
         {
             return;
         }
-        var stayed = _services.DeleteAllHistory();
-        if (stayed == 0)
+        var (stayed, evidenceCleared) = _services.DeleteAllHistory();
+        if (!evidenceCleared)
+        {
+            var recordings = stayed > 0 ? $" {stayed} recording(s) also remain." : "";
+            Say($"Learning history could not be cleared from disk.{recordings} Try deleting History again.", InfoBarSeverity.Warning);
+        }
+        else if (stayed == 0)
         {
             Say("History deleted.", InfoBarSeverity.Success);
         }

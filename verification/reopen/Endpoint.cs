@@ -59,6 +59,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         internal readonly WasapiCapture Capture;
         internal Action<string>? At;
         internal int Active, Acquired, Released, Reads, Closed;
+        internal int Rented, Returned;
         internal int? GoodWritesLeft;
         private readonly long _origin;
 
@@ -71,6 +72,18 @@ public sealed partial class WasapiCapture : IAudioCapture
         }
 
         internal long Elapsed => (long)Clock.GetElapsedTime(_origin).TotalMilliseconds;
+        internal short[] Rent(int frames)
+        {
+            Rented++;
+            return ArrayPool<short>.Shared.Rent(frames);
+        }
+
+        internal void Return(short[] samples)
+        {
+            ArrayPool<short>.Shared.Return(samples);
+            Interlocked.Increment(ref Returned);
+        }
+
         internal void BeforeWrite()
         {
             if (GoodWritesLeft is null) { return; }
@@ -168,13 +181,13 @@ public sealed partial class WasapiCapture : IAudioCapture
     internal Action Dispatch { get; private set; } = null!;
     internal bool Ended => _captureEnded.Task.IsCompleted;
     internal bool Stopping => _stopRequested;
+    internal bool Abandoned => OpenAbandoned;
     internal Task Drain => _writerTask ?? Task.CompletedTask;
 
     internal Task RunLoop()
     {
-        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        CaptureLoop(opened);
-        return opened.Task;
+        CaptureLoop();
+        return _opened.Task;
     }
 
     /* binding */

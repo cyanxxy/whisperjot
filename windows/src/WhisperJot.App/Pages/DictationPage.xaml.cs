@@ -97,17 +97,17 @@ public sealed partial class DictationPage : UserControl, IWindowPage
             : "Needs a Gemini key: add one in Transcription. It works with every service.";
     }
 
-    private void OnSoundsToggled(object sender, RoutedEventArgs e) => Update(s => s with { SoundsEnabled = SoundsToggle.IsOn });
+    private void OnSoundsToggled(object sender, RoutedEventArgs e) => Update(SoundsToggle.IsOn, static (s, on) => s with { SoundsEnabled = on });
 
-    private void OnRestingToggled(object sender, RoutedEventArgs e) => Update(s => s with { ShowIdleIndicator = RestingToggle.IsOn });
+    private void OnRestingToggled(object sender, RoutedEventArgs e) => Update(RestingToggle.IsOn, static (s, on) => s with { ShowIdleIndicator = on });
 
-    private void OnSmartToggled(object sender, RoutedEventArgs e) => Update(s => s with { SmartTranscription = SmartToggle.IsOn });
+    private void OnSmartToggled(object sender, RoutedEventArgs e) => Update(SmartToggle.IsOn, static (s, on) => s with { SmartTranscription = on });
 
-    private void OnLearnToggled(object sender, RoutedEventArgs e) => Update(s => s with { LearnFromEdits = LearnToggle.IsOn });
+    private void OnLearnToggled(object sender, RoutedEventArgs e) => Update(LearnToggle.IsOn, static (s, on) => s with { LearnFromEdits = on });
 
-    private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(s => s with { NoiseHandling = NoiseToggle.IsOn });
+    private void OnNoiseToggled(object sender, RoutedEventArgs e) => Update(NoiseToggle.IsOn, static (s, on) => s with { NoiseHandling = on });
 
-    private void OnGateToggled(object sender, RoutedEventArgs e) => Update(s => s with { SpeechGate = GateToggle.IsOn });
+    private void OnGateToggled(object sender, RoutedEventArgs e) => Update(GateToggle.IsOn, static (s, on) => s with { SpeechGate = on });
 
     private async void OnDownloadDetector(object sender, RoutedEventArgs e)
     {
@@ -139,11 +139,16 @@ public sealed partial class DictationPage : UserControl, IWindowPage
         }
     }
 
-    private void Update(Func<SettingsSnapshot, SettingsSnapshot> change)
+    /// <summary>
+    /// Saves the switch's value as it is now. While settings.json is unreadable
+    /// the change is replayed later, by when the switch may show off only
+    /// because its service cannot use it.
+    /// </summary>
+    private void Update(bool on, Func<SettingsSnapshot, bool, SettingsSnapshot> change)
     {
         if (!_loading)
         {
-            _services.Settings.Update(change);
+            _services.Settings.Update(s => change(s, on));
         }
     }
 }

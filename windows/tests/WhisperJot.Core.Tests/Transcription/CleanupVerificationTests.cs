@@ -29,16 +29,55 @@ namespace WhisperJot.Core.Tests.Transcription;
 public sealed class CleanupVerificationTests
 {
     // Gemini generateContent response, candidates[].content.parts[].text,
-    // reviewed 2026-12-26. RecordingHandler never opens a connection.
+    // finishReason STOP, reviewed 2026-12-30. RecordingHandler never opens a connection.
     private static void Reply(RecordingHandler handler, string answer)
     {
-        const string Envelope = """{"candidates":[{"content":{"parts":[{"text":"REPLY"}]}}]}""";
+        const string Envelope = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"REPLY"}]}}]}""";
         Assert.DoesNotContain('"', answer);
         Assert.DoesNotContain('\\', answer);
         handler.Respond(HttpStatusCode.OK, Envelope.Replace("REPLY", answer, StringComparison.Ordinal));
     }
 
-    [Fact(Explicit = true)]
+    [Theory]
+    [InlineData("""{"candidates":[{"content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"UNKNOWN","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"SAFETY","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"error":{"message":"failed"},"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"errors":[{}],"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP"}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"  "}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"CLEAN:"}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."},null]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world."},{"text":7}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Helo world.\uD800"}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"Helo world."}]}}]}""")]
+    [InlineData("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":"false","text":"Helo world."}]}}]}""")]
+    public async Task Unavailable_cleanup_preserves_local_corrections_without_a_gate_trip_or_model_suffix(string body)
+    {
+        using var temp = new TempLayout();
+        var clock = new FakeTimeProvider();
+        using var settings = new SettingsStore(temp.Layout, clock);
+        settings.SetSmartCleanupPass(true);
+        using var handler = new RecordingHandler().Respond(HttpStatusCode.OK, body);
+        using var http = new HttpClient(handler);
+        var dictionary = new FakeDictionary();
+        dictionary.Rules.Add(new ReplacementRule("helo", "hello"));
+        var cleanup = new GeminiCleanupPass(new GeminiClient(http, () => "fixture", clock), dictionary, settings, clock);
+        var service = new EngineTranscriptionService(new FakeEngine().Answer("helo world"), new FakeEncoder(),
+            cleanup, settings, dictionary, () => true, clock);
+
+        var result = await service.TranscribeAsync("x.pcm", TimeSpan.FromSeconds(3), DictationContext.Empty,
+            TestContext.Current.CancellationToken);
+
+        Assert.Single(handler.Requests);
+        Assert.Equal(new TranscriptionResult("helo world", "hello world", "fake-model"), result);
+        Assert.Empty(settings.Current.GateTrips);
+    }
+
+    [Fact]
     public async Task Numeric_substitutions_do_not_reach_the_cursor()
     {
         string[] quantities = ["17", "-17", "1.7", "170", "17%", "$17", "€17", "17.50"];
@@ -52,7 +91,7 @@ public sealed class CleanupVerificationTests
         Assert.True(violations.Count == 0, $"{violations.Count} of 64. " + string.Join(" | ", violations.Take(3)));
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Removing_one_of_several_negations_is_still_loss()
     {
         var violations = new List<string>();
@@ -107,6 +146,8 @@ public sealed class CleanupVerificationTests
         Assert.Equal(row.CleanedTranscript, h.Inserter.InsertedText);
         var verdict = ValidationGate.Validate(raw, answer);
         Assert.Equal(verdict.Accepted ? answer : raw, h.Inserter.InsertedText);
+        var expectedModel = raw == answer ? $"fake-model+{policy.Current.Gemini.CleanupModel}" : "fake-model";
+        Assert.Equal(expectedModel, SessionMetaFile.TryRead(folder)?.ModelId);
         if (raw == answer)
         {
             Assert.True(verdict.Accepted);
@@ -114,6 +155,38 @@ public sealed class CleanupVerificationTests
         else if (verdict.Accepted)
         {
             violations.Add($"{raw} → {h.Inserter.InsertedText}");
+        }
+    }
+
+    [Fact]
+    public async Task Changed_amounts_and_clauses_count_as_trips_and_keep_dictionary_rules()
+    {
+        var clock = new FakeTimeProvider();
+        using var temp = new TempLayout();
+        using var settings = new SettingsStore(temp.Layout, clock);
+        settings.SetSmartCleanupPass(true);
+        var dictionary = new FakeDictionary();
+        dictionary.Rules.Add(new ReplacementRule("helo", "hello"));
+        using var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var policy = (ITranscriptionPolicySource)settings;
+        var cleanup = new GeminiCleanupPass(new GeminiClient(http, () => "fixture", clock), dictionary, policy, clock);
+        (string Raw, string Answer, string Expected)[] changed =
+        [
+            ("helo, send $17.", "helo, send $71.", "hello, send $17."),
+            ("helo, do not call. Do not write.", "helo, do not call. Do write.", "hello, do not call. Do not write."),
+            ("helo, send $17.", "helo, send €17.", "hello, send $17."),
+        ];
+        for (int i = 0; i < changed.Length; i++)
+        {
+            clock.Advance(TimeSpan.FromHours(1));
+            Reply(handler, changed[i].Answer);
+            var (text, applied) = await cleanup.TryCleanupAsync(changed[i].Raw, DictationContext.Empty,
+                policy.Current.Gemini, TestContext.Current.CancellationToken);
+            Assert.False(applied);
+            Assert.Equal(changed[i].Expected, text);
+            Assert.Equal(i + 1, settings.Current.GateTrips.Count);
+            Assert.Equal(i < 2, settings.Current.SmartCleanupPass);
         }
     }
 

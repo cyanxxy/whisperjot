@@ -69,6 +69,7 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
     private static readonly uint s_allowHistory = PInvoke.RegisterClipboardFormat("CanIncludeInClipboardHistory");
     private static readonly uint s_allowCloud = PInvoke.RegisterClipboardFormat("CanUploadToCloudClipboard");
 
+    private readonly TimeProvider _time;
     private readonly Thread _ownerThread;
     private readonly ConcurrentQueue<Action> _work = new();
     private readonly ILogger _log;
@@ -76,8 +77,9 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
     private uint _ownerThreadId;
 
     /// <summary>Starts the owner window's thread and waits until the window exists.</summary>
-    public Win32Clipboard(ILogger? logger = null)
+    public Win32Clipboard(ILogger? logger = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _log = logger ?? NullLogger.Instance;
         using var ready = new ManualResetEventSlim();
         var error = 0;
@@ -98,36 +100,61 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
     public uint SequenceNumber => PInvoke.GetClipboardSequenceNumber();
 
     /// <inheritdoc/>
-    public Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default) =>
-        WithClipboardAsync<ClipboardContents?>(ReadOpen, whenLocked: null, cancellationToken);
+    public Task<ClipboardContents?> ReadIfCurrentAsync(uint expected, CancellationToken cancellationToken) =>
+        // A copy during the retry gap wins. Only rendering inside our open
+        // may advance the snapshot revision (Microsoft Learn, OpenClipboard
+        // and GetClipboardSequenceNumber, 2026-12-30).
+        WithClipboardAsync(_ => expected != 0 && SequenceNumber == expected ? ReadOpen() : null,
+            whenLocked: null, cancellationToken);
 
     /// <inheritdoc/>
-    public Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+    public Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string? marker, uint expected,
         ClipboardContents snapshot, CancellationToken cancellationToken) =>
         // OpenClipboard excludes competing writers. Capture the revision before
         // CloseClipboard lets a listener open it (Win32 clipboard docs, 2026-12-27).
-        WithClipboardAsync<ClipboardWrite?>(() =>
+        WithClipboardAsync<ClipboardWrite?>(commit =>
         {
-            if (SequenceNumber != expected)
+            if (expected == 0 || SequenceNumber != expected)
             {
                 return null;
             }
-            var written = WriteTextOpen(text, marker, snapshot);
-            return new ClipboardWrite(written, SequenceNumber);
+            if (!PInvoke.EmptyClipboard())
+            {
+                return new ClipboardWrite(false, SequenceNumber);
+            }
+            // EmptyClipboard may have waited on WM_DESTROYCLIPBOARD. Even
+            // after SetClipboardData succeeds the caller can have given up.
+            // Undo before CloseClipboard lets any other writer in (Microsoft
+            // Learn, Clipboard Operations and SetClipboardData, 2026-12-30).
+            var committed = false;
+            try
+            {
+                var written = WriteTextOpen(text, marker);
+                var revision = SequenceNumber;
+                if (written && revision != 0 && commit())
+                {
+                    committed = true;
+                    return new ClipboardWrite(true, revision);
+                }
+            }
+            finally
+            {
+                if (!committed && !RestoreOpen(snapshot))
+                {
+                    Log.RollbackFailed(_log);
+                }
+            }
+            return new ClipboardWrite(false, SequenceNumber);
         }, whenLocked: null, cancellationToken);
-
-    /// <inheritdoc/>
-    public Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default) =>
-        WithClipboardAsync(() => WriteTextOpen(text, sessionMarker), whenLocked: false, cancellationToken);
 
     /// <inheritdoc/>
     public Task<bool> RestoreAsync(ClipboardContents contents, uint sequence, string marker, CancellationToken cancellationToken = default) =>
         // OpenClipboard excludes other writers (Microsoft Learn, 2026-12-25).
         // Recheck inside the successful open, after any retries.
-        WithClipboardAsync(() => SequenceNumber == sequence && ReadString(s_markerFormat) == marker
+        WithClipboardAsync(_ => sequence != 0 && SequenceNumber == sequence && ReadString(s_markerFormat) == marker
             && RestoreOpen(contents), whenLocked: false, cancellationToken);
 
-    private unsafe ClipboardContents ReadOpen()
+    private ClipboardContents? ReadOpen()
     {
         var formats = new List<ClipboardFormatData>();
         string? marker = null;
@@ -137,37 +164,36 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
             {
                 marker = ReadString(format);
             }
-            else if (IsMemoryFormat(format) && ReadBytes(format) is { } data)
+            else if (IsMemoryFormat(format))
             {
+                if (ReadBytes(format) is not { } data)
+                {
+                    return null;
+                }
                 formats.Add(new ClipboardFormatData(format, data));
             }
+        }
+        // Zero also signals failed enumeration (EnumClipboardFormats,
+        // Microsoft Learn, 2026-12-30). Never replace an incomplete snapshot.
+        if (Marshal.GetLastPInvokeError() != 0)
+        {
+            return null;
         }
         // Delayed formats can render during the read. Bind the snapshot to
         // the resulting revision (GetClipboardSequenceNumber, 2026-12-27).
         return new ClipboardContents(formats, marker, SequenceNumber);
     }
 
-    private static bool WriteTextOpen(string text, string? sessionMarker, ClipboardContents? rollback = null)
+    private static bool WriteTextOpen(string text, string? sessionMarker)
     {
-        if (!PInvoke.EmptyClipboard())
-        {
-            return false;
-        }
-        // Transcripts must not be archived by clipboard history, synced to
-        // other devices, or captured by clipboard managers.
-        var excluded = SetBytes(s_excludeFromMonitors, [0]);
-        var privateHistory = SetBytes(s_allowHistory, BitConverter.GetBytes(0));
-        var local = SetBytes(s_allowCloud, BitConverter.GetBytes(0));
-        var marked = sessionMarker is null || SetString(s_markerFormat, sessionMarker);
-        if (excluded && privateHistory && local && marked && SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text))
-        {
-            return true;
-        }
-        if (rollback is not null)
-        {
-            RestoreOpen(rollback);
-        }
-        return false;
+        // Never publish the text if any privacy format or the marker failed.
+        return SetBytes(s_excludeFromMonitors, [0])
+            && SetBytes(s_allowHistory, BitConverter.GetBytes(0))
+            && SetBytes(s_allowCloud, BitConverter.GetBytes(0))
+            && (sessionMarker is null || SetString(s_markerFormat, sessionMarker))
+            && SetString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, text)
+            && (sessionMarker is null || ReadString(s_markerFormat) == sessionMarker)
+            && ReadString((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT) == text;
     }
 
     private static bool RestoreOpen(ClipboardContents contents)
@@ -229,11 +255,11 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
     /// runs as one piece on the owner thread: the clipboard belongs to the
     /// thread that opened it until it closes it.
     /// </summary>
-    private async Task<T> WithClipboardAsync<T>(Func<T> body, T whenLocked, CancellationToken cancellationToken)
+    private async Task<T> WithClipboardAsync<T>(Func<Func<bool>, T> body, T whenLocked, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < OpenAttempts; attempt++)
         {
-            var outcome = await OnOwnerThreadAsync(() =>
+            var outcome = await OnOwnerThreadAsync(commit =>
             {
                 if (!PInvoke.OpenClipboard(_owner))
                 {
@@ -241,7 +267,7 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
                 }
                 try
                 {
-                    return (Opened: true, Value: body());
+                    return (Opened: true, Value: body(commit));
                 }
                 finally
                 {
@@ -256,51 +282,62 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
             {
                 return done.Value;
             }
-            await Task.Delay(OpenRetryGap, cancellationToken);
+            await Task.Delay(OpenRetryGap, _time, cancellationToken);
         }
         return whenLocked;
     }
 
-    /// <summary>
-    /// Runs <paramref name="work"/> on the owner thread; null when it did not
-    /// finish within <see cref="OperationDeadline"/>. Work not yet started by
-    /// then never runs. Work already inside a call that is waiting on another
-    /// app finishes when that app answers, and its result is dropped; the
-    /// callers treat null as a locked clipboard, which they already survive.
-    /// </summary>
+    // A write claims the result while the clipboard is still open, then
+    // publishes it after closing. A deadline or cancellation that wins the
+    // same race instead forces rollback. A late exception is observed here.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
-        Justification = "Nothing is swallowed: the failure goes to the caller, as when the call ran on its thread; escaping on the owner thread would end the process.")]
-    private async Task<TResult?> OnOwnerThreadAsync<TResult>(Func<TResult> work, CancellationToken cancellationToken)
+        Justification = "Escaping on the owner thread would end the process. Forward to the caller or log if it left.")]
+    private async Task<TResult?> OnOwnerThreadAsync<TResult>(Func<Func<bool>, TResult> work, CancellationToken cancellationToken)
         where TResult : struct
     {
-        var done = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var abandoned = 0;
+        var done = new TaskCompletionSource<TResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settled = 0;
+        bool Claim() => Interlocked.CompareExchange(ref settled, 1, 0) == 0;
+
+        using var deadline = _time.CreateTimer(_ =>
+        {
+            if (Claim())
+            {
+                done.TrySetResult(null);
+            }
+        }, null, OperationDeadline, Timeout.InfiniteTimeSpan);
+        using var cancel = cancellationToken.Register(() =>
+        {
+            if (Claim())
+            {
+                done.TrySetCanceled(cancellationToken);
+            }
+        });
         _work.Enqueue(() =>
         {
-            if (Volatile.Read(ref abandoned) == 1)
+            if (Volatile.Read(ref settled) != 0)
             {
                 return;
             }
             try
             {
-                done.TrySetResult(work());
+                done.TrySetResult(work(Claim));
             }
             catch (Exception e)
             {
-                done.TrySetException(e);
+                if (!done.TrySetException(e))
+                {
+                    Log.LateFailure(_log, e);
+                }
             }
         });
         PInvoke.PostThreadMessage(_ownerThreadId, RunMessage, default, default);
-        try
+        var result = await done.Task.ConfigureAwait(false);
+        if (!result.HasValue)
         {
-            return await done.Task.WaitAsync(OperationDeadline, cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            Interlocked.Exchange(ref abandoned, 1);
             Log.OwnerNotAnswering(_log, OperationDeadline.TotalSeconds);
-            return null;
         }
+        return result;
     }
 
     /// <summary>Whether a format's data is a memory block (and so can be copied byte for byte).</summary>
@@ -339,8 +376,17 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
         }
     }
 
-    private static string? ReadString(uint format) =>
-        ReadBytes(format) is { } bytes ? MemoryMarshal.Cast<byte, char>(bytes).ToString().TrimEnd('\0') : null;
+    private static string? ReadString(uint format)
+    {
+        if (ReadBytes(format) is not { } bytes)
+        {
+            return null;
+        }
+        // GlobalSize can include padding past the UTF-16 terminator.
+        var chars = MemoryMarshal.Cast<byte, char>(bytes);
+        var end = chars.IndexOf('\0');
+        return (end < 0 ? chars : chars[..end]).ToString();
+    }
 
     private static bool SetString(uint format, string text)
     {
@@ -375,6 +421,13 @@ public sealed partial class Win32Clipboard : IClipboard, IDisposable
 
     private static partial class Log
     {
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The clipboard refused some or all of the original formats during rollback")]
+        public static partial void RollbackFailed(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "An abandoned clipboard operation failed")]
+        public static partial void LateFailure(ILogger logger, Exception exception);
+
+
         [LoggerMessage(Level = LogLevel.Warning, Message = "The app holding the clipboard did not answer within {Seconds} s; carrying on without it")]
         public static partial void OwnerNotAnswering(ILogger logger, double seconds);
     }

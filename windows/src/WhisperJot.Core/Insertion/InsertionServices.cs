@@ -79,13 +79,16 @@ public interface IForegroundWindow
 /// <summary>Synthesized keystrokes, tagged so the app's own keyboard hook ignores them.</summary>
 public interface IKeyboardOutput
 {
+    /// <summary>The child window receiving keys, when the platform can identify it.</summary>
+    long? FocusedWindowId => null;
+
     /// <summary>
     /// Types <paramref name="text"/> as Unicode characters, each line break as
     /// Shift+Enter (a new line, never a send in chat apps). Returns how many
     /// characters the OS accepted: fewer than the whole string means that many
     /// are already in the app, so the caller must not insert the text again.
     /// </summary>
-    Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken);
+    Task<int> TypeTextAsync(string text, Func<ValueTask<bool>> stillTarget, CancellationToken cancellationToken);
 
     /// <summary>
     /// Presses <paramref name="chord"/>. Returns whether the keystroke reached the OS, not whether
@@ -124,21 +127,19 @@ public interface IClipboard
     uint SequenceNumber { get; }
 
     /// <summary>
-    /// The current contents, or null when the clipboard could not be opened.
-    /// Another app can hold it for a moment, so opening retries without blocking.
+    /// Read only if the expected revision still matches inside the successful
+    /// open, before any delayed formats render. Return the resulting revision
+    /// with the snapshot, or null if busy, changed or unreadable.
     /// </summary>
-    Task<ClipboardContents?> ReadAsync(CancellationToken cancellationToken = default);
+    Task<ClipboardContents?> ReadIfCurrentAsync(uint expected, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Replaces the contents with <paramref name="text"/>, kept out of Windows
-    /// clipboard history and the cloud clipboard. <paramref name="sessionMarker"/>
-    /// tags a transcript that is only there for a paste and will be restored.
+    /// Replace only the expected revision. A null marker means a permanent
+    /// copy. Both kinds exclude history and cloud sync. Return null if busy,
+    /// changed or abandoned. Roll a partial or abandoned write back to the
+    /// snapshot before releasing the clipboard.
     /// </summary>
-    Task<bool> WriteTextAsync(string text, string? sessionMarker, CancellationToken cancellationToken = default);
-
-    /// <summary>Write only over the expected revision. Return null if busy or changed.
-    /// A partial write is rolled back to the snapshot before closing the clipboard.</summary>
-    Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string marker, uint expected,
+    Task<ClipboardWrite?> WriteIfCurrentAsync(string text, string? marker, uint expected,
         ClipboardContents snapshot, CancellationToken cancellationToken);
 
     /// <summary>Restores only if the sequence and marker still match, checked within the same open.</summary>

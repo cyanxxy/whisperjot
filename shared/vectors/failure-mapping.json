@@ -66,6 +66,20 @@
     },
     {
       "error" : {
+        "kind" : "accountAction"
+      },
+      "errorCode" : "account_action",
+      "state" : "failed:quotaExhausted"
+    },
+    {
+      "error" : {
+        "kind" : "retryManually"
+      },
+      "errorCode" : "manual_retry",
+      "state" : "failed:badRequest"
+    },
+    {
+      "error" : {
         "kind" : "timeout"
       },
       "errorCode" : "timeout",

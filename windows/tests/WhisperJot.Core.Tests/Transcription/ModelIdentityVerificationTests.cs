@@ -37,7 +37,7 @@ public sealed class ModelIdentityVerificationTests : RetryFixture
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Stored_model_identifies_the_run_even_when_selection_changes()
     {
         var token = TestContext.Current.CancellationToken;

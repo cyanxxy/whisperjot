@@ -141,24 +141,23 @@ public sealed class EngineHttpTests
         // OpenRouter's own refusal, as the live API words it (2026-12-04).
         var handler = new RecordingHandler()
             .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"The selected model does not support keyterms. Remove the field or choose a model whose provider supports it.","code":400}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Heard."}""")
             .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
         var engine = new OpenRouterEngine(new HttpClient(handler), () => "sk-or-test", () => "openai/whisper-large-v3", new FakeTimeProvider());
         var token = TestContext.Current.CancellationToken;
 
-        // The refusal goes up: the resend without keywords is the shared service's, as for every engine.
-        var refused = await Assert.ThrowsAsync<TranscriptionException>(() =>
-            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        var first = await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
         var next = await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
 
-        Assert.Equal(TranscriptionErrorKind.BadRequest, refused.Kind);
+        Assert.Equal("Heard.", first);
         Assert.Equal("Again.", next);
         var requests = handler.Requests;
-        Assert.Equal(2, requests.Count);
+        Assert.Equal(3, requests.Count);
         Assert.All(requests, r => Assert.Equal(new Uri("https://openrouter.ai/api/v1/audio/transcriptions"), r.Uri));
         Assert.Equal("Bearer sk-or-test", requests[0].Headers["Authorization"]);
         Assert.Contains("name=\"keyterms[]\"", requests[0].BodyText, StringComparison.Ordinal);
-        // The next dictation does not pay a rejected upload first.
         Assert.DoesNotContain("keyterms[]", requests[1].BodyText, StringComparison.Ordinal);
+        Assert.DoesNotContain("keyterms[]", requests[2].BodyText, StringComparison.Ordinal);
         Assert.Contains("\r\n\r\nopenai/whisper-large-v3\r\n", requests[1].BodyText, StringComparison.Ordinal);
     }
 
@@ -168,16 +167,17 @@ public sealed class EngineHttpTests
         // A vendor's own 400 may be about one term: remembered, it would switch the Dictionary off until relaunch.
         var handler = new RecordingHandler()
             .Respond(HttpStatusCode.BadRequest, """{"error":{"message":"HTTP 400: Invalid request.","code":400}}""")
+            .Respond(HttpStatusCode.OK, """{"text":"Fallback."}""")
             .Respond(HttpStatusCode.OK, """{"text":"Hi."}""");
         var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "openai/whisper-1", new FakeTimeProvider());
         var token = TestContext.Current.CancellationToken;
 
-        await Assert.ThrowsAsync<TranscriptionException>(() =>
-            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
-        await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+        Assert.Equal("Fallback.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        Assert.Equal("Hi.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
 
-        Assert.Equal(2, handler.Requests.Count);
-        Assert.Contains("keyterms[]", handler.Requests[1].BodyText, StringComparison.Ordinal);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.DoesNotContain("keyterms[]", handler.Requests[1].BodyText, StringComparison.Ordinal);
+        Assert.Contains("keyterms[]", handler.Requests[2].BodyText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -188,10 +188,13 @@ public sealed class EngineHttpTests
             .Respond(HttpStatusCode.BadGateway, """{"error":{"message":"Provider returned error","code":502}}""")
             .Respond(HttpStatusCode.OK, """{"text":"Heard."}""")
             .Respond(HttpStatusCode.OK, """{"text":"Again."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", new FakeTimeProvider());
+        var time = new FakeTimeProvider();
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", time);
         var token = TestContext.Current.CancellationToken;
 
-        Assert.Equal("Heard.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        var first = engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        Assert.Equal("Heard.", await first);
         Assert.Equal("Again.", await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
 
         Assert.Equal(3, handler.Requests.Count);
@@ -207,11 +210,13 @@ public sealed class EngineHttpTests
             .Respond(HttpStatusCode.BadGateway, "")
             .Respond(HttpStatusCode.BadGateway, "")
             .Respond(HttpStatusCode.OK, """{"text":"Back."}""");
-        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", new FakeTimeProvider());
+        var time = new FakeTimeProvider();
+        var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "microsoft/mai-transcribe-2.5", time);
         var token = TestContext.Current.CancellationToken;
 
-        await Assert.ThrowsAsync<TranscriptionException>(() =>
-            engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token));
+        var first = engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        await Assert.ThrowsAsync<TranscriptionException>(() => first);
         await engine.TranscribeAsync(FakeEncoder.Upload, ["Kubernetes"], TimeSpan.FromSeconds(30), token);
 
         Assert.Contains("keyterms[]", handler.Requests[2].BodyText, StringComparison.Ordinal);
@@ -293,13 +298,14 @@ public sealed class EngineHttpTests
 
     [Theory]
     [InlineData(HttpStatusCode.OK, "valid")]
-    [InlineData(HttpStatusCode.Unauthorized, "User not found.")]
+    [InlineData(HttpStatusCode.Unauthorized, "Check your OpenRouter API key.")]
     [InlineData(HttpStatusCode.BadGateway, "unreachable")]
     // Asked too often says nothing about the key: refused, the old one stayed in place.
     [InlineData(HttpStatusCode.TooManyRequests, "unreachable")]
     public async Task OpenRouter_key_check_reads_the_key_alone(HttpStatusCode status, string expected)
     {
-        var handler = new RecordingHandler().Respond(status, """{"error":{"message":"User not found.","code":401}}""");
+        var handler = new RecordingHandler().Respond(status, status == HttpStatusCode.OK
+            ? """{"data":{"is_management_key":false}}""" : """{"error":{"message":"User not found.","code":401}}""");
         var engine = new OpenRouterEngine(new HttpClient(handler), () => "k", () => "nobody/no-such-model");
 
         var check = await engine.ValidateKeyAsync(TestContext.Current.CancellationToken);

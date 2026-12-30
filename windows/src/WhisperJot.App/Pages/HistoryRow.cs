@@ -16,8 +16,8 @@ using System.Globalization;
 using Microsoft.UI.Xaml;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Presentation;
-using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.App.Pages;
 
@@ -29,8 +29,9 @@ public sealed partial class HistoryRow
     /// <param name="day">The day to head the row with, or empty when the row above already does.</param>
     /// <param name="now">Now, in local time.</param>
     /// <param name="chosen">The service chosen now.</param>
-    internal HistoryRow(DictationRecord record, string day, DateTimeOffset now, TranscriptionProvider chosen)
+    internal HistoryRow(DictationRecord record, string day, DateTimeOffset now, TranscriptionSelection chosen)
     {
+        Selection = chosen;
         Record = record;
         Id = record.Id;
         Day = day;
@@ -39,10 +40,10 @@ public sealed partial class HistoryRow
         HasText = record.DisplayText.Length > 0;
         Meta = HistoryRowPresenter.Meta(record, record.StartedAt.ToLocalTime(), CultureInfo.CurrentCulture);
         // Only a row still waiting says which service for; the rest need no second read.
-        var madeFor = record.Status is SessionStatus.QueuedForRetry or SessionStatus.Failed
-            ? SessionMetaFile.TryRead(record.Folder)?.Provider
+        var meta = record.Status is SessionStatus.QueuedForRetry or SessionStatus.Failed
+            ? SessionMetaFile.TryRead(record.Folder)
             : null;
-        var view = HistoryRowPresenter.For(record, File.Exists(FileLayout.AudioPcm(record.Folder)), now, madeFor, chosen);
+        var view = HistoryRowPresenter.For(record, FileLayout.HasAudio(record.Folder), now, meta, chosen);
         Status = view.Status;
         NewsVisibility = Shown(Status.Length > 0 && !view.IsProblem);
         ProblemVisibility = Shown(Status.Length > 0 && view.IsProblem);
@@ -52,6 +53,10 @@ public sealed partial class HistoryRow
     }
 
     internal DictationRecord Record { get; }
+
+    private TranscriptionSelection Selection { get; }
+
+    internal bool Matches(TranscriptionSelection chosen) => Selection.SameDestination(chosen);
 
     public string Id { get; }
 
@@ -82,7 +87,8 @@ public sealed partial class HistoryRow
 
     /// <summary>Whether <paramref name="other"/> would look and act the same, so this row can stay on screen.</summary>
     internal bool ReadsAs(HistoryRow other) =>
-        Record == other.Record && Day == other.Day && Status == other.Status && Detail == other.Detail && CanRetry == other.CanRetry;
+        Record == other.Record && Day == other.Day && Status == other.Status && Detail == other.Detail
+        && CanRetry == other.CanRetry && Matches(other.Selection);
 
     private static Visibility Shown(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
 }

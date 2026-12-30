@@ -112,7 +112,7 @@ theorem noRedirect (t u : Trigger) (p q : Nat) (r : Row) (d e : Bool)
 
 inductive Error where
   | offline | network | timeout | localModel | rateLimitedTransient | auth | rateLimitedDaily
-  | modelUnavailable | badRequest | safetyBlocked | emptyTranscript | untranscribedSpeech
+  | accountAction | retryManually | modelUnavailable | badRequest | safetyBlocked | emptyTranscript | untranscribedSpeech
   | noSpeech | audioUnreadable | unexpected
 
 inductive Disposition where
@@ -123,7 +123,7 @@ def classify (online : Bool) : Error → Disposition
   | .network | .timeout => if online then .transient else .offline
   | .localModel => .transient
   | .rateLimitedTransient => .throttled
-  | .auth | .rateLimitedDaily => .accountWall
+  | .auth | .rateLimitedDaily | .accountAction => .accountWall
   | .modelUnavailable => .configWall
   | _ => .permanent
 

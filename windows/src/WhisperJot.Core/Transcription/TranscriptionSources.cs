@@ -61,6 +61,9 @@ public interface IDictionarySource
     /// </summary>
     IReadOnlyList<string> SanitizedVocabulary(IReadOnlyList<string> extra);
 
+    /// <summary>Correct terms within Gemini's larger transcription budget.</summary>
+    IReadOnlyList<string> GeminiVocabulary(IReadOnlyList<string> extra) => SanitizedVocabulary(extra);
+
     /// <summary>Spelling hints for the prompt (the top ten with misspellings).</summary>
     IReadOnlyList<ReplacementRule> Spellings();
 

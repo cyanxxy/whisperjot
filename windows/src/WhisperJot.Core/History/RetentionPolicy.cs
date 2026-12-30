@@ -72,7 +72,23 @@ public sealed class RetentionPolicy
     /// (0 keeps forever, negative purges everything eligible).
     /// </summary>
     /// <returns>How many audio files were removed.</returns>
-    public int PurgeExpiredAudio(int audioRetentionDays)
+    public int PurgeExpiredAudio(int audioRetentionDays) => PurgeExpiredAudio(audioRetentionDays, null);
+
+    /// <summary>
+    /// Removes expired audio under the setting as it is when the sweep runs,
+    /// not when it was scheduled, and stops as soon as the setting changes: a
+    /// queued "never keep" sweep must not remove audio recorded after the user
+    /// chose to keep it. The change schedules its own sweep. As on macOS.
+    /// </summary>
+    /// <param name="currentDays">The setting now.</param>
+    /// <returns>How many audio files were removed.</returns>
+    public int PurgeExpiredAudio(Func<int> currentDays)
+    {
+        ArgumentNullException.ThrowIfNull(currentDays);
+        return PurgeExpiredAudio(currentDays(), currentDays);
+    }
+
+    private int PurgeExpiredAudio(int audioRetentionDays, Func<int>? currentDays)
     {
         if (audioRetentionDays == KeepForever || !Directory.Exists(_layout.RecordingsRoot))
         {
@@ -82,15 +98,20 @@ public sealed class RetentionPolicy
         var cutoff = audioRetentionDays < 0
             ? now.AddSeconds(60) // everything eligible, including just-finished sessions
             : now.AddDays(-audioRetentionDays);
+        bool StillCurrent() => currentDays is null || currentDays() == audioRetentionDays;
         var purged = 0;
         foreach (var folder in Directory.EnumerateDirectories(_layout.RecordingsRoot))
         {
+            if (!StillCurrent())
+            {
+                break;
+            }
             // Transcript-less cancelled rows are retention-immune: their audio is
             // the only artifact (the ≥10 s keep rule preserved it precisely so
             // Retry works), and History advertises "audio kept".
             if (SessionMetaFile.TryRead(folder) is { } meta && meta.StartedAt < cutoff && IsPurgeEligible(meta, audioRetentionDays))
             {
-                purged += DeleteAudio(folder, _logger);
+                purged += DeleteAudio(folder, _logger, StillCurrent);
             }
         }
         if (purged > 0)
@@ -111,7 +132,7 @@ public sealed class RetentionPolicy
         && (meta.RawTranscript is not null || meta.Status == SessionStatus.Silent);
 
     /// <summary>The master and any derived upload copy (audio.wav, audio.flac).</summary>
-    private static int DeleteAudio(string folder, ILogger logger)
+    private static int DeleteAudio(string folder, ILogger logger, Func<bool>? stillCurrent = null)
     {
         if (!Directory.Exists(folder))
         {
@@ -131,6 +152,10 @@ public sealed class RetentionPolicy
         var deleted = 0;
         foreach (var audio in files)
         {
+            if (stillCurrent is not null && !stillCurrent())
+            {
+                break;
+            }
             try
             {
                 File.Delete(audio);

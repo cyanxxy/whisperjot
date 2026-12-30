@@ -14,6 +14,8 @@
 // limitations under the License.
 
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Network;
@@ -26,7 +28,7 @@ namespace WhisperJot.Core.Transcription;
 /// OpenRouter's speech-to-text API: request fields, the model-name rule, error
 /// mapping and response parsing, as pure functions. Shapes follow the macOS
 /// engine (from the speech-to-text guide, the create-transcription reference
-/// and the errors page as of 2026-11-12), pinned by shared/vectors/openrouter.json.
+/// and the errors page as of 2026-12-30), pinned by shared/vectors/openrouter.json.
 /// </summary>
 public static class OpenRouterApi
 {
@@ -36,8 +38,8 @@ public static class OpenRouterApi
     /// <summary>
     /// The model used unless one is pinned in Settings → Advanced. It stays on
     /// 3.5 while the Gemini path ships <c>gemini-transcribe-1</c> because
-    /// OpenRouter does not list Transcribe 1 (https://openrouter.ai/google as
-    /// of 2026-12-16): move it when it does. Billed per token, which is what
+    /// OpenRouter does not list Transcribe 1 (public STT catalog checked
+    /// 2026-12-30): move it when it does. Billed per token, which is what
     /// OpenRouter's in-flight budget holds against a small balance (see
     /// <see cref="HttpError"/>).
     /// </summary>
@@ -62,12 +64,9 @@ public static class OpenRouterApi
     private const string InFlightBudget = "openrouter_in_flight_budget";
 
     /// <summary>
-    /// The models the picker offers: OpenRouter's listing of each model the
-    /// app also reaches with the vendor's own key, not the thirty-odd in its
-    /// catalog. Each was sent a recording in the engine's request, Dictionary
-    /// terms attached, on 2026-12-04. ElevenLabs is absent because OpenRouter
-    /// lists Scribe v2, not the v3 the app uses. A model typed in Advanced is
-    /// still sent.
+    /// Each picker model was tested with Dictionary terms on 2026-12-04.
+    /// The public STT catalog also lists Scribe v3 (2026-12-30), but its
+    /// uploads have not been verified. Advanced accepts other pins.
     /// </summary>
     private static readonly string[] OfferedModels =
     [
@@ -76,7 +75,12 @@ public static class OpenRouterApi
     ];
 
     /// <summary>The limit sources of a spent budget: a guardrail's, the workspace's or the key's own credit limit.</summary>
-    private static readonly string[] BudgetSources = ["openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"];
+    private static readonly Dictionary<string, string> BudgetSources = new(StringComparer.Ordinal)
+    {
+        ["openrouter_guardrail_budget"] = "Ask your administrator to check the OpenRouter guardrail",
+        ["openrouter_workspace_budget"] = "Check the OpenRouter workspace budget",
+        ["openrouter_key_limit"] = "Check the spending limit on your OpenRouter key",
+    };
 
     /// <summary>The keyterms sent: single-line, at most 100 UTF-16 units, up to <see cref="MaxKeyterms"/>.</summary>
     public static IReadOnlyList<string> Keyterms(IReadOnlyList<string> keywords) =>
@@ -127,12 +131,19 @@ public static class OpenRouterApi
     /// and the status is shared with every other bad request, so the signal is
     /// the message naming the parameter. A vendor's own 400 does not name it
     /// (OpenAI's Whisper answers "HTTP 400: Invalid request.") and may be about
-    /// one term rather than all of them, so it is not remembered: the shared
-    /// service's resend without the Dictionary covers it.
+    /// one term rather than all of them, so only a model-wide refusal is remembered.
     /// </summary>
-    public static bool RefusesKeyterms(TranscriptionException error) =>
-        error.Kind == TranscriptionErrorKind.BadRequest
-        && error.Detail?.Contains("keyterm", StringComparison.OrdinalIgnoreCase) == true;
+    public static bool RefusesKeyterms(TranscriptionException error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        var first = error.Detail?.Split('.', 2)[0].Trim();
+        return error.Kind == TranscriptionErrorKind.BadRequest && first is not null
+            && (first.EndsWith("model does not support keyterms", StringComparison.OrdinalIgnoreCase)
+                || first.EndsWith("model cannot use keyterms", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>A batch-only slug must stay visible until the user chooses a synchronous model.</summary>
+    public static bool IsBatchOnly(string model) => model.Trim().EndsWith(":batch", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A 502 is "Provider returned error": the vendor failed, for a reason
@@ -177,13 +188,11 @@ public static class OpenRouterApi
         message?.Contains("routing requirements", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
-    /// The replies worth waiting out once, inside the dictation, for as long as
-    /// their <c>Retry-After</c> header says: a rate limit, and the in-flight
-    /// budget, which a balance below OpenRouter's threshold fills for a few
-    /// seconds after every dictation while its cost settles.
+    /// Shared wire rule for a rate limit or in-flight budget. Runtime policy
+    /// also honors a 503 delay after excluding a routing refusal.
     /// </summary>
     public static bool WaitsForRetryAfter(int status, ReadOnlySpan<byte> body) =>
-        status == 429 || (status == 402 && IsInFlightHold(Limit(body)));
+        status == 429 || (status == 402 && ReadError(body).IsInFlightHold);
 
     /// <summary>
     /// Non-200 reply → failure class. A 402 or a budget 403 is told apart by
@@ -192,8 +201,8 @@ public static class OpenRouterApi
     /// </summary>
     public static TranscriptionException HttpError(int status, ReadOnlySpan<byte> body, string model)
     {
-        var message = Multipart.ErrorMessage(body);
-        var limit = Limit(body);
+        var fault = ReadError(body);
+        var message = fault.Message;
         return status switch
         {
             401 => new TranscriptionException(TranscriptionErrorKind.Auth),
@@ -204,14 +213,14 @@ public static class OpenRouterApi
             // One request's up-front estimate is larger than the whole in-flight budget: retrying never fits,
             // but a model billed per second (no token estimate) does, and so does more credit; the message
             // says so, and the failed row stays retryable by hand.
-            402 when ExceedsWholeBudget(limit) => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
+            402 when fault.ExceedsWholeBudget => new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, message, model),
             // Recent dictations' costs still settling, with credit left: it clears in seconds. Not "out of
             // credit", which tells the user to top up and makes History wait for the next day.
-            402 when IsInFlightHold(limit) => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
+            402 when fault.IsInFlightHold => new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient),
             // Out of credits, or the key's limit: waiting a minute does not clear it.
             402 => new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
             // A spent budget: the account's quota, not this model's.
-            403 when limit.Source is { } source && BudgetSources.Contains(source, StringComparer.Ordinal) =>
+            403 when fault.Source is { } source && BudgetSources.ContainsKey(source) =>
                 new TranscriptionException(TranscriptionErrorKind.RateLimitedDaily),
             // A guardrail or a moderation flag: the key is fine but the request is refused, and the message says
             // why. Not BadRequest, which the shared service answers with a keyword-less re-upload.
@@ -223,33 +232,145 @@ public static class OpenRouterApi
         };
     }
 
-    /// <summary>
-    /// One request's estimate is larger than the whole in-flight budget. The limits page pairs it with
-    /// <c>openrouter_credits</c>; it is checked on its own, ahead of the source, because no wait ever fits it.
-    /// </summary>
-    private static bool ExceedsWholeBudget((string? Source, string? Reason) limit) => limit.Reason == "weight_exceeds_budget";
-
-    /// <summary>The in-flight budget, full for now: it clears in seconds.</summary>
-    private static bool IsInFlightHold((string? Source, string? Reason) limit) =>
-        limit.Source == InFlightBudget && !ExceedsWholeBudget(limit);
-
-    /// <summary><c>error.metadata.limit_source</c> and <c>reason</c>, each null when absent.</summary>
-    private static (string? Source, string? Reason) Limit(ReadOnlySpan<byte> body)
+    // JsonElement.GetString can fail on malformed Unicode even after parsing
+    // succeeds (.NET 10 System.Text.Json source, 2026-12-30).
+    private static string? ErrorMessage(ReadOnlySpan<byte> body)
     {
-        using var document = EngineJson.Parse(body);
-        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
-            || !root.TryGetProperty("error", out var error)
-            || error.ValueKind != JsonValueKind.Object
-            || !error.TryGetProperty("metadata", out var metadata)
-            || metadata.ValueKind != JsonValueKind.Object)
+        try
         {
-            return (null, null);
+            return Multipart.ErrorMessage(body);
         }
-        return (EngineJson.String(metadata, "limit_source"), EngineJson.String(metadata, "reason"));
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadString(JsonElement element, string property)
+    {
+        try
+        {
+            return EngineJson.String(element, property);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private readonly record struct ErrorInfo(string? Message, string? Source, string? Reason, DateTimeOffset? Reset)
+    {
+        public bool ExceedsWholeBudget => Reason == "weight_exceeds_budget";
+        public bool IsInFlightHold => Source == InFlightBudget && !ExceedsWholeBudget;
+    }
+
+    private static ErrorInfo ReadError(ReadOnlySpan<byte> body)
+    {
+        // A valid JSON prefix followed by garbage cannot establish a lasting refusal.
+        using var document = EngineJson.Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root)
+        {
+            return default;
+        }
+        var message = ErrorMessage(body);
+        return root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+            && error.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object
+            ? new(message, ReadString(metadata, "limit_source"), ReadString(metadata, "reason"), BudgetReset(metadata))
+            : new(message, null, null, null);
+    }
+
+    // Only an explicit UTC instant authorizes automatic replay. TryGetDateTimeOffset
+    // alone accepts local times and excess fractional digits (Microsoft Learn, 2026-12-30).
+    private static DateTimeOffset? BudgetReset(JsonElement metadata)
+    {
+        if (ReadString(metadata, "resets_at") is not { } raw)
+        {
+            return null;
+        }
+        var length = raw.EndsWith('Z') ? raw.Length - 1
+            : raw.EndsWith("+00:00", StringComparison.Ordinal) ? raw.Length - 6 : 0;
+        if ((length == 19 || (length is >= 21 and <= 29 && raw[19] == '.'))
+            && metadata.GetProperty("resets_at").TryGetDateTimeOffset(out var reset))
+        {
+            return reset;
+        }
+        return null;
     }
 
     /// <summary>The <c>text</c> of a transcription response.</summary>
-    public static string ExtractText(ReadOnlySpan<byte> body) => EngineJson.RequiredString(body, "text");
+    public static string ExtractText(ReadOnlySpan<byte> body)
+    {
+        using var document = EngineJson.Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null))
+        {
+            throw EngineJson.Unparseable();
+        }
+        return ReadString(root, "text") ?? throw EngineJson.Unparseable();
+    }
+
+    // OpenRouter error and limits guides, 2026-12-30. Keep the wire mapping
+    // separate from the retry decision, which also needs headers and a clock.
+    internal static TranscriptionException ResponseError(HttpReply reply, TranscriptionException error, DateTimeOffset now)
+    {
+        if (reply.Status == 429 && reply.RetryForbidden)
+        {
+            return new TranscriptionException(TranscriptionErrorKind.RetryManually);
+        }
+        if (error.Kind == TranscriptionErrorKind.RateLimitedDaily)
+        {
+            var limit = ReadError(reply.Body);
+            var guidance = BudgetSources.GetValueOrDefault(limit.Source ?? "", "Add OpenRouter credits");
+            return limit.Reset > now
+                ? new TranscriptionException(TranscriptionErrorKind.RateLimitedTransient, guidance) { RetryNotBefore = limit.Reset }
+                : new TranscriptionException(TranscriptionErrorKind.AccountAction, guidance);
+        }
+        if (error.Kind == TranscriptionErrorKind.RateLimitedTransient
+            || (reply.Status == 503 && error.Kind == TranscriptionErrorKind.Network && reply.RetryAfter.HasValue))
+        {
+            return HttpTransport.Throttle(now, reply.RetryAfter, reply.Status == 429 ? reply.Reset : null);
+        }
+        // Raw messages can contain credentials, audio hints or transcript text.
+        // Only the wire classifier and the choice of omitted fields see them.
+        return error.Kind switch
+        {
+            TranscriptionErrorKind.Network => new(error.Kind, $"http_{reply.Status}"),
+            TranscriptionErrorKind.BadRequest when reply.Status is 413 or 415 => AudioLimits.UnsupportedMedia(),
+            TranscriptionErrorKind.BadRequest => new(error.Kind, $"OpenRouter rejected this request (HTTP {reply.Status})."),
+            TranscriptionErrorKind.ModelUnavailable => new(error.Kind, reply.Status switch
+            {
+                400 => $"Model {error.Model} does not exist",
+                402 => "Choose a cheaper model or add OpenRouter credits.",
+                503 => "No provider meets your OpenRouter routing requirements.",
+                _ => null,
+            }, error.Model),
+            _ => error,
+        };
+    }
+
+    // GET /api/v1/key, 2026-12-30. Provisioning was the previous name for management.
+    internal static KeyCheck CheckRole(ReadOnlySpan<byte> body)
+    {
+        using var document = EngineJson.Parse(body);
+        if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+            || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        {
+            return new KeyCheck.Unreachable();
+        }
+        data.TryGetProperty("is_management_key", out var current);
+        data.TryGetProperty("is_provisioning_key", out var legacy);
+        if (current.ValueKind == JsonValueKind.True || legacy.ValueKind == JsonValueKind.True)
+        {
+            return new KeyCheck.Rejected("Use a standard OpenRouter API key.");
+        }
+        return (current.ValueKind, legacy.ValueKind) switch
+        {
+            (JsonValueKind.False, JsonValueKind.False or JsonValueKind.Undefined)
+                or (JsonValueKind.Undefined, JsonValueKind.False) => new KeyCheck.Valid(),
+            _ => new KeyCheck.Unreachable(),
+        };
+    }
 
     /// <summary>
     /// The transcription catalog, <c>{"data": [{"id", "name"}]}</c>, for the
@@ -261,15 +382,17 @@ public static class OpenRouterApi
     {
         using var document = EngineJson.Parse(body);
         if (document?.RootElement is not { ValueKind: JsonValueKind.Object } root
+            || (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
             || !root.TryGetProperty("data", out var data)
             || data.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
         return [.. data.EnumerateArray()
-            .Select(entry => (Id: EngineJson.String(entry, "id"), Name: EngineJson.String(entry, "name")))
+            .Select(entry => (Id: ReadString(entry, "id"), Name: ReadString(entry, "name")))
             .Where(entry => entry.Id is not null && OfferedModels.Contains(entry.Id, StringComparer.Ordinal))
             .Select(entry => new OpenRouterModel(entry.Id!, entry.Name ?? entry.Id!))
+            .DistinctBy(model => model.Id, StringComparer.Ordinal)
             .OrderBy(SortKey, CodePointComparer.Instance)];
     }
 
@@ -331,12 +454,8 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     private readonly Func<string?> _modelOverride;
     private readonly Func<SpokenLanguages> _languages;
 
-    /// <summary>
-    /// The models that refused keyterms this run. The resend without them is
-    /// <see cref="EngineTranscriptionService"/>'s, as for every engine; this
-    /// only spares the next dictation on such a model the rejected upload.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, bool> _refusedKeyterms = new(StringComparer.Ordinal);
+    private readonly long? _credentialVersion;
+    private readonly ConcurrentDictionary<string, (long? Version, string? Fingerprint)> _refusedKeyterms = new(StringComparer.Ordinal);
 
     /// <summary>Creates the engine.</summary>
     /// <param name="http">A shared client with an infinite timeout.</param>
@@ -360,6 +479,20 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
         _http = new EngineHttp(http, EngineHttp.KeyHeader("Authorization", apiKey, "Bearer "), time, logger, network);
     }
 
+    private OpenRouterEngine(OpenRouterEngine source, TranscriptionSelection? selection)
+    {
+        _http = source._http.ForRequest(selection);
+        var model = selection?.ModelId ?? source.ModelId;
+        _modelOverride = () => model;
+        var languages = selection?.Policy.Languages ?? source._languages();
+        _languages = () => languages;
+        _refusedKeyterms = source._refusedKeyterms;
+        _credentialVersion = selection?.CredentialVersion ?? source._credentialVersion;
+    }
+
+    /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => new OpenRouterEngine(this, selection);
+
     /// <inheritdoc />
     public string ModelId => OpenRouterApi.ResolveModel(_modelOverride());
 
@@ -371,23 +504,17 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     /// </summary>
     public async Task<string> TranscribeAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
-        var model = ModelId;
-        AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.OpenRouter);
-        var terms = _refusedKeyterms.ContainsKey(model) ? [] : OpenRouterApi.Keyterms(keywords);
-        try
+        var request = BeginRequest(upload, keywords, deadline);
+        var heard = await request.SendAsync(cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(heard.Text))
         {
-            return await SendAsync(upload, model, terms, deadline, cancellationToken).ConfigureAwait(false);
+            request.Accept();
         }
-        catch (TranscriptionException e) when (terms.Count > 0 && OpenRouterApi.RefusesKeyterms(e))
-        {
-            _refusedKeyterms[model] = true;
-            throw;
-        }
-        catch (TranscriptionException e) when (terms.Count > 0 && OpenRouterApi.MaySurfaceKeyterms(e))
-        {
-            return await SendAsync(upload, model, [], deadline, cancellationToken).ConfigureAwait(false);
-        }
+        return heard.Text;
     }
+
+    internal Request BeginRequest(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline) =>
+        new(this, upload, keywords, deadline);
 
     /// <summary>
     /// The key resource answers 401 for a bad key. Only the key is checked: a
@@ -397,37 +524,187 @@ public sealed class OpenRouterEngine : ITranscriptionEngine
     /// </summary>
     public async Task<KeyCheck> ValidateKeyAsync(CancellationToken cancellationToken)
     {
-        var reply = await _http.GetAsync(new Uri(OpenRouterApi.Host, "api/v1/key"), cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        EngineHttp probe;
+        try
+        {
+            probe = _http.Authorized(out _);
+        }
+        catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.Auth)
+        {
+            return new KeyCheck.Rejected("Enter an OpenRouter API key.");
+        }
+        var reply = await probe.GetAsync(new Uri(OpenRouterApi.Host, "api/v1/key"), cancellationToken).ConfigureAwait(false);
         return reply switch
         {
             null => new KeyCheck.Unreachable(),
-            { Status: 200 } => new KeyCheck.Valid(),
+            { Status: 200 } ok => OpenRouterApi.CheckRole(ok.Body),
             { Status: var status } when KeyCheck.SaysNothing(status) => new KeyCheck.Unreachable(),
-            var (body, _) => new KeyCheck.Rejected(Multipart.ErrorMessage(body)),
+            _ => new KeyCheck.Rejected("Check your OpenRouter API key."),
         };
     }
 
-    private async Task<string> SendAsync(
-        AudioUpload upload, string model, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    // Each subset is tried once after ambiguous 400s. An explicit refusal
+    // removes that field from every future attempt, including the second chance.
+    [Flags]
+    private enum Fields
     {
-        var body = await SpokenLanguages.SendingAsync(_languages().HintFields(TranscriptionProvider.OpenRouter), async hints =>
+        None = 0,
+        Terms = 1,
+        Language = 2,
+    }
+
+    internal sealed class Request
+    {
+        private static readonly Uri Destination = new(OpenRouterApi.Host, "api/v1/audio/transcriptions");
+        private readonly OpenRouterEngine _engine;
+        private readonly string _model;
+        private readonly AudioUpload _upload;
+        private readonly IReadOnlyList<string> _terms;
+        private readonly IReadOnlyList<(string Name, string Value)> _language;
+        private readonly TimeSpan _deadline;
+        private readonly long _started;
+        private readonly List<Fields> _remaining = [];
+        private Fields _current;
+        private bool _refused;
+        private bool _retried;
+        private string? _fingerprint;
+        private EngineHttp Http => _engine._http;
+        private TimeSpan Remaining => _deadline - Http.Time.GetElapsedTime(_started);
+
+        internal Request(OpenRouterEngine engine, AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline)
         {
+            _engine = engine;
+            _started = Http.Time.GetTimestamp();
+            _deadline = deadline;
+            _model = engine.ModelId;
+            if (OpenRouterApi.IsBatchOnly(_model))
+            {
+                throw new TranscriptionException(TranscriptionErrorKind.ModelUnavailable, "Choose a synchronous transcription model.", _model);
+            }
+            AudioLimits.CheckUpload(upload.Data.Length, TranscriptionProvider.OpenRouter);
+            _upload = upload;
+            _terms = OpenRouterApi.Keyterms(keywords);
+            _language = engine._languages().HintFields(TranscriptionProvider.OpenRouter);
+            if (_terms.Count > 0) { _current |= Fields.Terms; }
+            if (_language.Count > 0) { _current |= Fields.Language; }
+            if (_current == (Fields.Terms | Fields.Language)) { _remaining.AddRange([Fields.Terms, Fields.Language]); }
+            if (_current != Fields.None) { _remaining.Add(Fields.None); }
+        }
+
+        internal void Accept()
+        {
+            if (_refused)
+            {
+                _engine._refusedKeyterms[_model] = (_engine._credentialVersion, _fingerprint);
+            }
+        }
+
+        private void Drop(Fields field)
+        {
+            _current &= ~field;
+            _remaining.RemoveAll(fields => (fields & field) != 0 || fields == _current);
+        }
+
+        private bool Advance(TranscriptionException wire)
+        {
+            if (_remaining.Count == 0) { return false; }
+            if ((_current & Fields.Terms) != 0 && wire.Detail?.Contains("keyterm", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                _refused = OpenRouterApi.RefusesKeyterms(wire);
+                Drop(Fields.Terms);
+            }
+            else if ((_current & Fields.Language) != 0 && wire.Detail?.Contains("language", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                Drop(Fields.Language);
+            }
+            else
+            {
+                _current = _remaining[0];
+                _remaining.RemoveAt(0);
+            }
+            return true;
+        }
+
+        private Task<HttpReply> DispatchAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Remaining <= TimeSpan.Zero) { throw new TranscriptionException(TranscriptionErrorKind.Timeout); }
+            var http = Http;
+            if (_engine._credentialVersion is null)
+            {
+                // Standalone callers have no settings generation. Compare the
+                // actual dispatch credential without retaining it between sends
+                // (Microsoft Learn, SHA256.HashData, 2026-12-30).
+                http = Http.Authorized(out var headers);
+                var digest = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(headers["Authorization"])));
+                _fingerprint ??= digest;
+                if (!string.Equals(_fingerprint, digest, StringComparison.Ordinal))
+                {
+                    throw new TranscriptionException(TranscriptionErrorKind.RetryManually);
+                }
+            }
+            if (_engine._refusedKeyterms.TryGetValue(_model, out var refusal)
+                && refusal == (_engine._credentialVersion, _fingerprint))
+            {
+                Drop(Fields.Terms);
+            }
             var form = new Multipart();
-            foreach (var (name, value) in OpenRouterApi.FormFields(model, keywords).Concat(hints))
+            var fields = OpenRouterApi.FormFields(_model, (_current & Fields.Terms) != 0 ? _terms : []);
+            foreach (var (name, value) in fields.Concat((_current & Fields.Language) != 0 ? _language : []))
             {
                 form.Field(name, value);
             }
-            form.File("file", upload.FileName, upload.MimeType, upload.Data.Span);
-            return await _http.PostAsync(
-                    new Uri(OpenRouterApi.Host, "api/v1/audio/transcriptions"),
-                    form,
-                    deadline,
-                    model,
-                    (status, data) => OpenRouterApi.HttpError(status, data, model),
-                    OpenRouterApi.WaitsForRetryAfter,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }).ConfigureAwait(false);
-        return OpenRouterApi.ExtractText(body);
+            form.File("file", _upload.FileName, _upload.MimeType, _upload.Data.Span);
+            return http.SendAsync(Destination, form.Finished(), form.ContentType, Remaining, cancellationToken);
+        }
+
+        internal async Task<EngineTranscript> SendAsync(CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                try
+                {
+                    var reply = await DispatchAsync(cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (reply.Status == 200)
+                    {
+                        return new EngineTranscript(OpenRouterApi.ExtractText(reply.Body));
+                    }
+                    var now = Http.Time.GetUtcNow();
+                    var wire = OpenRouterApi.HttpError(reply.Status, reply.Body, _model);
+                    var error = OpenRouterApi.ResponseError(reply, wire, now);
+                    TranscriptionLog.HttpFailed(Http.Logger, _model, reply.Status, error.Kind);
+                    if (reply.Status == 400 && wire.Kind == TranscriptionErrorKind.BadRequest && Advance(wire))
+                    {
+                        continue;
+                    }
+                    if (!_retried && wire.Kind != TranscriptionErrorKind.RateLimitedDaily
+                        && error.Kind == TranscriptionErrorKind.RateLimitedTransient
+                        && (error.RetryNotBefore is not null || reply.RetryAfter == 0))
+                    {
+                        var wait = (error.RetryNotBefore ?? now) - now;
+                        if (wait <= HttpTransport.MaxInlineRetryWait && wait < Remaining)
+                        {
+                            _retried = true;
+                            TranscriptionLog.WaitingForRetryAfter(Http.Logger, _model, reply.Status, wait.TotalSeconds);
+                            await Task.Delay(wait, Http.Time, cancellationToken).ConfigureAwait(false);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (Remaining > TimeSpan.Zero) { continue; }
+                        }
+                    }
+                    throw error;
+                }
+                catch (TranscriptionException e) when (!_retried
+                    && e.Kind is TranscriptionErrorKind.Network or TranscriptionErrorKind.Timeout
+                    && Remaining > TranscriptionRetry.SilentRetryDelay)
+                {
+                    if (OpenRouterApi.MaySurfaceKeyterms(e)) { Drop(Fields.Terms); }
+                    _retried = true;
+                    TranscriptionLog.RetryingAfter(Http.Logger, _model, e.Kind);
+                    await Task.Delay(TranscriptionRetry.SilentRetryDelay, Http.Time, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
     }
 }

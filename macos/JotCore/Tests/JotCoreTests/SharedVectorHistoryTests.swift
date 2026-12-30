@@ -55,6 +55,8 @@ final class SharedVectorHistoryTests: XCTestCase {
          TranscriptionError.modelUnavailable(model: "gemini-x", detail: nil)),
         (.init(kind: "rateLimitedDaily"), TranscriptionError.rateLimitedDaily),
         (.init(kind: "rateLimitedTransient"), TranscriptionError.rateLimitedTransient),
+        (.init(kind: "accountAction"), TranscriptionError.accountAction),
+        (.init(kind: "retryManually"), TranscriptionError.retryManually),
         (.init(kind: "timeout"), TranscriptionError.timeout),
         (.init(kind: "localModel", detail: "model failed to load"), TranscriptionError.localModel("model failed to load")),
         (.init(kind: "emptyTranscript"), TranscriptionError.emptyTranscript),

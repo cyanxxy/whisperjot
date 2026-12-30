@@ -53,9 +53,12 @@ public sealed class DictionaryExportTests
         using var store = new DictionaryStore(temp.Layout, new FakeTimeProvider());
         store.Save(Interchange.Corpus());
         File.WriteAllText(Path.Combine(Interchange.Folder, "windows-terms.csv"), store.ExportCsv(), Encoding.UTF8);
-        store.Save([]);
-        Assert.True(store.Add("Ångstrom", "First", enforceCasing: false));
-        Assert.True(store.Add("A\u030Angstrom", "Second", enforceCasing: false));
+        // A pre-normalization Windows backup can contain both spellings.
+        // New additions reject the duplicate, but exporting must retain both.
+        store.Save([
+            new DictionaryEntry(Guid.NewGuid(), "Ångstrom", "First", false, DateTimeOffset.UnixEpoch),
+            new DictionaryEntry(Guid.NewGuid(), "A\u030Angstrom", "Second", false, DateTimeOffset.UnixEpoch),
+        ]);
         File.WriteAllText(Path.Combine(Interchange.Folder, "windows-keys.csv"), store.ExportCsv(), Encoding.UTF8);
     }
 }
@@ -137,7 +140,7 @@ public sealed class CsvVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Restore_preserves_the_effective_casing_of_a_legacy_phrase()
     {
         using var temp = new TempLayout();
@@ -146,7 +149,7 @@ public sealed class CsvVerificationTests
         CheckCorrection(store, "silver birch", "silver birch");
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Restore_preserves_a_starred_learned_correction()
     {
         using var temp = new TempLayout();
@@ -168,7 +171,7 @@ public sealed class CsvVerificationTests
         Assert.Equal(expected, ReplacementEngine.Apply(store.ReplacementRules(), input));
     }
 
-    [Theory(Explicit = true)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void An_acknowledged_import_survives_reopen(bool refuseWrite)
@@ -184,10 +187,10 @@ public sealed class CsvVerificationTests
             {
                 Directory.CreateDirectory(staging);
             }
-            Assert.Equal(new DictionaryImportResult(1, 0), store.ImportCsv("term,misspelling\nApollo,Atlas"));
+            Assert.Equal(new DictionaryImportResult(1, 0, Saved: !refuseWrite), store.ImportCsv("term,misspelling\nApollo,Atlas"));
             Assert.Equal("Apollo", ReplacementEngine.Apply(store.ReplacementRules(), "Atlas"));
         }
         using var reopened = new DictionaryStore(temp.Layout);
-        Assert.Equal(["Existing", "Apollo"], reopened.Entries.Select(e => e.Term));
+        Assert.Equal(refuseWrite ? ["Existing"] : new[] { "Existing", "Apollo" }, reopened.Entries.Select(e => e.Term));
     }
 }

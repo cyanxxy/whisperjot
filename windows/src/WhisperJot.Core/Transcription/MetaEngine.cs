@@ -125,6 +125,16 @@ public sealed class MetaEngine : ITranscriptionEngine
         _modelOverride = modelOverride ?? (() => null);
     }
 
+    private MetaEngine(MetaEngine source, TranscriptionSelection? selection)
+    {
+        _http = source._http.ForRequest(selection);
+        var model = selection?.ModelId ?? source.ModelId;
+        _modelOverride = () => model;
+    }
+
+    /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => new MetaEngine(this, selection);
+
     /// <inheritdoc />
     public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), MetaApi.DefaultModel);
 

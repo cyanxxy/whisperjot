@@ -102,6 +102,13 @@ public sealed class AppIdentityTests
         Assert.Contains($"AppId={identity.AppId}", iss, StringComparison.Ordinal);
         Assert.Contains($"AppName={identity.DisplayName}", iss, StringComparison.Ordinal);
         Assert.Contains($"MinVersion={minVersionThreePart}", iss, StringComparison.Ordinal);
+        Assert.Contains($"Run\"; ValueName: \"{identity.DisplayName}\"; Flags: dontcreatekey uninsdeletevalue", iss, StringComparison.Ordinal);
+
+        var manifest = System.Xml.Linq.XDocument.Load(
+            FindUp(Path.Combine("windows", "src", "WhisperJot.App", "Package.appxmanifest")));
+        var families = manifest.Descendants().Where(element => element.Name.LocalName == "TargetDeviceFamily").ToList();
+        Assert.Equal(["Windows.Universal", "Windows.Desktop"], families.Select(family => (string?)family.Attribute("Name")));
+        Assert.All(families, family => Assert.Equal(minVersion, (string?)family.Attribute("MinVersion")));
     }
 
     [Fact]

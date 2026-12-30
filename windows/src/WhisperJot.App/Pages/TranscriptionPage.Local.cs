@@ -119,10 +119,10 @@ public sealed partial class TranscriptionPage
         IdlePicker.SelectedIndex = _idleMinutes.IndexOf(minutes);
     }
 
-    /// <summary>One row per model for as long as the window is open: a download's progress outlives a refresh.</summary>
+    /// <summary>Keep download progress across refreshes. A renamed import needs new one-time label bindings.</summary>
     private LocalModelRow RowOf(GgufModel model)
     {
-        if (!_modelRows.TryGetValue(model.Id, out var row))
+        if (!_modelRows.TryGetValue(model.Id, out var row) || row.Name != model.DisplayName)
         {
             row = new LocalModelRow(model);
             _modelRows[model.Id] = row;

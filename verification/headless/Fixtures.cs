@@ -46,6 +46,9 @@ internal sealed class Scenario : IDisposable
     internal bool RefuseDownload;
     internal string? Folder;
     internal bool Started, Created, Disposed;
+    internal bool QueueStopping, DrainStarted, Prewarmed, RefuseCredentials;
+    internal bool InterruptDrain;
+    internal bool LateTimeout;
     internal bool? Ready;
     internal bool? Accepted;
     internal TranscriptionProvider Chosen;
@@ -124,13 +127,16 @@ namespace WhisperJot.Platform.Windows
         {
             Assert.NotEmpty(service);
             Assert.Equal("fixture", value);
+            if (Scenario.Current.RefuseCredentials) { throw new System.ComponentModel.Win32Exception("private detail"); }
             Scenario.Current.Saved = account;
         }
     }
 
     internal sealed class Presence
     {
-        public bool Has(SecretAccount account) => Scenario.Current.Available.Contains(account);
+        public bool Has(SecretAccount account) => Scenario.Current.RefuseCredentials
+            ? throw new System.ComponentModel.Win32Exception("private detail")
+            : Scenario.Current.Available.Contains(account);
     }
 
     internal static class GgufRuntime
@@ -221,7 +227,7 @@ namespace WhisperJot.Platform.Windows
             return Task.CompletedTask;
         }
 
-        private async Task DuringRecoveryAsync()
+        private async Task DuringRecoveryAsync(CancellationToken cancellationToken)
         {
             Assert.True(_run.Started);
             // StartAsync arms the hook before waiting for recovery. H and
@@ -232,6 +238,10 @@ namespace WhisperJot.Platform.Windows
                 if (action == 'Q')
                 {
                     await Task.Run(ProbeConsole.Interrupt);
+                    Assert.True(cancellationToken.IsCancellationRequested);
+                    Assert.True(_run.QueueStopping);
+                    Assert.False(_run.Disposed);
+                    if (_run.LateTimeout) { throw new TranscriptionException(TranscriptionErrorKind.Timeout); }
                 }
                 else
                 {
@@ -239,7 +249,7 @@ namespace WhisperJot.Platform.Windows
                 }
                 await Task.Yield();
             }
-            if (!phases[0].Contains('Q'))
+            if (!phases[0].Contains('Q') && !_run.InterruptDrain)
             {
                 // Once startup has returned, let the quit continuation
                 // run before delivering any subsequent hotkey messages.
@@ -257,6 +267,23 @@ namespace WhisperJot.Platform.Windows
                 }
                 _owner.Post(Next, null);
             }
+        }
+
+        private async Task DuringDrainAsync(CancellationToken cancellationToken)
+        {
+            _run.DrainStarted = true;
+            if (_run.InterruptDrain)
+            {
+                await Task.Run(() =>
+                {
+                    ProbeConsole.Interrupt();
+                    ProbeConsole.Interrupt();
+                });
+                Assert.True(_run.QueueStopping);
+                Assert.True(cancellationToken.IsCancellationRequested);
+                Assert.False(_run.Disposed);
+            }
+            await Task.Yield();
         }
 
         private void Input(char action)

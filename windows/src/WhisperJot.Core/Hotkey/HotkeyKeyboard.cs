@@ -120,7 +120,10 @@ public sealed class HotkeyKeyboard
             {
                 return new KeyboardDecision(true, HotkeyEffects.None); // the swallowed press's autorepeat
             }
-            if (!Router.KeyIsDown && IsModifierHeld() && !OtherModifiersDown(key))
+            // A trigger already down before the modifier is the user's key, and
+            // the hook reports its autorepeat as another down: only a fresh
+            // press under the modifier starts the combo.
+            if (!Router.KeyIsDown && !Router.IsTrackedDown(keyId) && IsModifierHeld() && !OtherModifiersDown(key))
             {
                 _swallowedTriggers.Add(keyId);
                 var begin = Router.KeyDown(new KeyStroke(KeyClass.Hotkey, ComboKeyId), now);

@@ -31,7 +31,82 @@ public sealed class DeliveryVerificationTests
 {
     private enum Route { Type, Secure, Unknown, NoWindow, BlockedInput, Shell, Exception, PartialType, Exhausted, Workstation }
 
-    [Fact(Explicit = true)]
+    private sealed class DelayedFocus(int pauseAt) : IFocusInspector
+    {
+        private int _calls;
+        public TaskCompletionSource<FocusVerdict> Answer { get; } = new();
+        public CancellationToken Pending { get; private set; }
+
+        public Task<FocusVerdict> InspectAsync(DictationContext context, CancellationToken cancellationToken)
+        {
+            if (++_calls != pauseAt)
+            {
+                return Task.FromResult(FocusVerdict.InTarget);
+            }
+            Pending = cancellationToken;
+            // Simulate an inspection already returning the same window when cancellation arrives.
+            return Answer.Task;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void Lock_or_quit_during_focus_check_stops_the_next_press_and_keeps_the_words(
+        bool quit, bool paste, bool partial)
+    {
+        using var temp = new TempLayout();
+        var clock = new FakeTimeProvider();
+        var board = new FakeClipboard("before");
+        var keyboard = new FakeKeyboard();
+        if (partial) { keyboard.StopsAfter.Enqueue(2); }
+        var focus = new DelayedFocus(paste || partial ? 2 : 1);
+        using var paster = new ClipboardPaster(board, keyboard, clock);
+        var ladder = new InsertionCoordinator(paster, keyboard, focus, new FakeForeground(), new FakeKeyboardState(), time: clock);
+        var owner = new TestDispatcher();
+        string text = paste ? "clean\ntext" : "clean";
+        var speech = new FakeTranscription(clock) { Result = new("raw", text, "test") };
+        using var c = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
+            () => new FakeCapture(clock), speech, ladder, temp.Layout) { Time = clock });
+        owner.Run(() => c.Handle(HotkeyIntent.Begin));
+        owner.Pump();
+        var folder = c.ActiveSessionFolder!;
+        owner.Run(() => c.Handle(HotkeyIntent.Finalize));
+        owner.Pump();
+        Assert.IsType<Inserting>(c.State);
+        Assert.Equal(text, SessionMetaFile.TryRead(folder)?.CleanedTranscript);
+        Assert.Equal(paste ? text : "before", board.CurrentText);
+
+        owner.Run(quit ? c.BeginTermination : c.WorkstationLocked);
+        Assert.True(focus.Pending.IsCancellationRequested);
+        Task? shutdown = null;
+        if (quit)
+        {
+            owner.Run(() => shutdown = c.PrepareForTerminationAsync());
+            Assert.False(shutdown!.IsCompleted);
+        }
+        focus.Answer.SetResult(FocusVerdict.InTarget);
+        owner.Pump();
+        clock.Advance(ClipboardPaster.RestoreDelay);
+        owner.Pump();
+        Assert.True(shutdown?.IsCompletedSuccessfully ?? true);
+        Assert.Equal(partial ? "cl" : null, keyboard.Typed);
+        Assert.Equal(0, keyboard.Pastes);
+        Assert.Equal("before", board.CurrentText);
+        Assert.Equal(new Done(DictationOutcome.AwaitingChip), c.State);
+        Assert.Equal(SessionStatus.AwaitingChip, SessionMetaFile.TryRead(folder)?.Status);
+        Assert.Equal(text, c.LastResult);
+        var message = new PillPresenter(() => "local", () => true, () => "Ctrl")
+            .Present(c.State, null, SilenceReason.NoSpeech);
+        Assert.Contains("History", message.Text, StringComparison.Ordinal);
+        Assert.Null(EarconCues.For(new Inserting(), c.State, TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
     public void Copied_requires_a_complete_clipboard_write()
     {
         var violations = new List<string>();

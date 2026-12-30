@@ -3,10 +3,14 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
+from verification.typing.windows import isolate
+
 WIN = HERE.parents[1] / "windows"
 PLATFORM = WIN / "src/WhisperJot.Platform.Windows"
 TESTS = WIN / "tests/WhisperJot.Core.Tests"
@@ -54,6 +58,10 @@ def run(tmp):
   <ItemGroup><ProjectReference Include="{core}" /></ItemGroup>
 </Project>""")
     (tmp / "Bindings.cs").write_text(handlers())
+    adapter, keyboard = isolate()
+    (tmp / "SyntheticInput.cs").write_text(adapter)
+    (tmp / "SendInputKeyboard.cs").write_text(keyboard)
+    shutil.copy(HERE.parent / "typing/Recorder.cs", tmp)
     insertion = (TESTS / "Insertion/InsertionTests.cs").read_text()
     fakes = insertion[:insertion.index("public sealed class InsertionCoordinatorTests")]
     (tmp / "Devices.cs").write_text(fakes.replace("using WhisperJot.Core.Tests.Transcription;", ""))
@@ -61,7 +69,7 @@ def run(tmp):
                  HERE / "WorkstationTests.cs"]:
         shutil.copy(item, tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "3"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "4"],
                           cwd=tmp, timeout=120).returncode
 
 

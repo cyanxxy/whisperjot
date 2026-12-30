@@ -58,10 +58,15 @@ def warnings():
     # by the writer in the absence of a restart or terminal capture error.
     captured, written, queued = Ints("captured written queued")
     restart = And(0 <= written, queued >= 0, written + queued == captured)
-    verify("device marker undercounts by exactly the outstanding frames", restart,
+    verify("sampling the writer on the device thread undercounts by the outstanding frames", restart,
            And(captured - written == queued, (written != captured) == (queued > 0)))
-    verify("an internal restart is mistaken for startup exactly with an empty file", restart,
+    verify("the old marker misclassified a restart exactly with an empty file", restart,
            And(captured > 0, Not(written > 0)) == And(queued > 0, queued == captured))
+    refused, = Ints("refused_backlog")
+    marker = written + queued - refused
+    verify("the FIFO marker counts committed pre-restart frames", And(restart, 0 <= refused, refused <= queued),
+           And(marker == captured - refused, marker >= written, (marker > 0) == (captured > refused)))
+    verify("sampling the writer instead of queueing a seam", restart, written == captured, negative=True)
 
     # A refused packet sets the sticky positive-gap flag only if some
     # earlier packet reached disk. The first refusal may instead be at 0.
@@ -71,8 +76,8 @@ def warnings():
     opening = And(before == 0, failed > 0)
     verify("Mac warns on either an opening loss or a positive gap", run, opening | warned)
     verify("a positive offset alone misses leading refusals", run, warned, negative=True)
-    verify("Windows misses one contiguous run of refusals exactly at the start", run,
-           Not(warned) == (after == before + after))
+    verify("Windows distinguishes a refused opening packet from a startup seam", run,
+           And(opening == (after == before + after), opening | warned))
 
 
 if __name__ == "__main__":

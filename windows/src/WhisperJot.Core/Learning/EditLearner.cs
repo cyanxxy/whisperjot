@@ -44,7 +44,7 @@ public sealed record LearnedCorrection(
     /// casing of its own mistake drifts between dictations; the right form is
     /// not, because its casing is the thing being learned.
     /// </summary>
-    internal string EvidenceKey => $"{LearnedCorrectionKindIds.StableId(Kind)}|{TextElements.Lowercased(Wrong)}|{Right}";
+    internal string EvidenceKey => $"{LearnedCorrectionKindIds.StableId(Kind)}|{TextElements.Folded(Wrong)}|{Right.Normalize()}";
 }
 
 /// <summary>
@@ -94,7 +94,7 @@ public sealed class EditLearner
     {
         ArgumentNullException.ThrowIfNull(word);
         return word.Length > 0
-            && word.All(c => c is '\'' or '’' || (char.IsLetter(c) && !char.IsUpper(c)));
+            && word.Normalize().All(c => c is '\'' or '’' || (char.IsLetter(c) && !char.IsUpper(c)));
     }
 
     /// <summary>
@@ -105,7 +105,7 @@ public sealed class EditLearner
     public bool IsOrdinary(string word)
     {
         ArgumentNullException.ThrowIfNull(word);
-        var folded = TextElements.Lowercased(word);
+        var folded = TextElements.Folded(word);
         return Stopwords.Contains(folded) || _lexicon(folded);
     }
 
@@ -147,8 +147,10 @@ public sealed class EditLearner
             return [];
         }
 
-        var beforeText = before.ConvertAll(w => w.Text);
-        var afterText = after.ConvertAll(w => w.Text);
+        // Equivalent Unicode spellings are unchanged anchors. Keep the
+        // original tokens so the Dictionary can display the spelling typed.
+        var beforeText = before.ConvertAll(w => w.Text.Normalize());
+        var afterText = after.ConvertAll(w => w.Text.Normalize());
         var anchors = LongestCommonSubsequence(beforeText, afterText);
         // A longer dictation that mostly no longer matches was rewritten, not
         // corrected. Short takes (≤ 4 words) can have a single 2–3 word term fixed.
@@ -250,12 +252,12 @@ public sealed class EditLearner
     /// <summary>Word → word.</summary>
     private LearnedCorrection? Classify(Word wrong, Word right, bool explicitFix)
     {
-        if (string.Equals(wrong.Text, right.Text, StringComparison.Ordinal))
+        if (string.Equals(wrong.Text.Normalize(), right.Text.Normalize(), StringComparison.Ordinal))
         {
             return null;
         }
-        var foldedWrong = TextElements.Lowercased(wrong.Text);
-        var foldedRight = TextElements.Lowercased(right.Text);
+        var foldedWrong = TextElements.Folded(wrong.Text);
+        var foldedRight = TextElements.Folded(right.Text);
         var isCasing = string.Equals(foldedWrong, foldedRight, StringComparison.Ordinal);
         if (!IsLearnableTerm(right.Text, right.StartsSentence, isSpellingSwap: !isCasing, explicitFix))
         {
@@ -283,8 +285,8 @@ public sealed class EditLearner
             return null;
         }
         var wrongTexts = wrong.ConvertAll(w => w.Text);
-        var joined = TextElements.Lowercased(string.Concat(wrongTexts));
-        var foldedRight = TextElements.Lowercased(right.Text);
+        var joined = TextElements.Folded(string.Concat(wrongTexts));
+        var foldedRight = TextElements.Folded(right.Text);
         var spokenRight = SpokenSymbolForm(foldedRight);
         var rawDistance = EditDistance(joined, foldedRight);
         var spokenDistance = string.Equals(spokenRight, foldedRight, StringComparison.Ordinal)
@@ -326,13 +328,13 @@ public sealed class EditLearner
         }
         if (!hasProperCapitalization
             || !rightTexts.All(t => TextElements.Split(t).Any(IsLetter))
-            || Stopwords.Contains(TextElements.Lowercased(rightTexts[0]))
-            || Stopwords.Contains(TextElements.Lowercased(rightTexts[^1])))
+            || Stopwords.Contains(TextElements.Folded(rightTexts[0]))
+            || Stopwords.Contains(TextElements.Folded(rightTexts[^1])))
         {
             return null;
         }
-        var joinedRight = TextElements.Lowercased(string.Concat(rightTexts));
-        var foldedWrong = TextElements.Lowercased(wrong.Text);
+        var joinedRight = TextElements.Folded(string.Concat(rightTexts));
+        var foldedWrong = TextElements.Folded(wrong.Text);
         return EditDistance(foldedWrong, joinedRight) <= SpellingBudget(TextElements.Length(joinedRight))
             ? new LearnedCorrection(wrong.Text, string.Join(' ', rightTexts), LearnedCorrectionKind.Spelling)
             : null;
@@ -345,8 +347,8 @@ public sealed class EditLearner
         var rightTexts = right.ConvertAll(w => w.Text);
         if (wrongTexts.SequenceEqual(rightTexts, StringComparer.Ordinal)
             || !rightTexts.All(t => StartsWithUppercase(t) && TextElements.Split(t).Any(IsLetter))
-            || Stopwords.Contains(TextElements.Lowercased(rightTexts[0]))
-            || Stopwords.Contains(TextElements.Lowercased(rightTexts[^1])))
+            || Stopwords.Contains(TextElements.Folded(rightTexts[0]))
+            || Stopwords.Contains(TextElements.Folded(rightTexts[^1])))
         {
             return null;
         }
@@ -363,8 +365,8 @@ public sealed class EditLearner
         }
         for (var i = 0; i < wrongTexts.Count; i++)
         {
-            var fw = TextElements.Lowercased(wrongTexts[i]);
-            var fr = TextElements.Lowercased(rightTexts[i]);
+            var fw = TextElements.Folded(wrongTexts[i]);
+            var fr = TextElements.Folded(rightTexts[i]);
             if (!string.Equals(fw, fr, StringComparison.Ordinal)
                 && EditDistance(fw, fr) > SpellingBudget(TextElements.Length(rightTexts[i])))
             {
@@ -373,7 +375,7 @@ public sealed class EditLearner
         }
         var wrongJoined = string.Join(' ', wrongTexts);
         var rightJoined = string.Join(' ', rightTexts);
-        var kind = string.Equals(TextElements.Lowercased(wrongJoined), TextElements.Lowercased(rightJoined), StringComparison.Ordinal)
+        var kind = string.Equals(TextElements.Folded(wrongJoined), TextElements.Folded(rightJoined), StringComparison.Ordinal)
             ? LearnedCorrectionKind.Casing
             : LearnedCorrectionKind.Spelling;
         return new LearnedCorrection(wrongJoined, rightJoined, kind);
@@ -416,7 +418,7 @@ public sealed class EditLearner
     private static bool StartsWithUppercase(string word)
     {
         var elements = TextElements.Split(word);
-        return elements.Count > 0 && IsUppercase(elements[0]);
+        return elements.Count > 0 && TextElements.IsUppercase(elements[0]);
     }
 
     private bool IsLearnableTerm(string word, bool startsSentence, bool isSpellingSwap, bool explicitFix)
@@ -426,7 +428,7 @@ public sealed class EditLearner
         {
             return false;
         }
-        var folded = TextElements.Lowercased(word);
+        var folded = TextElements.Folded(word);
         if (Stopwords.Contains(folded))
         {
             return false;
@@ -439,7 +441,7 @@ public sealed class EditLearner
                 return false;
             }
             var letters = elements.Where(IsLetter).ToList();
-            if (letters.Count < 2 || !letters.Any(IsUppercase))
+            if (letters.Count < 2 || !letters.Any(TextElements.IsUppercase))
             {
                 return false;
             }
@@ -448,17 +450,17 @@ public sealed class EditLearner
             {
                 firstNonDigit++;
             }
-            var trailing = TextElements.Lowercased(string.Concat(elements.Skip(firstNonDigit)));
+            var trailing = TextElements.Folded(string.Concat(elements.Skip(firstNonDigit)));
             return !NumberSuffixes.Contains(trailing);
         }
 
-        if (elements[^1] is "#" or "+" && IsLetter(elements[0]) && IsUppercase(elements[0]))
+        if (elements[^1] is "#" or "+" && IsLetter(elements[0]) && TextElements.IsUppercase(elements[0]))
         {
             return elements.Count >= 2;
         }
         if (elements[0] == "." && elements.Count >= 3)
         {
-            return IsUppercase(elements[1]) && elements.Skip(1).Any(IsLetter);
+            return TextElements.IsUppercase(elements[1]) && elements.Skip(1).Any(IsLetter);
         }
         if (word.Contains('_', StringComparison.Ordinal))
         {
@@ -473,7 +475,7 @@ public sealed class EditLearner
 
         if (elements.Count == 2)
         {
-            if (elements.All(e => IsLetter(e) && IsUppercase(e)))
+            if (elements.All(e => IsLetter(e) && TextElements.IsUppercase(e)))
             {
                 return explicitFix || !IsOrdinary(word);
             }
@@ -488,7 +490,7 @@ public sealed class EditLearner
         {
             return true;
         }
-        return !startsSentence && IsUppercase(elements[0]) && (isSpellingSwap || explicitFix);
+        return !startsSentence && TextElements.IsUppercase(elements[0]) && (isSpellingSwap || explicitFix);
     }
 
     /// <summary>
@@ -496,8 +498,8 @@ public sealed class EditLearner
     /// A slip of the Shift key ("wOrk", "WOrk") does not have this shape.
     /// </summary>
     private static bool IsCapitalizedCompound(List<string> elements) =>
-        IsUppercase(elements[0])
-        && !elements.Where((e, i) => IsUppercase(e) && (i + 1 >= elements.Count || !TextElements.IsLowercase(elements[i + 1]))).Any();
+        TextElements.IsUppercase(elements[0])
+        && !elements.Where((e, i) => TextElements.IsUppercase(e) && (i + 1 >= elements.Count || !TextElements.IsLowercase(elements[i + 1]))).Any();
 
     // MARK: - Evidence
 
@@ -659,9 +661,6 @@ public sealed class EditLearner
     private static bool IsLetter(string element) =>
         element.Length > 0 && (Rune.IsLetter(Rune.GetRuneAt(element, 0))
             || Rune.GetUnicodeCategory(Rune.GetRuneAt(element, 0)) == System.Globalization.UnicodeCategory.LetterNumber);
-
-    /// <summary>As Swift's <c>Character.isUppercase</c>: judged by the cluster's first scalar.</summary>
-    private static bool IsUppercase(string element) => element.Length > 0 && Rune.IsUpper(Rune.GetRuneAt(element, 0));
 
     /// <summary>As Swift's <c>Character.isNumber</c>: judged by the cluster's first scalar.</summary>
     private static bool IsNumber(string element) => element.Length > 0 && Rune.IsNumber(Rune.GetRuneAt(element, 0));

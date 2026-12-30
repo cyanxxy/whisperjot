@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.WindowsAndMessaging;
 using WhisperJot.Core.Insertion;
 
 namespace WhisperJot.Platform.Windows;
@@ -37,7 +39,19 @@ public sealed class SendInputKeyboard : IKeyboardOutput
     }
 
     /// <inheritdoc/>
-    public async Task<int> TypeTextAsync(string text, Func<bool> stillTarget, CancellationToken cancellationToken)
+    public unsafe long? FocusedWindowId
+    {
+        get
+        {
+            // Thread zero queries the foreground input queue (GetGUIThreadInfo
+            // and GUITHREADINFO, Microsoft Learn, 2026-12-30).
+            var info = new GUITHREADINFO { cbSize = (uint)sizeof(GUITHREADINFO) };
+            return PInvoke.GetGUIThreadInfo(0, ref info) ? (nint)info.hwndFocus.Value : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<int> TypeTextAsync(string text, Func<ValueTask<bool>> stillTarget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(stillTarget);
@@ -48,10 +62,11 @@ public sealed class SendInputKeyboard : IKeyboardOutput
             {
                 await Task.Delay(ChunkGap, _time, cancellationToken);
             }
-            if (!stillTarget())
+            if (!await stillTarget())
             {
                 return start;
             }
+            cancellationToken.ThrowIfCancellationRequested();
             var inputs = UnicodeInputs(text.AsSpan(start, length));
             var sent = SyntheticInput.SendCount(inputs);
             if (sent != inputs.Length)
@@ -62,8 +77,9 @@ public sealed class SendInputKeyboard : IKeyboardOutput
         return text.Length;
     }
 
-    // A character lands on key-down. Finish only outstanding releases,
-    // leaving the coordinator to decide whether the suffix is still safe.
+    // SendInput reports events, in serial order (Microsoft Learn, SendInput
+    // and KEYBDINPUT, 2026-12-30). Count key-downs, finish releases and keep
+    // a surrogate pair together when the accepted prefix stops mid-scalar.
     private static int AcceptedCharacters(ReadOnlySpan<char> text, ReadOnlySpan<INPUT> inputs, int sent)
     {
         int count = 0, offset = 0;
@@ -73,22 +89,45 @@ public sealed class SendInputKeyboard : IKeyboardOutput
             var end = offset + (newline ? 4 : 2);
             if (newline && sent == offset + 1)
             {
-                SyntheticInput.Send(inputs[(end - 1)..end]); // Shift alone
+                Release(inputs[(end - 1)..end]); // Shift alone
                 break;
             }
             count += text[count..].StartsWith("\r\n", StringComparison.Ordinal) ? 2 : 1;
             if (sent < end)
             {
-                SyntheticInput.Send(inputs[sent..end]);
+                Release(inputs[sent..end]);
+            }
+            if (sent <= end && count < text.Length && char.IsSurrogatePair(text[count - 1], text[count]))
+            {
+                var low = inputs[end..(end + 2)];
+                var delivered = SyntheticInput.SendCount(low);
+                if (delivered != 0)
+                {
+                    count++;
+                    if (delivered == 1)
+                    {
+                        Release(low[1..]);
+                    }
+                }
             }
             offset = end;
         }
         return count;
     }
 
+    private static void Release(ReadOnlySpan<INPUT> releases)
+    {
+        var sent = SyntheticInput.SendCount(releases);
+        if (sent < releases.Length)
+        {
+            _ = SyntheticInput.Send(releases[sent..]);
+        }
+    }
+
     /// <inheritdoc/>
     public async Task<bool> PressPasteAsync(PasteChord chord, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var (modifiers, key, extended) = Keys(chord);
         var presses = modifiers.Select(m => SyntheticInput.Key(m, up: false))
             .Append(SyntheticInput.Key(key, up: false, extended)).ToArray();
@@ -97,7 +136,7 @@ public sealed class SendInputKeyboard : IKeyboardOutput
         {
             if (accepted > 0)
             {
-                SyntheticInput.Send(modifiers.Take(accepted).Reverse().Select(m => SyntheticInput.Key(m, up: true)).ToArray());
+                Release(modifiers.Take(accepted).Reverse().Select(m => SyntheticInput.Key(m, up: true)).ToArray());
             }
             return false;
         }

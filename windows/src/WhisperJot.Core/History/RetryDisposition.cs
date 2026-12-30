@@ -71,6 +71,8 @@ public abstract record RetryDisposition
                 TranscriptionErrorKind.LocalModel => new Transient("local_model"),
                 TranscriptionErrorKind.RateLimitedTransient => new Throttled(),
                 TranscriptionErrorKind.Auth => new AccountWall(e, "auth"),
+                TranscriptionErrorKind.AccountAction => new AccountWall(e, "account_action"),
+                TranscriptionErrorKind.RetryManually => new Permanent("manual_retry", null),
                 TranscriptionErrorKind.RateLimitedDaily => new AccountWall(e, "quota"),
                 TranscriptionErrorKind.ModelUnavailable => new ConfigWall(e.Detail ?? $"model {e.Model} not accessible"),
                 TranscriptionErrorKind.BadRequest => new Permanent("bad_request", e.Detail),

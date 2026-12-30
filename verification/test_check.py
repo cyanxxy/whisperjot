@@ -26,6 +26,14 @@ class Counterexamples(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(Violation, reason):
                 hotkeys.check(require, **mutation)
 
+    def test_old_hotkey_counterexamples(self):
+        with self.assertRaisesRegex(Violation, "expired tap"):
+            hotkeys.timer(explore, require, check_expiry=False)
+        with self.assertRaisesRegex(Violation, "Space repeat"):
+            hotkeys.combo(explore, require, check_repeat=False)
+        with self.assertRaisesRegex(Violation, "repeat escaped"):
+            hotkeys.resync(require, preserve=False)
+
     def test_new_entry_remains_new_when_a_later_fix_updates_it(self):
         with self.assertRaisesRegex(Violation, "lost addition"):
             learning.notice_laws(require, preserve_add=False)

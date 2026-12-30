@@ -51,7 +51,7 @@ public sealed class ValidationGateTests
     public void Every_rejection_reason_is_covered_by_the_vector()
     {
         var reasons = Vector.Verdicts.Select(v => v.Reason?.Split('_')[0]).ToHashSet();
-        Assert.Superset(new HashSet<string?> { "empty", "answer", "ai", "expansion", "shrink", "content" }, reasons);
+        Assert.Superset(new HashSet<string?> { "empty", "answer", "ai", "expansion", "shrink", "content", "negation", "quantity" }, reasons);
     }
 
     [Fact]

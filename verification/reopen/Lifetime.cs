@@ -25,6 +25,7 @@ public sealed class LifetimeTests
 
     private sealed class Script(Step fail, int code)
     {
+        internal bool Abandoned { get; init; }
         internal readonly List<Step> Calls = [];
         internal readonly HashSet<Step> Live = [];
         internal readonly List<Step> Freed = [];
@@ -78,6 +79,17 @@ public sealed class LifetimeTests
     private const int ElementNotFound = unchecked((int)0x80070490);
 
     /* stream */
+
+    [Fact]
+    public void Cancellation_during_setup_releases_every_resource_without_starting()
+    {
+        var script = new Script(Step.None, -1) { Abandoned = true };
+        Assert.Throws<AudioCaptureException>(() => Stream.Open(script));
+        Assert.DoesNotContain(Step.Start, script.Calls);
+        Assert.Empty(script.Live);
+        Assert.Empty(script.Errors);
+        Assert.Equal(6, script.Freed.Count);
+    }
 
     [Fact]
     public void Every_open_failure_and_normal_dispose_release_each_owned_resource_once()

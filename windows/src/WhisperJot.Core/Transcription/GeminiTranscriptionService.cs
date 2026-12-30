@@ -70,46 +70,91 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     public async Task<TranscriptionResult> TranscribeAsync(
         string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
     {
-        var policy = _policy.Current;
-        var config = policy.Gemini;
-
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        var policy = context.Selection?.Policy ?? _policy.Current;
         var started = Stopwatch.GetTimestamp();
-        var upload = await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
-        var encodeMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        TranscriptionLog.AudioEncoded(_logger, upload.Data.Length, upload.MimeType, encodeMilliseconds);
+        AudioUpload[] parts = _encoder is FlacEncoder
+            ? await FlacEncoder.EncodeInlineAsync(pcmPath, cancellationToken).ConfigureAwait(false)
+            : [await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false)];
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            var encodeMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var bytes = parts.Sum(part => part.Data.Length);
+            TranscriptionLog.AudioEncoded(_logger, bytes, parts[0].MimeType, encodeMilliseconds);
+        }
+        return await TranscribePartsAsync(parts, duration, context, policy, cancellationToken).ConfigureAwait(false);
+    }
 
+    internal async Task<TranscriptionResult> TranscribePartsAsync(
+        AudioUpload[] parts, TimeSpan duration, DictationContext context, TranscriptionPolicy policy, CancellationToken cancellationToken)
+    {
+        if (parts.Length == 0)
+        {
+            throw new TranscriptionException(TranscriptionErrorKind.EmptyTranscript);
+        }
+        var client = _client.ForRequest(context.Selection);
+        var config = policy.Gemini;
         var vocabulary = BuildVocabularyPlan(context.Terms);
-        var deadline = TimeoutPolicy.OverallDeadline(duration);
-        // The primary, its silent retry and the second chance all go through
-        // SendAsync, so a rare branch can never end up on a different pipeline.
-        var asked = policy;
-        var heard = await TranscriptionRetry.WithSecondChanceAsync(
-                duration,
-                primary: ct => TranscriptionRetry.WithSilentRetryAsync(
-                    c => SendAsync(upload, asked, vocabulary, deadline, c), config.TranscribeModel, _time, _logger, ct),
-                resend: ct =>
-                {
-                    // Word for word when the languages are known: only that mode
-                    // can be told them, and smart mode has already had its turn.
-                    asked = policy.Languages.Codes.Count == 0 ? policy : policy with { Mode = TranscriptionMode.Verbatim };
-                    return SendAsync(upload, asked, vocabulary, deadline, ct);
-                },
-                isPlausible: text => context.Accepts(text, policy.Languages),
-                _logger,
-                cancellationToken)
-            .ConfigureAwait(false);
+        var partDuration = duration / parts.Length;
+        var deadline = TimeoutPolicy.OverallDeadline(partDuration);
+        var raw = string.Empty;
+        var partial = false;
+        string? mode = null;
+        foreach (var upload in parts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The verbatim second chance belongs to this part alone.
+            var asked = policy;
+            EngineTranscript heard;
+            try
+            {
+                heard = await TranscriptionRetry.WithSecondChanceAsync(
+                    partDuration,
+                    primary: ct => TranscriptionRetry.WithSilentRetryAsync(
+                        c => SendAsync(client, upload, policy, vocabulary, deadline, c), config.TranscribeModel, _time, _logger, ct),
+                    resend: ct =>
+                    {
+                        if (policy.Languages.Codes.Any(GeminiClient.SupportsLocale))
+                        {
+                            asked = policy with { Mode = TranscriptionMode.Verbatim };
+                        }
+                        return SendAsync(client, upload, asked, vocabulary, deadline, ct);
+                    },
+                    isPlausible: text => context.Accepts(text, policy.Languages),
+                    _logger,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (TranscriptionException e) when (raw.Length > 0)
+            {
+                // Earlier words are validated. Keep the master for Retry.
+                TranscriptionLog.InteractionNotUsable(_logger, config.TranscribeModel, e.Kind);
+                partial = true;
+                break;
+            }
+            var partMode = GeminiConfig.WireName(asked.Mode);
+            mode = mode is null || mode == partMode ? partMode : "mixed";
+            partial |= heard.IsPartial;
+            // Each part is trimmed and nonempty. Match LiveProtocol.joinFinals.
+            if (raw.Length > 0 && !".,!?;:)]}…%".Contains(heard.Text[0], StringComparison.Ordinal))
+            {
+                raw += " ";
+            }
+            raw += heard.Text;
+        }
 
-        var raw = heard.Text;
-        var modelId = $"{config.TranscribeModel}/{GeminiConfig.WireName(asked.Mode)}";
+        cancellationToken.ThrowIfCancellationRequested();
+        var modelId = $"{config.TranscribeModel}/{mode}";
         if (!policy.CleanupPass)
         {
             // The Dictionary is a HARD guarantee on every path. The gate is
             // deliberately not run here: with no second model there is no
             // independent reference, and Validate(x, x) passes trivially.
-            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), modelId, heard.IsPartial);
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), modelId, partial);
         }
-        var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, config, cancellationToken).ConfigureAwait(false);
-        return new TranscriptionResult(raw, cleaned, $"{modelId}+{config.CleanupModel}", heard.IsPartial);
+        var (cleaned, applied) = await _cleanup.TryCleanupAsync(raw, context, config, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new TranscriptionResult(raw, cleaned, applied ? $"{modelId}+{config.CleanupModel}" : modelId, partial);
     }
 
     private readonly record struct VocabularyPlan(IReadOnlyList<string> Dictionary, IReadOnlyList<string> Combined);
@@ -123,11 +168,11 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     /// succeeded.
     /// </summary>
     private async Task<EngineTranscript> SendAsync(
-        AudioUpload upload, TranscriptionPolicy policy, VocabularyPlan vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
+        GeminiClient client, AudioUpload upload, TranscriptionPolicy policy, VocabularyPlan vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         try
         {
-            return await TransportAsync(upload, policy, vocabulary.Combined, deadline, cancellationToken).ConfigureAwait(false);
+            return await TransportAsync(client, upload, policy, vocabulary.Combined, deadline, cancellationToken).ConfigureAwait(false);
         }
         catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && vocabulary.Combined.Count > 0 && !AudioLimits.IsLimit(e))
         {
@@ -137,15 +182,15 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
                 TranscriptionLog.ScreenVocabularyRejected(_logger, policy.Gemini.TranscribeModel);
                 try
                 {
-                    return await TransportAsync(upload, policy, vocabulary.Dictionary, deadline, cancellationToken).ConfigureAwait(false);
+                    return await TransportAsync(client, upload, policy, vocabulary.Dictionary, deadline, cancellationToken).ConfigureAwait(false);
                 }
-                catch (TranscriptionException dictError) when (dictError.Kind == TranscriptionErrorKind.BadRequest)
+                catch (TranscriptionException dictError) when (dictError.Kind == TranscriptionErrorKind.BadRequest && !AudioLimits.IsLimit(dictError))
                 {
                     // Dictionary itself failed too — fall through to the vocabulary-free retry.
                 }
             }
             TranscriptionLog.VocabularyRejected(_logger, policy.Gemini.TranscribeModel);
-            var text = await TransportAsync(upload, policy, [], deadline, cancellationToken).ConfigureAwait(false);
+            var text = await TransportAsync(client, upload, policy, [], deadline, cancellationToken).ConfigureAwait(false);
             // Latch only once the vocabulary-free retry SUCCEEDS and only when
             // the Dictionary itself was in the failed request (never latch empty
             // vocabulary over a bad screen hint, or over a 400 auth problem).
@@ -157,13 +202,13 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
         }
     }
 
-    private Task<EngineTranscript> TransportAsync(
-        AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
+    private static Task<EngineTranscript> TransportAsync(
+        GeminiClient client, AudioUpload upload, TranscriptionPolicy policy, IReadOnlyList<string> vocabulary, TimeSpan deadline, CancellationToken cancellationToken)
     {
         var config = policy.Gemini;
         return SpokenLanguages.SendingAsync(
-            policy.Mode == TranscriptionMode.Verbatim ? policy.Languages.Codes : [],
-            codes => _client.TranscribeInteractionAsync(
+            policy.Mode == TranscriptionMode.Verbatim ? policy.Languages.Codes.Where(GeminiClient.SupportsLocale).ToArray() : Array.Empty<string>(),
+            codes => client.TranscribeInteractionAsync(
                 upload, config.TranscribeModel, config.Endpoint, policy.Mode, vocabulary, codes, deadline, cancellationToken));
     }
 
@@ -175,13 +220,13 @@ public sealed class GeminiTranscriptionService : ITranscriptionService
     /// </summary>
     private VocabularyPlan BuildVocabularyPlan(IReadOnlyList<string> screenTerms)
     {
-        var own = _dictionary.SanitizedVocabulary([]);
+        var own = _dictionary.GeminiVocabulary([]);
         var suppressed = Volatile.Read(ref _suppressedVocabulary);
         if (own.Count > 0 && suppressed is not null && string.Equals(suppressed, Key(own), StringComparison.Ordinal))
         {
             return new VocabularyPlan([], []);
         }
-        return new VocabularyPlan(own, _dictionary.SanitizedVocabulary(screenTerms));
+        return new VocabularyPlan(own, _dictionary.GeminiVocabulary(screenTerms));
     }
 
     private static string Key(IReadOnlyList<string> vocabulary) => string.Join('\n', vocabulary);

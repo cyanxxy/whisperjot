@@ -28,38 +28,41 @@ def binding():
     imported, = [line for line in services.splitlines() if "IReadOnlyList<GgufModel> Imported =>" in line]
     start = services.index("    public async Task<GgufModel> ImportAsync(")
     copy = services[start:services.index("\n    }", start) + 6]
-    if "await _services.ImportAsync" not in action or "OnLocalModelArrived(model)" not in copy:
+    if "await _services.ImportAsync" not in action or "Imports.ImportAsync(" not in copy or "OnLocalModelArrived(model)" not in copy:
         raise ValueError("review import completion and refresh")
     return ((HERE / "Picker.cs").read_text().replace("/* rows */", rows)
             .replace("/* action */", action).replace("/* service */", imported + "\n" + copy))
 
 
 def interruption():
-    # Keep the application copy and publication code, substituting only the
-    # final write. Use the same Core serializer and catalog as the importer.
+    # Substitute a short write inside the real durable manifest writer.
     source = (SRC / "WhisperJot.Core/Transcription/Gguf/ImportedModels.cs").read_text()
-    if source.count("await File.WriteAllTextAsync(") != 1:
-        raise ValueError("review manifest publication")
+    atomic = (SRC / "WhisperJot.Core/Storage/AtomicFile.cs").read_text()
+    write = "AtomicFile.Write(receipt, json);"
+    wait = "Publication.WaitAsync(cancellationToken)"
+    if source.count(write) != 1 or atomic.count("stream.Write(bytes);") != 1 or source.count(wait) != 2:
+        raise ValueError("review manifest publication and admission")
+    writer = atomic[atomic.index("internal static class AtomicFile"):].replace("AtomicFile", "InterruptedFile")
+    writer = writer.replace("stream.Write(bytes);", "ManifestWrite.Interrupt(stream, bytes);")
     body = source[source.index("public sealed class ImportedModels"):source.index("[JsonSourceGenerationOptions(")]
-    interrupt = body.replace("ImportedModels", "InterruptedImport")
-    interrupt = interrupt.replace("await File.WriteAllTextAsync(", "await ManifestWrite.InterruptAsync(")
-    # Execute both actual deletion statements in all the gaps of the
-    # duplicate-import publication sequence. No parallel file operations.
-    check = "if (GgufCatalog.Size(FileOf(manifest.Id)) != bytes)"
-    deletion = body.split("public void Remove(GgufModel model)")[1].split("\n    }", 1)[0]
-    deletes = [line.strip() for line in deletion.splitlines() if "File.Delete(" in line]
-    if body.count(check) != 1 or len(deletes) != 2 or "FileOf(" not in deletes[0] or "ManifestOf(" not in deletes[1]:
-        raise ValueError("review import and remove sequencing")
+    interrupt = body.replace("ImportedModels", "InterruptedImport").replace(write, "InterruptedFile.Write(receipt, json);")
     race = body.replace("ImportedModels", "InterleavedImport")
-    hooks = (HERE / "Steps.cs").read_text().replace("/* delete bytes */", deletes[0]).replace("/* delete manifest */", deletes[1])
-    race = race.replace("private readonly string _directory;", "private readonly string _directory;\n" + hooks)
-    race = race.replace(check, """Before('C', Model(manifest));
-            bool replace = GgufCatalog.Size(FileOf(manifest.Id)) != bytes;
-            Before('P', Model(manifest));
-            if (replace)""")
-    race = race.replace("await File.WriteAllTextAsync(", "Before('M', Model(manifest));\n            await File.WriteAllTextAsync(")
-    race = race.replace("return Model(manifest);", "Before('!', Model(manifest));\n            return Model(manifest);")
-    return source[source.index("using System.Globalization;"):source.index("/// <summary>What an imported")] + interrupt + race
+    race = race.replace("private readonly string _directory;", "private readonly string _directory;\n" + (HERE / "Steps.cs").read_text())
+    race = race.replace(wait, "EnterAsync(cancellationToken)", 1)
+    for action, marker in [("C", "await EnterAsync(cancellationToken)"), ("P", "if (replace)"), ("M", write),
+                           ("!", "await PublishAsync(temporary, manifest, cancellationToken).ConfigureAwait(false);")]:
+        if race.count(marker) != 1:
+            raise ValueError("review import steps")
+        hook = f"await BeforeAsync('{action}', Model(manifest), cancellationToken).ConfigureAwait(false);"
+        race = race.replace(marker, marker + "\n            " + hook if action == "!" else hook + "\n            " + marker)
+    marker = "File.Delete(ManifestOf(model.Id));"
+    if race.count(marker) != 1 or race.count("File.Delete(FileOf(model.Id));") != 1:
+        raise ValueError("review removal steps")
+    race = race.replace(marker, "_removedFile = true;\n            await _allowManifestDelete.Task.ConfigureAwait(false);\n            " + marker)
+    # A non-exclusive semaphore reproduces all ten old schedules, including
+    # the four unmatched pairs. No storage operation is replaced here.
+    control = race.replace("InterleavedImport", "UnguardedImport").replace("Publication = new(1, 1)", "Publication = new(2, 2)")
+    return source[source.index("using System.Globalization;"):source.index("/// <summary>What an imported")] + writer + interrupt + race + control
 
 
 def run(root, fixtures):

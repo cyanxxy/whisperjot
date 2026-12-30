@@ -96,7 +96,7 @@ public sealed class EncodingVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task Serialized_Gemini_request_respects_the_local_total_byte_ceiling()
     {
         // Gemini audio guide and Interactions request, System.Text.Json
@@ -136,7 +136,7 @@ public sealed class EncodingVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public async Task OpenRouter_audio_format_matches_the_model_in_the_request()
     {
         var token = TestContext.Current.CancellationToken;

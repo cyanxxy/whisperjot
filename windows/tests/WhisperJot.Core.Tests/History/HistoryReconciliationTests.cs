@@ -34,6 +34,60 @@ public sealed class HistoryReconciliationTests : RetryFixture
     }
 
     [Fact]
+    public void Confirming_one_replacement_never_authorizes_overwriting_the_next()
+    {
+        var folder = MakeRow(SessionStatus.Inserted, transcript: "old");
+        var row = Record(folder);
+        Assert.True(Store.UpdateTranscript(row, "first"));
+        var first = Store.SaveCorrection(row, "draft");
+        Assert.False(first.Saved);
+        Assert.NotNull(first.Conflict);
+        Assert.Equal("first", first.Conflict.DisplayText);
+        Assert.True(Store.UpdateTranscript(first.Conflict, "second"));
+        var second = Store.SaveCorrection(first.Conflict, "draft");
+        Assert.False(second.Saved);
+        Assert.NotNull(second.Conflict);
+        Assert.Equal("second", second.Conflict.DisplayText);
+        Assert.Equal("second", Record(folder).DisplayText);
+        Assert.True(Store.SaveCorrection(second.Conflict, "draft").Saved);
+        Store.Reindex();
+        Assert.Equal("draft", Assert.Single(Store.Records()).DisplayText);
+    }
+
+    [Fact]
+    public void Correction_cannot_overwrite_a_different_session_in_the_same_folder()
+    {
+        var folder = MakeRow(SessionStatus.Inserted, transcript: "old");
+        var row = Record(folder);
+        var other = Meta(folder) with { Id = Guid.NewGuid() };
+        SessionMetaFile.Write(other, folder);
+        var before = File.ReadAllBytes(FileLayout.MetaJson(folder));
+        Assert.False(Store.UpdateTranscript(row, "fix"));
+        Assert.Equal(before, File.ReadAllBytes(FileLayout.MetaJson(folder)));
+    }
+
+    [Fact]
+    public void A_correction_of_index_only_words_preserves_partial_audio()
+    {
+        var folder = MakeRow(SessionStatus.Transcribing);
+        var indexed = Meta(folder) with
+        {
+            Status = SessionStatus.Inserted, RawTranscript = "partial", CleanedTranscript = "Partial.",
+            ErrorCode = SessionMeta.PartialTranscriptCode,
+        };
+        Store.Upsert(indexed, folder);
+        Assert.True(Store.UpdateTranscript(Assert.Single(Store.Records()), "fix"));
+        Store.Reindex();
+        var result = Assert.Single(Store.Records());
+        Assert.Equal("partial", result.RawTranscript);
+        Assert.Equal("fix", result.DisplayText);
+        Assert.True(result.IsPartial);
+        Assert.Equal(SessionStatus.Inserted, result.Status);
+        new RetentionPolicy(Layout, Clock).PurgeExpiredAudio(-1);
+        Assert.True(FileLayout.HasAudio(folder));
+    }
+
+    [Fact]
     public async Task Clock_rollback_does_not_hide_an_interruption()
     {
         MakeRow(SessionStatus.Recorded, ageSeconds: -1);

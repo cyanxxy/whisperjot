@@ -39,6 +39,9 @@ public sealed record DictationContext(
     /// <summary>The destination authorized before speech detection or file I/O.</summary>
     public TranscriptionProvider? Provider { get; init; }
 
+    /// <summary>Resolved settings for this request, including the permitted tone destination.</summary>
+    public TranscriptionSelection? Selection { get; init; }
+
     /// <summary>No target known (recovery, retry from History).</summary>
     public static DictationContext Empty { get; } = new();
 

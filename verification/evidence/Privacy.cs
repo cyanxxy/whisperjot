@@ -124,6 +124,10 @@ public sealed class EvidenceWipeTests
             }
             Assert.Equal(laterWrite, state.IsDeclined("Later"));
             Assert.NotNull(page.Notice);
+            bool failed = unwritable || (unreadable && mask != 0);
+            Assert.Equal(failed ? Privacy.InfoBarSeverity.Warning : Privacy.InfoBarSeverity.Success, page.Notice.Value.Severity);
+            Assert.Equal(failed && !laterWrite && pending, hasPending);
+            Assert.Equal(failed && !laterWrite && declined, hasDeclined);
             var learning = new EditLearningCoordinator(savedDictionary, reopened, () => true,
                 time: new FakeTimeProvider(clock.AddMinutes(1)));
             var learned = learning.LearnFromFix("ask kubernetis today", "ask kubernetes today");

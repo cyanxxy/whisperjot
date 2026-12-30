@@ -13,6 +13,8 @@
 // limitations under the License.
 
 using Microsoft.Extensions.Time.Testing;
+using Windows.Win32;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Insertion;
@@ -20,6 +22,7 @@ using WhisperJot.Core.Session;
 using WhisperJot.Core.Storage;
 using WhisperJot.Core.Tests.Insertion;
 using WhisperJot.Core.Tests.Session;
+using WhisperJot.Platform.Windows;
 
 internal sealed partial class Workstation
 {
@@ -28,9 +31,11 @@ internal sealed partial class Workstation
 
 internal enum Order { ReleaseFirst, LockFirst, StillHeld }
 
-// The watcher posts a refresh to the hook thread, then posts work to
-// the owner. The hook can run between those posts. Model the instant
-// of the physical release separately from the owner's FIFO.
+// The watcher posts work to the owner, then a refresh to the hook
+// thread. The hook can still post a release first when it saw the key
+// go up, or its periodic refresh repaired the release, just before the
+// watcher's notice. Model the instant of the physical release
+// separately from the owner's FIFO.
 internal sealed partial class SimulatedHook
 {
     private readonly HotkeyKeyboard _keyboard;
@@ -99,6 +104,14 @@ internal sealed partial class SimulatedHook
     {
         if (_order == Order.LockFirst) { Reinstall(false); }
     }
+
+    // The 30-second refresh timer, which is not a watcher request.
+    internal void RefreshBeforeNotice()
+    {
+        if (_order != Order.ReleaseFirst) { return; }
+        _held.Clear();
+        Reinstall(false);
+    }
 }
 
 internal sealed partial class Bridge
@@ -120,6 +133,7 @@ internal sealed partial class Bridge
     // Microsoft Learn, checked 2026-12-26. No native window is created.
     internal void Leave(bool sleep)
     {
+        Hook.RefreshBeforeNotice();
         if (sleep) { _workstation.Deliver(0x218, 4); }
         else { _workstation.Deliver(0x2b1, 7); }
         Hook.FinishRefresh();
@@ -156,6 +170,62 @@ public sealed class WorkstationTests
                 };
                 Assert.Equal(expected is null ? [] : new[] { expected }, calls);
             }
+        }
+    }
+
+    [Fact]
+    public void Absence_between_input_calls_stops_new_presses_but_finishes_releases()
+    {
+        foreach (bool quit in new[] { false, true })
+        foreach (bool paste in new[] { false, true })
+        {
+            using var temp = new DirectoryFixture();
+            var owner = new TestDispatcher();
+            var clock = new FakeTimeProvider();
+            var keyboard = new SendInputKeyboard(clock);
+            var front = new FakeForeground();
+            using var paster = new ClipboardPaster(new FakeClipboard(), keyboard, clock);
+            var ladder = new InsertionCoordinator(paster, keyboard, new FakeFocus(FocusVerdict.InTarget),
+                front, new FakeKeyboardState(), time: clock);
+            var text = paste ? "one\ntwo" : new string('x', 33);
+            var speech = new FakeTranscription(clock) { Result = new(text, text, "test") };
+            using var c = new DictationCoordinator(owner, new DictationCoordinatorDependencies(
+                () => new FakeCapture(clock), speech, ladder, temp.Layout) { Time = clock });
+            var bridge = new Bridge(HotkeyKeyPolicy.Default, Order.LockFirst, owner, c);
+            var batches = new List<KEYBDINPUT[]>();
+            Recorder.Capture = keys => { batches.Add(keys); return keys.Length; };
+            try
+            {
+                owner.Run(() => c.Handle(HotkeyIntent.Begin));
+                owner.Pump();
+                var folder = c.ActiveSessionFolder!;
+                owner.Run(() => c.Handle(HotkeyIntent.Finalize));
+                owner.Pump();
+                Assert.IsType<DictationState.Inserting>(c.State);
+                Assert.Single(batches);
+                Task? shutdown = null;
+                if (quit) { owner.Run(() => shutdown = c.PrepareForTerminationAsync()); }
+                else { bridge.Leave(false); bridge.Resume(false); }
+                owner.Pump();
+                if (paste && quit) { Assert.False(shutdown!.IsCompleted); }
+                clock.Advance(TimeSpan.FromMilliseconds(20));
+                owner.Pump();
+                Assert.True(shutdown?.IsCompletedSuccessfully ?? true);
+                if (paste)
+                {
+                    Assert.Equal(2, batches.Count);
+                    Assert.All(batches[0], k => Assert.False(k.Up));
+                    Assert.All(batches[1], k => Assert.True(k.Up));
+                    Assert.Equal(batches[0].Reverse().Select(k => k.wVk), batches[1].Select(k => k.wVk));
+                }
+                else
+                {
+                    Assert.Equal(32, Assert.Single(batches).Count(k => !k.Up));
+                }
+                Assert.Equal(paste ? SessionStatus.Inserted : SessionStatus.AwaitingChip, SessionMetaFile.TryRead(folder)?.Status);
+                Assert.Equal(text, c.LastResult);
+            }
+            finally { Recorder.Capture = null; }
         }
     }
 

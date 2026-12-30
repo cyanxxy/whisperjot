@@ -146,7 +146,17 @@ internal sealed class RetentionPickerPage
 
 internal sealed class Runtime
 {
-    private int _retentionDays;
+    private sealed class Owner : SynchronizationContext
+    {
+        internal readonly Queue<Action> Pending = [];
+        public override void Post(SendOrPostCallback d, object? state) => Pending.Enqueue(() => d(state));
+    }
+
+    private readonly Owner _owner = new();
+    private readonly CancellationToken _lifetime = CancellationToken.None;
+    private int _disposed;
+    private SettingsSnapshot _lastSettings;
+    private SettingsStore Settings { get; }
     private readonly RetentionPolicy _retention;
     private readonly HotkeyKeyboard _keyboard;
     private Runtime Hook => this;
@@ -154,13 +164,15 @@ internal sealed class Runtime
     internal Queue<Action> Sweeps { get; } = [];
     internal TimeSpan Now;
     internal HotkeyRouter Router => _keyboard.Router;
-    internal int Days => _retentionDays;
+    internal int Days => _lastSettings.AudioRetentionDays;
     private readonly HashSet<PhysicalKey> _held = [];
     internal List<HotkeyEffects> Emissions = [];
-    internal Runtime(SettingsSnapshot initial, RetentionPolicy retention)
+    internal Runtime(SettingsStore store, RetentionPolicy retention)
     {
+        Settings = store;
+        var initial = store.Current;
+        _lastSettings = initial;
         _retention = retention;
-        _retentionDays = initial.AudioRetentionDays;
         _keyboard = new HotkeyKeyboard(initial.HotkeyKey, _held.Contains);
         _keyboard.Router.DoubleTapLockEnabled = initial.DoubleTapLock;
     }
@@ -198,9 +210,17 @@ internal sealed class Runtime
 
     private void Post(Action callback) => _posts.Enqueue(callback);
     private void Emit(HotkeyEffects effects) => Emissions.Add(effects);
+    internal void Queue(SettingsChangedEventArgs snapshot) => OnSettingsChanged(null, snapshot);
+    internal void Stop() => _disposed = 1;
     internal void Apply(SettingsChangedEventArgs snapshot)
     {
-        OnSettingsChanged(null, snapshot);
+        Queue(snapshot);
+        Flush();
+    }
+
+    internal void Flush()
+    {
+        while (_owner.Pending.TryDequeue(out var callback)) { callback(); }
         while (_posts.TryDequeue(out var post)) { post(); }
     }
     internal void Drain()

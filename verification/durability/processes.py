@@ -127,26 +127,10 @@ def windows(root):
     for item in (win / "global.json", win / "Directory.Packages.props", HERE / "Worker.cs", HERE / "Driver.cs",
                  win / "tests/WhisperJot.Core.Tests/Transcription/FlacEncoderTests.cs"):
         shutil.copy(item, root)
-    capture = portable()
-    (root / "Capture.cs").write_text(capture)
-    # The normal path links the production writer. Only the second class
-    # substitutes a partial stream write followed by an exception.
-    for name in ("Capture", "Driver"):
-        text = (root / f"{name}.cs").read_text()
-        text = text.replace("WasapiCapture", "FaultCapture").replace("PcmFileWriter", "ShortWriter")
-        (root / f"Fault{name}.cs").write_text(text)
-    writer = (core / "Audio/PcmFileWriter.cs").read_text().replace("PcmFileWriter", "ShortWriter")
-    write = "_stream.Write(MemoryMarshal.AsBytes(samples));"
-    if writer.count(write) != 1:
-        raise ValueError("review stream-write fault boundary")
-    writer = writer.replace("private float _peakRms;", "internal static int Prefix; private int _calls; private float _peakRms;")
-    writer = writer.replace(write, """if (++_calls == 2)
-        {
-            _stream.Write(MemoryMarshal.AsBytes(samples)[..Prefix]);
-            throw new IOException("injected partial write");
-        }
-        """ + write)
-    (root / "ShortWriter.cs").write_text(writer)
+    # Inject a FileStream fault through the same seam as the Core tests.
+    # Both paths now link the original PcmFileWriter.
+    shutil.copy(win / "tests/WhisperJot.Core.Tests/Audio/PartialWriteStream.cs", root)
+    (root / "Capture.cs").write_text(portable())
     subprocess.run([dotnet, "build", project, "--nologo", "-v:q"], cwd=root, check=True, timeout=120)
     program = [dotnet, root / "bin/Debug/net10.0/WhisperJot.Core.Tests.dll"]
     library = root / "sessions"

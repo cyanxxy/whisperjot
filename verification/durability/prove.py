@@ -30,8 +30,8 @@ def exit_boundary():
 def partial_write():
     old, packet, cut, tail, i = Ints("written refused prefix_bytes tail suffix_byte")
     allowed = And(old >= 0, packet > 0, tail > 0, cut >= 0, cut < 2 * packet)
-    # A throwing append is uncounted. Subsequent samples follow whatever
-    # bytes the stream retained. FLAC consumes only whole two-byte samples.
+    # Without rollback a throwing append is uncounted. Subsequent samples
+    # follow whatever bytes the stream retained.
     sent = old + tail
     stored = 2 * old + cut + 2 * tail
     verify("the uncounted byte total equals the failed prefix length", allowed, stored - 2 * sent == cut)
@@ -49,6 +49,11 @@ def partial_write():
            And(allowed, cut % 2 == 1), And(stored - 1 >= 2 * old + cut, stored - 1 == 2 * (stored / 2)))
     verify("rounding the reported frame count cannot prove lane alignment",
            And(allowed, stored / 2 == sent), cut % 2 == 0, negative=True)
+    restored = 2 * old
+    verify("rollback restores the file length and every suffix byte's position", position,
+           And(restored + 2 * tail == 2 * sent, restored + i == sink_index))
+    verify("leaving the failed prefix in place changes the suffix position",
+           position, disk_index == sink_index, negative=True)
 
 
 def read_loop():

@@ -54,7 +54,10 @@ public static class BackgroundNotices
         {
             TranscriptionErrorKind.Auth => "Queued dictations are waiting — fix your API key in Settings",
             TranscriptionErrorKind.ModelUnavailable => "Queued dictations can't reach the transcription model — check Settings",
-            _ => "Daily quota reached — queued dictations will retry tomorrow",
+            TranscriptionErrorKind.RateLimitedDaily => "Daily quota reached — try again tomorrow from History",
+            TranscriptionErrorKind.AccountAction => "Check your service account, then retry from History",
+            TranscriptionErrorKind.RetryManually => "Automatic retry stopped — retry from History",
+            _ => "Couldn't transcribe queued dictations — check History",
         },
         LongNotice);
 
@@ -75,44 +78,56 @@ public static class BackgroundNotices
 }
 
 /// <summary>
-/// Holds a background notice while a dictation is on the pill: it must not
-/// cover the meter or the dictation's own result. The newest one wins, and a
+/// Holds what the pill owes the user while a dictation is on it: nothing may
+/// cover the meter or the dictation's own result. A missing-words warning is
+/// about the words the user just received, so each distinct one waits, in
+/// arrival order, ahead of every background notice, and no later offer can
+/// erase it (product-reliability F25 and F26; the macOS controller's
+/// pendingWarnings). Of the background notices only the newest is kept, and a
 /// held "blocked" notice is dropped once a transcription succeeds, because by
 /// then it is no longer true. Owner-thread only.
 /// </summary>
 public sealed class HeldBackgroundNotice
 {
-    private (BackgroundTopic Topic, PillContent Content)? _held;
+    private readonly Queue<PillContent> _warnings = new();
+    private (BackgroundTopic Topic, PillContent Content)? _notice;
 
     /// <summary>The notice to show now, or null when it is held for <see cref="TakeHeld"/>.</summary>
     /// <param name="topic">What it is about.</param>
     /// <param name="content">What it says.</param>
     /// <param name="pillIsFree">Nothing of the user's own dictation is on the pill.</param>
+    /// <returns>What the free pill shows: a waiting warning comes before <paramref name="content"/>.</returns>
     public PillContent? Offer(BackgroundTopic topic, PillContent content, bool pillIsFree)
     {
-        if (pillIsFree)
+        if (topic != BackgroundTopic.Partial)
         {
-            _held = null;
-            return content;
+            _notice = (topic, content);
         }
-        _held = (topic, content);
-        return null;
+        else if (!_warnings.Contains(content))
+        {
+            _warnings.Enqueue(content);
+        }
+        return pillIsFree ? TakeHeld() : null;
     }
 
     /// <summary>A request came back with words: a held "blocked" notice is stale.</summary>
     public void TranscriptionSucceeded()
     {
-        if (_held is { Topic: BackgroundTopic.Blocked })
+        if (_notice is { Topic: BackgroundTopic.Blocked })
         {
-            _held = null;
+            _notice = null;
         }
     }
 
-    /// <summary>The held notice, once the pill is free, or null.</summary>
+    /// <summary>The next held notice, once the pill is free, or null: warnings first, oldest first.</summary>
     public PillContent? TakeHeld()
     {
-        var held = _held?.Content;
-        _held = null;
+        if (_warnings.TryDequeue(out var warning))
+        {
+            return warning;
+        }
+        var held = _notice?.Content;
+        _notice = null;
         return held;
     }
 }

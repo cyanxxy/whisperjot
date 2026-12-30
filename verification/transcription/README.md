@@ -53,6 +53,21 @@ They do not measure how often a provider returns a particular reply.
 When a fix ships, move the corresponding cases into the ordinary suites.
 Keep the explicit controls and generate any changed shared behavior from Swift.
 
+## Windows implementation checks
+
+The [provider contract cases](../../windows/tests/WhisperJot.Core.Tests/Transcription/ProviderContractVerificationTests.cs)
+use a scripted HTTP handler. The [destination cases](../../windows/tests/WhisperJot.Core.Tests/Session/DestinationTests.cs)
+drive key-down, release, loss of connectivity, restoration and shutdown
+with a simulated input device. The [retry cases](../../windows/tests/WhisperJot.Core.Tests/History/TranscriptionTargetTests.cs)
+reopen temporary History files, change destinations and credentials, and
+exercise server deadlines with a virtual clock. The
+[split recording cases](../../windows/tests/WhisperJot.Core.Tests/Transcription/GeminiSplitTests.cs)
+compare the decoded parts with all 9,600,000 input samples in a ten-minute
+recording. None requires a live service, microphone or user credential.
+
+These scenarios cover the portable pipeline. Hardware, interactive WinUI
+and native credential storage require separate Windows verification.
+
 ## Mac implementation checks
 
 Run `./scripts/test.sh macos`. The normal suite tests captured destinations,

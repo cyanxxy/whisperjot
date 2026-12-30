@@ -85,9 +85,9 @@ public sealed partial class WasapiCapture : IAudioCapture
 
     private readonly ILogger _log;
     private readonly Channel<Packet> _packets = Channel.CreateUnbounded<Packet>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        new UnboundedChannelOptions { SingleReader = true });
 
-    private readonly List<double> _gapMarkers = [];
+    private readonly TaskCompletionSource _opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _captureEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _captureThread;
     private Task? _writerTask;
@@ -99,7 +99,9 @@ public sealed partial class WasapiCapture : IAudioCapture
     private int _discontinuities;
     private int _stopped;
 
-    // Writer task only.
+    // Owned by the writer until StopAsync drains it.
+    private readonly List<double> _gapMarkers = [];
+    private bool _lostOpeningAudio;
     private long _levelFrames;
     private double _levelSumSquares;
     private float _peakLevel;
@@ -132,10 +134,11 @@ public sealed partial class WasapiCapture : IAudioCapture
     /// <inheritdoc/>
     public async Task StartAsync(string pcmPath, Action<ReadOnlyMemory<byte>>? pcmSink = null, CancellationToken cancellationToken = default)
     {
-        if (_captureThread is not null)
+        if (_captureThread is not null || _stopRequested)
         {
             throw new InvalidOperationException("A capture records one session.");
         }
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             _writer = new PcmFileWriter(pcmPath);
@@ -147,25 +150,25 @@ public sealed partial class WasapiCapture : IAudioCapture
         _sink = pcmSink;
         _writerTask = Task.Run(WriteLoopAsync, CancellationToken.None); // the audio writer outlives a cancelled start
 
-        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _captureThread = new Thread(() => CaptureLoop(opened))
+        // Resolve a single race on the worker or cancellation thread. Waiting
+        // for the owner to resume after a timeout could let a late open start
+        // recording (Microsoft Learn, CancellationToken.Register and
+        // TaskCompletionSource.TrySetCanceled, checked 2026-12-30).
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), _time);
+        using var deadline = timeout.Token.Register(() => _opened.TrySetException(
+            new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start in time.")));
+        using var cancellation = cancellationToken.Register(() => _opened.TrySetCanceled(cancellationToken));
+        _captureThread = new Thread(CaptureLoop)
         {
             IsBackground = true,
             Name = "WhisperJot audio capture",
             Priority = ThreadPriority.Highest,
         };
         _captureThread.Start();
-        try
-        {
-            await opened.Task.WaitAsync(TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), cancellationToken);
-        }
-        catch (TimeoutException)
-        {
-            _stopRequested = true;
-            _stopSignal.TrySetResult();
-            throw new AudioCaptureException(AudioCaptureError.EngineFailed, "The microphone did not start in time.");
-        }
+        await _opened.Task;
     }
+
+    private bool OpenAbandoned => _stopRequested || _opened.Task.IsCanceled || _opened.Task.IsFaulted;
 
     /// <inheritdoc/>
     public async Task<AudioCaptureResult> StopAsync()
@@ -176,6 +179,8 @@ public sealed partial class WasapiCapture : IAudioCapture
         }
         _stopRequested = true;
         _stopSignal.TrySetResult();
+        _opened.TrySetCanceled();
+        var missedDeadline = false;
         if (_captureThread is not null)
         {
             try
@@ -186,6 +191,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             {
                 // Left behind, it ends when the call it is stuck in returns; the
                 // packets it might still produce find the channel closed.
+                missedDeadline = true;
                 Log.CaptureThreadStuck(_log);
             }
         }
@@ -208,23 +214,26 @@ public sealed partial class WasapiCapture : IAudioCapture
             // The data is in the page cache; only the final flush to the device failed.
             Log.CloseFailed(_log, e);
         }
-        // The device thread may still be unwinding after the stop deadline.
-        double[] gaps;
-        lock (_gapMarkers)
+        if (missedDeadline)
         {
-            gaps = [.. _gapMarkers.Distinct().Order()];
+            // The writer drained everything admitted before channel closure.
+            // The device may still hold the end of the last word.
+            MarkGap(writer.FramesWritten);
         }
         return new AudioCaptureResult(
             writer.FramesWritten,
             writer.Duration,
-            gaps,
+            _gapMarkers,
             PeakLevel: _metered ? _peakLevel : 1.0f,
-            PeakIsTrustworthy: _metered);
+            PeakIsTrustworthy: _metered)
+        {
+            LostOpeningAudio = _lostOpeningAudio,
+        };
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
         Justification = "The capture thread's top level: any failure ends the recording and is reported as EngineDied with the audio kept.")]
-    private void CaptureLoop(TaskCompletionSource opened)
+    private void CaptureLoop()
     {
         var com = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
         uint taskIndex = 0;
@@ -233,18 +242,22 @@ public sealed partial class WasapiCapture : IAudioCapture
         Stream? stream = null;
         try
         {
+            if (OpenAbandoned)
+            {
+                return;
+            }
             try
             {
-                stream = Stream.Open();
+                stream = Stream.Open(this);
             }
             catch (AudioCaptureException e)
             {
-                opened.TrySetException(e);
+                _opened.TrySetException(e);
                 return;
             }
-            finally
+            if (!_opened.TrySetResult() || _stopRequested)
             {
-                opened.TrySetResult(); // a no-op after a start error
+                return; // stopped while opening: dispose without pumping
             }
 
             while (true)
@@ -261,21 +274,26 @@ public sealed partial class WasapiCapture : IAudioCapture
                 }
                 catch (Exception e) when (IsStreamLost(e.HResult))
                 {
-                    // The mic was unplugged, the default device changed under us,
-                    // the stream was suspended, or the audio service restarted.
+                    // The mic was unplugged, the stream was suspended, or
+                    // the audio service restarted.
                 }
                 // Mark the seam and carry on with whatever is the default now.
                 stream.Dispose();
                 stream = null;
-                lock (_gapMarkers)
-                {
-                    _gapMarkers.Add(CapturedSeconds);
-                }
+                QueueGap();
                 if (_stopRequested || ++rebuilds > MaxRebuilds || !TryReopen(out stream))
                 {
+                    if (_stopRequested)
+                    {
+                        return;
+                    }
                     Log.EngineGaveUp(_log, rebuilds);
                     EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs(
                         stalled ? "The microphone stopped sending sound" : "The microphone was disconnected"));
+                    return;
+                }
+                if (_stopRequested)
+                {
                     return;
                 }
                 DeviceChanged?.Invoke(this, new AudioCaptureMessageEventArgs(
@@ -285,6 +303,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         catch (Exception e)
         {
             Log.CaptureFailed(_log, e);
+            QueueGap();
             EngineDied?.Invoke(this, new AudioCaptureMessageEventArgs("The microphone stopped working"));
         }
         finally
@@ -337,7 +356,7 @@ public sealed partial class WasapiCapture : IAudioCapture
             }
             try
             {
-                stream = Stream.Open();
+                stream = Stream.Open(this);
                 return true;
             }
             catch (AudioCaptureException e)
@@ -372,13 +391,11 @@ public sealed partial class WasapiCapture : IAudioCapture
                 var span = samples.AsSpan(0, (int)available);
                 if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0 && !firstPacket)
                 {
-                    // Samples were lost between packets (the device or the
-                    // system fell behind). Counted, and logged once at the end:
-                    // a crackle in the audio then has a cause in the log. The
-                    // flag also marks "a stream state transition"
-                    // (_AUDCLNT_BUFFERFLAGS docs, checked 2026-11-12), which the
-                    // start of a stream is, so its first packet is no gap.
+                    // Stream startup is a state transition. Only subsequent
+                    // glitches are gaps (Microsoft Learn, GetBuffer and
+                    // _AUDCLNT_BUFFERFLAGS, checked 2026-12-30).
                     _discontinuities++;
+                    QueueGap();
                 }
                 firstPacket = false;
                 if ((flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
@@ -389,8 +406,16 @@ public sealed partial class WasapiCapture : IAudioCapture
                 {
                     new ReadOnlySpan<short>(data, (int)available).CopyTo(span);
                 }
+                var accepted = _packets.Writer.TryWrite(new Packet(samples, (int)available));
+                if (!accepted)
+                {
+                    ArrayPool<short>.Shared.Return(samples);
+                }
                 stream.Capture.ReleaseBuffer(available);
-                _packets.Writer.TryWrite(new Packet(samples, (int)available));
+                if (!accepted)
+                {
+                    return true; // the stop deadline closed the channel
+                }
                 stream.Capture.GetNextPacketSize(out frames);
             }
             // The stop flag is read before the last wait, so the packet in flight
@@ -401,17 +426,38 @@ public sealed partial class WasapiCapture : IAudioCapture
             }
             if (_time.GetElapsedTime(lastPacket) >= StallAfter)
             {
-                return false;
+                // A slow GetBuffer can outlast the stall clock while stop is
+                // waiting. The drain just reached an empty device queue.
+                return _stopRequested;
             }
+        }
+    }
+
+    // Queue the seam behind all pre-restart packets. Only the writer knows
+    // how many of those packets reached disk, including any refused writes.
+    private void QueueGap() => _packets.Writer.TryWrite(default);
+
+    private void MarkGap(long frames)
+    {
+        var at = (double)frames / FileLayout.SampleRate;
+        if (_gapMarkers.Count == 0 || _gapMarkers[^1] != at)
+        {
+            _gapMarkers.Add(at);
         }
     }
 
     private async Task WriteLoopAsync()
     {
+        var writer = _writer ?? throw new InvalidOperationException("The recording file has not been opened.");
         var consecutiveFailures = 0;
         var writeFailedRaised = false;
         await foreach (var packet in _packets.Reader.ReadAllAsync())
         {
+            if (packet.Samples is null)
+            {
+                MarkGap(writer.FramesWritten);
+                continue;
+            }
             try
             {
                 var samples = packet.Samples.AsSpan(0, packet.Count);
@@ -421,17 +467,15 @@ public sealed partial class WasapiCapture : IAudioCapture
                 }
                 try
                 {
-                    _writer!.Write(samples);
+                    writer.Write(samples);
                     consecutiveFailures = 0;
                 }
-                catch (IOException e)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    lock (_gapMarkers)
-                    {
-                        _gapMarkers.Add(CapturedSeconds);
-                    }
+                    MarkGap(writer.FramesWritten);
+                    _lostOpeningAudio |= writer.FramesWritten == 0;
                     Log.WriteFailed(_log, e);
-                    if (++consecutiveFailures >= MaxConsecutiveWriteFailures)
+                    if (!writer.CanContinue || ++consecutiveFailures >= MaxConsecutiveWriteFailures)
                     {
                         writeFailedRaised = true;
                         WriteFailed?.Invoke(this, EventArgs.Empty);
@@ -470,9 +514,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         }
     }
 
-    private double CapturedSeconds => (_writer?.Duration ?? TimeSpan.Zero).TotalSeconds;
-
-    private readonly record struct Packet(short[] Samples, int Count);
+    private readonly record struct Packet(short[]? Samples, int Count);
 
     /// <summary>One open WASAPI capture stream on the default input device.</summary>
     private sealed unsafe class Stream : IDisposable
@@ -491,7 +533,7 @@ public sealed partial class WasapiCapture : IAudioCapture
         public HANDLE Event { get; }
 
         /// <summary>Opens and starts the default capture device in 16 kHz mono 16-bit, shared and event-driven.</summary>
-        public static Stream Open()
+        public static Stream Open(WasapiCapture owner)
         {
             IMMDeviceEnumerator? enumerator = null;
             IMMDevice? device = null;
@@ -522,7 +564,8 @@ public sealed partial class WasapiCapture : IAudioCapture
                     nBlockAlign = 2,
                     nAvgBytesPerSec = FileLayout.PcmBytesPerSecond,
                 };
-                // Shared and event-driven: both durations must be 0 (IAudioClient::Initialize remarks).
+                // Shared and event-driven: both durations must be 0 (Microsoft
+                // Learn, IAudioClient::Initialize remarks, checked 2026-12-30).
                 client.Initialize(
                     AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED,
                     PInvoke.AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -545,6 +588,10 @@ public sealed partial class WasapiCapture : IAudioCapture
                 finally
                 {
                     Marshal.Release((nint)raw);
+                }
+                if (owner.OpenAbandoned)
+                {
+                    throw new AudioCaptureException(AudioCaptureError.EngineFailed, "Microphone start was cancelled.");
                 }
                 client.Start();
                 return new Stream(client, capture, @event);

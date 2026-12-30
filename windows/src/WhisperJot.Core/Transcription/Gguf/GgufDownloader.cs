@@ -40,7 +40,7 @@ namespace WhisperJot.Core.Transcription.Gguf;
 /// start where we asked would corrupt the file, and the digest would only
 /// say so after the whole download.</item>
 /// <item><b>A 200 means the range was ignored</b> (a proxy stripped it): the
-/// partial starts again from that body rather than being appended to.</item>
+/// saved prefix is replaced only by a complete response.</item>
 /// <item><b>Never more than the pinned size.</b></item>
 /// <item><b>Verify, then promote.</b> The installed name only ever holds a
 /// file that matched its digest, which is why <see cref="GgufCatalog.IsInstalled"/>
@@ -241,7 +241,6 @@ public sealed partial class GgufDownloader
             .ConfigureAwait(false);
         var landed = response.RequestMessage?.RequestUri ?? url;
 
-        long start;
         switch (response.StatusCode)
         {
             case HttpStatusCode.PartialContent:
@@ -249,13 +248,14 @@ public sealed partial class GgufDownloader
                 {
                     throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent a different range from the one asked for");
                 }
-                start = have;
                 break;
             case HttpStatusCode.OK:
-                // The server ignored the range and sent the file from the
-                // start. Kept rather than refused: behind a proxy that strips
-                // Range this is the only way the download completes at all.
-                start = 0;
+                // RFC 9110 §14.2 (checked 2026-12-30) permits ignoring Range.
+                // A short restart must spend a retry without erasing any progress.
+                if (response.Content.Headers.ContentLength is long length && length != model.Bytes)
+                {
+                    throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent the wrong model size");
+                }
                 break;
             default:
                 throw new HttpRequestException(string.Create(CultureInfo.InvariantCulture, $"HTTP {(int)response.StatusCode}"));
@@ -267,10 +267,13 @@ public sealed partial class GgufDownloader
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
-        await using var file = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
-        file.SetLength(start);
-        file.Seek(start, SeekOrigin.Begin);
-        var written = await CopyCappedAsync(body, file, model.Bytes - start, linked.Token).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.OK)
+        {
+            await RestartAsync(body, partial, model.Bytes, linked.Token).ConfigureAwait(false);
+            return (model.Bytes, landed);
+        }
+        await using var file = new FileStream(partial, FileMode.Append, FileAccess.Write, FileShare.None);
+        var written = await CopyCappedAsync(body, file, model.Bytes - have, linked.Token).ConfigureAwait(false);
         if (written == 0)
         {
             // A piece with nothing in it leaves the file as it was, so the next
@@ -278,7 +281,28 @@ public sealed partial class GgufDownloader
             // piece, the retry budget ends it.
             throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent an empty piece");
         }
-        return (start + written, landed);
+        return (have + written, landed);
+    }
+
+    private static async Task RestartAsync(Stream body, string partial, long bytes, CancellationToken cancellationToken)
+    {
+        var restart = $"{partial}.{Guid.NewGuid():N}.restart";
+        try
+        {
+            await using (var file = new FileStream(restart, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (await CopyCappedAsync(body, file, bytes, cancellationToken).ConfigureAwait(false) != bytes)
+                {
+                    throw new HttpRequestException(HttpRequestError.InvalidResponse, "the server sent an incomplete model");
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(restart, partial, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(restart);
+        }
     }
 
     /// <summary>Copies until the body ends, refusing anything past <paramref name="limit"/> bytes.</summary>

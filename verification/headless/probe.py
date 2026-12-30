@@ -24,7 +24,7 @@ def entry():
         raise ValueError("review console isolation")
     # Keep the entire argument parser and local functions. One invocation
     # per fixture. A fresh process would also reset the last status line.
-    return (imports + "using Console = ProbeConsole;\n"
+    return (imports + "using Console = ProbeConsole;\nusing ConsoleCancelEventHandler = System.EventHandler<ProbeConsole.Signal>;\n"
             + "internal static partial class Program { public static int Invoke(string[] args) {\n"
             + "s_lastLine = null;\nconst string Usage = " + body + "\n} }\n"
             + "/// <summary>Holds the last status line" + last)
@@ -52,27 +52,35 @@ def readiness():
         if source.count(marker) != 1:
             raise ValueError(f"review readiness extraction for {signature}")
         methods.append(marker + source.split(marker)[1].split(";")[0] + ";")
-    # Keep every startup await in source order. The platform and recovery
-    # side effects are controlled, including one suspension with a live hook.
-    start = source.split("    public async Task StartAsync(", 1)[1].split("\n    }", 1)[0]
-    replacements = {
-        "await Hook.StartAsync();": "await ArmHookAsync();",
-        "await _workstation.StartAsync(cancellationToken);": "await Task.Yield();",
-        "await Recovery.ScanAndRecoverAsync(cancellationToken);": "await DuringRecoveryAsync();",
-        "await RetryQueue.StartAsync(cancellationToken);": "await Task.Yield();",
-    }
-    calls = [line.strip() for line in start.splitlines() if "await " in line]
-    if sorted(calls) != sorted(replacements):
-        raise ValueError("review the service startup barriers")
-    methods.append("public async Task StartAsync() {\n" + "\n".join(replacements[c] for c in calls) + "\n}")
-    stop = source.split("    public async ValueTask DisposeAsync()", 1)[1].split("\n    }", 1)[0]
-    keep = [line.strip() for line in stop.splitlines()
-            if "Coordinator." in line or "await " in line or line.strip() in ("Settings.Dispose();", "_folderLock.Dispose();")]
-    if keep.count("await _lifetime.CancelAsync();") != 1:
-        raise ValueError("review the service shutdown barriers")
-    released = "\n".join(keep).replace("await _lifetime.CancelAsync();", "await Task.Yield();")
-    methods.append("public async ValueTask DisposeAsync() {\nAssert.Same(_owner, SynchronizationContext.Current);\n"
-                   + released.replace("_folderLock.Dispose();", "_held.Dispose();") + "\n_run.Disposed = true;\n}")
+    # Keep the linked lifetime, admission guards, startup completion and
+    # shutdown awaits intact. Isolate Windows devices and background jobs.
+    methods.extend(["private readonly CancellationTokenSource _lifetime = new();",
+                    "private TaskCompletionSource? _startupFinished;", "private int _disposed;"])
+    start = source[source.index("    public async Task StartAsync("):].split("\n    }", 1)[0] + "\n    }"
+    for original, substitute in [
+        ("await Hook.StartAsync();", "await ArmHookAsync();"),
+        ("await _workstation.StartAsync(token);", "await Task.Yield();"),
+        ("await Recovery.ScanAndRecoverAsync(token);", "await DuringRecoveryAsync(token);"),
+        ("await RetryQueue.StartAsync(token);", "await DuringDrainAsync(token);"),
+        ("PrewarmIfChosen(Settings.Current);", "_run.Prewarmed = true;"),
+        ("_retentionTimer = _time.CreateTimer(_ => PurgeExpiredAudio(), null, TimeSpan.Zero, RetentionInterval);", ""),
+    ]:
+        if start.count(original) != 1:
+            raise ValueError(f"review service startup at {original}")
+        start = start.replace(original, substitute)
+    methods.append(start)
+    stop = source[source.index("    public void BeginTermination()"):source.index("    public async ValueTask DisposeAsync()")]
+    stop += source[source.index("    public async ValueTask DisposeAsync()"):].split("\n    }", 1)[0] + "\n    }"
+    for original in ["Settings.Changed -= OnSettingsChanged;",
+                     "ModelDownloads.CancelAll();", "_retentionTimer?.Dispose();", "_switchDrain.Dispose();",
+                     "_workstation.Dispose();", "Hook.Dispose();", "RetryQueue.Dispose();", "_speechRuntime.Dispose();",
+                     "_paster.Dispose();", "_clipboard.Dispose();", "_network.Dispose();", "_http.Dispose();",
+                     "_downloads.Dispose();", "Dictionary.Dispose();", "LearningEvidence.Dispose();", "_detectorGate.Dispose();"]:
+        if stop.count(original) != 1:
+            raise ValueError(f"review service disposal at {original}")
+        stop = stop.replace(original, "")
+    methods.append(stop.replace("RetryQueue.BeginTermination();", "_run.QueueStopping = true;")
+                   .replace("_folderLock.Dispose();", "Assert.Same(_owner, SynchronizationContext.Current); _held.Dispose(); _run.Disposed = true;"))
     return ("using Microsoft.Extensions.Logging;\nusing WhisperJot.Core.Storage;\nusing WhisperJot.Core.Settings;\nusing WhisperJot.Core.Transcription;\nusing WhisperJot.Core.Transcription.Gguf;\n"
             + "namespace WhisperJot.Platform.Windows;\ninternal sealed partial class WhisperJotServices {\n"
             + "\n".join(methods) + "\n}\n")
@@ -103,7 +111,7 @@ def run(directory):
                  PLATFORM / "SerialSynchronizationContext.cs", HERE / "Fixtures.cs", HERE / "HeadlessTests.cs"]:
         shutil.copy(item, directory)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "11"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "14"],
                           cwd=directory, timeout=120).returncode
 
 

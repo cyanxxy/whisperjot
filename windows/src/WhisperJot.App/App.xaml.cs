@@ -40,7 +40,7 @@ public partial class App : Application
     private static readonly TimeSpan QuitDeadline = TimeSpan.FromSeconds(5);
 
     private readonly AppInstance _instance;
-    private Queue<AppActivationArguments>? _startupRedirects = new();
+    private readonly ActivationQueue _redirects;
     private FileLoggerFactory? _loggers;
     private ILogger _log = NullLogger.Instance;
     private WhisperJotServices? _services;
@@ -63,9 +63,11 @@ public partial class App : Application
     private bool? _hasKey;
 
     /// <param name="instance">This process's registration as the single instance.</param>
-    public App(AppInstance instance)
+    /// <param name="redirects">Launches received since registration.</param>
+    internal App(AppInstance instance, ActivationQueue redirects)
     {
         _instance = instance;
+        _redirects = redirects;
         InitializeComponent();
         // A tray app outlives its windows: closing Settings must not end it.
         DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
@@ -76,23 +78,7 @@ public partial class App : Application
         Justification = "Startup's top level: any failure is logged and shown, then the app exits.")]
     protected override async void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        // A second launch was redirected here by Program.Main; Activated runs on a
-        // background thread, so the window opens on the UI thread.
         var queue = DispatcherQueue.GetForCurrentThread();
-        // AppInstance.Activated delivers redirects only. Serialize them with
-        // the initial link while settings or recovery are pending (Windows App
-        // SDK Activated and DispatcherQueue.TryEnqueue docs, 2026-12-27).
-        _instance.Activated += (_, activation) => queue.TryEnqueue(() =>
-        {
-            if (_startupRedirects is { } pending)
-            {
-                pending.Enqueue(activation);
-            }
-            else
-            {
-                Open(activation);
-            }
-        });
 
         var identity = WhisperJotServices.LoadIdentity();
         try
@@ -129,15 +115,24 @@ public partial class App : Application
                     new($"Quit {identity.DisplayName}", Quit),
                 },
                 () => Show(page: null),
+                Quit, QuitDeadline, TimeProvider.System,
                 _loggers.CreateLogger<TrayIcon>());
             await _services.StartAsync();
+            if (_quitting)
+            {
+                return;
+            }
             Log.Started(_log, _services.Layout.Root);
             // Switching service changes which key the tooltip's nudge is about.
             _services.Settings.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             _services.Secrets.Changed += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             _services.LocalModelChanged += (_, _) => queue.TryEnqueue(ForgetKeyCheck);
             RefreshTrayTooltip();
-            if (!_services.Settings.Current.HasCompletedOnboarding && !HasKey(_services))
+            if (_instance.GetActivatedEventArgs() is { Kind: ExtendedActivationKind.Protocol } link)
+            {
+                Open(link);
+            }
+            else if (!_services.Settings.Current.HasCompletedOnboarding && !HasKey(_services))
             {
                 // First run: nothing works without a key. Closing the window is a
                 // deliberate "I'll add it later", and it is remembered the way the
@@ -149,24 +144,21 @@ public partial class App : Application
                     firstRun.Closed += (_, _) => CompleteOnboarding();
                 }
             }
-            else if (_instance.GetActivatedEventArgs() is { Kind: ExtendedActivationKind.Protocol } link)
-            {
-                Open(link);
-            }
-            if (_startupRedirects is { } pending)
-            {
-                while (pending.TryDequeue(out var activation))
-                {
-                    Open(activation);
-                }
-                _startupRedirects = null;
-            }
+            _redirects.Start(queue, Open);
+        }
+        catch (OperationCanceledException) when (_quitting)
+        {
+            // Quit cancelled startup recovery and owns the remaining teardown.
         }
         catch (Exception e)
         {
             Log.StartupFailed(_log, e);
-            NativeDialog.ShowError(identity.DisplayName, $"{identity.DisplayName} could not start: {e.Message}");
-            Exit();
+            if (!_quitting)
+            {
+                var reason = e is IOException ? e.Message : "Check the app log for details.";
+                NativeDialog.ShowError(identity.DisplayName, $"{identity.DisplayName} could not start. {reason}");
+                Quit();
+            }
         }
     }
 
@@ -306,16 +298,19 @@ public partial class App : Application
         _quitting = true;
         try
         {
-            _main?.Close();
-            _tray?.Dispose();
+            _services?.BeginTermination();
+            try
+            {
+                _main?.Close();
+            }
+            catch (Exception e)
+            {
+                Log.QuitFailed(_log, e);
+            }
             if (_services is not null)
             {
-                // Waits for a recording in progress to reach the disk, but not
-                // forever: a wedged audio device would otherwise leave a process
-                // with no tray icon still holding the single-instance
-                // registration, so the app could not be reopened without Task
-                // Manager. The deadline lands in the catch below, and Exit runs
-                // either way.
+                // Keep pumping until the recording reaches disk. A wedged
+                // device must not hold the single-instance registration forever.
                 await _services.DisposeAsync().AsTask().WaitAsync(QuitDeadline);
             }
             _pill?.Close();
@@ -326,6 +321,8 @@ public partial class App : Application
         }
         finally
         {
+            _tray?.Dispose();
+            _tray = null;
             _loggers?.Dispose();
             Exit();
         }

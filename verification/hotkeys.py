@@ -45,7 +45,7 @@ def route(s, event, mode, *, mac=False, swallow_repeat=True, stale_end=False, im
         if phase == "I":
             phase, intent = "S", "B"
         elif phase == "P":
-            if mac and s.invalidated:
+            if s.invalidated:
                 phase, timer = "S", "D"
             else:
                 phase, intent, timer = "K", "L", "D"
@@ -94,7 +94,7 @@ def route(s, event, mode, *, mac=False, swallow_repeat=True, stale_end=False, im
     # in idle, and the platform invalidates it when a later press takes over.
     if s.phase == "P" and phase != "P" and event not in "wr":
         timer = "D"
-    invalidated = mac and phase == "P" and (s.invalidated or not s.double)
+    invalidated = phase == "P" and (s.invalidated or not s.double)
     return replace(s, phase=phase, invalidated=invalidated), intent, consume, timer
 
 
@@ -160,7 +160,7 @@ class Tap:
     due: bool = False
 
 
-def timer(explore, require):
+def timer(explore, require, *, check_expiry=True):
     """Split expiry from callback delivery. After a second down edge, hold
     for 750 ms, then release. A valid double tap is allowed to stay locked.
     """
@@ -170,7 +170,7 @@ def timer(explore, require):
             return
         if t.step == 2:
             if not t.elapsed:
-                yield "500 ms elapse", replace(t, elapsed=True, due=True)
+                yield "500 ms elapse", replace(t, elapsed=True, due=True, router=replace(t.router, invalidated=check_expiry))
             elif t.due:
                 router = route(t.router, "w", "M")[0]
                 yield "deliver timeout", replace(t, router=router, due=False)
@@ -193,7 +193,7 @@ class Combo:
     extra: bool = False
 
 
-def combo(explore, require):
+def combo(explore, require, *, check_repeat=True):
     """Windows Space bindings up to their first Begin. The hook passes
     ordinary Space to the router, which tracks it in _down. The combo
     trigger check runs before that router gets to classify a repeat.
@@ -203,7 +203,7 @@ def combo(explore, require):
         yield "extra up" if c.extra else "extra down", replace(c, extra=not c.extra)
         if c.space:
             yield "Space up", replace(c, space=False)
-        if c.modifier and not c.extra:
+        if c.modifier and not c.extra and not (check_repeat and c.space):
             require(not c.space, "Space repeat started capture")
         else:
             yield "Space down", replace(c, space=True)
@@ -212,10 +212,9 @@ def combo(explore, require):
     return f"{len(states)} states, {edges} edges"
 
 
-def resync(require):
+def resync(require, *, preserve=True):
     """Reinstall while a gesture is still held but the modifier was released.
-    Windows Resync clears _down. The next repeat consequently takes the
-    fresh-key path, which also removes the old _swallowed entry.
+    A swallowed key must retain its down edge until physical release.
     """
     inspected = set()
     for source, _, _, _, _, _, trace, _ in transitions("M"):
@@ -226,7 +225,7 @@ def resync(require):
         for field, event in (("space", "s"), ("escape", "e")):
             if getattr(source, field) != 2:
                 continue
-            fresh = replace(released, **{field: 0})
+            fresh = released if preserve else replace(released, **{field: 0})
             _, intent, consume, _ = route(fresh, event, "M")
             require(intent == "-" and consume == "+",
                     f"{trace[:-1]} → lost modifier release → resync → {field} repeat escaped")

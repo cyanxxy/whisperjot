@@ -9,30 +9,24 @@ from collections import Counter
 from itertools import permutations, product
 
 
-def run(order, *, remember=False, revive=False, double_stop=False):
+def run(order, *, ignore_warming=False, revive=False, double_stop=False):
     state = "warming"
     pending_lock = False
-    deferred_fault = False
     stops = 0
     for event in order:
         recording = state in ("recording", "locked")
         owns_capture = state == "warming" or recording
         if event == "start" and (state == "warming" or revive):
             state = "locked" if pending_lock else "recording"
-            if deferred_fault:
-                state = "finalizing"
-                stops += 1
         elif event == "lock":
             if state == "warming":
                 pending_lock = True
             elif recording:
                 state = "locked"
         elif event in ("engine died", "write failed"):
-            if recording:
+            if recording or state == "warming" and not ignore_warming:
                 state = "finalizing"
                 stops += 1
-            elif remember and state == "warming":
-                deferred_fault = True
         elif event == "release" and owns_capture:
             stops += 1
             state = "finalizing"
@@ -87,9 +81,8 @@ def check(**options):
 def main():
     totals, failures, traces = check()
     print(f"Windows opening: {sum(totals.values())} owner orders, {dict(totals)}")
-    if check(remember=True)[1]:
-        raise AssertionError("deferred-fault reference failed")
-    for option, expected in (("revive", "cancel revived"), ("double_stop", "duplicate stop")):
+    for option, expected in (("revive", "cancel revived"), ("double_stop", "duplicate stop"),
+                             ("ignore_warming", "terminal notice lost")):
         if expected not in check(**{option: True})[1]:
             raise AssertionError(f"missed control: {option}")
         print(f"PASS opening control: {expected}")

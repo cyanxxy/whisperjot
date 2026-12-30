@@ -64,17 +64,34 @@ public sealed class EngineHttp
         _network = network;
     }
 
+    internal EngineHttp ForRequest(TranscriptionSelection? selection)
+    {
+        if (selection is null)
+        {
+            return this;
+        }
+        IReadOnlyDictionary<string, string> Headers()
+        {
+            var headers = _auth();
+            if (!selection.IsAuthorized())
+            {
+                throw new TranscriptionException(TranscriptionErrorKind.RetryManually);
+            }
+            return headers;
+        }
+        return new EngineHttp(_http, Headers, _time, _logger, _network);
+    }
+
     /// <summary>
-    /// Auth as one header, read at request time so a replaced key applies at
-    /// once; no header at all when no key is stored.
+    /// Require a usable credential before any part of an upload reaches the transport.
     /// </summary>
     /// <param name="header">The header name, such as "Authorization".</param>
     /// <param name="apiKey">Reads the stored key.</param>
     /// <param name="scheme">Prepended to the key, such as "Bearer ".</param>
     public static Func<IReadOnlyDictionary<string, string>> KeyHeader(string header, Func<string?> apiKey, string scheme = "") =>
-        () => apiKey() is { Length: > 0 } key
+        () => apiKey()?.Trim() is { Length: > 0 } key
             ? new Dictionary<string, string>(StringComparer.Ordinal) { [header] = scheme + key }
-            : new Dictionary<string, string>(StringComparer.Ordinal);
+            : throw new TranscriptionException(TranscriptionErrorKind.Auth);
 
     /// <summary>POSTs a multipart form; returns the 200 body or throws the mapped failure.</summary>
     public Task<byte[]> PostAsync(Uri url, Multipart form, TimeSpan deadline, string label, EngineErrorMapper mapError, CancellationToken cancellationToken) =>
@@ -103,29 +120,50 @@ public sealed class EngineHttp
         var reply = await SendAsync(url, body, contentType, deadline, cancellationToken).ConfigureAwait(false);
         // The wait and the resend share the deadline with the first request: a slow upload told to wait
         // must not get a second full deadline.
-        if (reply.Status != 200
+        if (reply.Status != 200 && !reply.RetryForbidden
             && waitsOnce(reply.Status, reply.Body)
             && reply.RetryAfter is double seconds
+            && seconds >= 0 && seconds <= HttpTransport.MaxInlineRetryWait.TotalSeconds
             && TimeSpan.FromSeconds(seconds) is var wait
-            && wait <= HttpTransport.MaxInlineRetryWait
             && _time.GetElapsedTime(started) + wait < deadline)
         {
             TranscriptionLog.WaitingForRetryAfter(_logger, label, reply.Status, seconds);
             await Task.Delay(wait, _time, cancellationToken).ConfigureAwait(false);
             var remaining = deadline - _time.GetElapsedTime(started);
-            reply = await SendAsync(url, body, contentType, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken)
-                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw mapError(reply.Status, reply.Body);
+            }
+            reply = await SendAsync(url, body, contentType, remaining, cancellationToken).ConfigureAwait(false);
         }
         if (reply.Status == 200)
         {
             return reply.Body;
+        }
+        if (reply.Status is 413 or 415)
+        {
+            throw AudioLimits.UnsupportedMedia();
         }
         var error = mapError(reply.Status, reply.Body);
         TranscriptionLog.HttpFailed(_logger, label, reply.Status, error.Kind);
         throw error;
     }
 
-    private Task<HttpReply> SendAsync(Uri url, byte[] body, string contentType, TimeSpan deadline, CancellationToken cancellationToken) =>
+    // Engines with header-dependent fallback policy own the entire retry loop.
+    internal TimeProvider Time => _time;
+    internal ILogger Logger => _logger;
+
+    // Keep a standalone engine's field selection and this one dispatch on the
+    // same credential, even when its key reader changes between requests.
+    internal EngineHttp Authorized(out IReadOnlyDictionary<string, string> headers)
+    {
+        var current = _auth();
+        headers = current;
+        return new EngineHttp(_http, () => current, _time, _logger, _network);
+    }
+
+    internal Task<HttpReply> SendAsync(Uri url, byte[] body, string contentType, TimeSpan deadline, CancellationToken cancellationToken) =>
         HttpTransport.SendAsync(
             _http,
             () =>
@@ -151,8 +189,9 @@ public sealed class EngineHttp
 
     private HttpRequestMessage Request(HttpMethod method, Uri url)
     {
+        var headers = _auth();
         var request = new HttpRequestMessage(method, url);
-        foreach (var (header, value) in _auth())
+        foreach (var (header, value) in headers)
         {
             request.Headers.TryAddWithoutValidation(header, value);
         }

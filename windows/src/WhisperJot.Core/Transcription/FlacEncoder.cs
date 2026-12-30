@@ -15,14 +15,14 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
+using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.Transcription;
 
 /// <summary>
 /// Encodes the session's PCM master (16 kHz mono s16le) as FLAC for upload,
-/// about half the bytes of WAV. That keeps a ten-minute dictation inside
-/// Gemini's inline-request limit, which WAV cannot (about 7.5 minutes).
+/// typically about half the bytes of WAV. Noisy audio can approach PCM size.
 /// </summary>
 /// <remarks>
 /// A deliberately small encoder: fixed block size, the fixed predictors of
@@ -49,27 +49,78 @@ public sealed class FlacEncoder : IAudioEncoder
     public async Task<AudioUpload> EncodeAsync(string pcmPath, CancellationToken cancellationToken)
     {
         var pcm = await File.ReadAllBytesAsync(pcmPath, cancellationToken).ConfigureAwait(false);
-        return new AudioUpload(Encode(pcm), "audio/flac", "audio.flac");
+        return Upload(pcm, cancellationToken);
     }
 
+    // Gemini audio guide (2026-12-30): 20 MB total despite the 100 MB general
+    // input guide. Split only if needed, from the same unmodified PCM snapshot.
+    internal static async Task<AudioUpload[]> EncodeInlineAsync(string pcmPath, CancellationToken cancellationToken)
+    {
+        var pcm = await File.ReadAllBytesAsync(pcmPath, cancellationToken).ConfigureAwait(false);
+        var whole = Upload(pcm, cancellationToken);
+        try
+        {
+            AudioLimits.CheckInlineRequest(whole.Data.Length, TranscriptionProvider.Gemini);
+            return [whole];
+        }
+        catch (TranscriptionException e) when (AudioLimits.IsLimit(e))
+        {
+            var cut = QuietBoundary(pcm) * sizeof(short);
+            return [Upload(pcm.AsSpan(0, cut), cancellationToken), Upload(pcm.AsSpan(cut), cancellationToken)];
+        }
+    }
+
+    // As on Mac, prefer the centre of the quietest 100 ms within five
+    // seconds of halfway. Work in samples until the final byte slice.
+    private static int QuietBoundary(ReadOnlySpan<byte> pcm)
+    {
+        const int Window = FileLayout.SampleRate / 10;
+        const int Radius = FileLayout.SampleRate * 5;
+        var middle = pcm.Length / sizeof(short) / 2;
+        var best = middle;
+        var minimum = long.MaxValue;
+        for (var start = middle - Radius; start + Window <= middle + Radius; start += Window)
+        {
+            long energy = 0;
+            for (var i = start; i < start + Window; i++)
+            {
+                var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm[(i * sizeof(short))..]);
+                energy += sample * sample;
+            }
+            if (energy < minimum)
+            {
+                minimum = energy;
+                best = start + Window / 2;
+            }
+        }
+        return best;
+    }
+
+    private static AudioUpload Upload(ReadOnlySpan<byte> pcm, CancellationToken cancellationToken) =>
+        new(Encode(pcm, cancellationToken), "audio/flac", "audio.flac");
+
     /// <summary>Encodes raw s16le mono samples at the master's sample rate.</summary>
+    internal static byte[] Encode(ReadOnlySpan<byte> pcm) => Encode(pcm, CancellationToken.None);
+
     [SuppressMessage("Security", "CA5351:Do not use broken cryptographic algorithms",
         Justification = "STREAMINFO's integrity checksum is MD5 by format definition (RFC 9639); nothing relies on it for security.")]
-    internal static byte[] Encode(ReadOnlySpan<byte> pcm)
+    private static byte[] Encode(ReadOnlySpan<byte> pcm, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var sampleCount = pcm.Length / 2;
-        var samples = new int[sampleCount];
-        for (var i = 0; i < sampleCount; i++)
-        {
-            samples[i] = BinaryPrimitives.ReadInt16LittleEndian(pcm.Slice(i * 2, 2));
-        }
-
+        var samples = new int[Math.Min(BlockSize, sampleCount)];
         var writer = new BitWriter(pcm.Length / 2 + 1024);
         WriteStreamInfo(writer, sampleCount, MD5.HashData(pcm[..(sampleCount * 2)]));
         var frame = 0;
         for (var start = 0; start < sampleCount; start += BlockSize, frame++)
         {
-            WriteFrame(writer, samples.AsSpan(start, Math.Min(BlockSize, sampleCount - start)), frame);
+            cancellationToken.ThrowIfCancellationRequested();
+            var block = samples.AsSpan(0, Math.Min(BlockSize, sampleCount - start));
+            for (var i = 0; i < block.Length; i++)
+            {
+                block[i] = BinaryPrimitives.ReadInt16LittleEndian(pcm[((start + i) * sizeof(short))..]);
+            }
+            WriteFrame(writer, block, frame);
         }
         return writer.ToArray();
     }

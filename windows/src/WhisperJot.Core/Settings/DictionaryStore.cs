@@ -158,7 +158,8 @@ public sealed record DictionaryEntry(
 /// New words past <see cref="DictionaryStore.MaxImportedEntries"/>. Importing the same
 /// file again picks them up, because the ones already here are skipped.
 /// </param>
-public readonly record struct DictionaryImportResult(int Imported, int LeftOut);
+/// <param name="Saved">Whether the resulting Dictionary is on disk.</param>
+public readonly record struct DictionaryImportResult(int Imported, int LeftOut, bool Saved = true);
 
 /// <summary>The on-disk shape of dictionary.json.</summary>
 internal sealed record DictionaryDocument
@@ -196,7 +197,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// <summary>New entries one import adds at most.</summary>
     public const int MaxImportedEntries = 1_000;
 
-    private static readonly FrozenSet<string> HeaderWords = FrozenSet.Create(StringComparer.OrdinalIgnoreCase, "term", "word", "phrase");
+    private static readonly FrozenSet<string> HeaderWords = FrozenSet.Create(StringComparer.Ordinal, "term", "word", "phrase");
 
     private readonly JsonDocumentFile<DictionaryDocument> _file;
     private readonly TimeProvider _time;
@@ -211,7 +212,41 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             SettingsJsonContext.Default.DictionaryDocument,
             static () => new DictionaryDocument(),
             (ILogger?)logger ?? NullLogger.Instance,
-            _time);
+            _time, reconcile: Reconcile);
+    }
+
+    // A provisional import may collide on its original term, then be
+    // renamed before the disk becomes readable. Recover the final row by
+    // identity, without replacing an existing entry with the same term.
+    private static DictionaryDocument? Reconcile(DictionaryDocument loaded, DictionaryDocument pending)
+    {
+        var known = loaded.Entries.Select(e => e.Id).ToHashSet();
+        var rows = loaded.Entries.ToList();
+        foreach (var entry in pending.Entries)
+        {
+            if (known.Contains(entry.Id))
+            {
+                continue;
+            }
+            var match = rows.FirstOrDefault(e => SameTerm(e.Term, entry.Term));
+            if (match is not null)
+            {
+                if (entry.Misspelling != match.Misspelling || entry.Starred != match.Starred
+                    || entry.EnforcesCasing != match.EnforcesCasing || entry.CasingIsChosen != match.CasingIsChosen)
+                {
+                    return null;
+                }
+                continue;
+            }
+            if (entry.Source == DictionarySource.Auto
+                && (rows.Count(e => e.Source == DictionarySource.Auto) >= MaxLearnedEntries
+                    || (entry.Misspelling is { } wrong && IsClaimed(wrong, rows))))
+            {
+                return null;
+            }
+            rows.Add(entry);
+        }
+        return loaded with { Entries = rows };
     }
 
     /// <summary>
@@ -222,6 +257,9 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
 
     /// <summary>Every entry, in stored order.</summary>
     public IReadOnlyList<DictionaryEntry> Entries => _file.Current.Entries;
+
+    /// <summary>Retries a pending write and reports whether the current Dictionary is saved.</summary>
+    public bool TrySave() => _file.Save();
 
     /// <summary>Replaces every entry.</summary>
     public void Save(IEnumerable<DictionaryEntry> entries)
@@ -338,6 +376,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             return null;
         }
         var rule = UsableMisspelling(wrongForm, trimmed);
+        var entry = NewEntry(trimmed, rule, DictionarySource.Auto, enforceCasing);
         DictionaryEntry? added = null;
         Mutate(entries =>
         {
@@ -348,17 +387,17 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             {
                 return entries;
             }
-            added = NewEntry(trimmed, rule, DictionarySource.Auto, enforceCasing);
+            added = entry;
             return [.. entries, added];
         });
         return added;
     }
 
     // Check and revert in one document update, including on a concurrent retry.
-    internal bool UndoIfUnchanged(DictionaryEntry learned, bool casing, bool spelling)
+    internal (bool Changed, bool Saved) UndoIfUnchanged(DictionaryEntry learned, bool casing, bool spelling, bool inheritedCasing = false)
     {
         var changed = false;
-        Mutate(entries =>
+        var saved = Mutate(entries =>
         {
             changed = entries.Contains(learned) && (casing || spelling || learned.Source == DictionarySource.Auto);
             if (!changed)
@@ -369,14 +408,14 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             {
                 return [.. entries.Where(e => e.Id != learned.Id)];
             }
-            var restored = casing ? learned with { EnforceCasing = false } : learned;
+            var restored = casing ? learned with { EnforceCasing = inheritedCasing ? null : false } : learned;
             if (spelling)
             {
                 restored = restored with { Misspelling = null, MisspellingIsLearned = false };
             }
             return [.. entries.Select(e => e.Id == learned.Id ? restored : e)];
         });
-        return changed;
+        return (changed, saved);
     }
 
     /// <summary>Sets whether an entry's casing is enforced, storing the answer explicitly.</summary>
@@ -408,22 +447,26 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// to the user's own "Kubernetes" taught nothing. An entry cased differently
     /// from the fix is left alone: the user's own spelling wins.
     /// </summary>
-    public DictionaryEntry? EnforceLearnedCasing(string term)
+    public DictionaryEntry? EnforceLearnedCasing(string term) => LearnCasing(term).Entry;
+
+    internal (DictionaryEntry? Entry, bool Inherited) LearnCasing(string term)
     {
         ArgumentNullException.ThrowIfNull(term);
         DictionaryEntry? changed = null;
+        var inherited = false;
         Mutate(entries =>
         {
             changed = null;
-            var match = entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal));
+            var match = ExactTerm(entries, term);
             if (match is null || match.EnforcesCasing)
             {
                 return entries;
             }
+            inherited = match.EnforceCasing is null;
             changed = match with { EnforceCasing = true };
             return [.. entries.Select(e => e.Id == match.Id ? changed : e)];
         });
-        return changed;
+        return (changed, inherited);
     }
 
     /// <summary>
@@ -446,7 +489,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         Mutate(entries =>
         {
             changed = null;
-            var match = entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal));
+            var match = ExactTerm(entries, term);
             if (match is null
                 || !string.IsNullOrEmpty(match.Misspelling)
                 || IsClaimed(rule, entries))
@@ -484,7 +527,12 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// <inheritdoc/>
     IReadOnlyList<string> IDictionarySource.SanitizedVocabulary(IReadOnlyList<string> extra) => SanitizedVocabulary(extra);
 
-    /// <summary>The most screen-context hints reserved inside the 100-term vocabulary budget.</summary>
+    /// <inheritdoc/>
+    public IReadOnlyList<string> GeminiVocabulary(IReadOnlyList<string> extra) =>
+        // Gemini transcribe guide, 2026-12-30. Match Swift's byte allowance for JSON escaping.
+        BudgetedVocabulary(extra, maxBytes: 8_192, maxTerms: 1_000);
+
+    /// <summary>The most screen hints reserved within the provider's term budget.</summary>
     private const int MaxScreenHintReserve = 30;
 
     /// <summary>
@@ -499,19 +547,22 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     /// without evicting starred entries so engines capping at 100 do not drop
     /// every screen hint.
     /// </summary>
-    public IReadOnlyList<string> SanitizedVocabulary(IEnumerable<string>? extra = null, int maxBytes = DefaultVocabularyBytes)
+    public IReadOnlyList<string> SanitizedVocabulary(IEnumerable<string>? extra = null, int maxBytes = DefaultVocabularyBytes) =>
+        BudgetedVocabulary(extra, maxBytes, MaxVocabularyTerms);
+
+    private List<string> BudgetedVocabulary(IEnumerable<string>? extra, int maxBytes, int maxTerms)
     {
         static string Sanitize(string term) =>
             TextElements.Prefix(term.Replace('\n', ' ').Replace('\r', ' '), MaxTermLength).Trim();
 
-        var ranked = Prioritized().Take(MaxVocabularyTerms).ToList();
+        var ranked = Prioritized().Take(maxTerms).ToList();
         var ownTerms = new List<string>(ranked.Count);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var ownStarred = 0;
         foreach (var entry in ranked)
         {
             var clean = Sanitize(entry.Term);
-            if (clean.Length == 0 || !seen.Add(clean))
+            if (clean.Length == 0 || !seen.Add(TextElements.Folded(clean)))
             {
                 continue;
             }
@@ -525,7 +576,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         foreach (var term in extra ?? [])
         {
             var clean = Sanitize(term);
-            if (clean.Length == 0 || !seen.Add(clean))
+            if (clean.Length == 0 || !seen.Add(TextElements.Folded(clean)))
             {
                 continue;
             }
@@ -533,14 +584,14 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         }
 
         IEnumerable<string> combined;
-        if (ownTerms.Count + extraTerms.Count <= MaxVocabularyTerms)
+        if (ownTerms.Count + extraTerms.Count <= maxTerms)
         {
             combined = ownTerms.Concat(extraTerms);
         }
         else
         {
-            var reserve = Math.Min(extraTerms.Count, Math.Min(MaxScreenHintReserve, Math.Max(0, MaxVocabularyTerms - ownStarred)));
-            var ownBudget = MaxVocabularyTerms - reserve;
+            var reserve = Math.Min(extraTerms.Count, Math.Min(MaxScreenHintReserve, Math.Max(0, maxTerms - ownStarred)));
+            var ownBudget = maxTerms - reserve;
             combined = ownTerms.Take(ownBudget).Concat(extraTerms.Take(reserve));
         }
 
@@ -575,16 +626,19 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     {
         var claimedByUser = ranked.Where(e => e.Source != DictionarySource.Auto).Select(e => e.Term)
             .Concat(ranked.Where(e => !e.HasLearnedMisspelling).Select(e => e.Misspelling).OfType<string>())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(TextElements.Folded).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var termsAbove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in ranked)
         {
-            if (entry.Misspelling is { Length: > 0 } wrong
-                && !(entry.HasLearnedMisspelling && (claimedByUser.Contains(wrong) || termsAbove.Contains(wrong))))
+            if (entry.Misspelling is { Length: > 0 } wrong)
             {
-                yield return new ReplacementRule(wrong, entry.Term);
+                var key = TextElements.Folded(wrong);
+                if (!entry.HasLearnedMisspelling || !(claimedByUser.Contains(key) || termsAbove.Contains(key)))
+                {
+                    yield return new ReplacementRule(wrong, entry.Term);
+                }
             }
-            termsAbove.Add(entry.Term);
+            termsAbove.Add(TextElements.Folded(entry.Term));
         }
     }
 
@@ -651,13 +705,11 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             text = Encoding.UTF8.GetString(data);
         }
-        else if (CodePagesEncodingProvider.Instance.GetEncoding(1252) is { } windows1252)
-        {
-            text = windows1252.GetString(data);
-        }
         else
         {
-            return null;
+            // Excel's legacy CSV. .NET CodePagesEncodingProvider, checked 2026-12-30.
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            text = Encoding.GetEncoding(1252).GetString(data);
         }
         return text.Contains('\0', StringComparison.Ordinal) ? null : text;
     }
@@ -684,17 +736,20 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         if (records.Count > 0)
         {
             var header = ParseCsvLine(records[0], separator);
-            if (HeaderWords.Contains(header[0]))
+            if (HeaderWords.Contains(TextElements.Lowercased(header[0])))
             {
                 records.RemoveAt(0);
-                var names = string.Join(',', header);
-                hasOwnership = header.Count == 7 && names.Equals(BackupHeader, StringComparison.OrdinalIgnoreCase);
-                isBackup = hasOwnership || (header.Count == 6 && names.Equals(LegacyHeader, StringComparison.OrdinalIgnoreCase));
+                var names = TextElements.Lowercased(string.Join(',', header));
+                hasOwnership = header.Count == 7 && names.Equals(BackupHeader, StringComparison.Ordinal);
+                isBackup = hasOwnership || (header.Count == 6 && names.Equals(LegacyHeader, StringComparison.Ordinal));
             }
         }
         var imported = 0;
         var leftOut = 0;
-        Mutate(entries =>
+        // A replay can skip a different set of rows. Keep IDs by source
+        // term so edits to a later row still address that same entry.
+        var candidates = new Dictionary<string, DictionaryEntry>(StringComparer.Ordinal);
+        var saved = Mutate(entries =>
         {
             imported = 0;
             leftOut = 0;
@@ -705,7 +760,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             var backup = new HashSet<(string Lower, string Upper)>();
             bool Remember(string term) => isBackup
                 ? backup.Add((TextElements.Lowercased(term), term.ToUpperInvariant()))
-                : ordinary.Add(term);
+                : ordinary.Add(TextElements.Folded(term));
             foreach (var entry in current)
             {
                 Remember(entry.Term);
@@ -723,21 +778,26 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                     leftOut++;
                     continue;
                 }
-                var misspelling = columns.Count > 1 ? UsableMisspelling(columns[1], term) : null;
-                var casing = (columns.Count > 2 ? ParseSwitch(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
-                bool IsOn(int column) => columns.Count > column && ParseSwitch(columns[column]) == true;
-                var source = hasOwnership && IsOn(6) ? DictionarySource.Auto : DictionarySource.Csv;
-                current.Add(NewEntry(term, misspelling, source, casing) with
+                if (!candidates.TryGetValue(term, out var candidate))
                 {
-                    Starred = IsOn(3),
-                    MisspellingIsLearned = misspelling is not null && IsOn(4),
-                    CasingIsChosen = IsOn(5),
-                });
+                    var misspelling = columns.Count > 1 ? UsableMisspelling(columns[1], term) : null;
+                    var casing = (columns.Count > 2 ? ParseSwitch(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
+                    bool IsOn(int column) => columns.Count > column && ParseSwitch(columns[column]) == true;
+                    var source = hasOwnership && IsOn(6) ? DictionarySource.Auto : DictionarySource.Csv;
+                    candidate = NewEntry(term, misspelling, source, casing) with
+                    {
+                        Starred = IsOn(3),
+                        MisspellingIsLearned = misspelling is not null && IsOn(4),
+                        CasingIsChosen = IsOn(5),
+                    };
+                    candidates.Add(term, candidate);
+                }
+                current.Add(candidate);
                 imported++;
             }
             return imported > 0 ? current : entries;
         });
-        return new DictionaryImportResult(imported, leftOut);
+        return new DictionaryImportResult(imported, leftOut, saved);
     }
 
     /// <inheritdoc />
@@ -759,23 +819,26 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     private DictionaryEntry NewEntry(string term, string? misspelling, DictionarySource source, bool? enforceCasing = null) =>
         new(Guid.NewGuid(), term, misspelling, Starred: false, _time.GetUtcNow(), source, enforceCasing);
 
-    private void Mutate(Func<IReadOnlyList<DictionaryEntry>, IReadOnlyList<DictionaryEntry>> change)
+    private bool Mutate(Func<IReadOnlyList<DictionaryEntry>, IReadOnlyList<DictionaryEntry>> change)
     {
-        var (before, after) = _file.Update(document =>
+        var result = _file.Commit(document =>
         {
             var entries = change(document.Entries);
             return ReferenceEquals(entries, document.Entries) ? document : document with { Entries = entries };
         });
-        if (!ReferenceEquals(before, after))
+        if (ReferenceEquals(result.Before, result.After))
         {
-            Changed?.Invoke(this, EventArgs.Empty);
+            // Retrying a failed import or Undo can be a no-op in memory.
+            return result.Saved || TrySave();
         }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return result.Saved;
     }
 
-    private static bool? ParseSwitch(string cell) => cell.ToUpperInvariant() switch
+    private static bool? ParseSwitch(string cell) => TextElements.Lowercased(cell) switch
     {
-        "ON" or "TRUE" => true,
-        "OFF" or "FALSE" => false,
+        "on" or "true" => true,
+        "off" or "false" => false,
         _ => null,
     };
 
@@ -789,7 +852,13 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
     private static bool IsClaimed(string wrongForm, IReadOnlyList<DictionaryEntry> entries) =>
         entries.Any(e => SameTerm(e.Term, wrongForm) || (e.Misspelling is { } m && SameTerm(m, wrongForm)));
 
-    private static bool SameTerm(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    private static bool SameTerm(string a, string b) =>
+        string.Equals(TextElements.Folded(a), TextElements.Folded(b), StringComparison.OrdinalIgnoreCase);
+
+    // A backup may contain both spellings. Prefer the exact stored alias.
+    private static DictionaryEntry? ExactTerm(IReadOnlyList<DictionaryEntry> entries, string term) =>
+        entries.FirstOrDefault(e => string.Equals(e.Term, term, StringComparison.Ordinal))
+        ?? entries.FirstOrDefault(e => string.Equals(e.Term.Normalize(), term.Normalize(), StringComparison.Ordinal));
 
     /// <summary>
     /// A "heard as" form worth keeping as a rule: within the term limit,
@@ -802,7 +871,7 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         return trimmed is not null && IsValidLength(trimmed) && !ContainsLineBreak(trimmed) && !SameTerm(trimmed, term) ? trimmed : null;
     }
 
-    private static bool ContainsLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\u0085\u2028\u2029") >= 0;
+    private static bool ContainsLineBreak(string text) => text.AsSpan().ContainsAny(TextElements.LineBreaks);
 
     /// <summary>
     /// Quote-aware record splitter: CRLF endings and RFC 4180 quoted newlines

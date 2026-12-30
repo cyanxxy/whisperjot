@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.System;
 using WhisperJot.App.Controls;
 using WhisperJot.Core.Learning;
@@ -105,11 +106,20 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
     {
         if ((sender as FrameworkElement)?.Tag is string term)
         {
-            _evidence.Allow(term);
+            if (!_evidence.Allow(term))
+            {
+                Say("The change to skipped words could not be saved.", InfoBarSeverity.Error);
+            }
         }
     }
 
-    private void OnAllowAll(object sender, RoutedEventArgs e) => _evidence.AllowAll();
+    private void OnAllowAll(object sender, RoutedEventArgs e)
+    {
+        if (!_evidence.AllowAll())
+        {
+            Say("The change to skipped words could not be saved.", InfoBarSeverity.Error);
+        }
+    }
 
     private DictionaryRow? RowFor(object sender) =>
         (sender as FrameworkElement)?.Tag is string id ? _rows.FirstOrDefault(row => row.Id == id) : null;
@@ -132,6 +142,10 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         if (term.Length == 0 || !_dictionary.Add(term, heardAs.Length > 0 ? heardAs : null))
         {
             Say(DictionaryPresenter.Refused(term), InfoBarSeverity.Warning);
+            return;
+        }
+        if (!SaveDictionary())
+        {
             return;
         }
         TermBox.Text = "";
@@ -183,6 +197,7 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
             }
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary
+            && SaveDictionary()
             && _dictionary.Entries.FirstOrDefault(entry => entry.Id == row.Entry.Id) is { } saved)
         {
             Say(DictionaryPresenter.Stored("Saved", saved, heardAs.Text), InfoBarSeverity.Success);
@@ -194,6 +209,7 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         if (RowFor(sender) is { } row)
         {
             _dictionary.ToggleStar(row.Entry.Id);
+            SaveDictionary();
         }
     }
 
@@ -202,6 +218,7 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         if (RowFor(sender) is { } row)
         {
             _dictionary.ToggleCasing(row.Entry.Id);
+            SaveDictionary();
         }
     }
 
@@ -213,13 +230,31 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
         }
         if (row.Entry.Source == DictionarySource.Auto)
         {
-            _learning.Forget(row.Entry.Id); // also keeps it from being learned again
+            if (!_learning.Forget(row.Entry.Id))
+            {
+                Say("The removal could not be saved. Check your Dictionary and skipped words.", InfoBarSeverity.Error);
+                return;
+            }
         }
         else
         {
             _dictionary.Remove(row.Entry.Id);
+            if (!SaveDictionary())
+            {
+                return;
+            }
         }
         Say($"Removed \"{row.Term}\".", InfoBarSeverity.Informational);
+    }
+
+    private bool SaveDictionary()
+    {
+        if (_dictionary.TrySave())
+        {
+            return true;
+        }
+        Say("Your Dictionary changed in this window, but the change could not be saved to disk.", InfoBarSeverity.Error);
+        return false;
     }
 
     private async void OnImport(object sender, RoutedEventArgs e)
@@ -242,7 +277,12 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
                 Say("That file could not be read: its text encoding is not one this app knows.", InfoBarSeverity.Error);
                 return;
             }
-            var (imported, leftOut) = _dictionary.ImportCsv(csv);
+            var (imported, leftOut, saved) = _dictionary.ImportCsv(csv);
+            if (!saved)
+            {
+                Say("The import could not be saved. Keep the file and try importing it again.", InfoBarSeverity.Error);
+                return;
+            }
             var summary = imported == 1 ? "Imported 1 word." : $"Imported {imported} words.";
             Say(leftOut > 0 ? $"{summary} Import the file again for {leftOut} more." : summary, InfoBarSeverity.Success);
         }
@@ -263,7 +303,8 @@ public sealed partial class DictionaryPage : UserControl, IWindowPage
             {
                 return;
             }
-            await FileIO.WriteTextAsync(file, _dictionary.ExportCsv());
+            // The default overload can inherit a UTF-16 BOM (FileIO.WriteTextAsync, 2026-12-30).
+            await FileIO.WriteTextAsync(file, _dictionary.ExportCsv(), UnicodeEncoding.Utf8);
             Say($"Exported to {file.Name}.", InfoBarSeverity.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)

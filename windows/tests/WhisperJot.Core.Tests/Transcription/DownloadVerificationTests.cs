@@ -64,8 +64,8 @@ public sealed class DownloadVerificationTests
             {
                 'P' => box.Bytes[start..(start + 1024)],
                 'R' => box.Bytes[start..],
-                'F' => box.Bytes,
-                'S' => box.Bytes[..1024],
+                'F' or 'U' => box.Bytes,
+                'S' or 'T' or 'A' => box.Bytes[..1024],
                 'W' or 'M' => [1],
                 'O' => [.. box.Bytes, 1],
                 'E' or 'Z' or 'N' => [],
@@ -73,15 +73,20 @@ public sealed class DownloadVerificationTests
             };
             var status = action switch
             {
-                'F' or 'S' or 'E' => HttpStatusCode.OK,
+                'F' or 'S' or 'E' or 'U' or 'T' => HttpStatusCode.OK,
                 'N' => HttpStatusCode.ServiceUnavailable,
                 _ => HttpStatusCode.PartialContent,
             };
             var response = new HttpResponseMessage(status) { RequestMessage = _cdn, Content = new ByteArrayContent(data) };
+            if (action is 'U' or 'T')
+            {
+                response.Content.Headers.ContentLength = null;
+                Assert.Null(response.Content.Headers.ContentLength);
+            }
             if (status == HttpStatusCode.PartialContent && action != 'M')
             {
                 // A zero or oversized body deliberately disagrees with the header.
-                int offset = action == 'W' ? start + 1 : start;
+                int offset = action switch { 'W' => start + 1, 'A' => 0, _ => start };
                 int end = Math.Min(box.Bytes.Length - 1, offset + Math.Max(1, data.Length) - 1);
                 response.Content.Headers.ContentRange = new ContentRangeHeaderValue(offset, end, box.Bytes.Length);
             }
@@ -195,28 +200,40 @@ public sealed class DownloadVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
-    public async Task Non_advancing_full_replies_exhaust_the_attempt_budget()
+    [Theory]
+    [InlineData("SSSSSS", 0)]
+    [InlineData("SSSSSS", 1)]
+    [InlineData("SSSSSS", 2)]
+    [InlineData("TTTTTT", 2)] // no Content-Length
+    [InlineData("EEEEEE", 0)]
+    [InlineData("EEEEEE", 1)]
+    [InlineData("EAEAEA", 1)] // alternate empty 200 with a replay from zero
+    public async Task Non_advancing_full_replies_exhaust_the_attempt_budget(string script, int seed)
     {
-        var violations = new List<string>();
-        await CheckStallAsync("SSSSSS", violations, TestContext.Current.CancellationToken);
-        await CheckStallAsync("EEEEEE", violations, TestContext.Current.CancellationToken);
-        await CheckStallAsync("EPEPEP", violations, TestContext.Current.CancellationToken);
-        Assert.True(violations.Count == 0, string.Join(" | ", violations));
-    }
-
-    private static async Task CheckStallAsync(string script, List<string> violations, CancellationToken token)
-    {
+        var token = TestContext.Current.CancellationToken;
         using var box = new ModelSandbox();
-        int seed = script == "EEEEEE" ? 0 : 1024;
-        box.Write(box.Partial, box.Bytes.AsSpan(0, seed));
+        var prefix = box.Bytes[..(seed * 1024)];
+        box.Write(box.Partial, prefix);
         var result = await RunAsync(box, script + "NNN", token);
         Assert.False(result.Success);
         Assert.False(File.Exists(box.Installed));
-        if (result.Calls.Length / 2 > GgufDownloader.Attempts)
-        {
-            violations.Add($"stall={script}, requests={result.Calls}, progress={result.Progress}");
-        }
+        Assert.Equal(string.Concat(Enumerable.Repeat($"O{seed}", GgufDownloader.Attempts)), result.Calls);
+        Assert.Equal(seed.ToString(CultureInfo.InvariantCulture), result.Progress);
+        Assert.Equal(prefix, await File.ReadAllBytesAsync(box.Partial, token));
+        Assert.Single(Directory.GetFiles(GgufCatalog.Directory(box.Root)));
+    }
+
+    [Theory]
+    [InlineData("EPEPEP", "O1O1C2O2C3O3", "12344")]
+    [InlineData("U", "O1", "144")] // complete 200 without Content-Length
+    public async Task Only_a_complete_restart_or_advancing_ranges_can_finish(string script, string calls, string progress)
+    {
+        using var box = new ModelSandbox();
+        box.Write(box.Partial, box.Bytes.AsSpan(0, 1024));
+        var token = TestContext.Current.CancellationToken;
+        Assert.Equal((calls, progress, true), await RunAsync(box, script, token));
+        Assert.Equal(box.Bytes, await File.ReadAllBytesAsync(box.Installed, token));
+        Assert.Single(Directory.GetFiles(GgufCatalog.Directory(box.Root)));
     }
 
     [Fact]

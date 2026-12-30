@@ -22,22 +22,26 @@ def binding():
     fields = between(s, "    private readonly ILogger _log;", "    private unsafe bool Pump(Stream stream)")
     thread = between(fields, "        _captureThread = new Thread", "        _captureThread.Start();")
     fields = replace_once(fields, thread + "        _captureThread.Start();",
-                          "        _captureThread = Thread.CurrentThread;\n        Dispatch = () => CaptureLoop(opened);")
-    fields = replace_once(fields, "TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), cancellationToken",
-                         "TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), Endpoint.StartClock, cancellationToken")
+                          "        _captureThread = Thread.CurrentThread;\n        Dispatch = CaptureLoop;")
+    fields = replace_once(fields, "TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), _time",
+                         "TimeSpan.FromMilliseconds(StartTimeoutMilliseconds), Endpoint.StartClock")
     native = between(fields, "        var com = PInvoke.CoInitializeEx", "        var rebuilds = 0;")
     fields = replace_once(fields, native, "")
     fields = replace_once(fields, "                if (com.Succeeded)\n                {\n"
                           "                    PInvoke.CoUninitialize();\n                }", "")
-    if fields.count("Stream.Open()") != 2 or fields.count("Stream?") != 2:
+    if fields.count("Stream.Open(this)") != 2 or fields.count("Stream?") != 2:
         raise ValueError("review initial and recovery opens")
-    fields = fields.replace("Stream.Open()", "Endpoint.Open()").replace("Stream?", "Device?")
+    fields = fields.replace("Stream.Open(this)", "Endpoint.Open()").replace("Stream?", "Device?")
     fields = replace_once(fields, "Task.Delay(wait, _time)", "Endpoint.WaitForRetry(Task.Delay(wait, _time), wait)")
-    writer = between(s, "    private async Task WriteLoopAsync()", "    /// <summary>One open WASAPI")
-    writer = replace_once(writer, "_writer!.Write(samples);", "Endpoint.BeforeWrite();\n                    _writer!.Write(samples);")
+    writer = between(s, "    private void QueueGap()", "    /// <summary>One open WASAPI")
+    writer = replace_once(writer, "writer.Write(samples);", "Endpoint.BeforeWrite();\n                    writer.Write(samples);")
     logs = s[s.index("    private static partial class Log"):]
     classify = between(s, "        private static AudioCaptureException Classify(", "        /// <remarks>\n        /// Never throws:")
     body = constants + fields + managed_pump(s) + writer + classify + logs
+    body = replace_once(body, "ArrayPool<short>.Shared.Rent(", "Endpoint.Rent(")
+    if body.count("ArrayPool<short>.Shared.Return(") != 2:
+        raise ValueError("review packet returns on admission and refusal")
+    body = body.replace("ArrayPool<short>.Shared.Return(", "Endpoint.Return(")
     if any(fragment in body for fragment in ("PInvoke", "unsafe", "new Thread(", ".Start();", "Windows.Win32")):
         raise ValueError("review the device boundary")
     return replace_once((HERE / "Endpoint.cs").read_text(), "/* binding */", body)
@@ -61,7 +65,8 @@ def lifetime():
 """)
     for old, new in [
         ("sealed unsafe class", "sealed class"),
-        ("public static Stream Open()", "public static Stream Open(Script script)"),
+        ("public static Stream Open(WasapiCapture owner)", "public static Stream Open(Script script)"),
+        ("owner.OpenAbandoned", "script.Abandoned"),
         ("client.SetEventHandle(@event);", "script.Visit(Step.Register);"),
         ("var captureId = typeof(IAudioCaptureClient).GUID;", ""),
         ("client.GetService(&captureId, out var raw);", "var raw = script.Acquire(Step.Raw);"),
@@ -97,7 +102,7 @@ def run(tmp):
     (tmp / "Lifetime.cs").write_text(lifetime())
     shutil.copy(HERE / "RecoveryTests.cs", tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", project, "--minimum-expected-tests", "10"], cwd=tmp).returncode
+    return subprocess.run([dotnet, "test", "--project", project, "--minimum-expected-tests", "13"], cwd=tmp).returncode
 
 
 if __name__ == "__main__":

@@ -62,6 +62,10 @@ public sealed class HeadlessTests
             if ((mask & 2) != 0) { run.Available.Add(SecretAccount.OpenAI); }
             if ((mask & 4) != 0 && provider.SecretAccount() is { } account) { run.Available.Add(account); }
             int code = run.Run(verbose ? ["--verbose"] : []);
+            if (!ready && provider is TranscriptionProvider.Gemini or TranscriptionProvider.OpenAI)
+            {
+                Assert.Contains($"whisperjot-headless key {provider.StableId().ToLowerInvariant()}", run.Errors.ToString(), StringComparison.Ordinal);
+            }
             Assert.Equal(verbose, run.Errors.ToString().Contains("dbug Crash", StringComparison.Ordinal));
             if (run.Started)
             {
@@ -83,6 +87,20 @@ public sealed class HeadlessTests
     }
 
     [Fact]
+    public void Credential_failures_are_reported_without_starting_or_printing_private_details()
+    {
+        foreach (var command in new string[][] { [], ["key", "gemini"] })
+        {
+            using var run = new Scenario { RefuseCredentials = true, Typed = "fixture\r" };
+            Assert.Equal(1, run.Run(command));
+            Assert.False(run.Started);
+            Assert.Null(run.Saved);
+            Assert.Contains("Credential Manager", run.Errors.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("private detail", run.Errors.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Quit_closes_admission_and_keeps_a_held_recording()
     {
         var orders = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "schedules.txt"));
@@ -93,6 +111,8 @@ public sealed class HeadlessTests
             using var run = new Scenario { Timeline = order };
             run.Available.Add(SecretAccount.Gemini);
             Assert.Equal(0, run.Run());
+            Assert.Equal(order.IndexOf('Q') > order.IndexOf('S'), run.DrainStarted);
+            if (!run.DrainStarted) { Assert.False(run.Prewarmed); }
             string expected = order.IndexOf('Q') < order.IndexOf('H') ? "idle"
                 : order.IndexOf('Q') < order.IndexOf('U') ? "recorded" : "inserted";
             string actual = "idle";
@@ -127,6 +147,27 @@ public sealed class HeadlessTests
         Assert.True(File.ReadAllBytes(FileLayout.AudioPcm(run.Folder!)).SequenceEqual(Enumerable.Repeat((byte)7, 32_000)));
         Assert.True(meta.Status == SessionStatus.Recorded && run.Requests.Count == 0 && run.Inserter.InsertedText is null,
             $"After Ctrl+C saved={meta.Status}, requests={run.Requests.Count}, inserted={run.Inserter.InsertedText}");
+    }
+
+    [Fact]
+    public void A_late_recovery_timeout_cannot_turn_quit_into_a_crash()
+    {
+        using var run = new Scenario { Timeline = "HQS", LateTimeout = true };
+        run.Available.Add(SecretAccount.Gemini);
+        Assert.Equal(0, run.Run());
+        Assert.False(run.DrainStarted);
+        CheckSaved(run);
+    }
+
+    [Fact]
+    public void Repeated_quit_during_the_launch_drain_keeps_the_recording_and_skips_prewarm()
+    {
+        using var run = new Scenario { Timeline = "HS", InterruptDrain = true };
+        run.Available.Add(SecretAccount.Gemini);
+        Assert.Equal(0, run.Run());
+        Assert.True(run.DrainStarted);
+        Assert.False(run.Prewarmed);
+        CheckSaved(run);
     }
 
     [Fact]

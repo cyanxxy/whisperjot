@@ -54,25 +54,22 @@ public static partial class ValidationGate
     {
         ["zero"] = "0", ["one"] = "1", ["two"] = "2", ["three"] = "3", ["four"] = "4",
         ["five"] = "5", ["six"] = "6", ["seven"] = "7", ["eight"] = "8", ["nine"] = "9",
-        ["ten"] = "10", ["eleven"] = "11", ["twelve"] = "12", ["twenty"] = "20",
-        ["thirty"] = "30", ["forty"] = "40", ["fifty"] = "50", ["hundred"] = "100",
+        ["ten"] = "10", ["eleven"] = "11", ["twelve"] = "12", ["thirteen"] = "13",
+        ["fourteen"] = "14", ["fifteen"] = "15", ["sixteen"] = "16", ["seventeen"] = "17",
+        ["eighteen"] = "18", ["nineteen"] = "19", ["twenty"] = "20", ["thirty"] = "30",
+        ["forty"] = "40", ["fifty"] = "50", ["sixty"] = "60", ["seventy"] = "70",
+        ["eighty"] = "80", ["ninety"] = "90", ["hundred"] = "100",
     };
 
-    /// <summary>
-    /// Words that negate on their own, in the languages that have such a word.
-    /// A contraction arrives in two pieces: "don't" is "don" and "t".
-    /// </summary>
+    private static readonly Dictionary<string, string> Digits = new(NumberWords, StringComparer.Ordinal)
+    {
+        ["twee"] = "2", ["drie"] = "3", ["quatorze"] = "14", ["dos"] = "2", ["دو"] = "۲",
+    };
+
     private static readonly HashSet<string> Negations = new(StringComparer.Ordinal)
     {
-        "not", "never", "no", "cannot", "t", "don", "doesn", "didn", "won", "wouldn", "shouldn", "couldn", "isn", "aren",
-        "wasn", "weren", "hasn", "haven", "hadn", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
+        "not", "never", "no", "nicht", "kein", "keine", "keinen", "nie", "pas", "jamais",
         "nunca", "jamás", "niet", "geen", "nooit", "non", "não", "не", "никогда",
-    };
-
-    private static readonly HashSet<string> NegationCompany = new(StringComparer.Ordinal)
-    {
-        "do", "does", "did", "can", "will", "would", "should", "could", "is", "are", "was", "were", "has", "have", "had",
-        "um", "uh", "uhm", "er", "erm", "ah", "hmm",
     };
 
     /// <summary>
@@ -128,13 +125,16 @@ public static partial class ValidationGate
         {
             return GateVerdict.Fail("ai_selfreference");
         }
-        if (rawWords.Count == 0)
-        {
-            return GateVerdict.Ok;
-        }
-        if (LostNegation(rawWords, cleanWords))
+        var original = MeaningTokens(raw);
+        var proposed = MeaningTokens(cleaned);
+        if (ChangedNegation(original, proposed, raw))
         {
             return GateVerdict.Fail("negation_lost");
+        }
+
+        if (rawWords.Count == 0)
+        {
+            return proposed.Exists(IsNumber) ? GateVerdict.Fail("quantity_changed") : GateVerdict.Ok;
         }
 
         var ratio = (double)cleanWords.Count / rawWords.Count;
@@ -159,21 +159,213 @@ public static partial class ValidationGate
         {
             return GateVerdict.Fail($"content_divergence_c{Format(containment)}_t{Format(trigram)}");
         }
+        var amounts = Quantities(proposed, corrections: false);
+        if (!Quantities(original, corrections: false).SequenceEqual(amounts)
+            && !Quantities(original, corrections: true).SequenceEqual(amounts)
+            && !MeaningTokens(cleaned, original).SequenceEqual(original))
+        {
+            return GateVerdict.Fail("quantity_changed");
+        }
         return GateVerdict.Ok;
     }
 
-    /// <summary>
-    /// "Do not send it" → "Send it": every other check passes, and the message
-    /// says the opposite. Only when the negation is all that went, give or take
-    /// a filler: a self-correction ("don't — actually, do send it") takes other
-    /// words with it.
-    /// </summary>
-    private static bool LostNegation(List<string> raw, List<string> cleaned)
+    // ContentWords erases the signs, currency and decimal separators.
+    // .NET regex character classes and source generators, checked 2026-12-30.
+    [GeneratedRegex(@"[\p{L}\p{M}]+(?:'[tT]\b)?|\d+(?:[.,:٫٬/]\d+)*|[.,]\d+|[+±−%‰٪°/²³\p{Sc}-]|[.,?]|\n\n?", RegexOptions.CultureInvariant)]
+    private static partial Regex MeaningToken();
+
+    private static readonly Dictionary<string, string[]> Punctuation = new(StringComparer.Ordinal)
     {
-        var removed = raw.Except(cleaned, StringComparer.Ordinal).ToList();
-        return removed.Exists(Negations.Contains)
-            && removed.TrueForAll(word => Negations.Contains(word) || NegationCompany.Contains(word))
-            && cleaned.Except(raw, StringComparer.Ordinal).All(NegationCompany.Contains);
+        ["."] = ["period"], [","] = ["comma"], ["?"] = ["question", "mark"],
+        ["\n"] = ["new", "line"], ["\n\n"] = ["new", "paragraph"],
+    };
+
+    private static List<string> MeaningTokens(string text, List<string>? commands = null)
+    {
+        var originals = MeaningToken().Matches(text.Replace('’', '\'').Replace("\r\n", "\n", StringComparison.Ordinal));
+        var words = originals.Select(m => TextElements.Lowercased(m.Value)).ToArray();
+        var result = new List<string>(words.Length);
+        int i = 0;
+        while (i < words.Length)
+        {
+            var word = words[i++];
+            if (Punctuation.TryGetValue(word, out var command))
+            {
+                // A spoken punctuation command can look like a unit. Only
+                // restore the phrase at the same position after a number.
+                if (commands is not null && result.Count > 0 && IsNumber(result[^1])
+                    && commands.Skip(result.Count).Take(command.Length).SequenceEqual(command))
+                {
+                    result.AddRange(command);
+                }
+                continue;
+            }
+            if (word is "um" or "uh" or "uhm" or "er" or "erm" or "ah" or "hmm")
+            {
+                continue;
+            }
+            if (word == "cannot" || word.EndsWith("n't", StringComparison.Ordinal))
+            {
+                var stem = word == "cannot" ? "can" : word[..^3];
+                result.Add(stem switch { "ca" => "can", "wo" => "will", _ => stem });
+                result.Add("not");
+            }
+            else if (Digits.TryGetValue(word, out var value))
+            {
+                int next = i < words.Length && words[i] == "-" ? i + 1 : i;
+                if (value.Length == 2 && value != "10" && value[^1] == '0'
+                    && next < words.Length && Digits.TryGetValue(words[next], out var units) && units.Length == 1 && units != "0")
+                {
+                    result.Add(value[0] + units);
+                    i = next + 1;
+                }
+                else if (i + 1 < words.Length && Digits.TryGetValue(words[i], out var minutes)
+                    && minutes.Length == 2 && words[i + 1] is "am" or "pm")
+                {
+                    result.Add(value + ":" + minutes);
+                    i++;
+                }
+                else
+                {
+                    result.Add(value);
+                }
+            }
+            else if (result.Count > 0 && (IsNumber(result[^1]) || result[^1] is "°" or "/")
+                && word.Length <= 3 && word is not ("am" or "pm") && !Negations.Contains(word))
+            {
+                // Unit symbols are case-sensitive (mW and MW).
+                result.Add(originals[i - 1].Value);
+            }
+            else
+            {
+                result.Add(word);
+            }
+        }
+        return result;
+    }
+
+    private static bool IsNumber(string word) => char.IsDigit(word[^1]);
+
+    // Treat the following word as a possible unit, including unfamiliar
+    // ones. A correction can retire only the amount it immediately replaces.
+    private static List<string> Quantities(List<string> words, bool corrections)
+    {
+        var result = new List<string>();
+        int last = -1;
+        for (int i = 0; i < words.Count; i++)
+        {
+            if (!IsNumber(words[i]))
+            {
+                continue;
+            }
+            int start = i;
+            while (start > 0 && IsPrefix(words[start - 1]))
+            {
+                start--;
+            }
+            if (corrections && last >= 0 && start - last <= 6)
+            {
+                var between = words[(last + 1)..start];
+                // A repeated unit can precede the correction ("2 kg, actually 3 kg").
+                if (i + 1 < words.Count && between.Count > 0 && between[0] == words[i + 1])
+                {
+                    between.RemoveAt(0);
+                    if (between.Count >= 3 && between[^3..] is ["nee", "sorry", "om"])
+                    {
+                        between = between[^3..];
+                    }
+                }
+                if (string.Join(' ', between) is "actually" or "actually no" or "actually no number" or "no wait"
+                    or "no sorry" or "i mean" or "scratch that" or "nee sorry om")
+                {
+                    result.RemoveAt(result.Count - 1);
+                }
+            }
+            int end = i + 1;
+            if (end < words.Count && words[end] is "%" or "‰" or "٪" or "°")
+            {
+                end++;
+            }
+            if (end < words.Count && !IsNumber(words[end]))
+            {
+                end++;
+            }
+            if (end < words.Count && words[end] is "²" or "³")
+            {
+                end++;
+            }
+            if (end + 1 < words.Count && words[end] == "/")
+            {
+                end += 2;
+            }
+            result.Add(string.Join(' ', words[start..end]));
+            last = i;
+        }
+        return result;
+    }
+
+    private static bool IsPrefix(string word) =>
+        word is "+" or "-" or "−" or "±" or "minus" or "plus" or "negative" or "positive" or "usd" or "eur" or "gbp"
+        || char.GetUnicodeCategory(word[0]) == UnicodeCategory.CurrencySymbol;
+
+    private static bool IsWeekday(string word) =>
+        word is "monday" or "tuesday" or "wednesday" or "thursday" or "friday" or "saturday" or "sunday";
+
+    [GeneratedRegex(@"[\p{L}\d][ \t,]+no[ \t,]+sorry[ \t,]+[\p{L}\d]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SameClauseCorrection();
+
+    private static bool ChangedNegation(List<string> raw, List<string> cleaned, string source)
+    {
+        if ((!raw.Exists(Negations.Contains) && !cleaned.Exists(Negations.Contains)) || raw.SequenceEqual(cleaned))
+        {
+            return false;
+        }
+        // "Don't call him, actually do call him": require a restatement of
+        // the same words so an unrelated "actually" cannot excuse a loss.
+        var marker = raw.IndexOf("actually");
+        if (marker >= 0 && raw[(marker + 1)..].SequenceEqual(cleaned)
+            && raw[..marker].Where(w => w != "not").SequenceEqual(cleaned) && raw[..marker].Count(w => w == "not") == 1)
+        {
+            return false;
+        }
+        // A correction marker's "no" is not a negated clause. Otherwise
+        // compare the surrounding words too: even one "not" can move.
+        if (cleaned.Exists(Negations.Contains))
+        {
+            return true;
+        }
+        for (int i = 0; i < raw.Count; i++)
+        {
+            if (!Negations.Contains(raw[i]))
+            {
+                continue;
+            }
+            if (raw[i] != "no" || i == 0 || i + 1 >= raw.Count)
+            {
+                return true;
+            }
+            if (raw[i + 1] == "sorry" && i + 2 < raw.Count)
+            {
+                var previous = raw[i - 1];
+                var replacement = raw[i + 2];
+                var sameKind = (IsWeekday(previous) && IsWeekday(replacement))
+                    || (IsNumber(previous) && IsNumber(replacement));
+                return !sameKind || !SameClauseCorrection().IsMatch(source)
+                    || !raw[..(i - 1)].SequenceEqual(cleaned.Take(i - 1))
+                    || !raw[(i + 2)..].SequenceEqual(cleaned.Skip(i - 1));
+            }
+            if (raw[i + 1] == "wait" && IsNumber(raw[i - 1]) && i + 2 < raw.Count && IsNumber(raw[i + 2]))
+            {
+                continue;
+            }
+            if (raw[i - 1] == "actually" && i >= 2 && IsNumber(raw[i - 2])
+                && (IsNumber(raw[i + 1]) || raw[i + 1] == "number"))
+            {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -270,7 +462,7 @@ public static partial class ValidationGate
     private static partial Regex AnswerPattern();
 
     [GeneratedRegex(
-        @"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred)\b",
+        @"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b",
         RegexOptions.CultureInvariant)]
     private static partial Regex NumberWord();
 }

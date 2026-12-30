@@ -48,11 +48,12 @@ def events():
     stop_on_death = And(death > startup, Not(And(startup < refusal, refusal < death)))
     stop_on_refusal = And(refusal > startup, Not(And(startup < death, death < refusal)))
     stops = If(stop_on_death, 1, 0) + If(stop_on_refusal, 1, 0)
-    verify("fault handoff stops once exactly when a notice follows startup", valid,
+    verify("the old recording-only handler requires a notice after startup", valid,
            And(stops <= 1, (stops == 1) == (startup < last)))
     verify("two early notices can both be lost", valid, stops == 1, negative=True)
-    verify("remembering an early terminal notice covers both publication orders",
-           valid, If(first < startup, 1, stops) == 1)
+    owner_stops = If(death < refusal, 1, 0) + If(refusal < death, 1, 0)
+    verify("the first failure stops the owned capture during warming or recording",
+           valid, And(owner_stops == 1, Or(first < startup, first > startup)))
 
     armed, seen, now = Ints("armed seen now")
     has_frames, stopping = Bools("has_frames stopping")
@@ -86,6 +87,9 @@ def drain():
     verify("a pre-open stop check still admits later completion across the deadline",
            And(started == 0, started <= check_at, check_at < stop, stop == 5000,
                returned == stop + 3000, activated >= check_at), activated <= returned, negative=True)
+    verify("an abandoned opening cannot publish success or enter the pump",
+           And(started == 0, started <= check_at, check_at <= activated, stop > started, stop <= activated),
+           Not(And(check_at < stop, activated < stop)))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ using Microsoft.Extensions.Time.Testing;
 using WhisperJot.Core.Learning;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
+using WhisperJot.Core.Tests.Settings;
 
 namespace WhisperJot.Core.Tests.Learning;
 
@@ -133,7 +134,7 @@ public sealed class EvidenceVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void One_observation_counts_once_per_spelling_key()
     {
         var learner = new EditLearner();
@@ -152,7 +153,7 @@ public sealed class EvidenceVerificationTests
         Assert.True(mismatches.Count == 0, string.Join(" | ", mismatches));
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Undo_still_applies_after_two_hundred_other_declines()
     {
         using var temp = new TempLayout();
@@ -184,30 +185,149 @@ public sealed class EvidenceVerificationTests
             $"201st distinct removal, skipped={skipped}, learned={learned?.Headline}");
     }
 
-    [Theory(Explicit = true)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Acknowledged_removal_remains_declined_after_reopening(bool refuseWrite)
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "learning")]
+    [InlineData(true, "learning")]
+    [InlineData(false, "dictionary")]
+    [InlineData(true, "dictionary")]
+    public void Acknowledged_removal_remains_declined_after_reopening(bool undo, string? blocked)
     {
         using var temp = new TempLayout();
         var time = new FakeTimeProvider(Now);
-        string staging = Path.Combine(temp.Layout.Root, "learning.json.tmp");
+        string staging = Path.Combine(temp.Layout.Root, $"{blocked}.json.tmp");
         using (var dictionary = new DictionaryStore(temp.Layout, time))
         using (var store = new LearningStore(temp.Layout, time))
         {
             var learning = new EditLearningCoordinator(dictionary, store, () => true, time: time);
             var added = Assert.IsType<LearnedWords>(learning.LearnFromFix("ask Mansur today", "ask Mansour today"));
-            if (refuseWrite) { Directory.CreateDirectory(staging); }
-            Assert.True(learning.Forget(Assert.Single(added.Entries).Id));
+            if (blocked is not null) { Directory.CreateDirectory(staging); }
+            bool acknowledged = undo ? learning.Undo(added).Saved : learning.Forget(Assert.Single(added.Entries).Id);
+            Assert.Equal(blocked is null, acknowledged);
+            Assert.Equal(blocked == "learning", dictionary.Entries.Count != 0);
             Assert.True(store.Load().IsDeclined("Mansour"));
         }
-        if (refuseWrite) { Directory.Delete(staging); }
+        if (blocked is not null) { Directory.Delete(staging); }
         using var saved = new DictionaryStore(temp.Layout, time);
         using var evidence = new LearningStore(temp.Layout, time);
+        if (blocked is not null)
+        {
+            var kept = Assert.Single(saved.Entries);
+            Assert.Equal("Mansour", kept.Term);
+            Assert.Equal(blocked == "dictionary", evidence.Load().IsDeclined("Mansour"));
+            Assert.True(new EditLearningCoordinator(saved, evidence, () => true, time: time).Forget(kept.Id));
+        }
         Assert.Empty(saved.Entries);
+        using var check = new LearningStore(temp.Layout, time);
+        Assert.True(check.Load().IsDeclined("Mansour"));
         var again = new EditLearningCoordinator(saved, evidence, () => true, time: time);
         var learned = again.LearnFromFix("ask Mansur today", "ask Mansour today");
         Assert.True(learned is null && evidence.Load().IsDeclined("Mansour"),
-            $"decline write refused={refuseWrite}, returned={learned?.Headline}");
+            $"blocked={blocked}, returned={learned?.Headline}");
+    }
+
+    [Fact]
+    public void Normalization_alone_is_not_a_correction_and_preserves_a_real_casing_fix()
+    {
+        var learner = new EditLearner();
+        Assert.Empty(learner.Corrections("ask Café today", "", "ask Cafe\u0301 today", false, explicitFix: true));
+        Assert.True(EditLearner.LooksOrdinary("cafe\u0301"));
+        var correction = Assert.Single(learner.Corrections("ask café today", "", "ask Cafe\u0301 today", false, explicitFix: true));
+        Assert.Equal(LearnedCorrectionKind.Casing, correction.Kind);
+        Assert.Equal("Cafe\u0301", correction.Right);
+    }
+
+    [Fact]
+    public void Canonical_forms_share_evidence_but_different_right_casing_remains_distinct()
+    {
+        var first = new LearnedCorrection("İzmir", "Café", LearnedCorrectionKind.Spelling);
+        var equivalent = first with { Wrong = "i\u0307zmir", Right = "Cafe\u0301" };
+        var other = equivalent with { Right = "CAFÉ" };
+        var evidence = new LearningEvidence();
+        Assert.Empty(EditLearner.Accumulate([first, equivalent, other], evidence, Now));
+        Assert.Equal([first, other], evidence.Pending.Select(p => p.Correction));
+        Assert.Equal([equivalent], EditLearner.Accumulate([equivalent], evidence, Now));
+        evidence.Decline("Cafe\u0301");
+        Assert.Empty(evidence.Pending);
+        Assert.True(evidence.IsDeclined("Café"));
+    }
+
+    [Fact]
+    public void Older_refusals_are_normalized_and_an_unreadable_file_cannot_authorize_learning()
+    {
+        using var temp = new TempLayout();
+        var path = Path.Combine(temp.Layout.Root, "learning.json");
+        Directory.CreateDirectory(temp.Layout.Root);
+        File.WriteAllText(path, """{"declined":["cafe\u0301","other","café","İzmir"]}""");
+        LearningStore store;
+        var correction = new LearnedCorrection("cafe", "Café", LearnedCorrectionKind.Spelling);
+        using (Unreadable.Hold(path))
+        {
+            store = new LearningStore(temp.Layout);
+            Assert.Empty(store.RecordExplicit([correction]));
+            Assert.Empty(store.Record([correction], Now));
+            Assert.Empty(store.Load().Pending);
+        }
+        using (store)
+        {
+            Assert.Empty(store.RecordExplicit([correction]));
+            Assert.Equal(["other", "café", "i\u0307zmir"], store.Load().Declined);
+            Assert.True(store.Allow("CAFE\u0301"));
+        }
+        using var reopened = new LearningStore(temp.Layout);
+        Assert.False(reopened.Load().IsDeclined("Café"));
+        Assert.True(reopened.Load().IsDeclined("I\u0307zmir"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Failed_reset_stays_queued_for_the_next_successful_change(bool blockRead)
+    {
+        using var temp = new TempLayout();
+        using (var seed = new LearningStore(temp.Layout))
+        {
+            Assert.True(seed.Decline("Skipped"));
+            Assert.Empty(seed.Record([Pair(1)], Now));
+        }
+        var path = Path.Combine(temp.Layout.Root, "learning.json");
+        LearningStore store;
+        using (blockRead ? Unreadable.Hold(path) : null)
+        {
+            store = new LearningStore(temp.Layout);
+            if (!blockRead) { Directory.CreateDirectory(path + ".tmp"); }
+            Assert.False(store.Reset());
+            if (!blockRead) { Directory.Delete(path + ".tmp"); }
+        }
+        using (store)
+        {
+            Assert.True(store.Decline("Later"));
+        }
+        using var reopened = new LearningStore(temp.Layout);
+        Assert.Empty(reopened.Load().Pending);
+        Assert.Equal(["later"], reopened.Load().Declined);
+    }
+
+    [Theory]
+    [InlineData("learning")]
+    [InlineData("dictionary")]
+    public void Undo_retries_both_files_after_a_refused_write(string blocked)
+    {
+        using var temp = new TempLayout();
+        using var dictionary = new DictionaryStore(temp.Layout);
+        using var evidence = new LearningStore(temp.Layout);
+        var coordinator = new EditLearningCoordinator(dictionary, evidence, () => true);
+        var notice = Assert.IsType<LearnedWords>(coordinator.LearnFromFix("ask Mansur today", "ask Mansour today"));
+        string staging = Path.Combine(temp.Layout.Root, $"{blocked}.json.tmp");
+        Directory.CreateDirectory(staging);
+        Assert.False(coordinator.Undo(notice).Saved);
+        Assert.False(coordinator.Undo(notice).Saved);
+        Directory.Delete(staging);
+        Assert.True(coordinator.Undo(notice).Saved);
+        using var saved = new DictionaryStore(temp.Layout);
+        using var skipped = new LearningStore(temp.Layout);
+        Assert.Empty(saved.Entries);
+        Assert.True(skipped.Load().IsDeclined("Mansour"));
     }
 }

@@ -24,7 +24,7 @@ portable projects. Interactive WinUI testing requires Windows.
 |---|---|
 | Core: session state machine, coordinator, hotkey grammar and router | Done, vector-checked against macOS |
 | Core: Gemini, OpenAI, Microsoft, ElevenLabs, xAI, Meta and OpenRouter transcription, tone pass, validation gate, Dictionary | Done, vector-checked |
-| Core: History index, retry queue (re-sends when the model or endpoint changes, and only to the service a recording was made for), crash recovery, retention, settings | Done, vector-checked |
+| Core: History index, retry queue, crash recovery, retention, settings | Automatic retries respect the recorded destination. Manual Retry uses the current selection. |
 | Core: insertion ladder and clipboard restore | Done |
 | Core: learning Dictionary words from fixes made in History (diff, evidence, undo) | Done, vector-checked |
 | Platform: keyboard hook, WASAPI capture, typing/paste, clipboard, UI Automation focus check, Credential Manager, network status | Written, compiles |
@@ -195,11 +195,18 @@ architecture.
 - **The recording master is raw PCM** (`audio.pcm`, 16 kHz mono 16-bit, no
   header), written unbuffered. A crash leaves a valid file whose duration is its
   size; a WAV or CAF header would claim it was empty.
-- **Uploads.** Gemini gets FLAC from a small built-in encoder (lossless,
-  about 60% of WAV on speech), so a 10-minute dictation fits its inline limit
-  as on macOS. Microsoft, ElevenLabs and xAI get the same FLAC; OpenAI gets
-  the WAV its guide lists, and Meta the WAV its file endpoint requires.
-  OpenRouter gets WAV, and FLAC only for Google's models.
+- **Uploads.** Gemini receives lossless FLAC. If the recording is too
+  large for one inline request, the app splits it near a quiet midpoint.
+  The original PCM recording stays intact. If only the first part succeeds,
+  History marks the transcript as partial. Microsoft, ElevenLabs, xAI and
+  OpenAI also receive FLAC. Meta receives WAV. OpenRouter receives FLAC
+  for Google models and WAV for other models.
+- **Retries.** A new recording remembers its provider and, where applicable,
+  its OpenRouter model or a fingerprint of its Gemini gateway or Azure
+  resource. Switching destinations leaves that recording waiting. Press
+  **Retry** to use the current choice for one recording. The
+  [privacy guide](../docs/PRIVACY.md#on-windows) explains when an automatic
+  retry can also send text to Gemini for optional tone matching.
 - **Insertion.** The text goes where the cursor is when the words are ready,
   even if you switched apps while it transcribed (unlike macOS, which then
   offers "press ⌘V"). Where keys will land is asked of the window manager
@@ -234,6 +241,7 @@ architecture.
   does not see keys while an elevated window has focus, so dictation cannot
   start into an app running as administrator. If one is in front when the words
   are ready, they go to the clipboard, because Windows drops input sent to it.
-- **Password fields** are checked through UI Automation at key-down, in
-  parallel with the microphone start; a password field cancels the session and
-  deletes its audio, and insertion checks again before any text lands.
+- **Password fields** are checked through UI Automation while the microphone
+  starts. A confirmed password field cancels capture and discards its audio.
+  If the app cannot determine the field type within the time limit, dictation
+  continues. The app checks again before delivery.

@@ -68,35 +68,42 @@ public sealed class EngineTranscriptionService : ITranscriptionService
     public async Task<TranscriptionResult> TranscribeAsync(
         string pcmPath, TimeSpan duration, DictationContext context, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        var policy = context.Selection?.Policy ?? _policy.Current;
+        var engine = _engine.ForRequest(context.Selection);
+        var encoder = _encoder is OpenRouterEncoder ? new OpenRouterEncoder(() => engine.ModelId) : _encoder;
         var keywords = _dictionary.SanitizedVocabulary(context.Terms);
         var deadline = TimeoutPolicy.OverallDeadline(duration);
-        var upload = await _encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
+        var upload = await encoder.EncodeAsync(pcmPath, cancellationToken).ConfigureAwait(false);
 
-        Task<EngineTranscript> Send(CancellationToken ct) => SendAsync(upload, keywords, deadline, ct);
+        // OpenRouter shares a single retry and deadline across all field sets and the second chance.
+        var router = (engine as OpenRouterEngine)?.BeginRequest(upload, keywords, deadline);
+        Task<EngineTranscript> Send(CancellationToken ct) =>
+            router?.SendAsync(ct) ?? SendAsync(engine, upload, keywords, deadline, ct);
 
-        var policy = _policy.Current;
         var heard = await TranscriptionRetry.WithSecondChanceAsync(
                 duration,
                 // An engine that answers the same twice is not retried: a run
                 // that timed out would only queue the retry behind itself, and
                 // the on-device runtime already reruns on the CPU after a GPU fault.
-                primary: ct => _engine.AnswersTheSameTwice
+                primary: ct => engine.AnswersTheSameTwice || router is not null
                     ? Send(ct)
-                    : TranscriptionRetry.WithSilentRetryAsync(Send, _engine.ModelId, _time, _logger, ct),
-                resend: _engine.AnswersTheSameTwice ? null : Send,
+                    : TranscriptionRetry.WithSilentRetryAsync(Send, engine.ModelId, _time, _logger, ct),
+                resend: engine.AnswersTheSameTwice ? null : Send,
                 isPlausible: text => context.Accepts(text, policy.Languages),
                 _logger,
                 cancellationToken)
             .ConfigureAwait(false);
 
+        router?.Accept();
         var raw = heard.Text;
-        if (!policy.CleanupPass || !_hasGeminiKey())
+        if (!policy.CleanupPass || !(context.Selection?.CanClean() ?? _hasGeminiKey()))
         {
             // The Dictionary's hard guarantee holds on every path.
-            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), _engine.ModelId, heard.IsPartial);
+            return new TranscriptionResult(raw, ReplacementEngine.Apply(_dictionary.ReplacementRules(), raw), engine.ModelId, heard.IsPartial);
         }
-        var cleaned = await _cleanup.CleanupOrFallbackAsync(raw, context, policy.Gemini, cancellationToken).ConfigureAwait(false);
-        return new TranscriptionResult(raw, cleaned, $"{_engine.ModelId}+{policy.Gemini.CleanupModel}", heard.IsPartial);
+        var (cleaned, applied) = await _cleanup.TryCleanupAsync(raw, context, policy.Gemini, cancellationToken).ConfigureAwait(false);
+        return new TranscriptionResult(raw, cleaned, applied ? $"{engine.ModelId}+{policy.Gemini.CleanupModel}" : engine.ModelId, heard.IsPartial);
     }
 
     /// <summary>
@@ -104,16 +111,16 @@ public sealed class EngineTranscriptionService : ITranscriptionService
     /// retried once without them: one odd Dictionary entry must never break a
     /// dictation. (Every engine maps a bad key to auth, so this cannot mask one.)
     /// </summary>
-    private async Task<EngineTranscript> SendAsync(AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
+    private async Task<EngineTranscript> SendAsync(ITranscriptionEngine engine, AudioUpload upload, IReadOnlyList<string> keywords, TimeSpan deadline, CancellationToken cancellationToken)
     {
         try
         {
-            return await _engine.TranscriptAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false);
+            return await engine.TranscriptAsync(upload, keywords, deadline, cancellationToken).ConfigureAwait(false);
         }
         catch (TranscriptionException e) when (e.Kind == TranscriptionErrorKind.BadRequest && keywords.Count > 0 && !AudioLimits.IsLimit(e))
         {
-            TranscriptionLog.VocabularyRejected(_logger, _engine.ModelId);
-            return await _engine.TranscriptAsync(upload, [], deadline, cancellationToken).ConfigureAwait(false);
+            TranscriptionLog.VocabularyRejected(_logger, engine.ModelId);
+            return await engine.TranscriptAsync(upload, [], deadline, cancellationToken).ConfigureAwait(false);
         }
     }
 }

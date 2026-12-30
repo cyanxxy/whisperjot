@@ -228,6 +228,7 @@ def failures(mapping, retry, triggers):
         require(set(rule["failedCodes"]) == retryable | codes, f"unexpected automatic retry set: {trigger}")
         require(rule["mayLiftQuota"] == ("quota" in codes), f"quota rule: {trigger}")
     kinds = {"offline": "offline", "network": "transient", "timeout": "transient",
+             "accountAction": "accountWall", "retryManually": "permanent",
              "localModel": "transient", "auth": "accountWall", "rateLimitedDaily": "accountWall",
              "rateLimitedTransient": "throttled", "modelUnavailable": "configWall",
              "badRequest": "permanent", "emptyTranscript": "permanent", "safetyBlocked": "permanent",

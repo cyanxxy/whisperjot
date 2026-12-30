@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.ComponentModel;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using WhisperJot.Core.Hotkey;
@@ -33,7 +34,15 @@ const string Usage = """
 
 if (args is ["key", var name])
 {
-    return SaveKey(name);
+    try
+    {
+        return SaveKey(name);
+    }
+    catch (Exception error) when (error is Win32Exception or ArgumentException)
+    {
+        Console.Error.WriteLine("Could not save this key in Windows Credential Manager.");
+        return 1;
+    }
 }
 if (args is not ([] or ["--verbose"] or ["parakeet"] or ["local"] or ["local", _]))
 {
@@ -82,27 +91,69 @@ owner.Run(async () =>
         }
         services.Settings.Update(s => LocalModels.Choose(s, model));
     }
-    else if (!services.IsServiceReady(services.Settings.Current.TranscriptionProvider))
+    else
     {
-        await Console.Error.WriteLineAsync("The selected service needs setup. Check its API key, Azure resource or local model in Settings.");
-        exitCode = 1;
-        return;
+        var provider = services.Settings.Current.TranscriptionProvider;
+        try
+        {
+            if (!services.IsServiceReady(provider))
+            {
+                await Console.Error.WriteLineAsync(provider switch
+                {
+                    TranscriptionProvider.Gemini => "Save a Gemini key with whisperjot-headless key gemini.",
+                    TranscriptionProvider.OpenAI => "Save an OpenAI key with whisperjot-headless key openai.",
+                    _ => "The selected service needs setup. Check its API key, Azure resource or local model in Settings.",
+                });
+                exitCode = 1;
+                return;
+            }
+        }
+        catch (Win32Exception)
+        {
+            await Console.Error.WriteLineAsync("Could not read the selected key from Windows Credential Manager.");
+            exitCode = 1;
+            return;
+        }
     }
 
     var quit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    Console.CancelKeyPress += (_, e) =>
+    Task? shutdown = null;
+    // CancelKeyPress runs on a pool thread (Microsoft Learn, 2026-12-30).
+    // Start disposal on the owner immediately, even during startup recovery.
+    ConsoleCancelEventHandler interrupt = (_, e) =>
     {
-        e.Cancel = true; // finish the recording on disk before exiting
-        quit.TrySetResult();
+        e.Cancel = true;
+        owner.Post(_ =>
+        {
+            if (quit.TrySetResult())
+            {
+                Console.WriteLine("Saving any recording in progress…");
+                shutdown = services.DisposeAsync().AsTask();
+            }
+        }, null);
     };
+    Console.CancelKeyPress += interrupt;
     services.Coordinator.Changed += (_, _) => Report(services.Coordinator);
-
-    await services.StartAsync();
-    Console.WriteLine($"{services.Identity.DisplayName}: hold {services.Settings.Current.HotkeyKey.DisplayName()} to dictate, " +
-        $"tap Space while holding for hands-free, Esc to cancel. Ctrl+C quits.");
-    Console.WriteLine($"Data: {services.Layout.Root}");
-    await quit.Task;
-    Console.WriteLine("Saving any recording in progress…");
+    try
+    {
+        await services.StartAsync();
+        Console.WriteLine($"{services.Identity.DisplayName}: hold {services.Settings.Current.HotkeyKey.DisplayName()} to dictate, " +
+            $"tap Space while holding for hands-free, Esc to cancel. Ctrl+C quits.");
+        Console.WriteLine($"Data: {services.Layout.Root}");
+        await quit.Task;
+    }
+    catch (OperationCanceledException) when (quit.Task.IsCompleted)
+    {
+        // The quit handler cancelled startup.
+    }
+    finally
+    {
+        if (shutdown is not null)
+        {
+            await shutdown;
+        }
+        Console.CancelKeyPress -= interrupt;
+    }
 });
 return exitCode;
 

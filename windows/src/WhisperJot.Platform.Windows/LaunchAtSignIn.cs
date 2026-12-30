@@ -30,7 +30,11 @@ public sealed class LaunchAtSignIn(AppIdentity identity)
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    /// <summary>Whether the app starts at sign-in.</summary>
+    // Run and RunOnce Registry Keys (Microsoft Learn, 2026-12-30).
+    // The limit includes the quotes around the path.
+    private static string? StartupCommand => Environment.ProcessPath is { Length: > 0 and <= 258 } exe ? $"\"{exe}\"" : null;
+
+    /// <summary>Whether this installation is registered for sign-in.</summary>
     public async Task<bool> IsEnabledAsync()
     {
         if (AppFolders.IsPackaged)
@@ -39,7 +43,10 @@ public sealed class LaunchAtSignIn(AppIdentity identity)
             return task.State is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
         }
         using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-        return key?.GetValue(identity.DisplayName) is string;
+        // Run stores a command line. It cannot tell us whether Task Manager
+        // disabled that entry, and another installation's path is stale.
+        return StartupCommand is { } command
+            && string.Equals(key?.GetValue(identity.DisplayName) as string, command, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -60,9 +67,11 @@ public sealed class LaunchAtSignIn(AppIdentity identity)
             return false;
         }
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (enabled && Environment.ProcessPath is { } exe)
+        if (enabled)
         {
-            key.SetValue(identity.DisplayName, $"\"{exe}\"");
+            var command = StartupCommand
+                ?? throw new IOException("Windows needs an application path that fits in a 260-character startup command.");
+            key.SetValue(identity.DisplayName, command);
             return true;
         }
         key.DeleteValue(identity.DisplayName, throwOnMissingValue: false);

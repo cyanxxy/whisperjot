@@ -170,6 +170,33 @@
   ],
   "httpErrors" : [
     {
+      "body" : "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Too many requests for this API key\"}}",
+      "error" : {
+        "kind" : "rateLimitedTransient"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Limit for this API key\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 429
+    },
+    {
+      "body" : "{\"error\":{\"code\":\"failed_precondition\"}}",
+      "error" : {
+        "kind" : "rateLimitedDaily"
+      },
+      "modelIsInPath" : false,
+      "modelLabel" : "gemini-transcribe-1",
+      "status" : 400
+    },
+    {
       "body" : "{\"error\":{\"code\":\"failed_precondition\",\"message\":\"Enable billing\"}}",
       "error" : {
         "kind" : "rateLimitedDaily"

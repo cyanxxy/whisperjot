@@ -147,6 +147,20 @@ public sealed class ElevenLabsEngine : ITranscriptionEngine
         _languages = languages ?? (() => SpokenLanguages.Automatic);
     }
 
+    private ElevenLabsEngine(ElevenLabsEngine source, TranscriptionSelection? selection)
+    {
+        _http = source._http.ForRequest(selection);
+        var model = selection?.ModelId ?? source.ModelId;
+        _modelOverride = () => model;
+        var languages = selection?.Policy.Languages ?? source._languages();
+        _languages = () => languages;
+        var clean = selection is null ? source._clean() : selection.Policy.Mode == TranscriptionMode.Smart;
+        _clean = () => clean;
+    }
+
+    /// <inheritdoc />
+    public ITranscriptionEngine ForRequest(TranscriptionSelection? selection) => new ElevenLabsEngine(this, selection);
+
     /// <inheritdoc />
     public string ModelId => GeminiConfig.ResolveModel(_modelOverride(), ElevenLabsApi.DefaultModel);
 

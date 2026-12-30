@@ -55,8 +55,10 @@ The app does not check for updates unless you turn that on. See
    services while you speak takes effect on the next dictation.
 
    Automatic retries and crash recovery normally use the original service.
-   New Mac recordings also retain the OpenRouter model, the TinyASR pack,
-   revision and language, or a digest of the configured Gemini endpoint.
+   New recordings on both platforms retain the OpenRouter model or a
+   digest of the configured Gemini endpoint. Windows also records a digest
+   of the selected Azure resource for Microsoft transcription. Mac recordings
+   made with TinyASR retain the pack, revision and language.
    Switching those choices cannot authorize an automatic upload to a
    different target. Older recordings without this metadata keep the
    service-only rule. For deferred retries, History can retain a server
@@ -236,7 +238,12 @@ the clipboard.
 ## On Windows
 
 On Windows, optional tone matching sends transcript text and formatting hints
-to Gemini. The Windows app also contacts your chosen transcription service and
+to Gemini, including when you transcribe locally. Background retries can
+send text for tone matching only if you enabled it at recording time, it
+is still enabled, and the Gemini destination still matches. Older recordings
+without this permission use local corrections only during automatic recovery.
+Pressing **Retry** uses your current settings. Authenticated requests do not
+follow redirects. The Windows app also contacts your chosen transcription service and
 uses `huggingface.co` and its download CDN for model downloads you start.
 
 - **On-device models** (Parakeet, Parakeet Ultra, Parakeet Unified English, Whisper, Qwen3-ASR, Cohere,
@@ -276,10 +283,13 @@ uses `huggingface.co` and its download CDN for model downloads you start.
   follows the same rules: it reacts to your dictation key, and only while a
   dictation is active to Esc, Space and the fact that another key was pressed.
   Your dictation key itself is always passed on to the app you are using.
-- **Password fields.** Windows has no system-wide secure input, so the app asks
-  UI Automation whether the focused field is a password field. If it is, the
-  transcript is held in History only: not typed, not pasted, not put on the
-  clipboard.
+- **Password fields.** The app asks UI Automation about the focused field
+  when you press the key. It waits for that check before uploading or queuing
+  audio. A confirmed password field cancels the recording and discards the
+  audio. An interruption before the check completes prevents automatic
+  recovery. Some apps do not respond to UI Automation. After a timeout the
+  app can continue dictation. It checks again at delivery and keeps the text
+  in History if it detects a password field then.
 
 ## Verify it
 

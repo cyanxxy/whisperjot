@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.System.Recovery;
 using Windows.Win32.UI.Shell;
 using Windows.Win32.UI.WindowsAndMessaging;
 
@@ -60,6 +61,11 @@ public sealed unsafe partial class TrayIcon : IDisposable
     private readonly uint _taskbarCreated = PInvoke.RegisterWindowMessage("TaskbarCreated");
     private readonly IReadOnlyList<TrayMenuItem> _items;
     private readonly Action _onPrimaryClick;
+    private readonly Action _quit;
+    private readonly TimeSpan _quitDeadline;
+    private readonly TimeProvider _time;
+    private bool _ending;
+    private bool _disposed;
     private readonly ILogger _log;
     private readonly HWND _window;
     private HICON _icon;
@@ -70,8 +76,12 @@ public sealed unsafe partial class TrayIcon : IDisposable
     /// <param name="tooltip">Shown on hover.</param>
     /// <param name="items">The right-click menu.</param>
     /// <param name="onPrimaryClick">A left click (or Enter on the focused icon).</param>
+    /// <param name="quit">Starts orderly termination on the window thread.</param>
+    /// <param name="quitDeadline">Maximum time to pump the dispatcher during session end.</param>
+    /// <param name="time">Monotonic clock for the shutdown deadline.</param>
     /// <param name="logger">Where a failing menu action is reported.</param>
-    public TrayIcon(string iconPath, string tooltip, IReadOnlyList<TrayMenuItem> items, Action onPrimaryClick, ILogger logger)
+    public TrayIcon(string iconPath, string tooltip, IReadOnlyList<TrayMenuItem> items, Action onPrimaryClick,
+        Action quit, TimeSpan quitDeadline, TimeProvider time, ILogger logger)
     {
         _log = logger;
         if (Interlocked.CompareExchange(ref s_current, this, null) is not null)
@@ -80,6 +90,9 @@ public sealed unsafe partial class TrayIcon : IDisposable
         }
         _items = items;
         _onPrimaryClick = onPrimaryClick;
+        _quit = quit;
+        _quitDeadline = quitDeadline;
+        _time = time;
         _tooltip = tooltip;
         _window = CreateHiddenWindow();
         // Run elevated, the app would not hear Explorer's TaskbarCreated
@@ -90,6 +103,15 @@ public sealed unsafe partial class TrayIcon : IDisposable
         PInvoke.ChangeWindowMessageFilterEx(_window, _taskbarCreated, WINDOW_MESSAGE_FILTER_ACTION.MSGFLT_ALLOW, null);
         _icon = LoadIcon(iconPath);
         Add();
+        // Restart Manager may reopen the upgraded app. Never replay a
+        // protocol link or request crash/hang restarts (Microsoft Learn,
+        // RegisterApplicationRestart, 2026-12-30).
+        var result = PInvoke.RegisterApplicationRestart(string.Empty,
+            REGISTER_APPLICATION_RESTART_FLAGS.RESTART_NO_CRASH | REGISTER_APPLICATION_RESTART_FLAGS.RESTART_NO_HANG);
+        if (result.Failed)
+        {
+            Log.RestartRegistrationFailed(_log, result.Value);
+        }
     }
 
     /// <summary>Changes the hover text (state, hints).</summary>
@@ -113,6 +135,15 @@ public sealed unsafe partial class TrayIcon : IDisposable
     /// <summary>Removes the icon.</summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        if (_ending)
+        {
+            PInvoke.ShutdownBlockReasonDestroy(_window);
+        }
         var data = Data(0);
         PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, &data);
         PInvoke.DestroyWindow(_window);
@@ -193,6 +224,25 @@ public sealed unsafe partial class TrayIcon : IDisposable
         }
         try
         {
+            // Restart Manager guidelines, WM_QUERYENDSESSION and WM_ENDSESSION
+            // (Microsoft Learn, 2026-12-30). Another app can veto a query.
+            if (message == PInvoke.WM_QUERYENDSESSION)
+            {
+                return new LRESULT(1);
+            }
+            if (message == PInvoke.WM_ENDSESSION)
+            {
+                if (wParam.Value != 0 && !tray._ending)
+                {
+                    tray.EndSession();
+                }
+                return new LRESULT(0);
+            }
+            if (message == PInvoke.WM_CLOSE)
+            {
+                tray._quit();
+                return new LRESULT(0);
+            }
             if (tray.Handle(message, wParam, lParam))
             {
                 return new LRESULT(0);
@@ -205,6 +255,47 @@ public sealed unsafe partial class TrayIcon : IDisposable
             return new LRESULT(0);
         }
         return PInvoke.DefWindowProc(window, message, wParam, lParam);
+    }
+
+    // Windows can terminate the process as soon as WM_ENDSESSION returns.
+    // Finalization resumes on this thread, so a blocking Task.Wait would
+    // strand it. Pump until Quit removes the tray or the deadline expires.
+    // Microsoft Learn, MsgWaitForMultipleObjectsEx and PeekMessage, 2026-12-30.
+    private void EndSession()
+    {
+        _ending = true;
+        var started = _time.GetTimestamp();
+        PInvoke.ShutdownBlockReasonCreate(_window, "Saving the current dictation.");
+        _quit();
+        while (!_disposed)
+        {
+            var remaining = _quitDeadline - _time.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero || !PumpOne(remaining))
+            {
+                break;
+            }
+        }
+    }
+
+    private static bool PumpOne(TimeSpan remaining)
+    {
+        if (PInvoke.MsgWaitForMultipleObjectsEx([], (uint)Math.Ceiling(remaining.TotalMilliseconds),
+                QUEUE_STATUS_FLAGS.QS_ALLINPUT, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS.MWMO_INPUTAVAILABLE)
+            != WAIT_EVENT.WAIT_OBJECT_0)
+        {
+            return false;
+        }
+        MSG message;
+        if (PInvoke.PeekMessage(&message, HWND.Null, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
+        {
+            if (message.message == PInvoke.WM_QUIT)
+            {
+                PInvoke.PostQuitMessage((int)message.wParam.Value);
+                return false;
+            }
+            PInvoke.DispatchMessage(&message);
+        }
+        return true;
     }
 
     private bool Handle(uint message, WPARAM wParam, LPARAM lParam)
@@ -277,6 +368,9 @@ public sealed unsafe partial class TrayIcon : IDisposable
 
     private static partial class Log
     {
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Registering for restart after an update failed ({Result})")]
+        public static partial void RestartRegistrationFailed(ILogger logger, int result);
+
         [LoggerMessage(Level = LogLevel.Error, Message = "A tray menu action failed")]
         public static partial void ActionFailed(ILogger logger, Exception exception);
     }

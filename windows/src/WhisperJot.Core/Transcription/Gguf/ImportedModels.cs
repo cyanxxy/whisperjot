@@ -16,6 +16,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using WhisperJot.Core.Storage;
 
 namespace WhisperJot.Core.Transcription.Gguf;
 
@@ -55,6 +56,9 @@ public sealed class ImportedModels
     private const int IdDigits = 16;
     private const int MaxName = 64;
 
+    // The app owns one data folder. Separate views of it must also agree on
+    // the order of publication and removal. Copying needs no exclusive access.
+    private static readonly SemaphoreSlim Publication = new(1, 1);
     private readonly string _directory;
 
     /// <summary>The imports under <paramref name="root"/>.</summary>
@@ -92,22 +96,20 @@ public sealed class ImportedModels
         var temporary = Path.Combine(_directory, $"import-{Guid.NewGuid():N}.partial");
         try
         {
-            var header = ReadHeader(source, fileName);
             Directory.CreateDirectory(_directory);
+            cancellationToken.ThrowIfCancellationRequested();
             var (bytes, sha256) = await CopyAsync(source, temporary, progress, cancellationToken).ConfigureAwait(false);
+            // Validate exactly the bytes that will be installed, even if the
+            // selected path was replaced while the copy was in progress.
+            var header = ReadHeader(temporary, fileName);
             var manifest = new ImportedModelManifest(
                 $"custom-{sha256[..IdDigits]}", NameFor(header, fileName), header.Architecture!, header.Languages,
                 header.License ?? "", bytes, sha256);
-            if (GgufCatalog.Size(FileOf(manifest.Id)) != bytes)
+            if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(FileOf(manifest.Id)), StringComparison.OrdinalIgnoreCase))
             {
-                // Not replaced when it is already here: it may be loaded, and is the same file.
-                File.Move(temporary, FileOf(manifest.Id), overwrite: true);
+                throw new GgufInstallException("Choose the original file outside the app's model folder.");
             }
-            // Last: a manifest only ever describes a file that is whole.
-            await File.WriteAllTextAsync(
-                ManifestOf(manifest.Id),
-                JsonSerializer.Serialize(manifest, ImportedModelJsonContext.Default.ImportedModelManifest),
-                cancellationToken).ConfigureAwait(false);
+            await PublishAsync(temporary, manifest, cancellationToken).ConfigureAwait(false);
             return Model(manifest);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -120,13 +122,69 @@ public sealed class ImportedModels
         }
     }
 
+    private async Task PublishAsync(string temporary, ImportedModelManifest manifest, CancellationToken cancellationToken)
+    {
+        var file = FileOf(manifest.Id);
+        var receipt = ManifestOf(manifest.Id);
+        var json = JsonSerializer.SerializeToUtf8Bytes(manifest, ImportedModelJsonContext.Default.ImportedModelManifest);
+        await Publication.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var size = GgufCatalog.Size(file);
+            var replace = size != manifest.Bytes ||
+                await GgufCatalog.DigestAsync(file, cancellationToken).ConfigureAwait(false) != manifest.Sha256;
+            if (replace && size >= 0 && Read(receipt)?.Sha256 != manifest.Sha256)
+            {
+                // A short ID alone is not permission to overwrite an unrelated file.
+                throw new GgufInstallException("Another file already occupies this model's location.");
+            }
+
+            // Cancellation ends before the two renames. A matching copy may be
+            // memory mapped, so only place the staged bytes for a new or damaged file.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (replace)
+            {
+                File.Move(temporary, file, overwrite: size >= 0);
+            }
+            try
+            {
+                AtomicFile.Write(receipt, json);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                DeleteQuietly(receipt + ".tmp");
+                if (size < 0)
+                {
+                    File.Delete(file);
+                }
+                throw;
+            }
+        }
+        finally
+        {
+            Publication.Release();
+        }
+    }
+
     /// <summary>Removes an import. The caller must have unloaded it first.</summary>
     /// <exception cref="IOException">The file is still in use.</exception>
-    public void Remove(GgufModel model)
+    public async Task RemoveAsync(GgufModel model, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(model);
-        File.Delete(FileOf(model.Id));
-        File.Delete(ManifestOf(model.Id));
+        if (!model.IsImported || !ValidId(model.Id, model.Sha256))
+        {
+            throw new ArgumentException("Only a managed import can be removed.", nameof(model));
+        }
+        await Publication.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            File.Delete(FileOf(model.Id));
+            File.Delete(ManifestOf(model.Id));
+        }
+        finally
+        {
+            Publication.Release();
+        }
     }
 
     private static GgufHeader ReadHeader(string source, string fileName)
@@ -166,6 +224,11 @@ public sealed class ImportedModels
             copied += read;
             progress?.Report((double)copied / Math.Max(copied, input.Length));
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        // RandomAccess.FlushToDisk and same-volume File.Move (.NET 10 reference,
+        // checked 2026-12-30). Flush the copy before publishing either name.
+        await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        RandomAccess.FlushToDisk(output.SafeFileHandle);
         return (copied, Convert.ToHexStringLower(digest.GetHashAndReset()));
     }
 
@@ -193,13 +256,18 @@ public sealed class ImportedModels
         {
             var manifest = JsonSerializer.Deserialize(File.ReadAllText(path), ImportedModelJsonContext.Default.ImportedModelManifest);
             // The id is a file name: only ever the one the file is called by.
-            return manifest is { } read && string.Equals(read.Id, Path.GetFileNameWithoutExtension(path), StringComparison.Ordinal) ? read : null;
+            return manifest is { Bytes: > 0, Name.Length: > 0, Architecture: not null, Languages: not null, License: not null } read
+                && Families.ContainsKey(read.Architecture) && ValidId(read.Id, read.Sha256)
+                && string.Equals(read.Id, Path.GetFileNameWithoutExtension(path), StringComparison.Ordinal) ? read : null;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
     }
+
+    private static bool ValidId(string id, string sha256) =>
+        sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) && id == $"custom-{sha256[..IdDigits]}";
 
     private static string FileName(string id) => $"{id}.gguf";
 

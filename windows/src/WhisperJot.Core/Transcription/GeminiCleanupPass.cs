@@ -56,7 +56,11 @@ public sealed class GeminiCleanupPass
     }
 
     /// <summary>The cleaned transcript, or <paramref name="raw"/> with the Dictionary applied when cleanup cannot be trusted.</summary>
-    public async Task<string> CleanupOrFallbackAsync(string raw, DictationContext context, GeminiConfig config, CancellationToken cancellationToken)
+    public async Task<string> CleanupOrFallbackAsync(string raw, DictationContext context, GeminiConfig config, CancellationToken cancellationToken) =>
+        (await TryCleanupAsync(raw, context, config, cancellationToken).ConfigureAwait(false)).Text;
+
+    internal async Task<(string Text, bool Applied)> TryCleanupAsync(
+        string raw, DictationContext context, GeminiConfig config, CancellationToken cancellationToken)
     {
         var rules = _dictionary.ReplacementRules();
         var prompt = PromptV1.CleanupPrompt(
@@ -67,17 +71,22 @@ public sealed class GeminiCleanupPass
         string response;
         try
         {
-            response = await _client.CleanupAsync(prompt, config.CleanupModel, config.Endpoint, Deadline, cancellationToken)
+            response = await _client.ForRequest(context.Selection, cleanup: true).CleanupAsync(prompt, config.CleanupModel, config.Endpoint, Deadline, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (TranscriptionException e)
         {
             // A deadline miss or network hiccup on cleanup never costs the dictation.
             TranscriptionLog.CleanupUnavailable(_logger, e.Kind);
-            return ReplacementEngine.Apply(rules, raw);
+            return (ReplacementEngine.Apply(rules, raw), false);
         }
 
         var cleaned = ValidationGate.StripArtifacts(response);
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            // A response containing only wrappers is unavailable, not a gate trip.
+            return (ReplacementEngine.Apply(rules, raw), false);
+        }
         var verdict = ValidationGate.Validate(raw, cleaned);
         if (!verdict.Accepted)
         {
@@ -88,9 +97,9 @@ public sealed class GeminiCleanupPass
                 _policy.DisableCleanupPass();
                 TranscriptionLog.CleanupAutoDegraded(_logger);
             }
-            return ReplacementEngine.Apply(rules, raw);
+            return (ReplacementEngine.Apply(rules, raw), false);
         }
         // The Dictionary's hard guarantee: explicit wrong → right rules always win.
-        return ReplacementEngine.Apply(rules, cleaned);
+        return (ReplacementEngine.Apply(rules, cleaned), true);
     }
 }

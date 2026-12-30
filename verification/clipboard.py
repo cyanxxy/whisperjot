@@ -28,7 +28,7 @@ def step(board, action, mac, *, carry=True, check_owner=True, keep_on_refusal=Tr
             return Board(board.saved)
         return Board(board.value)
     if action in ("F", "G"):
-        # Windows KeepRestoring on refused paste (F) or copy-only (G).
+        # Windows keeps the timer on refused paste (F) or copy-only (G).
         return board if board.owns and keep_on_refusal else Board(board.value)
     if action in ("A", "B"):
         if board.owns and carry:
@@ -123,9 +123,21 @@ def copy_steps(p):
         yield "user copy", replace(p, board="new", copied=True, ours=False)
     if p.pc == "snapshot":
         yield "snapshot", replace(p, pc="write", saved=p.board)
-    elif p.pc == "write":
+        # Windows samples the revision before waiting for OpenClipboard.
+        # A copy before that sample is outside this delivery attempt.
+        if not p.copied:
+            yield "first open busy", replace(p, pc="opening")
+    elif p.pc == "opening":
+        if p.board != "original":
+            yield "changed before open", replace(p, pc="done")
+        else:
+            yield "snapshot on retry", replace(p, pc="write", saved=p.board)
+            yield "copy-only snapshot on retry", replace(p, pc="copy", saved=p.board)
+    elif p.pc in ("write", "copy"):
         if p.saved != p.board:
             yield "snapshot changed", replace(p, pc="done")
+        elif p.pc == "copy":
+            yield "copy only", replace(p, pc="done", board="permanent")
         else:
             yield "write transcript", replace(p, pc="sample", board="transcript")
     elif p.pc == "sample":
@@ -135,8 +147,18 @@ def copy_steps(p):
         # key post are one model step. External OS races within it remain open.
         if p.ours and p.board == "transcript":
             yield "press paste", replace(p, pc="restore", at_key=p.board)
+            # Windows can type after a refused press, then try to keep the
+            # transcript if typing also fails. The timer may have run by then.
+            # A permanent copy intentionally replaces the initial contents.
+            # For this branch observe copies competing after the snapshot.
+            if p.saved == "original":
+                yield "press refused", replace(p, pc="fallback")
         else:
             yield "marker or revision changed", replace(p, pc="done")
+    elif p.pc == "fallback":
+        if p.ours:
+            yield "restore before fallback", replace(p, board=p.saved, ours=False)
+        yield "conditional copy", replace(p, pc="done", board="permanent" if p.ours else p.board)
     elif p.pc == "restore":
         # Windows rechecks both under OpenClipboard. Mac checks the marker
         # and rechecks the count before clearing. This model does not split
@@ -178,6 +200,10 @@ def retry_steps(r):
         yield "first open busy", replace(r, stage="retry gap")
     elif r.stage == "retry gap":
         yield "restore A on retry", replace(r, board=Board("X"), stage="idle")
+        yield "open retries exhausted", replace(r, stage="later retry")
+    elif r.stage == "later retry":
+        yield "delayed retry succeeds", replace(r, board=Board("X"), stage="idle")
+        yield "still busy, keep snapshot", replace(r, stage="idle")
     elif r.stage == "second timer":
         yield "restore B", replace(r, board=step(r.board, "R", False), stage="idle")
 

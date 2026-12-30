@@ -27,6 +27,7 @@ public sealed class HotkeyVerificationTests
         internal HotkeyRouter Router { get; } = new(key);
         internal TimeSpan Now { get; set; }
         private bool _external;
+        private HotkeyEffects _timer;
 
         internal RouteDecision Input(char action)
         {
@@ -54,7 +55,7 @@ public sealed class HotkeyVerificationTests
                 case 'l': Now += TimeSpan.FromMilliseconds(1250); break;
                 case 'w':
                     Now += TimeSpan.FromMilliseconds(500);
-                    return new(false, Router.DoubleTapTimeout(Now));
+                    return new(false, Router.DoubleTapTimeout(_timer, Now));
                 default: throw new InvalidDataException($"Unknown input {action}");
             }
             return RouteDecision.Pass;
@@ -64,6 +65,10 @@ public sealed class HotkeyVerificationTests
         {
             var step = Input(action);
             var effects = step.Effects;
+            if (effects.ArmTimer.HasValue)
+            {
+                _timer = effects;
+            }
             var intent = effects.Intent switch
             {
                 HotkeyIntent.Begin => 'B',
@@ -124,7 +129,7 @@ public sealed class HotkeyVerificationTests
                 count++;
             }
         }
-        Assert.Equal(66_752, count);
+        Assert.Equal(71_050, count);
     }
 
     [Fact]
@@ -233,7 +238,7 @@ public sealed class HotkeyVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Reinstall_after_a_missing_modifier_release_keeps_ownership_of_held_gestures()
     {
         var violations = new List<string>();
@@ -264,7 +269,7 @@ public sealed class HotkeyVerificationTests
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
 
-    [Fact(Explicit = true)]
+    [Fact]
     public void Late_timer_cannot_extend_the_double_tap_window()
     {
         var violations = new List<string>();
@@ -309,7 +314,7 @@ public sealed class HotkeyVerificationTests
 
     // LowLevelKeyboardProc and About Keyboard Input (Microsoft Learn, checked
     // 2026-12-26). Model another down before release, with the modifier now held.
-    [Fact(Explicit = true)]
+    [Fact]
     public void Repeating_a_previously_passed_space_cannot_start_a_recording()
     {
         var violations = new List<string>();

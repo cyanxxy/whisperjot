@@ -38,6 +38,10 @@ public enum TranscriptionErrorKind
     RateLimitedDaily,
     /// <summary>A per-minute throttle; clears on its own.</summary>
     RateLimitedTransient,
+    /// <summary>The account requires attention, such as a billing or project restriction.</summary>
+    AccountAction,
+    /// <summary>Automatic resends are not authorized.</summary>
+    RetryManually,
     /// <summary>The overall deadline passed.</summary>
     Timeout,
     /// <summary>
@@ -96,6 +100,9 @@ public sealed class TranscriptionException : Exception
     /// <summary>The failure class.</summary>
     public TranscriptionErrorKind Kind { get; }
 
+    /// <summary>The earliest time the service permits a retry, independent of the current attempt's budget.</summary>
+    public DateTimeOffset? RetryNotBefore { get; init; }
+
     /// <summary>Speech detection or rejected words rule out treating this empty result as silence.</summary>
     internal bool HasSpeechEvidence { get; init; }
 
@@ -129,7 +136,10 @@ public sealed record FailureMapping(DictationFailure Failure, string ErrorCode, 
             TranscriptionErrorKind.Network => new(DictationFailure.Network, "network", null),
             TranscriptionErrorKind.Auth => new(DictationFailure.Auth, "auth", null),
             TranscriptionErrorKind.RateLimitedDaily => new(DictationFailure.QuotaExhausted, "quota", null),
-            TranscriptionErrorKind.RateLimitedTransient => new(DictationFailure.RateLimited, "rate_limit", null),
+            TranscriptionErrorKind.RateLimitedTransient => new(DictationFailure.RateLimited,
+                e.RetryNotBefore is null ? "rate_limit" : "retry_after", e.RetryNotBefore is null ? null : e.Detail),
+            TranscriptionErrorKind.AccountAction => new(DictationFailure.QuotaExhausted, "account_action", e.Detail),
+            TranscriptionErrorKind.RetryManually => new(DictationFailure.BadRequest, "manual_retry", null),
             TranscriptionErrorKind.Timeout => new(DictationFailure.Timeout, "timeout", null),
             TranscriptionErrorKind.LocalModel => new(DictationFailure.LocalModel, "local_model", e.Detail),
             TranscriptionErrorKind.EmptyTranscript => new(DictationFailure.Validation, "empty", null),

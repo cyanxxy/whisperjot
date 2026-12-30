@@ -30,18 +30,18 @@ def portable():
             raise ValueError(f"review capture event {event}")
         fields = fields.replace(declaration, "")
     stop = between(source, "    public async Task<AudioCaptureResult> StopAsync()", "\n    [System.Diagnostics.CodeAnalysis.SuppressMessage")
-    writer = between(source, "    private async Task WriteLoopAsync()", "    /// <summary>One open WASAPI")
-    restart = between(source, "                stream = null;\n                lock (_gapMarkers)", "                if (_stopRequested || ++rebuilds")
+    writer = between(source, "    private void QueueGap()", "    /// <summary>One open WASAPI")
+    restart = between(source, "                stream = null;\n                QueueGap();", "                if (_stopRequested || ++rebuilds")
     constants = between(source, "    private const int LevelWindowFrames", "    /// <summary>HRESULT_FROM_WIN32")
     logs = source[source.index("    private static partial class Log"):]
-    if writer.count("_writer!.Write(samples);") != 1 or "PInvoke" in fields + stop + writer + restart:
+    if writer.count("writer.Write(samples);") != 1 or "PInvoke" in fields + stop + writer + restart:
         raise ValueError("review capture fault injection and platform boundary")
-    writer = writer.replace("_writer!.Write(samples);", "CheckWrite();\n                    _writer!.Write(samples);")
+    writer = writer.replace("writer.Write(samples);", "CheckWrite();\n                    writer.Write(samples);")
     return (between(source, "using System.Buffers;", "using Windows.Win32;")
             + "using WhisperJot.Core.Audio;\nusing WhisperJot.Core.Storage;\n"
             + "namespace WhisperJot.Platform.Windows;\npublic sealed partial class WasapiCapture\n{\n"
             + constants + fields + stop + writer
-            + "    private void Reopen()\n    {\n" + restart[restart.index("                lock"):] + "    }\n"
+            + "    private void Reopen()\n    {\n" + restart[restart.index("                QueueGap();"):] + "    }\n"
             + logs)
 
 
@@ -62,7 +62,7 @@ def packet_binding():
 
 
 def managed_pump(source):
-    body = between(source, "    private unsafe bool Pump(Stream stream)", "    private async Task WriteLoopAsync()")
+    body = between(source, "    private unsafe bool Pump(Stream stream)", "    // Queue the seam")
     changes = {
         "private unsafe bool Pump(Stream stream)": "private bool Pump(Device stream)",
         "PInvoke.WaitForSingleObject(stream.Event, WaitTimeoutMilliseconds);": "stream.Wait(WaitTimeoutMilliseconds);",
@@ -106,7 +106,7 @@ def run(tmp):
     (tmp / "Packets.cs").write_text(packet_binding())
     shutil.copy(HERE / "CaptureProbe.cs", tmp)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "7"], cwd=tmp).returncode
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "8"], cwd=tmp).returncode
 
 
 if __name__ == "__main__":

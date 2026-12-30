@@ -75,7 +75,6 @@ public sealed partial class KeyboardHook : IDisposable
     private volatile uint _threadId;
     private ITimer? _doubleTapTimer;
     private ITimer? _refreshTimer;
-    private int _doubleTapGeneration;
     private bool _disposed;
 
     /// <summary>Creates a hook for <paramref name="key"/>; call <see cref="StartAsync"/> to install it.</summary>
@@ -369,16 +368,10 @@ public sealed partial class KeyboardHook : IDisposable
         if (effects.ArmTimer is TimeSpan delay)
         {
             DisarmDoubleTap();
-            var generation = _doubleTapGeneration;
+            // The grammar names the window; one disarmed after its callback was
+            // posted, or replaced by a later window, changes nothing.
             _doubleTapTimer = _time.CreateTimer(
-                _ => Post(() =>
-                {
-                    // A timer disarmed after it fired must not deliver a stale timeout.
-                    if (generation == _doubleTapGeneration)
-                    {
-                        Emit(_keyboard.Router.DoubleTapTimeout(Now));
-                    }
-                }),
+                _ => Post(() => Emit(_keyboard.Router.DoubleTapTimeout(effects, Now))),
                 null, delay, Timeout.InfiniteTimeSpan);
         }
         if (effects.Intent is HotkeyIntent intent)
@@ -389,7 +382,6 @@ public sealed partial class KeyboardHook : IDisposable
 
     private void DisarmDoubleTap()
     {
-        _doubleTapGeneration++;
         _doubleTapTimer?.Dispose();
         _doubleTapTimer = null;
     }

@@ -53,19 +53,26 @@ def publish():
     present, same_size, same_content, complete, write_ok, existing = Bools(
         "present same_size same_content copied manifest_ok previous_manifest")
     valid = And(Implies(same_content, same_size), Implies(same_size, present), Implies(existing, present))
-    move = And(complete, Not(same_size))
-    file = Or(present, move)
+    # Complete means staged, verified and admitted for publication. A failed
+    # manifest rename rolls back a new placement, never a pre-existing copy.
+    move = And(complete, Not(same_content))
     published = And(complete, write_ok)
-    correct = If(move, True, same_content)
+    file = Or(present, And(move, write_ok))
+    correct = If(move, file, same_content)
     verify("a successful serial manifest publication has a file", And(valid, published), file)
     verify("a copy stopped before placement preserves the previous file",
            And(valid, Not(complete)), And(file == present, correct == same_content, Not(published)))
     verify("a different length is repaired on successful reimport",
            And(valid, published, Not(same_size)), correct)
-    verify("matching length alone cannot establish matching contents", And(valid, published, same_size), correct,
-           negative=True)
-    verify("refusing the final manifest can leave new bytes behind",
-           And(valid, Not(present), complete, Not(write_ok)), Not(file), negative=True)
+    verify("same-length damage is repaired on successful reimport", And(valid, published, same_size), correct)
+    verify("a refused first manifest leaves no model", And(valid, Not(present), Not(write_ok)), Not(file))
+    verify("an interrupted staged manifest preserves an existing entry", And(valid, existing, Not(write_ok)),
+           And(Or(existing, published), file))
+    old_move = And(complete, Not(same_size))
+    verify("matching length alone cannot establish matching contents", And(valid, published, same_size),
+           If(old_move, True, same_content), negative=True)
+    verify("refusing the final manifest without rollback can leave new bytes behind",
+           And(valid, Not(present), complete, Not(write_ok)), Not(Or(present, old_move)), negative=True)
     # If the existing manifest is truncated before a failed replacement,
     # the next scan cannot reconstruct the old model from the bytes alone.
     truncated, = Bools("truncated")
@@ -79,7 +86,7 @@ def publish():
 def selection():
     # An explicit ID is resolved only by equality. Compare the candidate at
     # a possible hit with the requested ID, without assuming display names
-    # distinguish models. The cache uses that ID as the only lookup key.
+    # distinguish models. The cache also checks the current display name.
     selected, candidate, label, previous = Ints("selected candidate label previous")
     # Zero is the empty result. Induct over the ordered catalog followed
     # by the imported rows, carrying the first matching ID forward.
@@ -92,6 +99,8 @@ def selection():
     verify("an absent choice is not replaced by a namesake",
            And(step, prior == 0, Not(match), label == previous), result == 0)
     verify("the first matching ID stays selected", And(step, Or(prior != 0, match)), result == selected)
+    shown = If(And(match, previous == label), previous, label)
+    verify("renamed rows reflect the latest manifest", step, shown == label)
     cached_label = If(match, previous, label)
     verify("reusing a row by ID need not refresh its name",
            And(step, match, label != previous), cached_label == label, negative=True)

@@ -257,6 +257,78 @@ public sealed class RecoveryTests
     }
 
     [Fact]
+    public async Task Cancellation_or_timeout_during_open_disposes_the_late_result_without_reading()
+    {
+        using var sandbox = new CoordinatorHarness();
+        Directory.CreateDirectory(sandbox.Sandbox);
+        foreach (bool cancel in new[] { true, false })
+        {
+            using var token = new CancellationTokenSource();
+            var r = new Rig();
+            r.Opens.Enqueue(0);
+            r.At = edge =>
+            {
+                if (edge != "activate") { return; }
+                if (cancel) { token.Cancel(); }
+                else { r.StartClock.Advance(TimeSpan.FromSeconds(5)); }
+            };
+            string path = Path.Combine(sandbox.Sandbox, $"abandoned-{cancel}.pcm");
+            var start = r.Capture.StartAsync(path, cancellationToken: token.Token);
+            r.Capture.Dispatch();
+            if (cancel) { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start); }
+            else { await Assert.ThrowsAsync<AudioCaptureException>(() => start); }
+            var result = await r.Capture.StopAsync();
+            Assert.Equal(0, result.FramesWritten);
+            Assert.Equal(0, new FileInfo(path).Length);
+            Assert.Equal(1, r.Acquired);
+            Assert.Equal(0, r.Reads);
+            Assert.Empty(r.Deaths);
+            Assert.Empty(r.Changes);
+            Released(r);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_during_initial_or_recovery_open_cannot_revive_the_device()
+    {
+        using var sandbox = new CoordinatorHarness();
+        Directory.CreateDirectory(sandbox.Sandbox);
+        foreach (bool recovery in new[] { true, false })
+        {
+            var r = new Rig();
+            r.Opens.Enqueue(0);
+            if (recovery)
+            {
+                r.Ticks.Enqueue(new Tick(10, Frames: 8000, Value: 6000));
+                Break(r, 1);
+                r.Opens.Enqueue(0);
+            }
+            Task<AudioCaptureResult>? stop = null;
+            r.At = edge =>
+            {
+                if (edge == "activate" && r.Acquired == (recovery ? 1 : 0)) { stop = r.Capture.StopAsync(); }
+            };
+            string path = Path.Combine(sandbox.Sandbox, $"stop-open-{recovery}.pcm");
+            var start = r.Capture.StartAsync(path, cancellationToken: TestContext.Current.CancellationToken);
+            r.Capture.Dispatch();
+            if (recovery) { await start; }
+            else { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start); }
+            Assert.NotNull(stop);
+            var result = await stop.WaitAsync(TestContext.Current.CancellationToken);
+            Released(r);
+            Assert.Equal(recovery ? 8000 : 0, result.FramesWritten);
+            Assert.Equal(2 * result.FramesWritten, new FileInfo(path).Length);
+            Assert.Equal(recovery ? 2 : 1, r.Acquired);
+            Assert.Equal(recovery ? 1 : 0, r.Reads);
+            Assert.Equal(r.Reads, r.Returned);
+            Assert.Empty(r.Deaths);
+            Assert.Empty(r.Changes);
+            if (recovery) { Assert.Equal([0.5], result.GapMarkers); }
+            else { Assert.Empty(result.GapMarkers); }
+        }
+    }
+
+    [Fact]
     public void A_terminal_notice_during_startup_cannot_leave_a_dead_session_recording()
     {
         var missed = new List<string>();
@@ -383,6 +455,49 @@ public sealed class RecoveryTests
     }
 
     [Fact]
+    public async Task Owner_revokes_activation_before_a_late_open_can_start_streaming()
+    {
+        foreach (bool quit in new[] { false, true })
+        foreach (bool released in new[] { false, true })
+        {
+            var r = new Rig();
+            using var h = new CoordinatorHarness(device: r.Capture);
+            r.Opens.Enqueue(0);
+            Assert.True(h.Handle(HotkeyIntent.Begin));
+            h.Elapse(TimeSpan.FromSeconds(1));
+            Assert.IsType<Warming>(h.State);
+            if (released)
+            {
+                h.Handle(HotkeyIntent.Finalize);
+                Assert.IsType<Finalizing>(h.State);
+            }
+            bool abandoned = false;
+            r.At = edge =>
+            {
+                if (edge != "activate") { return; }
+                h.Dispatcher.Run(quit ? h.Coordinator.BeginTermination : h.Coordinator.WorkstationLocked);
+                // Stream.Open checks this before IAudioClient.Start, without
+                // waiting for another turn of the owner's dispatcher.
+                abandoned = r.Capture.Abandoned;
+            };
+            r.Capture.Dispatch();
+            Assert.True(abandoned);
+            Assert.Equal(0, r.Reads);
+            Assert.DoesNotContain("wait", r.Edges);
+            Released(r);
+            Task? shutdown = null;
+            if (quit) { h.Dispatcher.Run(() => shutdown = h.Coordinator.PrepareForTerminationAsync()); }
+            await FinishOwnerAsync(h, r, TestContext.Current.CancellationToken);
+            h.Pump();
+            Assert.True(shutdown?.IsCompletedSuccessfully ?? true);
+            Assert.True(r.Capture.Stopping);
+            Assert.Equal(0, h.Transcription.Calls);
+            Assert.Single(h.Discarded);
+            Assert.Equal(new Failed(DictationFailure.NoAudio), h.State);
+        }
+    }
+
+    [Fact]
     public async Task Esc_during_open_cannot_start_the_device_after_teardown()
     {
         var r = new Rig();
@@ -453,6 +568,8 @@ public sealed class RecoveryTests
             var summary = await stop.WaitAsync(TimeSpan.FromSeconds(5), token);
             Released(r);
             Assert.Equal(2, r.Reads);
+            Assert.Equal(r.Reads, r.Rented);
+            Assert.Equal(r.Rented, r.Returned);
             Assert.Equal(delay < 3000 ? 9600 : 8000, summary.FramesWritten);
             Assert.Equal(2 * summary.FramesWritten, sent.Count);
             Assert.Equal(sent.ToArray(), await File.ReadAllBytesAsync(path, token));
@@ -460,6 +577,13 @@ public sealed class RecoveryTests
             h.Handle(HotkeyIntent.Finalize);
             h.Settle();
             Assert.Equal("clean", h.Inserter.InsertedText);
+            Assert.Equal(summary.GapMarkers, CoordinatorHarness.ReadMeta(folder)!.GapMarkers);
+            if (delay < 3000)
+            {
+                Assert.Empty(summary.GapMarkers);
+                Assert.Empty(warnings);
+            }
+            else { Assert.Equal([0.5], summary.GapMarkers); }
             if (summary.FramesWritten < 9600 && warnings is not [MissingWords.MicrophoneDroppedOut])
             {
                 missed.Add(delay);

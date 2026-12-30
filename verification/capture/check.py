@@ -18,6 +18,8 @@ class Queue:
     sink: tuple = ()
     gaps: tuple = ()
     reopened: int = -1
+    pending_marker: bool = False
+    opening_loss: bool = False
     failures: int = 0
     sending: bool = False
 
@@ -26,9 +28,14 @@ def steps(q, windows, mutation, count):
     if q.received < count:
         yield "receive", replace(q, received=q.received + 1)
         if windows and q.reopened == -1:
-            yield "reopen", replace(q, reopened=q.received, gaps=q.gaps + (len(q.disk),))
+            if mutation == "sample writer":
+                yield "reopen", replace(q, reopened=q.received, gaps=q.gaps + (len(q.disk),))
+            else:
+                yield "reopen", replace(q, reopened=q.received, pending_marker=True)
     if q.sending:
         yield "forward", replace(q, sending=False, sink=q.sink + (q.processed - 1,))
+    elif q.pending_marker and q.processed == q.reopened:
+        yield "mark", replace(q, pending_marker=False, gaps=q.gaps + (len(q.disk),))
     elif q.processed < q.received:
         next_packet = q.processed + 1
         if q.failures == 3:
@@ -38,6 +45,7 @@ def steps(q, windows, mutation, count):
                                failures=q.failures if mutation == "no reset" else 0, sending=True)
         if next_packet < count:  # last packet is the good suffix
             yield "refuse", replace(q, processed=next_packet, gaps=q.gaps + (len(q.disk),),
+                                    opening_loss=q.opening_loss or not q.disk,
                                     failures=q.failures + 1 if windows else 0,
                                     sink=q.sink + (q.processed,) if mutation == "send refused" else q.sink)
 
@@ -60,17 +68,16 @@ def explore(windows, mutation=None, count=7):
             terminals += 1
             if q.sink != q.disk or sorted(set(q.disk)) != list(q.disk):
                 violations.setdefault("ordered drain", path)
-            # In histories with no write failures, the true restart marker is
-            # the number of packets on the old stream, even if still queued.
-            if q.reopened >= 0 and len(q.disk) == count and q.gaps != (q.reopened,):
+            # Only packets saved from the old stream contribute to its duration.
+            if q.reopened >= 0 and sum(i < q.reopened for i in q.disk) not in q.gaps:
                 violations.setdefault("restart offset", path)
+            if q.reopened >= 0 and len(q.disk) == count and q.gaps != (q.reopened,):
+                violations.setdefault("extra restart marker", path)
             if not q.disk:
                 continue  # no insertion
             lost = len(q.disk) < count or q.reopened > 0
             for partial in (False, True):
-                # Mac markGapAndLand records a refused opening packet
-                # independently of the zero-time device change marker.
-                opening = not windows and mutation != "forget opening" and 0 in q.gaps
+                opening = mutation != "forget opening" and q.opening_loss
                 missing = ((partial and mutation != "forget partial") or opening
                            or q.failures == 3 or any(t > 0 for t in q.gaps))
                 if partial and not missing:
@@ -99,10 +106,10 @@ def main():
             print(f"FAIL {platform} {issue}: {' → '.join(trace)}")
             failed = True
         controls = {"send refused": "forwarded before write", "forget partial": "model warning"}
+        controls["forget opening"] = "leading loss"
         if windows:
             controls["no reset"] = "stopped without three consecutive failures"
-        else:
-            controls["forget opening"] = "leading loss"
+            controls["sample writer"] = "restart offset"
         for mutation, expected in controls.items():
             if expected in findings or expected not in explore(windows, mutation)[1]:
                 raise RuntimeError(f"ineffective control: {mutation}")

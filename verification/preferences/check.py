@@ -22,7 +22,7 @@ def put(pair, i, value):
     return (value, pair[1]) if i == 0 else (pair[0], value)
 
 
-def steps(state, use_version, compare):
+def steps(state, live, compare):
     for name, store in moves(state.store, compare=compare, assigned=(1, state.user_bit)):
         snapshots = state.published
         if store.memory != state.store.memory:
@@ -40,22 +40,25 @@ def steps(state, use_version, compare):
         if state.store.jobs[i][0] != "done":
             continue
         value = state.published[i]
-        if stage == 0:
+        if live and stage == 0:
+            # Delivery on the owner reads Current once. Other settings
+            # callbacks cannot interleave the hook posts and retention update.
+            current = state.store.memory
+            yield f"{i} owner reads current", replace(
+                state, callbacks=put(state.callbacks, i, 2),
+                queued=state.queued + (current,), retention=current)
+        elif stage == 0:
+            # Negative control: the original unordered subscriber used the
+            # event argument for both effects, on the writer's thread.
             yield f"{i} post hook", replace(state, callbacks=put(state.callbacks, i, 1),
                                             queued=state.queued + (value,))
         elif stage == 1:
-            applied = value
-            if use_version and value & state.retention != state.retention:
-                applied = state.retention
-            yield f"{i} set retention", replace(state, callbacks=put(state.callbacks, i, 2), retention=applied)
+            yield f"{i} set retention", replace(state, callbacks=put(state.callbacks, i, 2), retention=value)
     if state.queued:
-        first = state.queued[0]
-        if use_version and first & state.hook != state.hook:
-            first = state.hook
-        yield "hook consumes", replace(state, hook=first, queued=state.queued[1:])
+        yield "hook consumes", replace(state, hook=state.queued[0], queued=state.queued[1:])
 
 
-def explore(*, use_version=False, compare=True):
+def explore(*, live=True, compare=True):
     graph = TopologicalSorter()
     initial = Runtime()
     paths = {initial: ()}
@@ -65,7 +68,7 @@ def explore(*, use_version=False, compare=True):
     edges = 0
     while queue:
         s = queue.popleft()
-        options = list(steps(s, use_version, compare))
+        options = list(steps(s, live, compare))
         if not options:
             if s.callbacks != (2, 2) or s.queued:
                 raise RuntimeError("uncompleted writer")
@@ -89,11 +92,11 @@ def explore(*, use_version=False, compare=True):
 def main():
     states, edges, totals, traces = explore()
     print(f"Settings consumers: {states} states, {edges} edges, terminal states {dict(totals)}")
-    if set(explore(use_version=True)[2]) != {"consistent"}:
-        raise AssertionError("rejecting older versions failed to restore agreement")
+    if not {"hook", "retention", "hook+retention"} <= set(explore(live=False)[2]):
+        raise AssertionError("missed stale callback effects")
     if not explore(compare=False)[2]["persisted update missing"]:
         raise AssertionError("missed overwrite after stale read")
-    print("PASS preference controls: ordered versions agree, blind writes lose updates")
+    print("PASS preference controls: stale callbacks diverge, blind writes lose updates")
     for outcome, trace in traces.items():
         if outcome != "consistent":
             print(f"FAIL stale settings {outcome}: " + " -> ".join(trace))

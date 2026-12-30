@@ -8,6 +8,15 @@ from verification.audio.prove import maximum, minimum, verify
 def publication():
     latest, applied, delivered, older = Ints("latest applied delivered older")
     valid = And(0 <= applied, applied <= latest, 0 <= delivered, delivered <= latest)
+    # Reading on the owner serializes the effects. If a newer user edit
+    # already posted its hook change, a delayed worker reads that edit too.
+    # Otherwise its post goes first and the user's later one supersedes it.
+    key_before, key_after, worker_first = Bools("key_before key_after worker_first")
+    worker_read = If(worker_first, key_before, key_after)
+    final = If(worker_first, key_after, worker_read)
+    verify("owner reads leave the new key active in either callback order", True, final == key_after)
+    verify("posting a captured key after a user edit can revert the hook",
+           Not(worker_first), If(worker_first, key_after, key_before) == key_after, negative=True)
     # A full-snapshot subscriber can retain a high-water mark. This
     # reference rule assumes a version attached at publication, before
     # the file operation and before callbacks can run out of order.
@@ -77,6 +86,8 @@ def retention():
            And(valid, days > 0, age <= days * 86400), Not(remove(days)))
     verify("longer positive retention cannot add a deletion",
            And(valid, days > old_days, old_days > 0), Implies(remove(days), remove(old_days)))
+    verify("the per-file recheck admits only deletions allowed by the live policy",
+           valid, Implies(And(old_days == days, remove(old_days)), remove(days)))
     verify("a stale never-keep job can erase a new recording",
            And(valid, age == 0, old_days == -1, days >= 0, raw, Not(partial)),
            remove(old_days) == remove(days), negative=True)

@@ -257,6 +257,66 @@ public sealed class DictationCoordinatorTests
     }
 
     [Fact]
+    public void Key_up_alone_allows_a_pending_open_to_finish()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartDelay = TimeSpan.FromSeconds(1);
+        h.Handle(HotkeyIntent.Begin);
+        h.Pump();
+        h.Handle(HotkeyIntent.Finalize);
+        Assert.IsType<Finalizing>(h.State);
+        Assert.Equal(0, h.Capture.StopCount);
+        h.Settle();
+        Assert.True(h.Capture.Started);
+        Assert.Equal(1, h.Capture.StopCount);
+        Assert.Equal(new Done(DictationOutcome.Inserted), h.State);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Lock_or_quit_revokes_a_pending_open_even_after_key_up(bool quit, bool released)
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.StartDelay = TimeSpan.FromSeconds(3);
+        h.Capture.Result = Seconds(0);
+        h.Handle(HotkeyIntent.Begin);
+        h.Elapse(TimeSpan.FromSeconds(1));
+        Assert.IsType<Warming>(h.State);
+        if (released)
+        {
+            h.Handle(HotkeyIntent.Finalize);
+            Assert.IsType<Finalizing>(h.State);
+        }
+        h.Dispatcher.Run(quit ? h.Coordinator.BeginTermination : h.Coordinator.WorkstationLocked);
+        h.Elapse(TimeSpan.FromSeconds(4));
+        if (quit)
+        {
+            h.RunToCompletion(h.Coordinator.PrepareForTerminationAsync);
+        }
+        Assert.False(h.Capture.Started);
+        Assert.Equal(1, h.Capture.StopCount);
+        Assert.Equal(0, h.Transcription.Calls);
+        Assert.Single(h.Discarded);
+        Assert.Equal(new Failed(DictationFailure.NoAudio), h.State);
+    }
+
+    [Fact]
+    public void Quit_before_the_deferred_start_prevents_opening_the_microphone()
+    {
+        using var h = new CoordinatorHarness();
+        h.Capture.Result = Seconds(0);
+        h.Handle(HotkeyIntent.Begin);
+        h.Dispatcher.Run(h.Coordinator.BeginTermination);
+        h.Pump();
+        h.RunToCompletion(h.Coordinator.PrepareForTerminationAsync);
+        Assert.False(h.Capture.Started);
+        Assert.Equal(1, h.Capture.StopCount);
+    }
+
+    [Fact]
     public void Esc_while_the_microphone_opens_cancels_and_stops_it()
     {
         using var h = new CoordinatorHarness();
@@ -1047,6 +1107,8 @@ public sealed class DictationCoordinatorTests
         h.Pump();
         h.Handle(HotkeyIntent.Finalize);
         h.WaitUntil(() => h.State is Transcribing);
+        Assert.IsType<Transcribing>(h.State);
+        Assert.Equal(0, h.Transcription.Calls);
 
         verdict.SetResult(true);
         h.Pump();

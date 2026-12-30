@@ -17,6 +17,7 @@ using Microsoft.UI.Xaml;
 using WhisperJot.Core.History;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Storage;
+using WhisperJot.Core.Transcription;
 using WhisperJot.Core.Tests.History;
 
 namespace Microsoft.UI.Xaml
@@ -34,7 +35,12 @@ namespace WhisperJot.App.Pages
 {
     internal sealed partial class HistoryPage(HistoryStore history, SettingsStore settings, DateTimeOffset now)
     {
-        private readonly (HistoryStore History, SettingsStore Settings) _services = (history, settings);
+        private sealed record Services(HistoryStore History, SettingsStore Settings)
+        {
+            public TranscriptionSelection CaptureSelection() =>
+                TranscriptionSelection.Capture(Settings.Current, currentSettings: () => Settings.Current);
+        }
+        private readonly Services _services = new(history, settings);
         private ObservableCollection<HistoryRow> _rows = [];
         private int _refreshGeneration;
         private string _shownQuery = "";
@@ -90,6 +96,8 @@ namespace WhisperJot.App.Pages
 
     public sealed class HistoryActionTests : RetryFixture
     {
+        private TranscriptionSelection Selection => TranscriptionSelection.Capture(new SettingsSnapshot { TranscriptionProvider = Chosen });
+
         [Fact]
         public async Task Retry_button_requires_audio_after_retention()
         {
@@ -107,7 +115,7 @@ namespace WhisperJot.App.Pages
                 bool audio = File.Exists(FileLayout.AudioPcm(folder));
                 Assert.Equal(days == 0 || (days == 1 && age <= 86400), audio);
                 Store.Reindex();
-                var row = new HistoryRow(Assert.Single(Store.Records()), "", Clock.GetUtcNow(), Chosen);
+                var row = new HistoryRow(Assert.Single(Store.Records()), "", Clock.GetUtcNow(), Selection);
                 int calls = Stub.CallCount;
                 var outcome = await retry.RetrySingleAsync(row.Record, token);
                 Assert.Equal(audio ? 1 : 0, Stub.CallCount - calls);
@@ -117,10 +125,22 @@ namespace WhisperJot.App.Pages
                 Assert.Equal(HistoryDeletion.Deleted, Store.Delete(row.Id, true));
             }
             var empty = MakeRow(SessionStatus.Failed, audio: false);
-            var missing = new HistoryRow(Record(empty), "", Clock.GetUtcNow(), Chosen);
+            var missing = new HistoryRow(Record(empty), "", Clock.GetUtcNow(), Selection);
             Assert.False(missing.CanRetry);
             Assert.Equal(RetryOutcome.AudioGone, await retry.RetrySingleAsync(missing.Record, token));
             Assert.True(violations.Count == 0, $"{violations.Count} of 26 cases. " + string.Join(" | ", violations.Take(2)));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        public void Incomplete_audio_never_enables_retry_or_promises_upload(int length)
+        {
+            var folder = MakeRow(SessionStatus.QueuedForRetry, code: "offline");
+            File.WriteAllBytes(FileLayout.AudioPcm(folder), new byte[length]);
+            var row = new HistoryRow(Record(folder), "", Clock.GetUtcNow(), Selection);
+            Assert.False(row.CanRetry);
+            Assert.DoesNotContain("automatically", row.Status, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -135,7 +155,7 @@ namespace WhisperJot.App.Pages
             {
                 string folder = MakeRow(SessionStatus.QueuedForRetry, code: code);
                 SessionMetaFile.Write(Meta(folder) with { Provider = service }, folder);
-                var row = new HistoryRow(Assert.Single(Store.Records()), "", Clock.GetUtcNow(), Chosen);
+                var row = new HistoryRow(Assert.Single(Store.Records()), "", Clock.GetUtcNow(), Selection);
                 bool allowed = code != "recovered" && (service is null or "gemini");
                 int calls = Stub.CallCount;
                 await retry.DrainAsync(signal, token);

@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using WhisperJot.Core.Hotkey;
 using WhisperJot.Core.Transcription;
@@ -35,8 +36,20 @@ public sealed record FormattingPolicy(bool NativeSmart, bool CleanupPass);
 /// once per dictation, so a toggle flipped mid-flight cannot change the rules a
 /// transcript is being produced under. Missing optional keys read as these defaults.
 /// </summary>
-public sealed record SettingsSnapshot
+public sealed record SettingsSnapshot : IJsonOnDeserialized
 {
+    // Microsoft Learn, RespectNullableAnnotations and IJsonOnDeserialized,
+    // 2026-12-30. Null collection elements need their own check. The generated
+    // constructor passes null for omitted init properties, so restore those
+    // defaults in the accessors (C# 14 field keyword).
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (SpokenLanguageCodes.Any(code => code is null) || ModelOverrides.Values.Any(model => model is null))
+        {
+            throw new JsonException("Invalid null in dictation settings.");
+        }
+    }
+
     /// <summary>Gate trips this close together count toward auto-degrade.</summary>
     public static readonly TimeSpan GateTripWindow = TimeSpan.FromHours(24);
 
@@ -105,10 +118,10 @@ public sealed record SettingsSnapshot
     public string? CleanupModelOverride { get; init; }
 
     /// <summary>Pinned models for the other services, keyed by <see cref="TranscriptionProviderInfo.StableId"/>.</summary>
-    public IReadOnlyDictionary<string, string> ModelOverrides { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> ModelOverrides { get; init => field = value ?? new Dictionary<string, string>(); } = new Dictionary<string, string>();
 
     /// <summary>The Azure resource that serves MAI-Transcribe: its name, which both endpoints are built from. Not a secret.</summary>
-    public string MicrosoftResource { get; init; } = "";
+    public string MicrosoftResource { get; init => field = value ?? ""; } = "";
 
 
     /// <summary>Which Parakeet transcribes, by its id; null is the first one.</summary>
@@ -119,10 +132,10 @@ public sealed record SettingsSnapshot
 
     /// <summary>The languages the user dictates in, as ISO 639-1 codes; empty lets each service work it out.</summary>
     [JsonPropertyName("spokenLanguages")]
-    public IReadOnlyList<string> SpokenLanguageCodes { get; init; } = [];
+    public IReadOnlyList<string> SpokenLanguageCodes { get; init => field = value ?? []; } = [];
 
     /// <summary>The language the on-device models are told, or "auto"; empty follows <see cref="SpokenLanguageCodes"/>, then Windows.</summary>
-    public string DictationLanguage { get; init; } = "";
+    public string DictationLanguage { get; init => field = value ?? ""; } = "";
 
     /// <summary>Where on-device models run.</summary>
     [JsonConverter(typeof(GgufDeviceJsonConverter))]
@@ -138,7 +151,7 @@ public sealed record SettingsSnapshot
     public bool SpeechGate { get; init; } = true;
 
     /// <summary>When the validation gate rejected a cleanup; three within <see cref="GateTripWindow"/> auto-degrade.</summary>
-    public IReadOnlyList<DateTimeOffset> GateTrips { get; init; } = [];
+    public IReadOnlyList<DateTimeOffset> GateTrips { get; init => field = value ?? []; } = [];
 
     /// <summary>The formatting flags together.</summary>
     [JsonIgnore]
@@ -166,6 +179,35 @@ public sealed record SettingsSnapshot
         TranscriptionProvider.Gguf => NonEmpty(GgufModelId),
         _ => ModelOverrides.TryGetValue(provider.StableId(), out var model) ? NonEmpty(model) : null,
     };
+
+    /// <summary>
+    /// These settings with <paramref name="provider"/>'s typed model pinned, or
+    /// cleared when <paramref name="model"/> is blank. An on-device model is
+    /// chosen from the list on this PC (LocalModels.Choose), never typed, so
+    /// for those services the settings come back unchanged.
+    /// </summary>
+    public SettingsSnapshot WithModelOverride(TranscriptionProvider provider, string? model)
+    {
+        var value = NonEmpty(model);
+        if (provider.RunsOnThisPc())
+        {
+            return this;
+        }
+        if (provider == TranscriptionProvider.Gemini)
+        {
+            return this with { TranscribeModelOverride = value };
+        }
+        var overrides = new Dictionary<string, string>(ModelOverrides, StringComparer.Ordinal);
+        if (value is null)
+        {
+            overrides.Remove(provider.StableId());
+        }
+        else
+        {
+            overrides[provider.StableId()] = value;
+        }
+        return this with { ModelOverrides = overrides };
+    }
 
     /// <summary>
     /// The URL a typed override names, or null when it is blank or not usable.

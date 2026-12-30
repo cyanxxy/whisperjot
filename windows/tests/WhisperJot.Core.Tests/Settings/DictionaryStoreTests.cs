@@ -17,6 +17,7 @@ using System.Text;
 using WhisperJot.Core.Formatting;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
+using WhisperJot.Core.Transcription;
 
 namespace WhisperJot.Core.Tests.Settings;
 
@@ -429,5 +430,215 @@ public sealed class DictionaryStoreTests : IDisposable
         {
             Assert.Contains(term, vocab);
         }
+    }
+
+    [Fact]
+    public void Gemini_budget_reserves_hints_without_changing_other_engines()
+    {
+        using var store = Open();
+        store.Save(Enumerable.Range(0, 1010).Select(i =>
+            new DictionaryEntry(Guid.NewGuid(), $"x{i}", null, i == 1009, Epoch)));
+        IDictionarySource source = store;
+        var terms = source.GeminiVocabulary([]);
+        Assert.Equal(1000, terms.Count);
+        Assert.Equal("x1009", terms[0]);
+        Assert.Equal("x998", terms[^1]);
+        Assert.Equal(100, source.SanitizedVocabulary([]).Count);
+        var hints = Enumerable.Range(0, 35).Select(i => $"h{i}").ToArray();
+        Assert.Equal(terms.Take(970).Concat(hints.Take(30)), source.GeminiVocabulary(hints));
+        store.Save(store.Entries.Select(e => e with { Starred = true }));
+        Assert.Equal(source.GeminiVocabulary([]), source.GeminiVocabulary(hints));
+    }
+
+    [Fact]
+    public void Gemini_budget_counts_utf8_bytes_and_one_separator_per_term()
+    {
+        using var store = Open();
+        store.Save(Enumerable.Range(0, 600).Select(i =>
+            new DictionaryEntry(Guid.NewGuid(), $"你好世界{(char)(0x4E00 + i)}", null, i == 599, Epoch)));
+        var terms = store.GeminiVocabulary([]);
+        Assert.Equal(store.Entries[^1].Term, terms[0]);
+        Assert.Equal(512, terms.Count);
+        Assert.Equal(8192, terms.Sum(t => Encoding.UTF8.GetByteCount(t) + 1));
+        Assert.Equal(100, store.SanitizedVocabulary().Count);
+    }
+
+    [Fact]
+    public void Dictionary_keys_keep_the_display_spelling_and_backups_keep_legacy_aliases()
+    {
+        using var store = Open();
+        Assert.Equal(new DictionaryImportResult(1, 0), store.ImportCsv("Cafe\u0301\nCafé"));
+        var entry = Assert.Single(store.Entries);
+        Assert.Equal("Cafe\u0301", entry.Term);
+        Assert.Equal(entry.Id, store.EnforceLearnedCasing("Café")?.Id);
+        Assert.Equal(entry.Id, store.AddLearnedMisspelling("Café", "Coffee")?.Id);
+        Assert.Null(store.AddLearned("CAFÉ"));
+        Assert.Null(store.AddLearned("Other", "Café"));
+        Assert.Equal(["Cafe\u0301", "Other"], store.GeminiVocabulary(["CAFÉ", "Other"]));
+
+        store.Save([]);
+        const string Backup = "term,misspelling,casing,starred,learned,casing_chosen,term_learned\nCafé,First\nCafe\u0301,Second";
+        Assert.Equal(new DictionaryImportResult(2, 0), store.ImportCsv(Backup));
+        Assert.Equal(new DictionaryImportResult(0, 0), store.ImportCsv(store.ExportCsv()));
+        Assert.Equal(["First", "Second"], store.Entries.Select(e => e.Misspelling));
+    }
+
+    [Theory]
+    [InlineData("ⓐⒷc")]
+    [InlineData("ⅰⅫ")]
+    [InlineData("ªX")]
+    [InlineData("ʰⒷ")]
+    [InlineData("x🅰")]
+    public void Shape_uses_unicode_case_properties(string term)
+    {
+        Assert.True(DictionaryEntry.CasingByShape(term));
+        Assert.True(DictionaryEntry.DefaultEnforcesCasing(term));
+        Assert.False(DictionaryEntry.CasingByShape("Ⓑⓐ"));
+        Assert.True(DictionaryEntry.DefaultEnforcesCasing("Ⓑ water"));
+    }
+
+    [Fact]
+    public void Csv_switches_and_headers_do_not_confuse_long_s_with_ascii()
+    {
+        using var store = Open();
+        Assert.Equal(new DictionaryImportResult(3, 0), store.ImportCsv("phraſe\niPhone,,falſe\ngRPC,,FALSE"));
+        Assert.Equal("phraſe", store.Entries[0].Term);
+        Assert.True(store.Entries[1].EnforcesCasing);
+        Assert.False(store.Entries[2].EnforcesCasing);
+    }
+
+    [Theory]
+    [InlineData('\v')]
+    [InlineData('\f')]
+    public void Vertical_whitespace_does_not_make_a_learned_term_or_spelling_rule(char separator)
+    {
+        using var store = Open();
+        var split = $"cooper{separator}netties";
+        Assert.Null(store.AddLearned(split));
+        Assert.Equal(1, store.ImportCsv($"Kubernetes,\"{split}\"").Imported);
+        Assert.Null(Assert.Single(store.Entries).Misspelling);
+    }
+
+    [Fact]
+    public void Deferred_learned_and_imported_rows_keep_their_ids_through_replay()
+    {
+        using (var seed = Open())
+        {
+            Assert.True(seed.Add("Existing"));
+        }
+        DictionaryStore store;
+        Guid learned;
+        Guid imported;
+        using (Unreadable.Hold(Path.Combine(_temp.Layout.Root, "dictionary.json")))
+        {
+            store = Open();
+            learned = Assert.IsType<DictionaryEntry>(store.AddLearned("Learned")).Id;
+            Assert.Equal(new DictionaryImportResult(2, 0, Saved: false), store.ImportCsv("Existing\nImported"));
+            imported = store.Entries[^1].Id;
+            store.ToggleStar(learned);
+            Assert.True(store.Update(imported, "Edited", null));
+        }
+        using (store)
+        {
+            Assert.False(store.Add("Existing"));
+        }
+        using var reopened = Open();
+        Assert.Equal(["Existing", "Learned", "Edited"], reopened.Entries.Select(e => e.Term));
+        Assert.Equal(learned, reopened.Entries[1].Id);
+        Assert.True(reopened.Entries[1].Starred);
+        Assert.Equal(imported, reopened.Entries[2].Id);
+    }
+
+    [Fact]
+    public void Deferred_rename_of_a_duplicate_import_preserves_both_rows_and_all_manual_edits()
+    {
+        DictionaryEntry original;
+        using (var seed = Open())
+        {
+            Assert.True(seed.Add("Existing", "Original"));
+            original = Assert.Single(seed.Entries);
+        }
+        DictionaryStore store;
+        DictionaryEntry edited;
+        using (Unreadable.Hold(Path.Combine(_temp.Layout.Root, "dictionary.json")))
+        {
+            store = Open();
+            Assert.Equal(new DictionaryImportResult(1, 0, Saved: false), store.ImportCsv("Existing,Imported"));
+            var id = Assert.Single(store.Entries).Id;
+            store.ToggleStar(id);
+            Assert.True(store.Update(id, "Existing", "Manual"));
+            store.ToggleCasing(id);
+            Assert.True(store.Update(id, "Edited", "Manual"));
+            edited = Assert.Single(store.Entries);
+            Assert.True(edited.Starred && edited.CasingIsChosen && edited.EnforcesCasing);
+        }
+        using (store)
+        {
+            Assert.True(store.TrySave());
+            Assert.Equal([original, edited], store.Entries);
+        }
+        using var reopened = Open();
+        Assert.Equal([original, edited], reopened.Entries);
+    }
+
+    [Fact]
+    public void A_conflicting_deferred_edit_remains_available_to_rename_without_overwriting_the_disk_row()
+    {
+        DictionaryEntry original;
+        using (var seed = Open())
+        {
+            Assert.True(seed.Add("Existing", "Original"));
+            original = Assert.Single(seed.Entries);
+        }
+        DictionaryStore store;
+        DictionaryEntry edited;
+        using (Unreadable.Hold(Path.Combine(_temp.Layout.Root, "dictionary.json")))
+        {
+            store = Open();
+            Assert.False(store.ImportCsv("Existing").Saved);
+            var id = Assert.Single(store.Entries).Id;
+            Assert.True(store.Update(id, "Existing", "Manual"));
+            edited = Assert.Single(store.Entries);
+        }
+        using (store)
+        {
+            Assert.False(store.TrySave());
+            Assert.Equal(edited, Assert.Single(store.Entries));
+            using var onDisk = Open();
+            Assert.Equal(original, Assert.Single(onDisk.Entries));
+            Assert.True(store.Update(edited.Id, "Resolved", "Manual"));
+            Assert.True(store.TrySave());
+        }
+        using var reopened = Open();
+        Assert.Equal([original, edited with { Term = "Resolved" }], reopened.Entries);
+    }
+
+    [Fact]
+    public void Retrying_a_blocked_import_saves_the_same_entries_even_if_there_are_no_new_rows()
+    {
+        using var store = Open();
+        var staging = Path.Combine(_temp.Layout.Root, "dictionary.json.tmp");
+        Directory.CreateDirectory(staging);
+        Assert.Equal(new DictionaryImportResult(1, 0, Saved: false), store.ImportCsv("Apollo"));
+        var added = Assert.Single(store.Entries);
+        Assert.Equal(new DictionaryImportResult(0, 0, Saved: false), store.ImportCsv("Apollo"));
+        Directory.Delete(staging);
+        Assert.Equal(new DictionaryImportResult(0, 0), store.ImportCsv("Apollo"));
+        using var reopened = Open();
+        Assert.Equal(added, Assert.Single(reopened.Entries));
+    }
+
+    [Fact]
+    public void A_manual_edit_can_be_saved_after_a_refused_write()
+    {
+        using var store = Open();
+        var staging = Path.Combine(_temp.Layout.Root, "dictionary.json.tmp");
+        Directory.CreateDirectory(staging);
+        Assert.True(store.Add("Apollo"));
+        Assert.False(store.TrySave());
+        Directory.Delete(staging);
+        Assert.True(store.TrySave());
+        using var reopened = Open();
+        Assert.Equal(Assert.Single(store.Entries), Assert.Single(reopened.Entries));
     }
 }

@@ -55,24 +55,23 @@ def ownership(windows, *, ignore_identity=False, keep_progress=False, duplicate=
     return len(paths), edges, faults
 
 
-def step(state, action, windows):
+def step(state, action, truncate):
     # Four equal units, a successful transfer and a three-strike limit.
-    # A full HTTP 200 replaces the partial. On Windows the truncation
-    # happens before even an empty body is rejected. E does not count
-    # as a successful response on Windows.
+    # Short or empty HTTP 200 replies preserve the partial. The negative
+    # control restores truncation before validation and accepts short bodies.
     have, errors, route = state
     if action == "P":
         return have + 1, 0, "cdn"
     if action == "F":
         return 4, 0, "cdn"
-    if windows and action == "S":
+    if truncate and action == "S":
         return 1, 0, "cdn"
-    if windows and action == "E":
+    if truncate and action == "E":
         return 0, errors + 1, "origin"
     return have, errors + 1, "origin"
 
 
-def transfer(windows, alphabet):
+def transfer(alphabet, *, truncate=False):
     paths = {(0, 0, "origin"): ""}
     pending = deque(paths)
     successors = {}
@@ -82,7 +81,7 @@ def transfer(windows, alphabet):
         if q[0] == 4 or q[1] == 3:
             continue
         for action in alphabet:
-            child = step(q, action, windows)
+            child = step(q, action, truncate)
             if not (0 <= child[0] <= 4 and 0 <= child[1] <= 3):
                 raise RuntimeError(f"invalid state {child}")
             successors[q].append((action, child))
@@ -110,6 +109,9 @@ def main():
         raise RuntimeError("duplicate start control failed")
     if "idle progress" not in ownership(True, keep_progress=True)[2]:
         raise RuntimeError("idle progress control failed")
+    for alphabet in ("PFNS", "PFNE"):
+        if not transfer(alphabet, truncate=True)[2]:
+            raise RuntimeError(f"missing repeated response control: {alphabet}")
     failed = False
     for windows, platform in [(False, "Mac"), (True, "Windows")]:
         if "stale progress" not in ownership(windows, ignore_identity=True)[2]:
@@ -119,12 +121,12 @@ def main():
         for reason, trace in faults.items():
             print(f"FAIL {platform} download {reason}: {' → '.join(trace)}")
             failed = True
-        ordinary = transfer(windows, "PFN")
+        ordinary = transfer("PFN")
         if ordinary[2]:
             raise RuntimeError("an advancing or failed range cycle should terminate")
         print(f"PASS {platform} advancing responses: {ordinary[0]} states, {ordinary[1]} edges, no cycle")
-        for alphabet in (("PFNS", "PFNE") if windows else ("PFNSE",)):
-            states, edges, cycles = transfer(windows, alphabet)
+        for alphabet in ("PFNS", "PFNE", "PFNSE"):
+            states, edges, cycles = transfer(alphabet)
             if cycles:
                 prefix, repeat = min(cycles, key=lambda x: (len(x[1]), len(x[0])))
                 print(f"FAIL {platform} download cycle: {alphabet}, {states} states, {edges} edges, start {prefix}, repeat {repeat}")

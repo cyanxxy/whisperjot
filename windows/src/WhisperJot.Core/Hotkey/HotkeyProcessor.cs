@@ -46,6 +46,12 @@ public readonly record struct HotkeyEffects(HotkeyIntent? Intent = null, TimeSpa
 
     /// <summary>The press these effects belong to (see <see cref="HotkeyProcessor.Press"/>).</summary>
     public int Press { get; init; }
+
+    /// <summary>
+    /// Names the double-tap window that <see cref="ArmTimer"/> opens; pass these
+    /// effects back to <see cref="HotkeyRouter.DoubleTapTimeout"/> when it fires.
+    /// </summary>
+    public int TimerId { get; init; }
 }
 
 /// <summary>Where the grammar is between key events.</summary>
@@ -98,11 +104,41 @@ public sealed class HotkeyProcessor
     public HotkeyPhase Phase { get; private set; } = new HotkeyPhase.Idle();
 
     /// <summary>
+    /// When the open double-tap window closes. A second press at or after it is
+    /// a new hold on the same recording, whenever the timer callback arrives:
+    /// the timer is posted to the hook thread and can be late. Cleared when the
+    /// lock is switched off or the binding changes during the window, since the
+    /// press that follows was not meant as its second tap.
+    /// </summary>
+    private TimeSpan? _secondTapDeadline;
+
+    /// <summary>
     /// When off, a short tap hints immediately and never arms the double-tap
     /// window. Off by default: firm taps routinely exceed the hold threshold and
     /// tap-tap was misread as hold-then-finalize. Space-while-holding replaced it.
     /// </summary>
-    public bool DoubleTapLockEnabled { get; set; }
+    public bool DoubleTapLockEnabled
+    {
+        get;
+        set
+        {
+            field = value;
+            if (!value)
+            {
+                InvalidateTapWindow();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts double-tap windows. One press can open several (a late second
+    /// press becomes a new hold, and its tap opens another), so the press alone
+    /// cannot tell a retired timer from the live one.
+    /// </summary>
+    public int TimerId { get; private set; }
+
+    /// <summary>The open double-tap window can no longer be completed by a second press.</summary>
+    public void InvalidateTapWindow() => _secondTapDeadline = null;
 
     /// <summary>
     /// A Space sooner than this into the press is a chord, not the lock
@@ -228,7 +264,9 @@ public sealed class HotkeyProcessor
                 if (DoubleTapLockEnabled)
                 {
                     Phase = new HotkeyPhase.PendingSecondTap(pressed.SessionStartAt);
-                    return new HotkeyEffects(ArmTimer: HotkeyTuning.DoubleTapWindow);
+                    _secondTapDeadline = now + HotkeyTuning.DoubleTapWindow;
+                    TimerId++;
+                    return new HotkeyEffects(ArmTimer: HotkeyTuning.DoubleTapWindow) { TimerId = TimerId };
                 }
                 Phase = new HotkeyPhase.Idle();
                 return new HotkeyEffects(HotkeyIntent.ShortTapHint);
@@ -270,6 +308,13 @@ public sealed class HotkeyProcessor
     {
         switch (@event)
         {
+            case HotkeyEvent.HotkeyDown when _secondTapDeadline is not { } deadline || now >= deadline:
+                // Expired or invalidated, and its timeout not yet delivered.
+                // Capture is still running, so classify a fresh hold on the
+                // same recording without a second Begin.
+                Phase = new HotkeyPhase.Pressed(DownAt: now, SessionStartAt: now);
+                return new HotkeyEffects(DisarmTimer: true);
+
             case HotkeyEvent.HotkeyDown:
                 Phase = new HotkeyPhase.Locked();
                 _swallowNextUp = true;

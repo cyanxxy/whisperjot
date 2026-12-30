@@ -58,7 +58,8 @@ CredDelete
 CredFree
 CredRead
 CredWrite
-ERROR_NOT_FOUND
+// CsWin32 0.3.366 accepts enum names (Getting Started, 2026-12-30).
+WIN32_ERROR
 
 // Clipboard
 CloseClipboard
@@ -88,7 +89,6 @@ OpenProcessToken
 QueryFullProcessImageName
 TOKEN_ELEVATION
 GetCurrentPackageFullName
-APPMODEL_ERROR_NO_PACKAGE
 
 // UI Automation
 CUIAutomation8
@@ -102,6 +102,14 @@ PEEK_MESSAGE_REMOVE_TYPE
 DispatchMessage
 
 // Tray icon and overlay windows
+RegisterApplicationRestart
+ShutdownBlockReasonCreate
+ShutdownBlockReasonDestroy
+WM_QUERYENDSESSION
+WM_ENDSESSION
+WM_CLOSE
+MsgWaitForMultipleObjectsEx
+PostQuitMessage
 AppendMenu
 CreatePopupMenu
 DefWindowProc

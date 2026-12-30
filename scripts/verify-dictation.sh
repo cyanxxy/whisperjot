@@ -16,6 +16,13 @@ python3 -m verification.lifecycle.check_lean "$JOT_LIFECYCLE_CASES"
 python3 -m verification.hud.mac
 python3 -m verification.dictation.editor
 python3 -m verification.timing.mac
+python3 verification/startup/probe.py
+python3 verification/ownership/mac.py
+python3 -m verification.playback.mac
+python3 verification/screen/mac.py
+python3 verification/runtime/mac.py
+python3 verification/watchdog/check.py
+python3 verification/watchdog/pool.py
 suites='DictationProofVerificationTests|SharedVector|LiveFallbackTests|MenuBarStatusTests'
 suites+='|DictionaryCasingTests|DictionaryLearningTests|ReplacementEngineTests|DictationCoordinatorTests'
 suites+='|testCaptureHandoffForEveryStateTriple|SpeechDecisionVerificationTests|EmptyTranscriptSecondChanceTests'
@@ -28,8 +35,22 @@ suites+='|LifecycleVerificationTests|TimingVerificationTests|ContinuationVerific
 suites+='|HintVerificationTests|GeminiVocabularyFallbackTests|GeminiErrorMappingTests|AudioLimitsTests'
 suites+='|HotkeyVerificationTests|HotkeyProcessorTests|HotkeyRouterTests|HotkeySessionSyncTests|SleepVerificationTests'
 suites+='|ClipboardVerificationTests|PasteRaceTests|PasteInserterTests|PasteAwaitingReadTests|LiveTranscriptionSessionTests'
-# The unordered late-final counterexample has a separate reproduction in verification/lifecycle/README.md.
-suites+='|testEveryDialectRequiresCompleteAudioAndACommittedTurn|testLiveOrBatchOwnsTheWholeRecording|testGeminiFrameFieldsRemainIndependent'
+suites+='|LiveVerificationTests|LiveFinishTests|ScreenVerificationTests|ScreenVocabularyTests'
+suites+='|HistoryActionVerificationTests|RepasteVerificationTests|StartupVerificationTests|FormattingSettingsMigrationTests'
+suites+='|OnboardingPolicyTests|AccessibilityTrustTests'
+suites+='|ModelIdentityVerificationTests|DownloadVerificationTests|DownloadOwnershipVerificationTests'
+suites+='|MicrophoneCheckTests|AudioInputDevicesTests'
+suites+='|WatchdogVerificationTests|CaptureVerificationTests|TranscriptVerificationTests|EncodingVerificationTests|EvidenceVerificationTests'
+export JOT_HISTORY_RULES JOT_PASTE_COMMANDS JOT_PASTE_CASES JOT_SEARCH_CASES JOT_SCREEN_CASES
+JOT_HISTORY_RULES="$(python3 verification/history/mac.py)"
+JOT_PASTE_COMMANDS="$(python3 verification/repaste/mac.py)"
+JOT_PASTE_CASES="$(python3 verification/repaste/cases.py)"
+JOT_SEARCH_CASES="$(python3 verification/repaste/cases.py search)"
+JOT_SCREEN_CASES="$(python3 verification/screen/cases.py)"
+export JOT_DOWNLOAD_CASES="$traces/pieces"
+export JOT_EVIDENCE_CASES="$traces/evidence.json"
+python3 verification/downloads/cases.py > "$JOT_DOWNLOAD_CASES"
+python3 verification/evidence/cases.py > "$JOT_EVIDENCE_CASES"
 export JOT_INTERACTION_CASES="$traces/interactions"
 export JOT_HINT_CASES="$traces/hints"
 export JOT_HOTKEY_CASES="$traces/keys"

@@ -5,6 +5,13 @@ import Foundation
 // Apple reference reviewed 2026-12-26.
 struct Process {
     let processIdentifier: Int
+    var isFinishedLaunching = false
+}
+
+@MainActor
+enum FileLayout {
+    static var occupied = false
+    static func acquireInstanceLock() throws -> Bool? { occupied ? nil : true }
 }
 
 @MainActor
@@ -23,6 +30,7 @@ final class Controller {
 
 @MainActor
 final class Launch {
+    private var instanceLock: Bool?
     private var dictationController: Controller?
     var calls: [String] = []
     private var queue: [@MainActor () -> Void] = []
@@ -49,14 +57,25 @@ struct Check {
         for mask in 1...7 {
             let peers = (0..<3).filter { mask & (1 << $0) != 0 }.map { Process(processIdentifier: $0) }
             for item in peers {
-                let app = Launch()
-                app.willLaunch(pid: item.processIdentifier, visible: peers)
-                let expected = peers.count == 1 ? ["register", "identity", "format"] : ["exit"]
-                if app.calls != expected {
-                    print("FAIL Mac launch decision: \(mask) \(item.processIdentifier) \(app.calls)")
-                    exit(1)
+                for occupied in [false, true] {
+                    FileLayout.occupied = occupied
+                    let app = Launch()
+                    app.willLaunch(pid: item.processIdentifier, visible: peers)
+                    let expected = occupied ? ["exit"] : ["register", "identity", "format"]
+                    if app.calls != expected {
+                        print("FAIL Mac launch decision: \(mask) \(item.processIdentifier) \(app.calls)")
+                        exit(1)
+                    }
+                    print("decision \(mask) \(item.processIdentifier) \(occupied ? 1 : 0) \(app.calls[0])")
                 }
-                print("decision \(mask) \(item.processIdentifier) \(app.calls[0])")
+                if peers.count > 1 {
+                    FileLayout.occupied = false
+                    let app = Launch()
+                    app.willLaunch(pid: item.processIdentifier, visible: peers.map {
+                        Process(processIdentifier: $0.processIdentifier, isFinishedLaunching: true)
+                    })
+                    precondition(app.calls == ["exit"], "a running older build must keep ownership")
+                }
             }
         }
         let links = [

@@ -135,8 +135,8 @@ NOTICES = (
     ("failedKeptText", "original", "original text is unchanged", 3),
     ("saveFailed", "unsaved", "Couldn't save the retry", 3),
     ("keptCorrection", "correction", "Kept your fix", 3),
-    ("audioGone true", "onlyText", "only the text remains", 4),
-    ("audioGone false", "noRecording", "nothing left to transcribe", 4),
+    ("audioGone true", "onlyText", "your text is unchanged", 4),
+    ("audioGone false", "noRecording", "check the recording in History", 4),
     ("busy", "busy", "Already retrying", 2.5),
     ("inFlight", "inFlight", "Still finishing", 2.5),
 )

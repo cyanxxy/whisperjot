@@ -7,8 +7,8 @@ Run `./scripts/verify-dictation.sh` for the [Mac dictation proofs](dictation/REA
 [reliability checks](reliability/README.md) and [lifecycle checks](lifecycle/README.md).
 It checks 269 Lean theorems and replays the modeled decisions against Swift,
 including History, live audio, insertion, learning and offscreen UI. It
-requires no .NET or Z3. The [late-final counterexample](lifecycle/README.md#the-remaining-live-ordering-risk)
-has a separate Swift reproduction.
+requires no .NET or Z3. The [late-input regression](lifecycle/README.md#the-remaining-live-ordering-risk)
+runs in the regular suite and the Mac replays.
 
 Run `./scripts/verify.sh` from the repository root on an Apple silicon Mac
 with the [project toolchains](../AGENTS.md), Python 3.9 or newer,
@@ -135,6 +135,12 @@ does not close those across the repository.
 
 | Area | Behavior checked after the fix |
 | --- | --- |
+| [Startup](startup/README.md) and [ownership](ownership/README.md) | Interrupted cleanup preserves the formatting choice. Concurrent launches claim one data folder before migration. |
+| [Paste Last and Copy](repaste/README.md) | The optional shortcut and menu resolve the current delivery. A failed clipboard write tries to restore the previous items only while it owns the board. |
+| [History](history/README.md) and [playback](playback/README.md) | The three Retry controls require a nonempty recording. Stop survives audio removal and playback failures appear inline. |
+| [Screen hints](screen/README.md), [model downloads](downloads/README.md) and [runtime](runtime/README.md) | Title and field share one budget. Short replacement responses consume retries. A request retains its selected local model. |
+| [Microphone](watchdog/README.md) and [late live input](lifecycle/README.md#the-remaining-live-ordering-risk) | A callback during startup belongs to the new graph. Gemini waits briefly for a late input transcript within the finish budget. |
+| [Dictionary backups](portability/README.md) and [learning](evidence/README.md) | Backups retain term ownership and effective casing. One observation gives one spelling credit. Explicit refusals outlive the pending evidence cap. |
 | [Lifecycle](lifecycle/README.md) | A later double-tap window ignores an old timer on the same press. Failed paste posts cannot replace a newer paste. Repeated wakes preserve History-only routing. |
 | [Request budgets](timing/README.md) and [hints](hints/README.md) | An expired wake cannot start an inline resend. Gemini uses monotonic elapsed time, checks cancellation around every continuation and stops on unsupported media or a daily quota. |
 | [Sleep](sleep/README.md) | Capture interrupted by sleep queues for History. The 24 sleep cases issue no batch request before wake and never paste or submit. The 24 ordinary releases still follow the normal insertion rules. |
@@ -295,7 +301,7 @@ The [Gemini live transcription guide](https://aistudio.google.com/docs/live-api/
 uses either completion flag to advance to the next turn. The
 [general Live API reference](https://aistudio.google.com/api-reference/live#BidiGenerateContentServerContent)
 does not guarantee ordering of input transcripts relative to other messages.
-Checked 2026-12-26. We have no live trace establishing whether the
+Checked 2026-12-30. We have no live trace establishing whether the
 transcription-only model ever sends the following sequence.
 
 1. The client sends all the audio and successfully flushes the end message.
@@ -303,13 +309,14 @@ transcription-only model ever sends the following sequence.
    `turnComplete` or `generationComplete`. It schedules the last transcript
    update 250 ms later, well within the eight-second finish budget.
 3. [LiveTranscriptionSession](../macos/JotCore/Sources/TranscriptionClient/Live/LiveTranscriptionSession.swift)
-   accepts the turn and closes the socket. All byte counts match.
-4. Both SMART and VERBATIM insert and save “first” instead of “first last”.
+   originally accepted the turn and closed the socket. All byte counts matched.
+4. Both SMART and VERBATIM inserted and saved “first” instead of “first last”.
    The scripted transport reports a closed input stream for the second
    update. The batch service receives zero requests. The temporary recording
    still holds every sample under the test's retention setup.
 
-Reproduce the four schedules with
+The [bounded wait](lifecycle/README.md#the-remaining-live-ordering-risk) now
+covers those 250 ms arrivals inside the finish deadline. Reproduce the eight schedules, including combined first-segment and completion frames, with
 
 ```bash
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter LiveVerificationTests/testCompletionBeforeTheLastInputTranscript

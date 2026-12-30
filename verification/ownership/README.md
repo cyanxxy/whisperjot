@@ -88,32 +88,25 @@ the probe checks a first run with and without a ready service, and an
 activation while quitting. The test begins after subscription. COM timing
 and redirection before a listener exists remain open.
 
-## Conditional Mac risk during simultaneous launch
+## Mac ownership during simultaneous launch
 
-[The Swift probe](Launch.swift) uses the
-[AppDelegate](../../macos/App/Sources/AppDelegate.swift) decision with
-synthetic process lists. One visible peer causes a copy to terminate.
-A single launch proceeds through URL handler registration, identity
-migration and formatting migration in that order. Those actions are
-recorded without running any actual migrations.
+A running older build may have no lock, so the [app delegate](../../macos/App/Sources/AppDelegate.swift)
+also checks for a peer that has [finished launching](https://developer.apple.com/documentation/appkit/nsrunningapplication/isfinishedlaunching).
+The previous visibility check alone let two simultaneous launches each
+defer to the other. The [new lock](../../macos/JotCore/Sources/Support/FileLayout.swift)
+uses a nonblocking exclusive open beside the Application Support folder,
+before any migration. The file stays in place. Process exit releases
+the claim even after a crash. A launch that cannot claim ownership
+exits before migration or opening History.
 
-[The model](mac.py) calls the compiled decision for each process in
-each nonempty subset of three IDs. Every launch becomes visible, makes
-one decision, then either stays or leaves. An admitted instance stays
-visible through the end. A deferring process remains visible until its
-exit step. With these assumptions, the model never admitted two owners.
-It could leave no owner when each copy saw another instance before exit.
-
-| Launches | Orders | One owner | No owner |
-| ---: | ---: | ---: | ---: |
-| 1 | 1 | 1 | 0 |
-| 2 | 20 | 12 | 8 |
-| 3 | 1,680 | 744 | 936 |
-
-Apple's [running applications lookup](https://developer.apple.com/documentation/appkit/nsrunningapplication/runningapplications%28withbundleidentifier%3A%29)
-describes the apps it returns. Whether two separate copies reach this
-delegate with those snapshots is unverified. These counts describe the
-event model. No real copies were started or terminated.
+The [probe](mac.py) compiles the admission decision with simulated
+processes and an atomic claim. One owner survives all 1,701 schedules
+with one to three copies and a working file system. The previous rule
+left no owner in eight of 20 two-copy schedules and 936 of 1,680 with
+three. StartupVerificationTests separately exercise exclusion, migration
+and reacquisition with real descriptors in a temporary directory.
+Real Launch Services scheduling and mixed-version simultaneous launches
+remain outside this model.
 
 A separate check runs 300 pairs of URL commands with both arriving before,
 one before and one after, or both after the controller becomes available.
@@ -136,7 +129,7 @@ COM delivery and packaged storage locations remain untested.
 The reference contracts reviewed on 2026-12-26 were
 [FileShare.None](https://learn.microsoft.com/en-us/dotnet/api/system.io.fileshare?view=net-10.0)
 and [Windows App SDK instance redirection](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/applifecycle/applifecycle-single-instance).
-[Ten symbolic checks](prove.py) cover lock acquisition, release and
+[Eleven symbolic checks](prove.py) cover lock acquisition, release and
 write authority, launch exclusion and page ordering under the stated
 assumptions. The proof uses an abstract owner generation to distinguish
 successive holders. The app does not store that generation. Five controls
@@ -152,7 +145,7 @@ checks detected the deliberate changes.
 
 Run `./scripts/verify.sh`, or run each of these commands from the root.
 The Windows driver checks redirect ordering and folder handoff. The Mac
-driver still reports the simultaneous launch case. All temporary processes
+driver checks simultaneous launches. All temporary processes
 and folders belong to the test driver.
 
 ```bash

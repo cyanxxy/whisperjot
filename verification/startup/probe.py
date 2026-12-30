@@ -33,8 +33,15 @@ def check_updater(tmp, core):
     spec = json.loads(resolved.read_text())
     target = spec["targets"]["Jot"]
     settings = target["settings"]["base"]
+    release = target["settings"]["configs"]["Release"]
+    if (release.get("ENABLE_HARDENED_RUNTIME") is not True
+            or release.get("CODE_SIGN_INJECT_BASE_ENTITLEMENTS") is not False):
+        raise ValueError("Release needs hardened runtime without injected debug entitlements")
     props = target["info"]["properties"]
     plist = plistlib.loads((MAC / target["info"]["path"]).read_bytes())
+    purpose = props.get("NSMicrophoneUsageDescription", "")
+    if not purpose.strip() or plist.get("NSMicrophoneUsageDescription") != purpose:
+        raise ValueError("the microphone prompt must match project.yml and explain why access is needed")
     if spec["packages"]["Sparkle"]["exactVersion"] != "2.10.1":
         raise ValueError("review the Sparkle test double against the new version")
     if any(settings[key] != "" for key in ("JOT_UPDATE_FEED_URL", "JOT_UPDATE_PUBLIC_KEY")):
@@ -71,6 +78,33 @@ def check_updater(tmp, core):
     print("PASS updater: source configuration, 15 bundle/choice combinations and 60 reminder transitions", flush=True)
 
 
+def check_setup(tmp, core):
+    controller = (APP / "DictationController.swift").read_text()
+    delegate = (APP / "AppDelegate.swift").read_text()
+    menu = (APP / "StatusItem/StatusItemController.swift").read_text()
+    if ('action: #selector(runSetup)' not in menu or 'func runSetup() { onRunSetup() }' not in menu
+            or 'onRunSetup: { [weak controller] in controller?.presentOnboarding(resuming: false) }' not in delegate
+            or 'presentOnboarding(at: resuming ? OnboardingPolicy.savedStep() : .welcome)' not in controller):
+        raise ValueError("review the manual setup action")
+    start = controller.index("        let newInstallation = OnboardingPolicy.recordInstallation(")
+    launch = controller[start:controller.index("        if FnUsageAdvisor.karabinerIsPresent()", start)]
+    launch = launch.replace("        #endif", "").replace(
+        "at: Bundle.main.bundleURL, build: Bundle.main.buildNumber",
+        "at: bundle, build: build, in: preferences").replace("OnboardingPolicy.savedStep()", "OnboardingPolicy.savedStep(in: preferences)")
+    if "Bundle.main" in launch or launch.count("preferences") != 2:
+        raise ValueError("review isolated installation and preferences")
+    reopen = controller[controller.index("    private var needsOnboarding:"):controller.index("    func start()")]
+    start = delegate.index("    func applicationShouldHandleReopen(")
+    reopen += delegate[start:delegate.index("\n    }", start) + 6].replace("_ sender: NSApplication", "_ sender: Void")
+    probe = (HERE / "SetupProbe.swift").read_text().replace("/* launch */", launch).replace("/* reopen */", reopen)
+    policy = (SUPPORT / "OnboardingPolicy.swift").read_text()
+    source = tmp / "Setup.swift"
+    source.write_text("import JotCore\n" + policy + "\n" + probe)
+    binary = tmp / "Setup"
+    compile_swift("-default-isolation", "MainActor", "-I", tmp, source, core, "-o", binary)
+    subprocess.run([binary, tmp], cwd=tmp, check=True)
+
+
 def check_migration(tmp, core):
     # Keep the actual migration control flow. Exclude all credential code and
     # substitute only the two process-global resources with isolated fixtures.
@@ -100,6 +134,7 @@ def main():
         except (ValueError, KeyError, subprocess.CalledProcessError) as error:
             print(f"FAIL updater: {error}", flush=True)
             failed = True
+        check_setup(tmp, core)
         migration = check_migration(tmp, core)
         return int(failed or migration != 0)
 

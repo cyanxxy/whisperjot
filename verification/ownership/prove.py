@@ -42,6 +42,10 @@ def launches():
     # stays visible until exit. A winner remains present for the whole run.
     a, b, x, y, end_a, end_b = Ints("launchA launchB checkA checkB retireA retireB")
     schedule = And(Distinct(a, b, x, y, end_a, end_b), a < x, x < end_a, b < y, y < end_b)
+    # A and B have no incumbent. The first atomic claim is held until exit.
+    verify("one Mac owner when both claims are attempted", schedule,
+           (If(x < y, 1, 0) + If(y < x, 1, 0)) == 1)
+    # Negative control: the previous visible-peer policy.
     # Order the checks by symmetry. A sees B if B has launched. B sees
     # A unless A declined and has already left.
     pair = And(schedule, x < y)

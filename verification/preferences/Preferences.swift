@@ -31,6 +31,32 @@ enum AppIdentity {
     static func run(_ index: Int = 0) { pending.remove(at: index)() }
 }
 
+// Apple SMAppService.Status and openSystemSettingsLoginItems, 2026-12-30.
+// The compiled wrapper sees this spy and never contacts Service Management.
+@MainActor
+private final class SMAppService {
+    enum Status { case notRegistered, enabled, requiresApproval }
+    enum Failure: Error { case refused }
+    static let mainApp = SMAppService()
+    var status = Status.notRegistered
+    var registrations = 0, withdrawals = 0, visits = 0
+    var refuse = false
+
+    func register() throws {
+        registrations += 1
+        if refuse { throw Failure.refused }
+        status = .requiresApproval
+    }
+
+    func unregister() throws {
+        withdrawals += 1
+        if refuse { throw Failure.refused }
+        status = .notRegistered
+    }
+
+    static func openSystemSettingsLoginItems() { mainApp.visits += 1 }
+}
+
 @main @MainActor
 final class Replay {
     let settings = ObservableSettings.shared
@@ -158,8 +184,41 @@ final class Replay {
         return lost == 0
     }
 
+    static func loginItems() throws {
+        let service = SMAppService.mainApp
+        let login = LoginItem.shared
+        precondition(!login.isRegistered)
+        try login.setEnabled(true)
+        try login.setEnabled(true)
+        precondition(login.isRegistered && login.requiresApproval && service.registrations == 1)
+        login.openSettingsIfApprovalRequired()
+        precondition(service.visits == 1)
+        try login.setEnabled(false)
+        precondition(!login.isRegistered && service.withdrawals == 1)
+        service.status = .enabled
+        login.refresh()
+        login.openSettingsIfApprovalRequired()
+        precondition(login.isRegistered && !login.requiresApproval && service.visits == 1)
+        service.refuse = true
+        do {
+            try login.setEnabled(false)
+            preconditionFailure("refused unregistration must surface an error")
+        } catch SMAppService.Failure.refused {
+            precondition(login.isRegistered)
+        }
+        service.status = .notRegistered
+        do {
+            try login.setEnabled(true)
+            preconditionFailure("refused registration must surface an error")
+        } catch SMAppService.Failure.refused {
+            precondition(!login.isRegistered)
+        }
+        print("PASS Mac login item approval, withdrawal, external changes and refusals")
+    }
+
     static func main() throws {
         defer { isolatedDefaults().removePersistentDomain(forName: suiteName) }
+        try loginItems()
         let p = Replay()
         let switches = p.switches()
         let taps = p.hotkeys()

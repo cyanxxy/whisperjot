@@ -6,7 +6,7 @@ requires XcodeGen. The Windows tests exercise portable Core on .NET 10.
 
 ```bash
 python3 verification/startup/probe.py
-./macos/scripts/test.sh --filter StartupVerificationTests
+./macos/scripts/test.sh --filter 'StartupVerificationTests|OnboardingPolicyTests|AccessibilityTrustTests'
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
   --filter-class '*StartupVerificationTests' --minimum-expected-tests 7)
 ```
@@ -73,7 +73,11 @@ destination precedence, old-domain disposition and a repeated launch.
 [FormattingSettingsMigration](../../macos/JotCore/Sources/Support/FormattingSettingsMigration.swift)
 performs several separate writes. [MigrationProbe.swift](MigrationProbe.swift)
 saves the preference state after each write, then reruns the migration from
-that state. Seven of 49 prefixes disagreed with uninterrupted completion.
+that state. Originally, seven of 49 prefixes disagreed with uninterrupted completion.
+The current migration saves the cleanup decision before removing either
+input and resumes cleanup on restart. All 79 new prefixes agree. This
+models a persisted prefix, without assuming that UserDefaults guarantees
+the order of physical writes. The original cases were as follows.
 
 - A user who deliberately chose verbatim has the old option removed
   before the completion flag is written. Restarting there selects smart
@@ -91,7 +95,10 @@ four and both completion-flag states. Every later choice survived a rerun.
 
 The probe checks [project.yml](../../macos/project.yml) through XcodeGen
 and the generated [Info.plist](../../macos/App/Info.plist). Both must
-disable automatic checks by default. Source builds must have empty feed
+include the same nonempty microphone purpose string and disable automatic
+checks by default. Release builds enable the hardened
+runtime and disable Xcode’s injection of base entitlements to keep
+debugger access out of local packages. Source builds must have empty feed
 and public-key settings. The probe compiles the unchanged
 [AppUpdater](../../macos/App/Sources/AppUpdater.swift) with the actual
 UpdateFeed and a [Sparkle test double](Sparkle.swift). It runs five bundle
@@ -109,8 +116,24 @@ The Swift suite explores the 80 reachable onboarding states to a fixed
 point. Each includes the current screen, Back stack, selected key and
 Globe conflict. It checks ordered progress, Back navigation, optional
 screen visibility and the resume stack. It also checks 144 readiness
-combinations and all eight saved steps per combination. This covers the
-policy layer, without driving real permission dialogs or SwiftUI.
+combinations and all eight saved steps on both new and returning installs.
+
+For each readiness combination, the tests compare the shortcut gate,
+the practice blocker and the recommended repair. Separate cases cover
+returning directly to practice or review after a repair, ignoring a stale
+Continue action, restoring a saved provider and checking the destination
+and contents of a practice dictation. The permission guide tests simulate
+macOS 26, 27.0–27.2 and 27.3 with both limited and full grants.
+
+[SetupProbe.swift](SetupProbe.swift) compiles the release startup decision,
+Finder reopen handler and setup policy with isolated preferences and a
+temporary bundle directory. An inherited completion flag gets one Welcome
+screen. Reopening the same copy stays quiet. A replacement with the same
+build number gets Welcome again, while a different build is treated as an
+update. This relies on the filesystem assigning a different directory
+number to a replacement. A move of the original directory preserves it.
+The probe also checks resumption, deferral and the menu action wiring.
+It does not drive real permission dialogs, Installer or SwiftUI.
 
 ## Windows settings concurrency
 

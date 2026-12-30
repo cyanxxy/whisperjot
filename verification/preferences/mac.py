@@ -22,6 +22,9 @@ def source():
              + store[store.index('    public var audioRetentionDays:'):])
     store = once(store, "UserDefaults { .standard }", "UserDefaults { isolatedDefaults() }")
     ui = (APP / "DesignSystem/SharedControls.swift").read_text()
+    login = between(ui, "@MainActor\n@Observable\nfinal class LoginItem", "/// Multiline caption")
+    if "import ServiceManagement" in login or "import ServiceManagement" in (HERE / "Preferences.swift").read_text():
+        raise ValueError("the login item replay must use the local spy")
     ui = (between(ui, "@MainActor\n@Observable\nfinal class ObservableSettings", "    var liveTranscription: Bool")
           + block(ui, "    var audioRetentionDays:") + "\n"
           + between(ui, "    var parakeetVocabularyBoosting:", "    var ggufModelID:") + "}\n")
@@ -35,7 +38,7 @@ def source():
     meta = (CORE / "HistoryStore/SessionMeta.swift").read_text()
     meta = once(meta, between(meta, "    /// Whether a background retry may send", "    /// What the shape of this file"), "")
     policy = (CORE / "HistoryStore/RetentionPolicy.swift").read_text().split("extension HistoryStore {")[0]
-    return (store + ui + meta + policy + (HERE / "Preferences.swift").read_text()
+    return (store + ui + login + meta + policy + (HERE / "Preferences.swift").read_text()
             .replace("/* controller */", controller))
 
 

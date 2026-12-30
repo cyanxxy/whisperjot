@@ -166,6 +166,7 @@ swift_filter+='|TranscriptDiffTests|LocalTranscriptHygieneTests|ReplacementEngin
 swift_filter+='|GGUFDownloaderTests|GGUFHeaderTests|ModelDownloadsTests'
 swift_filter+='|AudioLimitsTests|MetaTranscriptionTests|TranscriptionEngineTests|InteractionContinuationTests|TranscriptionConfigTests'
 swift_filter+='|GeminiVocabularyFallbackTests|EmptyTranscriptSecondChanceTests|SpokenLanguagesTests|ScreenVocabularyTests'
+swift_filter+='|MicrophoneCheckTests|AudioInputDevicesTests'
 swift_filter+='|TimeoutPolicyTests|AudioMeteringTests|CaptureLifecycleTests|WarmGraphCheckTests|FirstBufferWatchdogTests'
 python3 verification/hotkeys.py --mac > "$traces/mac-keys" || result=1
 JOT_HOTKEY_CASES="$traces/mac-keys" JOT_VERIFY=1 ./macos/scripts/test.sh --filter "$swift_filter" || result=1

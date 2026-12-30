@@ -53,7 +53,7 @@ def schedules(count, decisions):
             if step == 3:
                 continue
             next_owners = owners
-            if step == 1 and decisions[mask, i] == "register":
+            if step == 1 and decisions[mask, i, int(bool(owners))] == "register":
                 next_owners = owners | {i}
             visit(phases[:i] + [step + 1] + phases[i + 1:], next_owners)
 
@@ -75,11 +75,11 @@ if __name__ == "__main__":
         decisions = {}
         for line in result.stdout.splitlines():
             if line.startswith("decision "):
-                _, mask, pid, verdict = line.split()
-                decisions[int(mask), int(pid)] = verdict
+                _, mask, pid, occupied, verdict = line.split()
+                decisions[int(mask), int(pid), int(occupied)] = verdict
             else:
                 print(line)
-        if len(decisions) != 12:
+        if len(decisions) != 24:
             raise RuntimeError("Missing Mac admission decisions")
         missed = []
         for n, expected in [(1, 1), (2, 20), (3, 1680)]:

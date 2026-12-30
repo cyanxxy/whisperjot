@@ -17,7 +17,6 @@ import SwiftUI
 // Inert settings feed the real menu projection and failure copy. Never
 // inspect the host's accessibility grant, keychain, or microphone.
 public enum AccessibilityTrust {
-    public enum Repair { case typing, microphone }
     public enum Grant { case none, someApps, allApps }
     static let paneName = "Accessibility"
 }
@@ -29,6 +28,7 @@ struct SettingsStore {
         var displayName: String { "Fixture" }
     }
     let transcriptionProvider = Provider.gemini
+    var onboardingProvider: Provider? { transcriptionProvider }
     let hasTranscriptionKey = true
     struct Key { let displayName = "Fn" }
     let hotkeyKey = Key()

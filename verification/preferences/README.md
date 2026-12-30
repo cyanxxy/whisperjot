@@ -9,6 +9,18 @@ The Windows credential probe runs the key presence check used by Privacy
 and Transcription with a simulated unavailable logon session. It checks the
 missing and present cases after access returns. It uses no real credentials.
 
+## Mac settings recheck for 0.3.0
+
+The Mac probe now compiles the login-item wrapper against a local
+Service Management spy. It checks pending approval, withdrawal, duplicate
+registration, external status changes and refused operations. It never
+registers a login item on the test Mac.
+
+The Mac results below for retention and the pending tap describe the original
+reproductions. On the current Mac code, all 60 delayed sweeps used the
+current retention choice and no pending tap locked after changing the key
+or turning double-tap off. The Windows findings are separate.
+
 ## An old sweep can delete newer audio
 
 1. Choose **Never**. Leave the resulting audio cleanup task queued.

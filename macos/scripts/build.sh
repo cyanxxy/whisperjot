@@ -48,6 +48,7 @@ xcodegen generate
 # ARCHS on the command line, not only in project.yml: a setting there applies
 # to Jot.xcodeproj, while JotCore builds as its own project in the graph and
 # would still compile an x86_64 slice that nothing links.
+./scripts/build-tinyasr.sh --check || true
 exec env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
   xcodebuild build \
     -project Jot.xcodeproj \

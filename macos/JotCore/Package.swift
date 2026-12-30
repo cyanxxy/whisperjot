@@ -28,12 +28,13 @@ import PackageDescription
 // GGUF engine compiles behind `JOT_GGUF`. Without it everything else builds
 // and every test runs; with it, one more transcription service appears.
 let ggufFramework = "../build/TranscribeCpp.xcframework"
-let hasGGUF = FileManager.default.fileExists(
-    atPath: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .appendingPathComponent(ggufFramework)
-        .standardizedFileURL.path
-)
+// TinyASR is a separate Rust static library. Neither engine needs the other.
+let tinyASRFramework = "../build/TinyASR.xcframework"
+let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let hasGGUF = FileManager.default.fileExists(atPath: root.appendingPathComponent(ggufFramework).standardizedFileURL.path)
+let hasTinyASR = FileManager.default.fileExists(atPath: root.appendingPathComponent(tinyASRFramework).standardizedFileURL.path)
+let nativeSettings: [SwiftSetting] = (hasGGUF ? [.define("JOT_GGUF")] : [])
+    + (hasTinyASR ? [.define("JOT_TINYASR")] : [])
 
 // Tools 6.0 puts both targets in the Swift 6 language mode, which is the point:
 // data-race safety is checked, not advisory. See AudioCaptureEngine for the one
@@ -62,9 +63,10 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
                 "Sauce",
                 .product(name: "FluidAudio", package: "FluidAudio"),
-            ] + (hasGGUF ? [Target.Dependency.target(name: "CTranscribe")] : []),
+            ] + (hasGGUF ? [Target.Dependency.target(name: "CTranscribe")] : [])
+                + (hasTinyASR ? [Target.Dependency.target(name: "CTinyASR")] : []),
             path: "Sources",
-            swiftSettings: hasGGUF ? [.define("JOT_GGUF")] : [],
+            swiftSettings: nativeSettings,
             linkerSettings: hasGGUF
                 ? [
                     .linkedLibrary("c++"),
@@ -79,7 +81,8 @@ let package = Package(
             name: "JotCoreTests",
             dependencies: ["JotCore"],
             path: "Tests",
-            swiftSettings: hasGGUF ? [.define("JOT_GGUF")] : []
+            swiftSettings: nativeSettings
         ),
     ] + (hasGGUF ? [Target.binaryTarget(name: "CTranscribe", path: ggufFramework)] : [])
+        + (hasTinyASR ? [Target.binaryTarget(name: "CTinyASR", path: tinyASRFramework)] : [])
 )

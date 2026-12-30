@@ -46,6 +46,7 @@ if { [ -n "$FEED_URL" ] && [ -z "$UPDATE_KEY" ]; } || { [ -z "$FEED_URL" ] && [ 
 fi
 
 # Whatever framework is in build/ goes into the app, so a stale one would ship.
+./scripts/build-tinyasr.sh --check || { echo "error: rebuild TinyASR before releasing." >&2; exit 1; }
 ./scripts/build-transcribe.sh --check || { echo "error: not releasing with that engine." >&2; exit 1; }
 
 echo "▸ Generating project"

@@ -19,5 +19,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/build-transcribe.sh --check || true # said, not fatal: only the opt-in probes run a model
+./scripts/build-tinyasr.sh --check || true
 exec env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
   swift test --package-path JotCore "$@"

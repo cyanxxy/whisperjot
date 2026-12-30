@@ -136,6 +136,9 @@ if ! ./scripts/build-transcribe.sh --check; then
   echo "▸ Rebuilding the GGUF engine"
   ./scripts/build-transcribe.sh
 fi
+if ! ./scripts/build-tinyasr.sh --check; then
+  ./scripts/build-tinyasr.sh
+fi
 
 echo "▸ Building (Release)"
 xcodegen generate --quiet

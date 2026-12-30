@@ -107,6 +107,15 @@ The table of which model suits which language, the GPU-health rules and the
 speech detector's thresholds follow [Hex](https://github.com/anomalyco/hex)
 (MIT, Copyright (c) 2026 Christopher Langton).
 
+## Telegram TinyASR on macOS
+
+The [TinyASR runtime](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
+and [INT4 language packs](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239)
+use the Apache License 2.0. The optional download includes [Silero VAD](https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE)
+(MIT, © 2020–present Silero Team). The authors credit ESPnet YODAS v3
+and kotib.ai for collaboration on the Uzbek model. The Mac app includes
+[the license texts and attribution](macos/App/Resources/TinyASR-Licenses.txt).
+
 ## Trademarks
 
 "Google", the Google logo, the Gemini spark, and related marks are trademarks of

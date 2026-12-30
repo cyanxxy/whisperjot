@@ -100,6 +100,8 @@ targets:
       - path: App/Resources/Fonts
         type: folder
         buildPhase: resources
+      - path: App/Resources/TinyASR-Licenses.txt
+        buildPhase: resources
       - path: App/Resources/Sounds
         type: folder
         buildPhase: resources

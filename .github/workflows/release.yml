@@ -114,6 +114,9 @@ jobs:
             echo "::error::Release tag and Mac version differ."
             exit 1
           fi
+          # Rustup profiles and TinyASR Cargo.toml, checked 2026-12-30.
+          rustup toolchain install 1.96.0 --profile minimal
+          ./macos/scripts/build-tinyasr.sh
           ./scripts/test.sh macos
 
       - name: Import Developer ID certificates

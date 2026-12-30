@@ -84,9 +84,14 @@ and accept the agreement. Nothing below can be issued until that is done.
 
 ## Local release build
 
-From the repository root, include the pinned GGUF runtime in the download.
+From the repository root, include both pinned native decoders. TinyASR
+uses Rust 1.96.0 and exports only its C interface to avoid symbol conflicts
+with FluidAudio. No speech models are packaged. The Mac release job builds
+it before loading signing credentials.
 
 ```bash
+rustup toolchain install 1.96.0 --profile minimal
+./macos/scripts/build-tinyasr.sh
 ./macos/scripts/build-transcribe.sh
 ./macos/scripts/release.sh
 ```

@@ -657,6 +657,21 @@
       "contextBefore" : "",
       "expect" : [
         {
+          "kind" : "spelling",
+          "right" : "Mansour",
+          "wrong" : "Mansur"
+        }
+      ],
+      "explicit" : false,
+      "inserted" : "ask Mansur about mansur today",
+      "name" : "same spelling key twice",
+      "window" : "ask Mansour about Mansour today"
+    },
+    {
+      "clipped" : false,
+      "contextBefore" : "",
+      "expect" : [
+        {
           "kind" : "casing",
           "right" : "Kubernetes",
           "wrong" : "kubernetes"
@@ -807,6 +822,79 @@
               "kind" : "spelling",
               "right" : "Ammaar",
               "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        }
+      ]
+    },
+    {
+      "name" : "one credit per key per observation",
+      "steps" : [
+        {
+          "action" : "record",
+          "at" : 0,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "Amar"
+            },
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+
+          ],
+          "expectPending" : 1
+        },
+        {
+          "action" : "record",
+          "at" : 60,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            },
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "Amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectPending" : 0
+        },
+        {
+          "action" : "explicit",
+          "at" : 120,
+          "corrections" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "Amar"
+            },
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "amar"
+            }
+          ],
+          "expectLearned" : [
+            {
+              "kind" : "spelling",
+              "right" : "Ammaar",
+              "wrong" : "Amar"
             }
           ],
           "expectPending" : 0

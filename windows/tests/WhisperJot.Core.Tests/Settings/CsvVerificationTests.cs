@@ -35,7 +35,8 @@ internal static class Interchange
         using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "rows.json")));
         var entries = doc.RootElement.EnumerateArray().Select(row => new DictionaryEntry(
             Guid.NewGuid(), row[0].GetString()!, row[1].GetString(), row[3].GetString() == "on",
-            DateTimeOffset.UnixEpoch, DictionarySource.Manual, row[2].GetString() == "on",
+            DateTimeOffset.UnixEpoch, row[6].GetString() == "on" ? DictionarySource.Auto : DictionarySource.Manual,
+            row[2].GetString() == "on",
             row[4].GetString() == "on", row[5].GetString() == "on")).ToArray();
         Assert.Equal(820, entries.Length);
         return entries;
@@ -64,7 +65,7 @@ public sealed class CsvVerificationTests
     [Theory(Explicit = true)]
     [InlineData("windows")]
     [InlineData("swift")]
-    public void Exported_rows_keep_their_six_fields(string source)
+    public void Exported_rows_keep_their_seven_fields(string source)
     {
         var csv = Interchange.Read(Path.Combine(Interchange.Folder, source + "-terms.csv"));
         using var temp = new TempLayout();
@@ -79,8 +80,8 @@ public sealed class CsvVerificationTests
         Assert.Equal(Interchange.Corpus().Select(Fields), reopened.Entries.Select(Fields));
     }
 
-    private static (string, string?, bool?, bool, bool, bool) Fields(DictionaryEntry e) =>
-        (e.Term, e.Misspelling, e.EnforceCasing, e.Starred, e.HasLearnedMisspelling, e.CasingIsChosen);
+    private static (string, string?, bool?, bool, bool, bool, bool) Fields(DictionaryEntry e) =>
+        (e.Term, e.Misspelling, e.EnforceCasing, e.Starred, e.HasLearnedMisspelling, e.CasingIsChosen, e.Source == DictionarySource.Auto);
 
     [Fact(Explicit = true)]
     public void Distinct_Swift_keys_survive_import()
@@ -90,6 +91,7 @@ public sealed class CsvVerificationTests
         var result = store.ImportCsv(Interchange.Read(Path.Combine(Interchange.Folder, "swift-keys.csv")));
         Assert.Equal(new DictionaryImportResult(2, 0), result);
         Assert.Equal(["σ", "ς"], store.Entries.Select(e => e.Term));
+        Assert.Equal(["First", "Second"], store.Entries.Select(e => e.Misspelling));
     }
 
     [Fact(Explicit = true)]

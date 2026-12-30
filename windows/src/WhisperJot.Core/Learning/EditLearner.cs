@@ -178,7 +178,7 @@ public sealed class EditLearner
             atEndOfText: !windowIsClipped,
             explicitFix: explicitFix));
 
-        var unique = found.Distinct().ToList();
+        var unique = UniqueCorrections(found).ToList();
         return unique.Count > MaxCorrectionsPerCheck ? [] : unique;
     }
 
@@ -501,6 +501,19 @@ public sealed class EditLearner
 
     // MARK: - Evidence
 
+    // Keep the first occurrence even when a caller supplies a batch directly.
+    private static IEnumerable<LearnedCorrection> UniqueCorrections(IEnumerable<LearnedCorrection> corrections)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var correction in corrections)
+        {
+            if (seen.Add(correction.EvidenceKey))
+            {
+                yield return correction;
+            }
+        }
+    }
+
     /// <summary>
     /// Folds this check's corrections into the evidence and returns the ones
     /// that crossed their threshold: one sighting for a casing fix, two for a
@@ -513,7 +526,7 @@ public sealed class EditLearner
         ArgumentNullException.ThrowIfNull(evidence);
         evidence.Expire(now);
         var learned = new List<LearnedCorrection>();
-        foreach (var correction in corrections.Where(c => !evidence.IsDeclined(c.Right)))
+        foreach (var correction in UniqueCorrections(corrections).Where(c => !evidence.IsDeclined(c.Right)))
         {
             var count = evidence.Bump(correction, now);
             var threshold = correction.Kind == LearnedCorrectionKind.Casing ? 1 : 2;
@@ -535,7 +548,7 @@ public sealed class EditLearner
     {
         ArgumentNullException.ThrowIfNull(corrections);
         ArgumentNullException.ThrowIfNull(evidence);
-        var accepted = corrections.Where(c => !evidence.IsDeclined(c.Right)).ToList();
+        var accepted = UniqueCorrections(corrections).Where(c => !evidence.IsDeclined(c.Right)).ToList();
         accepted.ForEach(evidence.Clear);
         return accepted;
     }

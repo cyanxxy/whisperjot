@@ -6,42 +6,34 @@ The checks below separate pending evidence, skipped words and the
 Dictionary itself. They use temporary stores, injected dates and
 synthetic text.
 
-## A skipped word returns after 200 other removals
+## Refusals survive later removals
 
-1. Correct `Mansur` to `Mansour` in History and press Undo.
-2. Remove 199 other distinct learned words. Both apps still remember
-   the first refusal. The next correction of that word is ignored.
-3. Remove one more learned word and reopen the evidence store.
-   `Mansour` is missing from the skipped list.
-4. On the Mac, correct the same name in two new simulated field
-   observations. On Windows, correct the name in History. Both
-   Dictionaries learn it again without an Allow action.
+Undo a History correction from `Mansur` to `Mansour`, remove 200 other
+distinct learned terms and reopen the evidence store. Both apps must
+still skip `Mansour`, including in History Fix. Previously the 201st
+refusal evicted the oldest and let the name return without Allow.
 
-The [Swift evidence store](../../macos/JotCore/Sources/Learning/LearningStore.swift)
-and [C# evidence store](../../windows/src/WhisperJot.Core/Learning/LearningStore.cs)
-retain the newest 200 distinct refusals. The 201st drops the oldest.
-This conflicts with the [published Undo behavior](../../docs/PRIVACY.md)
-and the promise in the [Mac](../../macos/App/Sources/Windows/DictionaryView.swift)
-and [Windows](../../windows/src/WhisperJot.App/Pages/DictionaryPage.xaml)
-skipped-word panels. The test removes each learned entry before adding
-another. The separate 200-word cap on learned Dictionary entries never
-prevents this sequence.
+The [Swift store](../../macos/JotCore/Sources/Learning/LearningStore.swift)
+and [C# store](../../windows/src/WhisperJot.Core/Learning/LearningStore.cs)
+retain every distinct case-folded refusal in recency order. Repeating
+a refusal moves it to the end. Allow removes only that word. Allow All
+clears refusals and keeps pending sightings. Reset clears both. This
+matches the [published Undo behavior](../../docs/PRIVACY.md). The
+200-entry limit and 30-day expiry apply only to pending sightings.
+Previously evicted refusals cannot be recovered from the saved list.
 
-## Casing variants can count twice in one observation
+## One observation gives each evidence key one sighting
 
-Change both names in `ask Mansur about mansur today` to `Mansour`. The
-Mac watcher learns the spelling after one read of the edited field.
-Swapping the two capitalizations has the same effect. When both original
-names have identical casing, the first observation leaves one pending
-sighting. A second observation then learns the spelling.
+Change both names in `ask Mansur about mansur today` to `Mansour`.
+One spelling sighting remains pending until a second observation.
+Previously the diff kept both original casings and credited them to
+the same counter.
 
 [Swift](../../macos/JotCore/Sources/Learning/EditLearner.swift) and
-[C#](../../windows/src/WhisperJot.Core/Learning/EditLearner.cs) remove
-duplicate corrections by exact word pair and kind. The accumulator
-folds the wrong form to lowercase. Two pairs that differ only in the
-original casing survive the first comparison but then increment one
-counter. The oracle gives a spelling key at most one credit per
-observation, consistent with the identical-casing control.
+[C#](../../windows/src/WhisperJot.Core/Learning/EditLearner.cs) keep
+the first occurrence of each key in the diff and in directly supplied
+batches, including History Fix. The key combines the correction kind,
+lowercased original and case-sensitive replacement.
 
 The [Mac test](../../macos/JotCore/Tests/JotCoreTests/EvidenceVerificationTests.swift)
 uses the production watcher and a scripted field reader, with the
@@ -118,7 +110,7 @@ allowing all words without clearing pending evidence, and resetting
 the evidence store.
 
 [Fifteen Z3 checks](prove.py) cover expiry, the number of pending and
-discarded keys, stable rank, refusal retention, exact duplicate credit
+discarded keys, stable rank, refusal retention, folded duplicate credit
 and successful resets. Six controls require counterexamples for an early
 cutoff, premature eviction, a permanent-refusal claim under a bounded
 list, mixed-case credit, a lost deferred reset and a refused write before
@@ -139,8 +131,8 @@ detected the age change.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each of these commands from the root with
-the .NET 10 SDK on the path. The native and portable UI runs currently
-report the cases above. The Windows UI probe also runs the History and
+the .NET 10 SDK on the path. The Windows write-failure and UI probes still
+exercise the persistence issues above. The Windows UI probe also runs the History and
 Dictionary file checks.
 
 ```bash
@@ -150,7 +142,7 @@ uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 
   python -m verification.evidence.prove
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter EvidenceVerificationTests
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
-  --filter-class '*EvidenceVerificationTests' --minimum-expected-tests 7)
+  --filter-class '*EvidenceVerificationTests' --minimum-expected-tests 8)
 python3 verification/history/windows.py
 rm -f "$JOT_EVIDENCE_CASES"
 ```

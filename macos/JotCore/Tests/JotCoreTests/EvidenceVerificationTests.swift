@@ -48,8 +48,7 @@ final class EvidenceVerificationTests: XCTestCase {
         }
     }
 
-    func testRefreshingAndAllowingAtCapacity() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
+    func testRefreshingAndAllowingPreservesAllOtherRefusals() throws {
         let suite = "renew-\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         func reopen() throws -> LearningStore {
@@ -66,11 +65,11 @@ final class EvidenceVerificationTests: XCTestCase {
             let recency = (0..<200).filter { $0 != refreshed } + [refreshed, 200]
             store.decline(term: pair(200).right)
             let recent = try reopen().load()
-            XCTAssertEqual(recent.declined, recency.dropFirst().map { pair($0).right.lowercased() })
+            XCTAssertEqual(recent.declined, recency.map { pair($0).right.lowercased() })
             XCTAssertTrue(recent.isDeclined(key))
             XCTAssertTrue(store.record([pair(refreshed), pair(999)], now: base).isEmpty)
             store.allow(term: key)
-            XCTAssertFalse(try reopen().load().isDeclined(key))
+            XCTAssertEqual(try reopen().load().declined, recent.declined.filter { $0 != key.lowercased() })
             XCTAssertEqual(store.recordExplicit([pair(refreshed), pair(200)]), [pair(refreshed)])
             store.allowAll()
             XCTAssertTrue(try reopen().load().declined.isEmpty)

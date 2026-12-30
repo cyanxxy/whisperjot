@@ -276,7 +276,10 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         {
             updated = false;
             var match = entries.FirstOrDefault(e => e.Id == id);
-            if (match is null || entries.Any(e => e.Id != id && SameTerm(e.Term, trimmed)))
+            // Backup aliases can compare equal here. Editing just the
+            // correction doesn't need to claim the term again.
+            if (match is null || (!string.Equals(match.Term, trimmed, StringComparison.Ordinal)
+                && entries.Any(e => e.Id != id && SameTerm(e.Term, trimmed))))
             {
                 return entries;
             }
@@ -604,20 +607,21 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
 
     // MARK: - CSV (data portability)
 
+    private const string LegacyHeader = "term,misspelling,casing,starred,learned,casing_chosen";
+    private const string BackupHeader = LegacyHeader + ",term_learned";
+
     /// <summary>
-    /// Every entry as <c>term,misspelling,casing,starred,learned,casing_chosen</c> CSV with RFC 4180 quoting.
-    /// <c>casing</c> is on, off, or empty for an entry that never said, so a toggle
-    /// survives export and re-import; <c>starred</c>, <c>learned</c> (the misspelling
-    /// is a guess) and <c>casing_chosen</c> are on or empty. A file without these
-    /// columns still imports.
+    /// Write effective casing because a blank cell asks for today's default.
+    /// A learned wrong form can belong to a user term, so term ownership
+    /// needs its own flag.
     /// </summary>
     public string ExportCsv()
     {
-        var lines = new List<string> { "term,misspelling,casing,starred,learned,casing_chosen" };
+        var lines = new List<string> { BackupHeader };
         foreach (var entry in Entries)
         {
-            var casing = entry.EnforceCasing switch { true => "on", false => "off", null => "" };
-            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\",{casing},{On(entry.Starred)},{On(entry.HasLearnedMisspelling)},{On(entry.CasingIsChosen)}");
+            var casing = entry.EnforcesCasing ? "on" : "off";
+            lines.Add($"\"{Quote(entry.Term)}\",\"{Quote(entry.Misspelling ?? "")}\",{casing},{On(entry.Starred)},{On(entry.HasLearnedMisspelling)},{On(entry.CasingIsChosen)},{On(entry.Source == DictionarySource.Auto)}");
         }
         return string.Join('\n', lines);
 
@@ -675,10 +679,18 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
         var separator = records.Count > 0 && ParseCsvLine(records[0], '\t').Count > 1 ? '\t' : ',';
         // Only drop the first line when its first cell is exactly a header
         // word: a prefix test would eat a real first entry like "terminal".
-        if (records.Count > 0 && ParseCsvLine(records[0], separator) is [var firstCell, ..]
-            && HeaderWords.Contains(firstCell))
+        var hasOwnership = false;
+        var isBackup = false;
+        if (records.Count > 0)
         {
-            records.RemoveAt(0);
+            var header = ParseCsvLine(records[0], separator);
+            if (HeaderWords.Contains(header[0]))
+            {
+                records.RemoveAt(0);
+                var names = string.Join(',', header);
+                hasOwnership = header.Count == 7 && names.Equals(BackupHeader, StringComparison.OrdinalIgnoreCase);
+                isBackup = hasOwnership || (header.Count == 6 && names.Equals(LegacyHeader, StringComparison.OrdinalIgnoreCase));
+            }
         }
         var imported = 0;
         var leftOut = 0;
@@ -687,12 +699,22 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
             imported = 0;
             leftOut = 0;
             var current = entries.ToList();
-            var seen = new HashSet<string>(current.Select(e => e.Term), StringComparer.OrdinalIgnoreCase);
+            // Check both folds in backups: σ and ς share uppercase, K and K
+            // share lowercase. Ordinary files keep the native comparison.
+            var ordinary = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var backup = new HashSet<(string Lower, string Upper)>();
+            bool Remember(string term) => isBackup
+                ? backup.Add((TextElements.Lowercased(term), term.ToUpperInvariant()))
+                : ordinary.Add(term);
+            foreach (var entry in current)
+            {
+                Remember(entry.Term);
+            }
             foreach (var record in records)
             {
                 var columns = ParseCsvLine(record, separator);
                 var term = columns[0].Trim();
-                if (!IsValidLength(term) || !seen.Add(term))
+                if (!IsValidLength(term) || !Remember(term))
                 {
                     continue;
                 }
@@ -704,7 +726,8 @@ public sealed class DictionaryStore : IDictionarySource, IDisposable
                 var misspelling = columns.Count > 1 ? UsableMisspelling(columns[1], term) : null;
                 var casing = (columns.Count > 2 ? ParseSwitch(columns[2]) : null) ?? DictionaryEntry.DefaultEnforcesCasing(term);
                 bool IsOn(int column) => columns.Count > column && ParseSwitch(columns[column]) == true;
-                current.Add(NewEntry(term, misspelling, DictionarySource.Csv, casing) with
+                var source = hasOwnership && IsOn(6) ? DictionarySource.Auto : DictionarySource.Csv;
+                current.Add(NewEntry(term, misspelling, source, casing) with
                 {
                     Starred = IsOn(3),
                     MisspellingIsLearned = misspelling is not null && IsOn(4),

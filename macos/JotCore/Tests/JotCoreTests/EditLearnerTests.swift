@@ -306,6 +306,17 @@ final class EditLearnerTests: XCTestCase {
         XCTAssertEqual(second.map(\.right), ["Ammaar"])
     }
 
+    func testBatchCreditsEachEvidenceKeyOnceAndKeepsFirstSpelling() {
+        let first = LearnedCorrection(wrong: "Amar", right: "Ammaar", kind: .spelling)
+        let other = LearnedCorrection(wrong: "amar", right: "Ammaar", kind: .spelling)
+        var evidence = LearningEvidence()
+        XCTAssertEqual(EditLearner.accumulate([first, other], into: &evidence), [])
+        XCTAssertEqual(evidence.pending.map(\.correction), [first])
+        XCTAssertEqual(EditLearner.accumulate([other, first], into: &evidence), [other])
+        XCTAssertTrue(evidence.pending.isEmpty)
+        XCTAssertEqual(EditLearner.acceptExplicit([first, other], into: &evidence), [first])
+    }
+
     func testDeclinedTermIsNeverRelearned() {
         var evidence = LearningEvidence()
         let fix = LearnedCorrection(wrong: "kubernetes", right: "Kubernetes", kind: .casing)

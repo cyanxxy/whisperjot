@@ -111,6 +111,37 @@ final class DictionaryCasingTests: XCTestCase {
         XCTAssertEqual(store.entries().first?.enforceCasing, true)
     }
 
+    func testBackupKeepsLegacyCasingAndLearnedTermOwnership() throws {
+        store.save([DictionaryEntry(term: "Silver Birch"), DictionaryEntry(term: "iPhone")])
+        let first = try XCTUnwrap(store.addLearned(term: "Apollo", wrongForm: "Atlas", enforceCasing: false))
+        XCTAssertNotNil(store.addLearned(term: "Atlas", enforceCasing: false))
+        store.toggleStar(id: first.id)
+        let csv = store.exportCSV()
+        store.save([])
+        XCTAssertEqual(store.importCSV(csv, isOrdinaryWord: { _ in false }).imported, 4)
+        XCTAssertEqual(corrected("silver birch iphone Atlas"), "silver birch iPhone Apollo")
+        XCTAssertEqual(store.entries().map(\.source), [.csv, .csv, .auto, .auto])
+        XCTAssertEqual(store.importCSV(csv).imported, 0)
+    }
+
+    func testRestoredAliasesAllowIndependentCorrectionsButCannotBeRenamedOntoEachOther() throws {
+        let csv = "term,misspelling,casing,starred,learned,casing_chosen\nÅ,First,,,,\nA\u{30A},Second,,,,"
+        XCTAssertEqual(store.importCSV(csv).imported, 2)
+        let first = try XCTUnwrap(store.entries().first)
+        let second = try XCTUnwrap(store.entries().last)
+        XCTAssertTrue(store.update(id: first.id, term: first.term, misspelling: "one"))
+        XCTAssertTrue(store.update(id: second.id, term: second.term, misspelling: "two"))
+        XCTAssertFalse(store.update(id: first.id, term: second.term, misspelling: "merged"))
+        XCTAssertEqual(store.entries().map(\.misspelling), ["one", "two"])
+    }
+
+    func testOrdinaryCSVKeepsNativeDuplicatesAndIgnoresUnrelatedColumns() {
+        let csv = "term,misspelling,casing,starred,learned,casing_chosen,other\nÅ,First,,,,,on\nA\u{30A},Second"
+        XCTAssertEqual(store.importCSV(csv).imported, 1)
+        XCTAssertEqual(store.entries().first?.source, .csv)
+        XCTAssertEqual(store.entries().first?.misspelling, "First")
+    }
+
     /// Only 100 terms reach a service as vocabulary; correction has no cap,
     /// so a term the request never carried is still written right.
     func testATermPastTheVocabularyCutIsStillCorrected() {

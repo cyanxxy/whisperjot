@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 import sys
 
-HEADER = ["term", "misspelling", "casing", "starred", "learned", "casing_chosen"]
+LEGACY_HEADER = ["term", "misspelling", "casing", "starred", "learned", "casing_chosen"]
+HEADER = LEGACY_HEADER + ["term_learned"]
 ALPHABET = ["a", ",", '"', "\t", "\r", "\n", "é", "界", "👩‍💻"]
 
 
@@ -22,7 +23,8 @@ def corpus():
             term = "P" + "".join(middle) + "Z"
             heard = f'heard "{i}", café'
             rows.append([term, heard, "on" if i & 1 else "off",
-                         *["on" if i & bit else "" for bit in (2, 4, 8)]])
+                         *["on" if i & bit else "" for bit in (2, 4, 8)],
+                         "on" if i & 4 and i & 16 else ""])
     return rows
 
 
@@ -33,7 +35,7 @@ def generate(folder):
     for delimiter, name in ((",", "comma"), ("\t", "tab")):
         for i, ending in enumerate(("\r", "\n", "\r\n")):
             for enc in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be", "cp1252"):
-                text = delimiter.join(HEADER) + ending + ending.join(
+                text = delimiter.join(LEGACY_HEADER) + ending + ending.join(
                     delimiter.join(['"Zoë' + ch + 'River"', '"zoe, ""here"""', 'True', 'on', '', 'true'])
                     for ch in [",", "\t", "\r\n", '""C""'])
                 prefix = "\ufeff" if enc.startswith("utf-16") else ""
@@ -53,7 +55,7 @@ def generate(folder):
 def check(folder):
     failures = []
     for platform, keys in [("swift", ["σ", "ς"]), ("windows", ["Ångstrom", "A\u030Angstrom"])]:
-        key_rows = [[key, heard, "off", "", "", ""] for key, heard in zip(keys, ("First", "Second"))]
+        key_rows = [[key, heard, "off", "", "", "", ""] for key, heard in zip(keys, ("First", "Second"))]
         for name, expected in [("terms", corpus()), ("keys", key_rows)]:
             path = folder / f"{platform}-{name}.csv"
             try:
@@ -63,7 +65,7 @@ def check(folder):
                 failures.append(f"{path.name} could not be read ({error})")
                 continue
             if rows != [HEADER, *expected]:
-                failures.append(f"{path.name} changed the six exported columns")
+                failures.append(f"{path.name} changed the seven exported columns")
             else:
                 print(f"PASS independent parser: {path.name}, {len(expected)} entries")
     if failures:

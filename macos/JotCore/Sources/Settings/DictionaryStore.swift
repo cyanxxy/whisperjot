@@ -197,7 +197,10 @@ public struct DictionaryStore: Sendable {
         guard (1...60).contains(trimmed.count) else { return false }
         var current = entries()
         guard let index = current.firstIndex(where: { $0.id == id }) else { return false }
-        guard !current.contains(where: { $0.id != id && $0.term.lowercased() == trimmed.lowercased() }) else {
+        // A restored alias may compare equal to another term on this OS.
+        // Only a rename needs to claim a new spelling.
+        if !current[index].term.utf8.elementsEqual(trimmed.utf8),
+           current.contains(where: { $0.id != id && $0.term.lowercased() == trimmed.lowercased() }) {
             return false
         }
         let cleanMisspelling = Self.usableMisspelling(misspelling, for: trimmed)
@@ -485,17 +488,20 @@ public struct DictionaryStore: Sendable {
 
     // MARK: - CSV (data portability)
 
-    /// `casing` is "on", "off", or empty for an entry that never said —
-    /// so a toggle survives an export and re-import; `starred`, `learned` (the
-    /// misspelling is a guess) and `casing_chosen` are "on" or empty. An older
-    /// file without these columns still imports.
+    private static let legacyHeader = ["term", "misspelling", "casing", "starred", "learned", "casing_chosen"]
+    private static let backupHeader = legacyHeader + ["term_learned"]
+
+    /// Write the effective casing even for older entries. A blank cell asks
+    /// the importer to choose today's default. A learned wrong form can also
+    /// belong to a user term, so term ownership needs its own flag.
     public func exportCSV() -> String {
-        var lines = ["term,misspelling,casing,starred,learned,casing_chosen"]
+        var lines = [Self.backupHeader.joined(separator: ",")]
         for entry in entries() {
             let term = entry.term.replacingOccurrences(of: "\"", with: "\"\"")
             let misspelling = (entry.misspelling ?? "").replacingOccurrences(of: "\"", with: "\"\"")
-            let casing = entry.enforceCasing.map { $0 ? "on" : "off" } ?? ""
-            let flags = [entry.starred, entry.hasLearnedMisspelling, entry.casingIsChosen].map { $0 ? "on" : "" }
+            let casing = entry.enforcesCasing ? "on" : "off"
+            let flags = [entry.starred, entry.hasLearnedMisspelling, entry.casingIsChosen, entry.source == .auto]
+                .map { $0 ? "on" : "" }
             lines.append("\"\(term)\",\"\(misspelling)\",\(casing),\(flags.joined(separator: ","))")
         }
         return lines.joined(separator: "\n")
@@ -570,22 +576,33 @@ public struct DictionaryStore: Sendable {
         // Only drop the first line when its first CELL is exactly a header word —
         // hasPrefix("term") would eat a real first entry like "terminal" from a
         // headerless file (audit L30 + settings live-audit).
-        if let first = lines.first {
-            let firstCell = parseCSVLine(first, separator: separator).first?.lowercased() ?? ""
-            if ["term", "word", "phrase"].contains(firstCell) {
-                lines.removeFirst()
-            }
+        let header = lines.first.map { parseCSVLine($0, separator: separator).map { $0.lowercased() } } ?? []
+        if let first = header.first, ["term", "word", "phrase"].contains(first) {
+            lines.removeFirst()
+        }
+        let hasOwnership = header == Self.backupHeader
+        let isBackup = hasOwnership || header == Self.legacyHeader
+        // Windows can store both composed and decomposed spellings. Keep
+        // their separate corrections in backups, even across import pages.
+        // Check both folds: σ and ς share uppercase, K and K share lowercase.
+        enum Key: Hashable {
+            case ordinary(String)
+            case backup(lower: [UInt8], upper: [UInt8])
+        }
+        func key(_ term: String) -> Key {
+            let lower = term.lowercased()
+            return isBackup ? .backup(lower: Array(lower.utf8), upper: Array(term.uppercased().utf8)) : .ordinary(lower)
         }
         // Batch: one load + one save. Per-row add() re-decodes the whole store
         // from UserDefaults every time — O(n²) and a visible hitch at the cap.
         var current = entries()
-        var seen = Set(current.map { $0.term.lowercased() })
+        var seen = Set(current.map { key($0.term) })
         var result = ImportResult()
         for line in lines {
             let columns = parseCSVLine(line, separator: separator)
             guard let rawTerm = columns.first else { continue }
             let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (1...60).contains(term.count), seen.insert(term.lowercased()).inserted else { continue }
+            guard (1...60).contains(term.count), seen.insert(key(term)).inserted else { continue }
             guard result.imported < Self.maxImportedEntries else {
                 result.leftOut += 1
                 continue
@@ -595,7 +612,8 @@ public struct DictionaryStore: Sendable {
                 ?? DictionaryEntry.defaultEnforcesCasing(term, isOrdinaryWord: isOrdinaryWord ?? { _ in true })
             func isOn(_ column: Int) -> Bool { columns.count > column && Self.parseSwitch(columns[column]) == true }
             var entry = DictionaryEntry(
-                term: term, misspelling: misspelling, starred: isOn(3), source: .csv, enforceCasing: casing,
+                term: term, misspelling: misspelling, starred: isOn(3),
+                source: hasOwnership && isOn(6) ? .auto : .csv, enforceCasing: casing,
                 misspellingIsLearned: misspelling != nil && isOn(4)
             )
             entry.casingIsChosen = isOn(5)

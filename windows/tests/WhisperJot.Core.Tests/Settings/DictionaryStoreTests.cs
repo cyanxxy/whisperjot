@@ -14,6 +14,7 @@
 // limitations under the License.
 
 using System.Text;
+using WhisperJot.Core.Formatting;
 using WhisperJot.Core.Settings;
 using WhisperJot.Core.Tests.History;
 
@@ -271,6 +272,50 @@ public sealed class DictionaryStoreTests : IDisposable
         Assert.Equal(2, target.ImportCsv(csv).Imported);
         Assert.Equal(["Say \"hi\"", "Multi\nline"], target.Entries.Select(e => e.Term));
         Assert.Equal(["hi", null], target.Entries.Select(e => e.Misspelling));
+    }
+
+    [Fact]
+    public void Backup_keeps_legacy_casing_and_learned_term_ownership()
+    {
+        using var store = Open();
+        store.Save([new DictionaryEntry(Guid.NewGuid(), "Silver Birch", null, false, Epoch),
+                    new DictionaryEntry(Guid.NewGuid(), "iPhone", null, false, Epoch)]);
+        var first = store.AddLearned("Apollo", "Atlas", enforceCasing: false);
+        Assert.NotNull(first);
+        Assert.NotNull(store.AddLearned("Atlas", enforceCasing: false));
+        store.ToggleStar(first.Id);
+        var csv = store.ExportCsv();
+        store.Save([]);
+        Assert.Equal(new DictionaryImportResult(4, 0), store.ImportCsv(csv));
+        Assert.Equal("silver birch iPhone Apollo", ReplacementEngine.Apply(store.ReplacementRules(), "silver birch iphone Atlas"));
+        Assert.Equal([DictionarySource.Csv, DictionarySource.Csv, DictionarySource.Auto, DictionarySource.Auto],
+            store.Entries.Select(e => e.Source));
+        Assert.Equal(new DictionaryImportResult(0, 0), store.ImportCsv(csv));
+    }
+
+    [Fact]
+    public void Restored_aliases_allow_independent_corrections_but_still_reject_duplicate_renames()
+    {
+        using var store = Open();
+        const string Csv = "term,misspelling,casing,starred,learned,casing_chosen\nσ,First,,,,\nς,Second,,,,";
+        Assert.Equal(new DictionaryImportResult(2, 0), store.ImportCsv(Csv));
+        var first = store.Entries[0];
+        var second = store.Entries[1];
+        Assert.True(store.Update(first.Id, first.Term, "one"));
+        Assert.True(store.Update(second.Id, second.Term, "two"));
+        Assert.False(store.Update(first.Id, second.Term, "merged"));
+        Assert.Equal(["one", "two"], store.Entries.Select(e => e.Misspelling));
+    }
+
+    [Fact]
+    public void Ordinary_csv_keeps_native_duplicates_and_ignores_unrelated_columns()
+    {
+        using var store = Open();
+        const string Csv = "term,misspelling,casing,starred,learned,casing_chosen,other\nσ,First,,,,,on\nς,Second";
+        Assert.Equal(new DictionaryImportResult(1, 0), store.ImportCsv(Csv));
+        var entry = Assert.Single(store.Entries);
+        Assert.Equal(DictionarySource.Csv, entry.Source);
+        Assert.Equal("First", entry.Misspelling);
     }
 
     [Fact]

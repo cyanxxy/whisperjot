@@ -44,13 +44,14 @@ final class CsvVerificationTests: XCTestCase {
         XCTAssertEqual(rows.count, 820)
         return rows.map { row in
             var entry = DictionaryEntry(term: row[0], misspelling: row[1], starred: row[3] == "on",
+                                        source: row[6] == "on" ? .auto : .manual,
                                         enforceCasing: row[2] == "on", misspellingIsLearned: row[4] == "on")
             entry.casingIsChosen = row[5] == "on"
             return entry
         }
     }
 
-    func testExportsKeepAllSixFields() throws {
+    func testExportsKeepAllSevenFields() throws {
         let folder = try XCTUnwrap(directory)
         let expected = try corpus()
         store.save(expected)
@@ -71,6 +72,7 @@ final class CsvVerificationTests: XCTestCase {
                 XCTAssertEqual(saved.starred, wanted.starred)
                 XCTAssertEqual(saved.hasLearnedMisspelling, wanted.hasLearnedMisspelling)
                 XCTAssertEqual(saved.casingIsChosen, wanted.casingIsChosen)
+                XCTAssertEqual(saved.source == .auto, wanted.source == .auto)
             }
         }
     }
@@ -84,6 +86,7 @@ final class CsvVerificationTests: XCTestCase {
         let result = store.importCSV(try read(folder.appendingPathComponent("windows-keys.csv")))
         XCTAssertEqual(result.leftOut, 0)
         XCTAssertEqual(result.imported, 2)
+        XCTAssertEqual(store.entries().compactMap(\.misspelling), ["First", "Second"])
         XCTAssertEqual(store.entries().map { Data($0.term.utf8) }, ["Ångstrom", "A\u{30A}ngstrom"].map { Data($0.utf8) })
     }
 

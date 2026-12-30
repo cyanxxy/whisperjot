@@ -38,9 +38,6 @@ public sealed class LearningEvidence
     /// <summary>Bounded so a long-lived install can't grow it without limit.</summary>
     public const int MaxPending = 200;
 
-    /// <summary>The most undone terms remembered.</summary>
-    public const int MaxDeclined = 200;
-
     /// <summary>A one-off from a month ago is not repeated evidence.</summary>
     public static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
 
@@ -62,7 +59,7 @@ public sealed class LearningEvidence
     /// <summary>Sightings not yet learned.</summary>
     public IReadOnlyList<PendingCorrection> Pending => _pending;
 
-    /// <summary>Case-folded terms the user undid; never relearned.</summary>
+    /// <summary>Refusals persist until Allow, AllowAll or Reset, regardless of the pending limit.</summary>
     public IReadOnlyList<string> Declined => _declined;
 
     /// <summary>Whether the user undid <paramref name="term"/>.</summary>
@@ -80,10 +77,6 @@ public sealed class LearningEvidence
         _pending.RemoveAll(p => string.Equals(TextElements.Lowercased(p.Correction.Right), folded, StringComparison.Ordinal));
         _declined.Remove(folded);
         _declined.Add(folded);
-        if (_declined.Count > MaxDeclined)
-        {
-            _declined.RemoveRange(0, _declined.Count - MaxDeclined);
-        }
     }
 
     /// <summary>Re-allows a previously undone <paramref name="term"/> so auto-learn can learn it again.</summary>

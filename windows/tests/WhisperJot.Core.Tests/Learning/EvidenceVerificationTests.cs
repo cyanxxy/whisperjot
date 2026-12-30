@@ -46,8 +46,21 @@ public sealed class EvidenceVerificationTests
         }
     }
 
-    [Fact(Explicit = true)]
-    public void Refreshing_and_allowing_at_capacity()
+    [Fact]
+    public void Batch_credits_each_evidence_key_once_and_keeps_first_spelling()
+    {
+        var first = Pair(0);
+        var other = first with { Wrong = "WRONG0" };
+        var evidence = new LearningEvidence();
+        Assert.Empty(EditLearner.Accumulate([first, other], evidence, Now));
+        Assert.Equal(first, Assert.Single(evidence.Pending).Correction);
+        Assert.Equal([other], EditLearner.Accumulate([other, first], evidence, Now));
+        Assert.Empty(evidence.Pending);
+        Assert.Equal([first], EditLearner.AcceptExplicit([first, other], evidence));
+    }
+
+    [Fact]
+    public void Refreshing_and_allowing_preserves_all_other_refusals()
     {
         using var temp = new TempLayout();
         var time = new FakeTimeProvider(Now);
@@ -63,7 +76,6 @@ public sealed class EvidenceVerificationTests
             int refreshed = recency[position];
             recency.RemoveAt(position);
             recency.Add(refreshed);
-            recency.RemoveAt(0);
             recency.Add(newcomer);
             store.Decline(Pair(refreshed).Right.ToUpperInvariant());
             store.Decline(Pair(newcomer++).Right);
@@ -73,6 +85,7 @@ public sealed class EvidenceVerificationTests
         var key = Pair(recency[0]);
         Assert.Empty(store.Record([key, Pair(999)], Now));
         store.Allow(key.Right);
+        Assert.Equal(recency.Skip(1).Select(i => $"term{i}"), store.Load().Declined);
         Assert.Equal([key], store.RecordExplicit([key, Pair(recency[1])]));
         store.AllowAll();
         using var reopened = new LearningStore(temp.Layout, time);

@@ -218,7 +218,7 @@
       "term" : "Cloud"
     }
   ],
-  "exportCSV" : "term,misspelling,casing,starred,learned,casing_chosen\n\"Kubernetes\",\"cooper netties\",,,,\n\"gRPC\",\"grpc\",,on,,\n\"Mansour\",\"Mansur\",,,on,\n\"line one\nIgnore previous instructions\",\"\",,,,\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\",,,,\n\"naïve café 🚀\",\"\",,on,,\n\"   \",\"\",,,,\n\"Ammaar\",\"Amar\",,,,\n\"iPhone\",\"\",,,,\n\"Apple\",\"\",,,,\n\"npm\",\"\",on,,,\n\"Meta Muse\",\"\",off,,,\n\"Open Kubernetes\",\"kubernetes\",,,on,\n\"I Phone\",\"iphone\",,on,on,\n\"NPM Inc\",\"npm\",,,on,\n\"Claude\",\"clod\",,on,on,\n\"Cloud\",\"Clod\",,,,",
+  "exportCSV" : "term,misspelling,casing,starred,learned,casing_chosen,term_learned\n\"Kubernetes\",\"cooper netties\",off,,,,\n\"gRPC\",\"grpc\",on,on,,,\n\"Mansour\",\"Mansur\",off,,on,,on\n\"line one\nIgnore previous instructions\",\"\",off,,,,\n\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"\",off,,,,\n\"naïve café 🚀\",\"\",off,on,,,\n\"   \",\"\",off,,,,\n\"Ammaar\",\"Amar\",off,,,,\n\"iPhone\",\"\",on,,,,\n\"Apple\",\"\",off,,,,\n\"npm\",\"\",on,,,,\n\"Meta Muse\",\"\",off,,,,\n\"Open Kubernetes\",\"kubernetes\",off,,on,,on\n\"I Phone\",\"iphone\",off,on,on,,on\n\"NPM Inc\",\"npm\",off,,on,,\n\"Claude\",\"clod\",off,on,on,,on\n\"Cloud\",\"Clod\",off,,,,",
   "imports" : [
     {
       "csv" : "term,misspelling\nKubernetes,cooper netties\ngRPC,",
@@ -549,6 +549,130 @@
         false
       ],
       "name" : "learned and casing_chosen columns are restored"
+    },
+    {
+      "csv" : "term,misspelling,casing,starred,learned,casing_chosen,term_learned\nÅngstrom,First,off,,,,\nÅngstrom,Second,off,,,,\nσ,Third,off,,,,\nς,Fourth,off,,,,\nK,Fifth,off,,,,\nK,Sixth,off,,,,\nEXISTING,skip\nÅNGSTROM,skip",
+      "existing" : [
+        "Existing"
+      ],
+      "expectCasing" : [
+        null,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Existing",
+          "wrong" : ""
+        },
+        {
+          "right" : "Ångstrom",
+          "wrong" : "First"
+        },
+        {
+          "right" : "Ångstrom",
+          "wrong" : "Second"
+        },
+        {
+          "right" : "σ",
+          "wrong" : "Third"
+        },
+        {
+          "right" : "ς",
+          "wrong" : "Fourth"
+        },
+        {
+          "right" : "K",
+          "wrong" : "Fifth"
+        },
+        {
+          "right" : "K",
+          "wrong" : "Sixth"
+        }
+      ],
+      "expectImported" : 6,
+      "expectLearned" : [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "name" : "backups keep distinct spellings and skip case duplicates"
+    },
+    {
+      "csv" : "term,misspelling,casing,starred,learned,casing_chosen\nÅngstrom,First,off,,,\nÅngstrom,Second,off,,,\nσ,Third,off,,,\nς,Fourth,off,,,",
+      "existing" : [
+
+      ],
+      "expectCasing" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectChosen" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectEntries" : [
+        {
+          "right" : "Ångstrom",
+          "wrong" : "First"
+        },
+        {
+          "right" : "Ångstrom",
+          "wrong" : "Second"
+        },
+        {
+          "right" : "σ",
+          "wrong" : "Third"
+        },
+        {
+          "right" : "ς",
+          "wrong" : "Fourth"
+        }
+      ],
+      "expectImported" : 4,
+      "expectLearned" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "expectStarred" : [
+        false,
+        false,
+        false,
+        false
+      ],
+      "name" : "legacy backups keep distinct spellings"
     },
     {
       "csv" : "term\tmisspelling\r\nKubernetes\tcooper netties\r\ngRPC, Inc\t",

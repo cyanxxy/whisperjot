@@ -2,56 +2,36 @@
 
 A Dictionary backup should preserve what the app types. An import that
 reports success should still be there when the user reopens the app.
-Four cases violate these expectations. The first two reproduce even on
-the same platform with all rows present.
+The transfer tests cover three former sources of data loss. The Windows
+write-failure case below remains open.
 
-## A learned correction stops working
+## Learned corrections and casing
 
-1. Learn `Apollo` with `Atlas` as its misheard form. Then learn the term
-   `Atlas`. Give the first entry a star. Keep casing off for both.
-2. Apply the Dictionary to `Atlas`. Both replacement engines return
-   `Apollo`. The higher-ranked learned rule is eligible.
-3. Export both rows and import them into an empty Dictionary. Apply the
-   restored rules to `Atlas`. Both engines now return `Atlas`.
+Both exporters append `term_learned` to the six existing columns. The
+`learned` flag still describes the wrong form, which can be a guess on
+a user-owned term. An older file without term ownership imports as CSV
+entries. The original owner cannot be inferred from those files.
 
-The [Swift store](../../macos/JotCore/Sources/Settings/DictionaryStore.swift)
-and [Windows store](../../windows/src/WhisperJot.Core/Settings/DictionaryStore.cs)
-export whether a **misspelling** was learned. They do not export whether
-the **term** was learned. Import gives both terms CSV ownership. The
-spelling-rule selector now treats `Atlas` as a user-supplied term and
-protects it from the learned correction. The tests use the stores' actual
-learning and starring operations, followed by the
-[Swift](../../macos/JotCore/Sources/FormattingPipeline/ReplacementEngine.swift)
-and [C#](../../windows/src/WhisperJot.Core/Formatting/ReplacementEngine.cs)
-replacement engines. They do not simulate the edits that generated the
-original learning evidence.
+Learn `Apollo` with `Atlas` as its wrong form, learn `Atlas` separately,
+then star `Apollo`. Both replacement engines should correct `Atlas` to
+`Apollo` before and after restore. Giving the second term CSV ownership
+would protect it from that correction.
 
-## Restoring a legacy phrase changes capitalization
+Exports write the effective casing even when an older entry has no
+stored setting. This keeps `silver birch` lowercase for a legacy
+`Silver Birch` entry. Blank cells in older or hand-written files still
+request the current default.
 
-An entry for `Silver Birch` with no stored casing setting leaves
-`silver birch` alone. Its CSV casing field is blank. Both importers apply
-the new-entry default for a multiword name, so the restored Dictionary
-rewrites that input to `Silver Birch`. An explicit off setting survives.
-This example uses the stored representation for an older entry. A blank
-cell cannot distinguish an old entry from a new word without a preference.
+## Unicode spelling aliases
 
-## Two exported corrections can become one
-
-Both sources accept the following pairs via their normal Add methods.
-Each pair has separate misheard forms, `First` and `Second`. Each
-destination imports one row and reports zero rows over the limit.
-
-| Source | Exported terms | Destination behavior |
-| --- | --- | --- |
-| Windows | `Ångstrom` and `A` followed by U+030A and `ngstrom` | Swift's string equality treats the two spellings as canonically equivalent. |
-| Mac | Greek sigma `σ` and final sigma `ς` | Windows ordinal case-insensitive comparison treats them as equal. |
-
-The independent parser found both records and both corrections in each
-file. Duplicate suppression on import drops the second correction. The
-`leftOut` counter is designed for the 1,000-row cap and does not report
-these collisions. This is a portability gap between two distinct equality
-rules. The tests make no assumption that users want separate rows for all
-Unicode variants.
+Six- and seven-column Dictionary backups compare the encoded sequences
+of both lowercase and uppercase spellings. This keeps the Windows pair `Ångstrom` and
+`A` followed by U+030A and `ngstrom` separate on Mac. It also keeps the
+Mac pair `σ` and `ς` separate on Windows. The tests check both terms and
+their separate corrections, `First` and `Second`. Ordinary imports still
+use the destination's native comparison. Both editors allow a change to
+either alias’s correction while preserving its exact term. Renaming an
+entry onto a term that already exists still fails.
 
 ## Windows can confirm an import that does not persist
 
@@ -85,8 +65,9 @@ needed.
   letter, comma, quote, tab, CR, LF, an accented letter, a CJK character
   and a joined emoji. The misheard field contains punctuation. The flags
   cycle through all 16 combinations of explicit casing, star, learned
-  misspelling and user-chosen casing. All six columns and the stored order
-  survive both local and cross-platform imports in this corpus.
+  misspelling and user-chosen casing. Rows with learned misspellings include both
+  learned and user-owned terms. The checks cover all seven columns and
+  stored order in local and cross-platform imports.
 - Both stores import 30 combinations of comma or tab, CR or LF or CRLF,
   and five encodings. These are UTF-8 with and without a byte order mark,
   marked UTF-16 in both byte orders and Windows-1252. The fixtures include
@@ -123,8 +104,8 @@ Windows feedback tests also caught the smaller page size.
 ## Reproduction
 
 Run `./scripts/verify.sh` from the root. To isolate the file tests with
-the .NET 10 SDK on the path, run the commands below in order. The
-counterexamples cause nonzero test exits. Keep both sets of files until
+the .NET 10 SDK on the path, run the commands below in order. The Windows
+write-failure case still causes a nonzero test exit. Keep both sets of files until
 the independent comparison finishes.
 
 ```bash

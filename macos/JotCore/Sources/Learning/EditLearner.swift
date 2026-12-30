@@ -153,8 +153,7 @@ public struct EditLearner: Sendable {
             explicit: explicit
         )
 
-        var seen = Set<LearnedCorrection>()
-        let unique = found.filter { seen.insert($0).inserted }
+        let unique = Self.uniqueCorrections(found)
         return unique.count > Self.maxCorrectionsPerCheck ? [] : unique
     }
 
@@ -427,6 +426,13 @@ public struct EditLearner: Sendable {
 
     // MARK: - Evidence
 
+    /// Keep the first occurrence of each key, even when callers supply a batch
+    /// directly instead of going through the field diff.
+    private static func uniqueCorrections(_ corrections: [LearnedCorrection]) -> [LearnedCorrection] {
+        var seen = Set<String>()
+        return corrections.filter { seen.insert($0.evidenceKey).inserted }
+    }
+
     /// Folds this check's corrections into the evidence and returns the ones
     /// that crossed their threshold: one sighting for a casing fix (the letters
     /// are already right, only the shape is learned), two for a spelling swap
@@ -438,7 +444,7 @@ public struct EditLearner: Sendable {
     ) -> [LearnedCorrection] {
         evidence.expire(now: now)
         var learned: [LearnedCorrection] = []
-        for correction in corrections where !evidence.isDeclined(correction.right) {
+        for correction in uniqueCorrections(corrections) where !evidence.isDeclined(correction.right) {
             let count = evidence.bump(correction, now: now)
             let threshold = correction.kind == .casing ? 1 : 2
             if count >= threshold {
@@ -457,7 +463,7 @@ public struct EditLearner: Sendable {
         _ corrections: [LearnedCorrection],
         into evidence: inout LearningEvidence
     ) -> [LearnedCorrection] {
-        let accepted = corrections.filter { !evidence.isDeclined($0.right) }
+        let accepted = uniqueCorrections(corrections).filter { !evidence.isDeclined($0.right) }
         accepted.forEach { evidence.clear($0) }
         return accepted
     }

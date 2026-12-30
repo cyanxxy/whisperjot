@@ -149,6 +149,7 @@ final class SharedVectorLearningTests: XCTestCase {
         ("two leading capitals in a spelling fix", "we like recieve forms", "", "we like REceive forms", false, false),
         ("ordinary compound brand", "written in typescript today", "", "written in TypeScript today", false, false),
         ("stray capital explicit", "we like receive forms", "", "we like rEceive forms", false, true),
+        ("same spelling key twice", "ask Mansur about mansur today", "", "ask Mansour about Mansour today", false, false),
         ("same fix twice", "kubernetes and kubernetes", "", "Kubernetes and Kubernetes", false, false),
     ]
 
@@ -166,6 +167,11 @@ final class SharedVectorLearningTests: XCTestCase {
         ("casing learns at once", [("record", [casing], nil, 0)]),
         ("spelling needs two sightings", [("record", [swap], nil, 0), ("record", [swap], nil, 60)]),
         ("wrong form matched case-insensitively", [("record", [swapCapitalised], nil, 0), ("record", [swap], nil, 60)]),
+        ("one credit per key per observation", [
+            ("record", [swapCapitalised, swap], nil, 0),
+            ("record", [swap, swapCapitalised], nil, 60),
+            ("explicit", [swapCapitalised, swap], nil, 120),
+        ]),
         ("declined is never learned", [("decline", [], "kubernetes", 0), ("record", [casing], nil, 10), ("explicit", [casing], nil, 20)]),
         ("decline clears pending", [("record", [swap], nil, 0), ("decline", [], "AMMAAR", 10), ("record", [swap], nil, 20)]),
         ("stale evidence expires", [("record", [swap], nil, 0), ("record", [swap], nil, 30 * 86_400 + 60)]),

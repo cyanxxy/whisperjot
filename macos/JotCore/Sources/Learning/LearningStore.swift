@@ -36,10 +36,9 @@ public struct LearningEvidence: Codable, Equatable, Sendable {
     public static let maxPending = 200
     /// A one-off from a month ago is not repeated evidence.
     public static let maxAge: TimeInterval = 30 * 86_400
-    public static let maxDeclined = 200
 
     public private(set) var pending: [Pending] = []
-    /// Case-folded terms the user undid; never relearned.
+    /// Refusals persist until Allow, Allow All or reset, regardless of the pending limit.
     public private(set) var declined: [String] = []
 
     public init() {}
@@ -54,9 +53,6 @@ public struct LearningEvidence: Codable, Equatable, Sendable {
         pending.removeAll { $0.correction.right.lowercased() == folded }
         declined.removeAll { $0 == folded }
         declined.append(folded)
-        if declined.count > Self.maxDeclined {
-            declined.removeFirst(declined.count - Self.maxDeclined)
-        }
     }
 
     /// Re-allow a previously undone term so auto-learn can learn it again.

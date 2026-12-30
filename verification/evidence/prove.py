@@ -50,18 +50,22 @@ def capacity():
 
 
 def declined():
-    n, prior, extra = Ints("declines position further_distinct")
-    # A repeated decline removes its previous occurrence before appending.
-    present = And(n >= 1, n <= CAP, prior >= 0, prior < n)
-    verify("refreshing a declined key preserves size and puts it last", present,
-           And(minimum(n - 1 + 1, CAP) == n, n - 1 >= prior))
-    absent = And(n >= 0, n <= CAP)
-    count = minimum(n + 1, CAP)
-    verify("the newest decline always fits", absent, And(1 <= count, count <= CAP))
-    # Start with only the target. Each further decline here has a new key.
+    n, prior, refreshed, extra = Ints("declines position refreshed further_distinct")
+    present = And(n >= 1, prior >= 0, prior < n)
+    # Remove the refreshed key and append it. Only keys after it shift left.
+    moved = If(prior == refreshed, n - 1, If(prior > refreshed, prior - 1, prior))
+    verify("refreshing keeps every refusal in bounds and puts the refreshed key last",
+           And(present, 0 <= refreshed, refreshed < n),
+           And(0 <= moved, moved < n, (moved == n - 1) == (prior == refreshed)))
+    verify("appending any number of new refusals preserves the previous positions",
+           And(present, extra >= 0), And(0 <= prior, prior < n + extra))
+    allowed, = Ints("allowed")
+    remaining = If(prior > allowed, prior - 1, prior)
+    verify("allowing one word retains every other refusal",
+           And(present, 0 <= allowed, allowed < n, prior != allowed),
+           And(0 <= remaining, remaining < n - 1))
+    # Negative control: the former cap evicts the initial refusal.
     suffix_start = maximum(0, extra + 1 - CAP)
-    verify("a refusal survives exactly 199 further distinct declines",
-           extra >= 0, (suffix_start == 0) == (extra < CAP))
     verify("a bounded skip list cannot promise permanent refusal without Allow",
            And(extra >= 0, extra <= CAP), suffix_start == 0, negative=True)
 
@@ -70,11 +74,11 @@ def identity():
     first, second, before = Ints("first_wrong second_wrong prior_count")
     lower_a, lower_b = Ints("folded_first folded_second")
     same = And(lower_a == lower_b, before == 0)
-    # Both corrections have the same kind and right spelling. The diff
-    # deduplicates raw pairs, while the accumulator folds the wrong form.
+    # Both corrections have the same kind and right spelling.
+    credits = If(lower_a == lower_b, 1, 2)
+    verify("one observation of a folded key cannot alone reach threshold",
+           same, before + credits < 2)
     unique = If(first == second, 1, 2)
-    verify("two identical pairs in one diff cannot alone reach threshold",
-           And(same, first == second), before + unique < 2)
     verify("distinct raw casings can cross the folded threshold in one diff",
            And(same, first != second), before + unique < 2, negative=True)
 

@@ -36,6 +36,18 @@ public enum TranscriptDiff {
         }
     }
 
+    /// One value crosses the delivery queue, even if the session has already
+    /// cleared its preview when the HUD receives it.
+    public struct Correction: Sendable {
+        public let text: String
+        public let segments: [Segment]
+
+        public init(verbatim: String, cleaned: String) {
+            text = cleaned
+            segments = TranscriptDiff.removals(verbatim: verbatim, cleaned: cleaned)
+        }
+    }
+
     /// Splits `verbatim` into kept and cut runs, aligned against `cleaned`.
     ///
     /// Returns a single kept segment when there is nothing useful to show —
@@ -87,16 +99,37 @@ public enum TranscriptDiff {
         let segments = segments(verbatim: verbatim, cleaned: cleaned)
         guard segments.contains(where: \.isCut) else { return [] }
         let kept = segments.filter { !$0.isCut }.map(\.text).joined()
-        guard words(kept) == words(cleaned) else { return [] }
-        return segments
+        let answer = tokenize(cleaned)
+        guard words(tokenize(kept)) == words(answer) else { return [] }
+
+        // Alignment ignores case and sentence punctuation. Render surviving
+        // words from the final answer so collapsing the cuts yields its exact
+        // spelling, whitespace and punctuation. Ambiguous boundaries skip the edit.
+        var final = answer[...]
+        var display: [Segment] = []
+        for segment in segments {
+            if segment.isCut {
+                // A trailing filler loses its separator when the final answer
+                // ends in punctuation. Collapse that space with the filler.
+                let needsSpace = final.isEmpty && display.last?.text.last?.isWhitespace == false
+                display.append(needsSpace ? Segment(text: " " + segment.text, isCut: true) : segment)
+            } else {
+                let count = segment.text.split(whereSeparator: \.isWhitespace).count
+                guard count <= final.count else { return [] }
+                let text = final.prefix(count).map(\.raw).joined()
+                display.append(Segment(text: text, isCut: false))
+                final = final.dropFirst(count)
+            }
+        }
+        return final.isEmpty ? display : []
     }
 
     // MARK: - Internals
 
-    private static func words(_ text: String) -> [String] {
+    private static func words(_ tokens: [Token]) -> [String] {
         // Alignment keys deliberately conflate C++ and C# and skip a lone
         // %. The collapsed label must preserve those distinctions.
-        tokenize(text).compactMap { token in
+        tokens.compactMap { token in
             var word = token.raw[...]
             while let last = word.last, last.isWhitespace || sentenceEnders.contains(last) { word.removeLast() }
             while let first = word.first, first.isWhitespace || openers.contains(first) { word.removeFirst() }

@@ -208,7 +208,7 @@ final class DictationProofVerificationTests: RetryFixture {
         XCTAssertEqual(finishes, row.stream == "off" ? 0 : 1, trace)
         XCTAssertEqual(warnings, row.warning.map { [$0] } ?? [], trace)
         XCTAssertEqual(c.partialTranscript, "", trace)
-        XCTAssertEqual(c.correctedTranscript, "", trace)
+        XCTAssertNil(c.liveCorrection, trace)
         let delivers = ["complete", "partial", "live"].contains(row.answer)
         let source = row.answer == "live" ? "live" : "batch"
         let clean = delivers ? "\(source) Bravo" : nil

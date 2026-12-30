@@ -84,7 +84,7 @@ def view():
                         ('                        timer.transition(.opacity)', 'held timer'),
                         ('                        Text(Self.slowMessage)', 'slow'),
                         ('                            partialText\n', 'live'),
-                        ('                            CorrectionView(segments: model.correction)', 'correction')]:
+                        ('                            CorrectionView(segments: correction.segments)', 'correction')]:
         s = once(s, marker, "                        let _ = Observed.parts.insert(\"" + key + "\")\n" + marker)
     s = once(s, '                    Text(message)\n                        .font',
              '                    Text(Observed.notice(message))\n                        .font')
@@ -177,7 +177,13 @@ def run(tmp):
              CORE / "Support/BoundedResult.swift", CORE / "AudioEngine/LevelSmoother.swift", CORE / "FormattingPipeline/TranscriptDiff.swift"]
     for name in ["PillModel", "WaveformView", "GeminiSweep", "CorrectionView"]:
         path = tmp / f"{name}.swift"
-        path.write_text((APP / "HUD" / path.name).read_text().replace("import JotCore", ""))
+        body = (APP / "HUD" / path.name).read_text().replace("import JotCore", "")
+        if name == "WaveformView":
+            # Use a fixed phase without changing the Mac's motion preferences.
+            body = once(body, r"@Environment(\.accessibilityReduceMotion) private var reduceMotion",
+                        "var reduceMotion = false\n    var sampleTime: TimeInterval?")
+            body = once(body, "let t = timeline.date", "let t = sampleTime ?? timeline.date")
+        path.write_text(body)
         files.append(path)
     for name, body in [("PillView", view()), ("HUD", source() + "\n" + receipts()), ("Screens", position())]:
         path = tmp / f"{name}.swift"

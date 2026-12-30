@@ -97,6 +97,7 @@ enum JotUI {
 
     enum StateLayer {
         static let hover: Double = 0.08
+        static let pressed: Double = 0.8
         /// A row's icon toggle while it is off (the Dictionary's star and casing).
         static let inactiveIcon: Double = 0.5
     }
@@ -140,6 +141,8 @@ enum JotUI {
         static let checkStroke: CGFloat = 2.5
         /// The timer fades in once a hold-to-talk dictation has run this long.
         static let timerAppearsAfter: Duration = .seconds(10)
+        static let idleSize = CGSize(width: 40, height: 8)
+        static let hoverSize = CGSize(width: 96, height: 30)
         static let previewWidth: CGFloat = 520
         static let processingWidth: CGFloat = 132
         static let slowProcessingWidth: CGFloat = 220

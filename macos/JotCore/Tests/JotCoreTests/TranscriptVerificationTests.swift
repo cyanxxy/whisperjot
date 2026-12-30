@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Combine
 import XCTest
 @testable import JotCore
 
@@ -178,6 +179,11 @@ final class TextPipelineVerificationTests: RetryFixture {
         }
     }
 
+    func testQueuedCorrectionSurvivesImmediateSessionTeardown() async throws {
+        let result = try await replay(said: "um can you send it", final: "Can you send it?", live: true, local: false)
+        XCTAssertEqual(result.shown, "Can you send it?")
+    }
+
     func testAnimatedAmountsAndSymbolsAgreeWithInsertedWords() async throws {
         let changes = [("50", "$ 50"), ("50", "- 50"), ("50", "50 %"), ("50", "50 €"),
                        ("50", "50 🪙"), ("C++", "C#"), ("A+B", "AB"), ("1.50", "150"),
@@ -212,13 +218,13 @@ final class TextPipelineVerificationTests: RetryFixture {
         )
         let db = try XCTUnwrap(store)
         coordinator.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
-        var shown: String?
-        inserter.during = { [weak coordinator] in
-            if let runs = coordinator?.correctionSegments, !runs.isEmpty {
-                // CorrectionView's accessibility label and collapsed text.
-                shown = runs.filter { !$0.isCut }.map(\.text).joined()
-            }
-        }
+        // Use the HUD's scheduler. A synchronous insertion can finish and
+        // clear the session before the subscriber gets its first turn.
+        var edits: [TranscriptDiff.Correction] = []
+        let subscription = coordinator.$liveCorrection
+            .receive(on: DispatchQueue.main)
+            .sink { if let edit = $0 { edits.append(edit) } }
+        defer { subscription.cancel() }
         let deadline = Date().addingTimeInterval(4)
         XCTAssertTrue(coordinator.handle(.begin))
         while (!capture.started || (live && coordinator.partialTranscript != said)) && Date() < deadline {
@@ -238,6 +244,12 @@ final class TextPipelineVerificationTests: RetryFixture {
         XCTAssertEqual(saved.cleanedTranscript, words)
         XCTAssertEqual(coordinator.lastResult, words)
         XCTAssertTrue(db.deleteAll(removeFolders: true))
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertNil(coordinator.liveCorrection)
+        XCTAssertEqual(edits.map(\.text), live ? [words] : [])
+        let shown = edits.first.flatMap { edit in
+            edit.segments.isEmpty ? nil : edit.segments.filter { !$0.isCut }.map(\.text).joined()
+        }
         return (words, shown)
     }
 }

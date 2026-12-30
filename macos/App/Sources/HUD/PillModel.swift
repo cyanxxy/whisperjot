@@ -33,11 +33,7 @@ enum PillState: Equatable {
     case learned(term: String, more: Int)
 }
 
-/// `@Observable`, not `ObservableObject`, because `level` and `elapsed` change
-/// every frame while recording: an `ObservableObject` publishes the object, so
-/// each meter sample invalidated every view watching the pill, while
-/// observation tracks the fields a view actually read — the waveform redraws on
-/// `level`, the timer on `elapsed`, and neither on the other's traffic.
+/// Only the waveform reads the high-frequency level updates.
 @MainActor
 @Observable
 final class PillModel {
@@ -50,11 +46,8 @@ final class PillModel {
     /// only: this is a guess the model is still revising, and it is never what
     /// gets inserted.
     var partial: String = ""
-    /// Changes once per dictation, when the finished transcript replaces the
-    /// running guess. Drives the Gemini sweep.
-    var corrected: String = ""
-    /// The kept/cut runs to animate. Empty means show plain text.
-    var correction: [TranscriptDiff.Segment] = []
+    /// One final answer, including any removed words to animate.
+    var correction: TranscriptDiff.Correction?
 
     /// Direct UI callbacks wired by `DictationController`.
     var onStop: (() -> Void)?

@@ -127,15 +127,34 @@ final class TranscriptDiffTests: XCTestCase {
 
     func testLeadingWhitespaceStaysWithTheFirstWord() {
         let said = "\r\n\t one\u{a0}um two  "
-        let runs = TranscriptDiff.removals(verbatim: said, cleaned: "One two.")
+        let runs = TranscriptDiff.segments(verbatim: said, cleaned: "One two.")
         XCTAssertEqual(runs.map(\.text), ["\r\n\t one\u{a0}", "um ", "two  "])
         XCTAssertTrue(runs.map(\.text).joined().utf8.elementsEqual(said.utf8))
+    }
+
+    func testCollapsedCorrectionMatchesFinalTextExactly() {
+        for (said, final) in [
+            ("um can you send it", "Can you send it?"),
+            ("\r\n\t one\u{a0}um two  ", "One two."),
+            ("so hello uh world um", "Hello,\n\nworld!"),
+            ("well meet at 1pm actually 2pm", "Meet at 2pm.")
+        ] {
+            let edit = TranscriptDiff.Correction(verbatim: said, cleaned: final)
+            XCTAssertTrue(edit.segments.contains(where: \.isCut))
+            XCTAssertTrue(keptText(edit.segments).utf8.elementsEqual(final.utf8))
+        }
+    }
+
+    func testTrailingCutKeepsItsSeparatorOnlyUntilCollapse() {
+        let runs = TranscriptDiff.removals(verbatim: "send it um", cleaned: "Send it.")
+        XCTAssertEqual(runs.map(\.text).joined(), "Send it. um")
+        XCTAssertEqual(keptText(runs), "Send it.")
     }
 
     func testSymbolsAndIdentifiersSurviveTheDisplayCheck() {
         for item in ["C++", "C#", "A+B", "foo_bar", "x.y", "€50", "50%"] {
             let runs = TranscriptDiff.removals(verbatim: "um use " + item, cleaned: "Use " + item + ".")
-            XCTAssertEqual(keptText(runs), "use " + item)
+            XCTAssertEqual(keptText(runs), "Use " + item + ".")
         }
         for item in ["foo_bar", "foo.bar", "foo-bar", "foo@bar"] {
             XCTAssertEqual(TranscriptDiff.removals(verbatim: "um use " + item, cleaned: "use foobar"), [])

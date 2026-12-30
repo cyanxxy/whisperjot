@@ -15,13 +15,10 @@
 import JotCore
 import SwiftUI
 
-/// The 5-bar amplitude-reactive waveform (Gemini Live "condensed into a tiny pill").
-/// Live state: Google Blue bars with fast-attack/slow-release smoothing and a calm
-/// idle undulation. Processing state: bars freeze into a silhouette and run the
-/// four-color traveling sweep — the only place the brand quad animates.
+/// Live bars follow the microphone. Processing runs a continuous color sweep.
 struct WaveformView: View {
-    var level: Float
-    var processing: Bool
+    let model: PillModel
+    let processing: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -42,17 +39,16 @@ struct WaveformView: View {
     @State private var meter = Meter()
 
     var body: some View {
+        // Read here so audio updates only invalidate the meter (Apple SwiftUI,
+        // Managing model data in your app, checked 2026-12-30).
+        let level = processing ? 0 : model.level
         if reduceMotion {
-            staticBars
+            staticBars(level: level)
         } else {
-            // Cap the redraw schedule: the fastest visual term is the 2.4–4.6Hz
-            // per-bar shimmer while listening and a ~0.7Hz chase while
-            // processing, so full display rate buys nothing but main-thread
-            // CoreAnimation commits (~1.4ms each, 60×/s for the whole session).
-            TimelineView(.animation(minimumInterval: processing ? 1.0 / 12.0 : 1.0 / 24.0)) { timeline in
+            TimelineView(.animation(minimumInterval: JotMotion.Waveform.frameInterval)) { timeline in
                 Canvas { context, size in
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    drawBars(context: &context, size: size, time: t)
+                    drawBars(context: &context, size: size, time: t, level: level)
                 }
             }
             .frame(width: totalWidth, height: Self.maxHeight)
@@ -63,10 +59,24 @@ struct WaveformView: View {
         Self.barWidth * 5 + Self.gap * 4
     }
 
-    private func drawBars(context: inout GraphicsContext, size: CGSize, time: Double) {
-        let sweep = (time.truncatingRemainder(dividingBy: 1.2)) / 1.2
-        if !processing {
-            meter.smoother.step(toward: (0..<5).map { barTarget(index: $0, time: time) }, at: time)
+    // SwiftUI GraphicsContext.Shading.linearGradient and GradientOptions.repeat,
+    // checked 2026-12-30. Matching endpoints keep the wrap invisible.
+    private static let sweepGradient = AnyGradient(Gradient(colors: JotUI.Colors.brandQuad + [JotUI.Colors.gBlue]))
+
+    private func drawBars(context: inout GraphicsContext, size: CGSize, time: Double, level: Float) {
+        let ink: GraphicsContext.Shading
+        if processing {
+            let period = JotMotion.Waveform.sweep
+            let x = size.width * time.truncatingRemainder(dividingBy: period) / period
+            ink = .linearGradient(
+                Self.sweepGradient,
+                startPoint: CGPoint(x: x, y: 0),
+                endPoint: CGPoint(x: x + size.width, y: 0),
+                options: .repeat
+            )
+        } else {
+            ink = .color(JotUI.Colors.gBlue)
+            meter.smoother.step(toward: (0..<5).map { barTarget(index: $0, time: time, level: level) }, at: time)
         }
         for index in 0..<5 {
             let height = barHeight(index: index, time: time)
@@ -78,14 +88,7 @@ struct WaveformView: View {
                 height: height
             )
             let path = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
-            if processing {
-                // Four-color gradient traveling left to right across the frozen
-                // silhouette: each bar takes the color its left neighbor had.
-                let hue = (Double(index) / 5.0 - sweep + 1).truncatingRemainder(dividingBy: 1.0)
-                context.fill(path, with: .color(quadColor(at: hue)))
-            } else {
-                context.fill(path, with: .color(JotUI.Colors.gBlue))
-            }
+            context.fill(path, with: ink)
         }
     }
 
@@ -105,27 +108,20 @@ struct WaveformView: View {
     /// Level-reactive rise with strong per-bar speech shimmer; the smoother gives
     /// it fast attack (bars leap with your voice) and slow release (they fall like
     /// a VU meter, not a strobe).
-    private func barTarget(index: Int, time: Double) -> Double {
+    private func barTarget(index: Int, time: Double, level: Float) -> Double {
         let shimmer = sin(time * 2 * .pi * (2.4 + Double(index) * 0.55) + Self.phases[index] * 2)
         return min(1, max(0, Double(level) * Double(Self.weights[index]) * (1 + shimmer * 0.35)))
     }
 
-    private func quadColor(at position: Double) -> Color {
-        // Blue → Red → Yellow → Green loop.
-        let colors = JotUI.Colors.brandQuad
-        let scaled = position * Double(colors.count)
-        return colors[Int(scaled) % colors.count]
-    }
-
     /// Reduce Motion: static 5-bar level meter, opacity-only response.
-    private var staticBars: some View {
+    private func staticBars(level: Float) -> some View {
         HStack(spacing: Self.gap) {
             ForEach(0..<5, id: \.self) { index in
                 RoundedRectangle(cornerRadius: Self.barWidth / 2)
                     .fill(processing ? JotUI.Colors.brandQuad[index % 4] : JotUI.Colors.gBlue)
                     .frame(
                         width: Self.barWidth,
-                        height: Self.minHeight + Self.weights[index] * 14
+                        height: processing ? Self.barWidth : Self.minHeight + Self.weights[index] * 14
                     )
                     .opacity(processing ? 0.8 : 0.4 + Double(level) * 0.6)
             }

@@ -105,7 +105,7 @@ final class HUD {
     var lastSilenceReason = SilenceReason.noSpeech
     var sessionStartedAt: ContinuousClock.Instant?
     var correctionHoldUntil = Clock.instant
-    var elapsedTask: Alarm?, dismissTask: Alarm?, slowTask: Alarm?, correctionClear: Alarm?, correctionDeferral: Alarm?
+    var elapsedTask: Alarm?, dismissTask: Alarm?, slowTask: Alarm?, correctionDeferral: Alarm?
     func repositionToActiveScreen() {}
     var lastGap: SetupGap?
     var lastMenuBarStatus: MenuBarStatus?
@@ -403,8 +403,8 @@ final class HUD {
                     p.clearCorrection()
                     p.model.partial = "a temporary guess"
                     if event == "K" {
-                        p.model.corrected = "a guess"
-                        p.model.correction = TranscriptDiff.segments(verbatim: p.model.partial, cleaned: p.model.corrected)
+                        p.model.correction = TranscriptDiff.Correction(verbatim: p.model.partial, cleaned: "A guess.")
+                        p.model.partial = "A guess."
                     }
                 case "E": p.clearCorrection()
                 case "X":
@@ -444,6 +444,8 @@ final class HUD {
         controls()
         clockAndSlow()
         correctionDeadlines()
+        deliveryDuringCorrection()
+        processingSweep()
         undo()
         oldCallbacks()
         print("Mac HUD: 1201 half-second positions and 32 listening layouts")
@@ -514,6 +516,53 @@ extension HUD {
         if pendingLearned != nil { fields.append("learned") }
         if let notice = pendingNotice { fields.append(Self.kind(notice.message)) }
         return fields.joined(separator: ",")
+    }
+
+    // Apple ImageRenderer.cgImage and NSBitmapImageRep.colorAt(x:y:),
+    // checked 2026-12-30. The center stays inside the middle bar at every phase.
+    static func processingSweep() {
+        for reduced in [false, true] {
+            let samples = (0...16).compactMap { step -> NSColor? in
+                let meter = WaveformView(
+                    model: PillModel(), processing: true, reduceMotion: reduced,
+                    sampleTime: JotMotion.Waveform.sweep * Double(step) / 16
+                )
+                guard let image = ImageRenderer(content: meter).cgImage else { return nil }
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                return bitmap.colorAt(x: image.width / 2, y: image.height / 2)
+            }
+            let colors = Set(samples).count
+            let valid = samples.count == 17 && samples.first == samples.last
+                && (reduced ? colors == 1 : colors > 4)
+            check(reduced ? "static processing dots" : "continuous processing gradient", valid ? 0 : 1, of: 1)
+        }
+    }
+
+    static func deliveryDuringCorrection() {
+        let outcomes: [(DictationEvent, String)] = [
+            (.insertionFellBackToClipboard, "Copied — press ⌘V to paste"),
+            (.frontmostChangedAwaitingChip, "Delivery interrupted — copy the full text from History"),
+            (.insertionBlockedSecure, "Secure input is on — saved to History"),
+        ]
+        var lost = 0
+        for (event, expected) in outcomes {
+            for hold in [JotMotion.Correction.sweep, JotMotion.Correction.editHold] {
+                let p = recording(locked: false)
+                p.send("F")
+                p.preview("Can you send it?")
+                p.holdCorrection(hold)
+                p.handle(event)
+                let notice = p.draw()
+                if notice.probeLabel != expected || Observed.message != expected || p.correctionDeferral != nil
+                    || !p.model.partial.isEmpty || p.correctionHoldUntil > Clock.instant { lost += 1 }
+                let dismiss = p.dismissTask
+                p.handle(.hotkeyBegin)
+                Clock.instant += .seconds(hold)
+                dismiss?.fire()
+                precondition(p.model.state == .listening(locked: false))
+            }
+        }
+        check("immediate delivery instructions during a correction", lost, of: outcomes.count * 2)
     }
 
     static func correctionDeadlines() {

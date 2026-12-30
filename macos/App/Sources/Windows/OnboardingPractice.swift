@@ -366,7 +366,7 @@ private struct HoldDemonstration: View {
                 ForEach(Beat.allCases, id: \.self, content: step)
             }
         }
-        .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultSpatial, value: beat)
+        .animation(reduceMotion ? nil : JotMotion.defaultSpatial, value: beat)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Hold the \(key.spokenName), speak, then let go.")
         .task(id: reduceMotion) {
@@ -553,8 +553,8 @@ struct TryItScreen: View {
                 }
                 actions
             }
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.expressiveDefaultSpatial, value: practice)
-            .animation(JotMotion.defaultEffects, value: isBlocked)
+            .animation(reduceMotion ? nil : JotMotion.celebration, value: practice)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: isBlocked)
         }
         .task(id: unplacedRecord) { await reportIfStillUnplaced() }
         .onChange(of: text) { _, _ in checkLatestRecord() }

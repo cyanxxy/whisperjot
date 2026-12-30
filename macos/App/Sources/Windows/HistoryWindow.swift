@@ -28,6 +28,7 @@ struct HistoryPane: View {
     /// text the edit started from.
     let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var records: [DictationRecord] = []
     @State private var stats = HistoryStore.Stats(totalWords: 0, totalDictations: 0, averageWPM: 0)
@@ -63,7 +64,7 @@ struct HistoryPane: View {
         ) { _ in
             // Background changes (a dictation landing, a retry draining)
             // animate in; search keystrokes below reload without animation.
-            withAnimation(JotMotion.defaultEffects) { reload() }
+            withAnimation(reduceMotion ? nil : JotMotion.defaultEffects) { reload() }
         }
         .sheet(item: $detailRecord) { record in
             RecordDetailSheet(
@@ -117,9 +118,8 @@ struct HistoryPane: View {
             Text(value)
                 .jotFont(.title)
                 .monospacedDigit()
-                // A dictation landing while the pane is open rolls the counts
-                // up rather than cutting to the new number.
-                .contentTransition(.numericText())
+                // SwiftUI ContentTransition.identity, checked 2026-12-30.
+                .contentTransition(reduceMotion ? .identity : .numericText())
             Text(label)
                 .jotFont(.labelSmall)
                 .foregroundStyle(.secondary)

@@ -178,8 +178,7 @@ public final class DictationCoordinator: ObservableObject {
             partialPump?.cancel()
             partialPump = nil
             partialTranscript = ""
-            correctedTranscript = ""
-            correctionSegments = []
+            liveCorrection = nil
             lastInterim = ""
             guard let live = liveSession else { return }
             liveSession = nil
@@ -197,14 +196,9 @@ public final class DictationCoordinator: ObservableObject {
     /// dictation cannot show the previous one's tail.
     @Published public private(set) var partialTranscript: String = ""
     private var partialPump: Task<Void, Never>?
-    /// Set once, at the instant the model's finished answer replaces the running
-    /// guess. The HUD sweeps on it. Distinct from `partialTranscript` because the
-    /// sweep must fire on the CORRECTION, not on every revision — the interim
-    /// text changes several times a second.
-    @Published public private(set) var correctedTranscript: String = ""
-    /// The edit smart transcription made, as kept/cut runs over what was said.
-    /// Empty when nothing was removed or the two texts could not be aligned.
-    @Published public private(set) var correctionSegments: [TranscriptDiff.Segment] = []
+    /// Combine Published and receive(on:options:), checked 2026-12-30.
+    /// Subscribers must receive the text and edit together across a queue hop.
+    @Published public private(set) var liveCorrection: TranscriptDiff.Correction?
     /// The last interim hypothesis — close to literally what was said, and the
     /// left-hand side of the diff.
     private var lastInterim: String = ""
@@ -654,7 +648,7 @@ public final class DictationCoordinator: ObservableObject {
                         // Late partials from a session the user already ended
                         // must not paint over the next one — same stale-session
                         // guard the transcript completion paths use.
-                        guard self.session?.id == sessionID else { return }
+                        guard self.session?.id == sessionID, self.liveCorrection == nil else { return }
                         self.lastInterim = text
                         self.partialTranscript = text
                     }
@@ -1004,19 +998,10 @@ public final class DictationCoordinator: ObservableObject {
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        // Show the finished text in place of the guess before the
-                        // pill moves on. This is the beat the landing page sells:
-                        // the sentence visibly becomes the polished one.
-                        // Show what the model took out, not just what it kept.
-                        // Only when removing words is the whole edit: an empty
-                        // result means nothing was removed, or words were also
-                        // changed, and either way the HUD just shows the sentence.
-                        self.correctionSegments = TranscriptDiff.removals(
-                            verbatim: self.lastInterim,
-                            cleaned: liveResult.cleanedTranscript
-                        )
                         self.partialTranscript = liveResult.cleanedTranscript
-                        self.correctedTranscript = liveResult.cleanedTranscript
+                        self.liveCorrection = TranscriptDiff.Correction(
+                            verbatim: self.lastInterim, cleaned: liveResult.cleanedTranscript
+                        )
                         await self.completeTranscription(
                             sessionID: sessionID, outcome: liveResult, startedAt: finalizeStartedAt
                         )

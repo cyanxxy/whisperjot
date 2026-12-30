@@ -180,7 +180,7 @@ struct ServiceSetupScreen: View {
     /// to the old one, and so does the key in the field.
     private func select(_ change: () -> Void) {
         cancelCheck()
-        withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) {
+        withAnimation(reduceMotion ? nil : JotMotion.fastEffects) {
             change()
             key = ""
             openRouterDraft = nil
@@ -331,7 +331,7 @@ struct ServiceSetupScreen: View {
     private var otherModels: some View {
         VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
             Button {
-                withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultSpatial) {
+                withAnimation(reduceMotion ? nil : JotMotion.defaultSpatial) {
                     showingOtherModels.toggle()
                 }
             } label: {

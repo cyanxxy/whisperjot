@@ -14,14 +14,8 @@
 
 import SwiftUI
 
-/// M3 motion tokens mapped to SwiftUI springs (response ≈ 2π/√stiffness,
-/// dampingFraction = M3 damping ratio). Contract: docs/design/experience.md §0.
-///
-/// Hard rules:
-///  - SPATIAL springs move/resize/morph things (overshoot allowed).
-///  - EFFECTS springs (damping 1.0) fade/recolor things — NEVER bounce opacity or color.
-///  - Expressive springs are reserved for hero moments: pill appear, lock, success,
-///    onboarding celebration.
+/// SwiftUI Animation.smooth and .snappy, checked 2026-12-30.
+/// Reserve bounce for the start of recording and the practice celebration.
 enum JotMotion {
     enum Setup {
         static let repairDelay: Swift.Duration = .seconds(10)
@@ -30,40 +24,34 @@ enum JotMotion {
         static let keyRelease: Swift.Duration = .milliseconds(1_100)
     }
 
-    // Standard spatial (damping 0.9)
-    static let fastSpatial = Animation.spring(response: 0.17, dampingFraction: 0.9)
-    static let defaultSpatial = Animation.spring(response: 0.24, dampingFraction: 0.9)
+    static let fastSpatial = Animation.smooth(duration: 0.17)
+    static let defaultSpatial = Animation.smooth(duration: 0.24)
+    static let recordingStart = Animation.snappy(duration: 0.26)
+    static let celebration = Animation.snappy(duration: 0.32)
 
-    // Effects (damping 1.0) — fades & color, no bounce
-    static let fastEffects = Animation.spring(response: 0.10, dampingFraction: 1.0)
-    static let defaultEffects = Animation.spring(response: 0.16, dampingFraction: 1.0)
+    static let fastEffects = Animation.easeOut(duration: 0.10)
+    static let defaultEffects = Animation.easeOut(duration: 0.16)
+    static let stepEntrance = Animation.easeOut(duration: 0.25)
+    static let errorShake = Animation.timingCurve(0.36, 0.07, 0.19, 0.97, duration: 0.25)
 
-    // M3 Expressive spatial (visible overshoot; hero moments only)
-    static let expressiveFastSpatial = Animation.spring(response: 0.22, dampingFraction: 0.6)
-    static let expressiveDefaultSpatial = Animation.spring(response: 0.32, dampingFraction: 0.8)
+    /// Only for opacity changes. Disable layout animations under Reduce Motion.
+    static let reducedMotion = Animation.linear(duration: 0.15)
 
-    // Bezier token for non-spring entry curves (250–400ms)
-    static func emphasizedDecelerate(_ duration: Double = 0.3) -> Animation {
-        .timingCurve(0.05, 0.7, 0.1, 1.0, duration: duration)
-    }
-
-    // Durations (md.sys.motion.duration)
-    enum Duration {
-        static let short3 = 0.15
-        static let medium1 = 0.25
-    }
-
-    /// Reduce Motion: every spatial spring becomes this crossfade (§8).
-    static let reducedMotion = Animation.linear(duration: Duration.short3)
-
-    /// Press feedback — the M3E "shape morph": the control squeezes while the
-    /// pointer is down, on `.fastSpatial`, and springs back on release.
     enum Press {
         static let scale: CGFloat = 0.92
     }
 
-    /// A setup step arriving: quick, no overshoot.
-    static let stepEntrance = emphasizedDecelerate(Duration.medium1)
+    enum Correction {
+        static let sweep: TimeInterval = 0.55
+        static let markHold: TimeInterval = 0.45
+        static let collapse: TimeInterval = 0.22
+        static let editHold = markHold + collapse + 0.18
+    }
+
+    enum Waveform {
+        static let frameInterval: TimeInterval = 1.0 / 24.0
+        static let sweep: TimeInterval = 1.6
+    }
 
     /// The Welcome example: speech arrives by the word, typing by the character.
     enum Demo {

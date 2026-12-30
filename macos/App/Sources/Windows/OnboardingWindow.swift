@@ -824,6 +824,7 @@ private struct DictationDemo: View {
 
 /// The icon's five bars: its own silhouette at rest, moving with each word.
 private struct VoiceBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Which word is being spoken; nil when nobody is speaking.
     let beat: Int?
 
@@ -842,7 +843,7 @@ private struct VoiceBars: View {
                     )
             }
         }
-        .animation(JotMotion.defaultSpatial, value: beat)
+        .animation(reduceMotion ? nil : JotMotion.defaultSpatial, value: beat)
     }
 
     /// Repeatable, uneven movement: each bar swings to its own rhythm.

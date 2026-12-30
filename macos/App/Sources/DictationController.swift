@@ -817,14 +817,10 @@ final class DictationController {
 
     // MARK: - State → HUD/earcons (frame-synced: sound fires on the same tick)
 
-    /// Matches GeminiSweep's duration — the finished sentence stays up exactly
-    /// as long as the sweep across it takes.
-    private static let correctionHold: TimeInterval = 1.5
     // Keep the hold and the warning queue on the same clock as Task.sleep.
     // Apple ContinuousClock.Instant.advanced(by:) and Task.sleep(for:), 2026-12-27.
     private var correctionHoldUntil = ContinuousClock.now
     private var correctionDeferral: Task<Void, Never>?
-    private var correctionClear: Task<Void, Never>?
 
     private func bind() {
         coordinator.onFirstAudio = { [weak self] in self?.microphoneIsHearing() }
@@ -868,39 +864,27 @@ final class DictationController {
             }
             .store(in: &cancellables)
 
-        coordinator.$correctedTranscript
+        coordinator.$liveCorrection
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] text in
-                guard let self, !text.isEmpty else { return }
-                self.hud.model.corrected = text
-                self.hud.model.correction = self.coordinator.correctionSegments
-                // An edit needs longer on screen than a plain swap: the marked
-                // words have to be readable before they collapse. Under Reduce
-                // Motion nothing plays, so there is nothing to wait for.
+            .sink { [weak self] correction in
+                guard let self, let correction, !correction.text.isEmpty else { return }
+                self.hud.model.correction = correction
                 let hold = if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     0.0
-                } else if self.coordinator.correctionSegments.isEmpty {
-                    Self.correctionHold
+                } else if correction.segments.isEmpty {
+                    JotMotion.Correction.sweep
                 } else {
-                    CorrectionView.total + 0.35
+                    JotMotion.Correction.editHold
                 }
                 self.correctionHoldUntil = ContinuousClock.now.advanced(by: .seconds(hold))
-                // Clear it ourselves once the sweep has run, so the pill does not
-                // carry the last dictation's words into the next one.
-                self.correctionClear?.cancel()
-                self.correctionClear = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(hold))
-                    guard !Task.isCancelled, let self, self.coordinator.partialTranscript.isEmpty else { return }
-                    self.clearCorrection()
-                }
             }
             .store(in: &cancellables)
     }
 
     private func clearCorrection() {
         hud.model.partial = ""
-        hud.model.corrected = ""
-        hud.model.correction = []
+        hud.model.correction = nil
+        correctionHoldUntil = ContinuousClock.now
     }
 
     private func transition(to state: DictationState) {
@@ -941,10 +925,6 @@ final class DictationController {
             learning.dictationWillBegin()
             correctionDeferral?.cancel()
             correctionDeferral = nil
-            correctionHoldUntil = ContinuousClock.now
-            // The last dictation's words must not wait out their hold in this one.
-            correctionClear?.cancel()
-            correctionClear = nil
             clearCorrection()
             sessionStartedAt = ContinuousClock.now
             ParakeetModel.prewarmIfSelected()
@@ -978,17 +958,19 @@ final class DictationController {
                 let app = NSWorkspace.shared.frontmostApplication
                 learning.didInsert(text, targetPID: app?.processIdentifier, bundleID: app?.bundleIdentifier)
             }
-            // The text has already landed; only defer the pill if a live
-            // correction sweep is still playing across it.
+            // A new recording can cancel the success animation. Never put
+            // delivery instructions behind that cancellable delay.
             let remaining = ContinuousClock.now.duration(to: correctionHoldUntil)
-            if remaining > .zero {
+            if outcome == .inserted, remaining > .zero {
                 correctionDeferral?.cancel()
                 correctionDeferral = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: remaining)
-                    guard !Task.isCancelled else { return }
-                    self?.handleOutcome(outcome)
+                    guard !Task.isCancelled, let self else { return }
+                    self.clearCorrection()
+                    self.handleOutcome(outcome)
                 }
             } else {
+                clearCorrection()
                 handleOutcome(outcome)
             }
 

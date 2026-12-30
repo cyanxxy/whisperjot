@@ -14,20 +14,7 @@
 
 import SwiftUI
 
-/// The Gemini gradient sweeping once across text, then settling into ink.
-///
-/// This is the moment the live transcript stops being a guess: the interim text
-/// the model was revising is replaced by its finished, formatted answer, and the
-/// sweep is what says "that just changed, and something did it on purpose"
-/// without a spinner or a label.
-///
-/// Ported from the landing page's four-stop gradient: 260% of the text's width,
-/// over 1.5s on cubic-bezier(.3,.5,.2,1). It starts and ends clear of the text, so
-/// the ink takes on color and gives it back with no jump at either end.
-///
-/// **This is the only place the Gemini gradient appears** — in the app as on the
-/// site. It reads as a signal precisely because nothing else uses it; spend it
-/// twice and it becomes decoration.
+/// One sweep when a live guess becomes final without a removal to show.
 struct GeminiSweep: ViewModifier {
 
     /// Changing this value runs the sweep once.
@@ -64,7 +51,6 @@ private struct SweepBand: View {
     /// The shimmer stops with blue repeated at the end so the sweep enters and
     /// leaves on the same color.
     private static let stops: [Color] = JotUI.Colors.aiShimmer + [JotUI.Colors.gBlue]
-    private static let duration: TimeInterval = 1.5
     /// 260% of the text's width, so only part of the gradient is over the glyphs
     /// at any instant — that is what makes it read as a sweep rather than a
     /// color change.
@@ -79,7 +65,7 @@ private struct SweepBand: View {
                 .offset(x: proxy.size.width * (swept ? 1 : -Self.widthRatio))
         }
         .onAppear {
-            withAnimation(.timingCurve(0.3, 0.5, 0.2, 1.0, duration: Self.duration)) {
+            withAnimation(.easeInOut(duration: JotMotion.Correction.sweep)) {
                 swept = true
             } completion: {
                 onFinished()

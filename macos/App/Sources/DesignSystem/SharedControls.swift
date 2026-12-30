@@ -294,7 +294,7 @@ struct PressableButtonStyle: ButtonStyle {
         let pressed = configuration.isPressed && isEnabled
         configuration.label
             .scaleEffect(pressed && !reduceMotion ? JotMotion.Press.scale : 1)
-            .opacity(pressed && reduceMotion ? 0.8 : 1)
+            .opacity(pressed && reduceMotion ? JotUI.StateLayer.pressed : 1)
             .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastSpatial, value: pressed)
     }
 }

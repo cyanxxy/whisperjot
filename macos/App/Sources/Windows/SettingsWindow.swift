@@ -1304,7 +1304,7 @@ struct TranscriptionPane: View {
     }
 
     private func select(_ option: Provider, choice: TinyASRSelection?) {
-        withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) {
+        withAnimation(reduceMotion ? nil : JotMotion.fastEffects) {
             if option == .tinyASR, choice == nil {
                 choosingTinyASR = settings.chosenProvider != .tinyASR
                 selectionFailed = false

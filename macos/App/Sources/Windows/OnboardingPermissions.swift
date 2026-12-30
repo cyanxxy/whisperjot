@@ -181,8 +181,8 @@ struct MicScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultEffects, value: access)
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultEffects, value: check.phase)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: access)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: check.phase)
         }
         .onAppear {
             advancing = false
@@ -481,9 +481,9 @@ struct AccessibilityScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultEffects, value: grant)
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultEffects, value: requested)
-            .animation(reduceMotion ? JotMotion.reducedMotion : JotMotion.defaultEffects, value: slowGrant || stillOff)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: grant)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: requested)
+            .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: slowGrant || stillOff)
         }
         .onAppear {
             advancing = false

@@ -193,6 +193,12 @@ processing, including edits that may never occur in a real session.
 The replay supplies those view inputs directly. It does not check the
 order of publisher delivery, the correction animation or text clipping.
 
+The waveform check samples the center bar at 17 phases spanning a full
+cycle. It checks for intermediate colors and a matching start and end.
+With Reduce Motion simulated, all samples must be the same. The probe
+substitutes the clock and motion preference in a temporary copy. It
+doesn’t measure frame pacing on a display.
+
 ## Mac Undo labels
 
 The original accessibility label promised removal of the first word.
@@ -278,7 +284,14 @@ Swift durations.
 
 ### Correction deadline and missing words
 
-The correction animation briefly defers the result. A clock rollback
+Only a successful insertion waits for the correction. The sweep lasts
+550 ms and the marked edit holds the display for 850 ms. Reduce Motion
+skips both delays. The Swift replay checks clipboard fallback, interrupted
+delivery and secure input under both holds. Each must show its instructions
+immediately, clear the preview and leave no delayed result. Starting another
+recording and firing the previous dismissal must leave the new pill intact.
+
+A clock rollback
 during that hold could leave the warning queue blocked when the result
 dismissed. In the previous implementation, a one-second wait could
 become 121 seconds if the wall clock moved back two minutes. If it moved
@@ -296,7 +309,7 @@ eligible idle pill at dismissal and callbacks that do not fire early.
 Two controls permit a wall-clock rollback before or after completion.
 
 The offscreen replay uses the extracted deadline assignment and preview
-clear guard with a 1.5-second hold. It combines two warning reasons, four
+clear guard with a synthetic 1.5-second hold for successful insertion. It combines two warning reasons, four
 completion times (0, 500, 1,500 and 2,000 ms) and independent wall-clock
 changes of 0 or ±120 seconds before and after completion. Restoring the
 wall-clock decisions in a disposable probe gave 24 wrong preview clears,

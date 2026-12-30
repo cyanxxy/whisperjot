@@ -15,22 +15,7 @@
 import JotCore
 import SwiftUI
 
-/// Shows the edit, not just the result.
-///
-/// Ported from the landing page's "You said" chip, and for the same reason: the
-/// cleaned sentence on its own looks like the user simply spoke well. Watching
-/// "umm, so" and "1pm — actually, no, make it" get struck out and then close up
-/// is what makes it obvious the model did something.
-///
-/// Two beats, in the site's order and on its curves:
-///
-///  1. **Mark.** The removed runs turn red and gain a strikethrough, held long
-///     enough to actually read what is going.
-///  2. **Collapse.** They shrink to zero width and fade, so the sentence closes
-///     up around them and settles as the clean version.
-///
-/// Beat 1 exists solely to be legible; going straight to the collapse would look
-/// like a glitch rather than an edit.
+/// Mark the removed words, then close the gaps around the final text.
 struct CorrectionView: View {
 
     let segments: [TranscriptDiff.Segment]
@@ -38,14 +23,6 @@ struct CorrectionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var marked = false
     @State private var collapsed = false
-
-    /// Long enough to read a few words before they go. The site holds 780ms
-    /// between marking and collapsing.
-    static let markHold: TimeInterval = 0.78
-    /// `max-width .5s cubic-bezier(.3,0,.2,1)`
-    static let collapse: TimeInterval = 0.5
-    /// What the whole thing costs, for callers that must hold the pill open.
-    static var total: TimeInterval { markHold + collapse }
 
     var body: some View {
         // The row keeps its natural width so the cut runs have a real width to
@@ -109,10 +86,10 @@ struct CorrectionView: View {
             collapsed = true
             return
         }
-        withAnimation(.easeOut(duration: JotMotion.Duration.medium1)) { marked = true }
+        withAnimation(JotMotion.defaultEffects) { marked = true }
         // The hold is the second beat's own delay: one transaction, nothing
         // scheduled to outlive the view if the pill moves on first.
-        withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: Self.collapse).delay(Self.markHold)) {
+        withAnimation(.easeInOut(duration: JotMotion.Correction.collapse).delay(JotMotion.Correction.markHold)) {
             collapsed = true
         }
     }

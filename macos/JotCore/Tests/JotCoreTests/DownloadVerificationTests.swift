@@ -43,6 +43,7 @@ private actor ScriptedPieces {
         let data: Data
         switch actions[i] {
         case "P": data = Data(payload[Int(from)..<(Int(from) + 1024)])
+        case "A": offset = 0; data = payload.prefix(1024)
         case "R": data = Data(payload.dropFirst(Int(from)))
         case "F": status = 200; offset = nil; data = payload
         case "W": offset = from + 1; data = Data([1])
@@ -143,17 +144,33 @@ final class DownloadVerificationTests: RetryFixture {
     }
 
     func testNonAdvancingFullRepliesExhaustTheAttemptBudget() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for stalled transfers")
         let model = try artifact()
-        for action in ["S", "E", "EP"] {
-            let seed = action == "E" ? 0 : 1024
-            try payload.prefix(seed).write(to: GGUFCatalog.partialURL(model))
-            let (calls, progress, ok) = try await run(model, String(repeating: action, count: 6 / action.count) + "NNN")
-            XCTAssertFalse(ok)
-            XCTAssertFalse(GGUFCatalog.isInstalled(model))
-            XCTAssertLessThanOrEqual(calls.count / 2, GGUFDownloader.attempts,
-                                     "stall=\(action), requests=\(calls), progress=\(progress)")
+        let part = GGUFCatalog.partialURL(model)
+        let installed = GGUFCatalog.fileURL(model)
+        let old = Data([9, 8, 7])
+        try old.write(to: installed)
+        // A always replays the first range, even if the request moved on.
+        for (seed, script) in [(0, "EEE"), (0, "SSS"), (1, "SSS"), (2, "SSS"), (1, "EAE")] {
+            let prefix = payload.prefix(seed * 1024)
+            try prefix.write(to: part)
+            let (calls, progress, ok) = try await run(model, script + "F")
+            XCTAssertFalse(ok, script)
+            XCTAssertEqual(calls, String(repeating: "O\(seed)", count: GGUFDownloader.attempts), script)
+            XCTAssertEqual(progress, String(seed), script)
+            XCTAssertEqual(try Data(contentsOf: part), prefix, script)
+            XCTAssertEqual(try Data(contentsOf: installed), old, script)
+            XCTAssertFalse(GGUFReceipt.matches(model), script)
         }
+    }
+
+    func testAdvancingRangesBetweenEmptyRepliesStillComplete() async throws {
+        let model = try artifact()
+        try payload.prefix(1024).write(to: GGUFCatalog.partialURL(model))
+        let (calls, progress, ok) = try await run(model, "EPEPEP")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(calls, "O1O1C2O2C3O3")
+        XCTAssertEqual(progress, "12344")
+        XCTAssertEqual(try Data(contentsOf: GGUFCatalog.fileURL(model)), payload)
     }
 }
 
@@ -162,7 +179,6 @@ final class DownloadOwnershipVerificationTests: XCTestCase {
     private struct Failure: Error {}
 
     func testProgressBelongsOnlyToTheCurrentAttempt() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for delayed progress")
         let items: [ModelDownloads.Item] = [.parakeet, .parakeetVocabulary, .gguf, .speechDetector, .appleSpeech]
         // AsyncStream.makeStream and Task.yield, Swift reference, checked 2026-12-26.
         for item in items {

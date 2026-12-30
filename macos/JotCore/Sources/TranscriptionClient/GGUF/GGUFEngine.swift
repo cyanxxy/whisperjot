@@ -46,6 +46,11 @@ public struct GGUFEngine: TranscriptionEngine {
         self.artifact = artifact
     }
 
+    public func forRequest() -> Self {
+        let selected = artifact()
+        return Self(artifact: { selected })
+    }
+
     public var modelID: String { artifact()?.id ?? "gguf" }
     public var answersTheSameTwice: Bool { true }
 
@@ -63,7 +68,7 @@ public struct GGUFEngine: TranscriptionEngine {
         }
         guard let artifact = artifact() else {
             throw TranscriptionError.modelUnavailable(
-                model: modelID, detail: "Choose a model in Settings → Transcription"
+                model: "gguf", detail: "Choose a model in Settings → Transcription"
             )
         }
         guard GGUFCatalog.isInstalled(artifact) else {

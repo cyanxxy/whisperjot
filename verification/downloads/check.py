@@ -35,7 +35,7 @@ def ownership(windows, *, ignore_identity=False, keep_progress=False, duplicate=
             elif item.error and not windows:
                 choices.append(("clear", replace(item, error=False)))
             for origin in range(1, item.attempt + 1):
-                accept = item.active and (not windows or ignore_identity or origin == item.attempt)
+                accept = item.active and (ignore_identity or origin == item.attempt)
                 choices.append((f"progress {origin}", replace(item, progress=origin) if accept else item))
             for action, updated in choices:
                 edges += 1
@@ -65,10 +65,10 @@ def step(state, action, windows):
         return have + 1, 0, "cdn"
     if action == "F":
         return 4, 0, "cdn"
-    if action == "S":
+    if windows and action == "S":
         return 1, 0, "cdn"
-    if action == "E":
-        return (0, errors + 1, "origin") if windows else (0, 0, "cdn")
+    if windows and action == "E":
+        return 0, errors + 1, "origin"
     return have, errors + 1, "origin"
 
 
@@ -106,14 +106,14 @@ def transfer(windows, alphabet):
 
 
 def main():
-    if "stale progress" not in ownership(True, ignore_identity=True)[2]:
-        raise RuntimeError("progress ownership control failed")
     if "duplicate download" not in ownership(True, duplicate=True)[2]:
         raise RuntimeError("duplicate start control failed")
     if "idle progress" not in ownership(True, keep_progress=True)[2]:
         raise RuntimeError("idle progress control failed")
     failed = False
     for windows, platform in [(False, "Mac"), (True, "Windows")]:
+        if "stale progress" not in ownership(windows, ignore_identity=True)[2]:
+            raise RuntimeError(f"{platform} progress ownership control failed")
         states, edges, faults = ownership(windows)
         print(f"{platform} ownership: {states} states, {edges} edges")
         for reason, trace in faults.items():
@@ -123,12 +123,14 @@ def main():
         if ordinary[2]:
             raise RuntimeError("an advancing or failed range cycle should terminate")
         print(f"PASS {platform} advancing responses: {ordinary[0]} states, {ordinary[1]} edges, no cycle")
-        for alphabet in ("PFNS", "PFNE"):
+        for alphabet in (("PFNS", "PFNE") if windows else ("PFNSE",)):
             states, edges, cycles = transfer(windows, alphabet)
             if cycles:
                 prefix, repeat = min(cycles, key=lambda x: (len(x[1]), len(x[0])))
                 print(f"FAIL {platform} download cycle: {alphabet}, {states} states, {edges} edges, start {prefix}, repeat {repeat}")
                 failed = True
+            else:
+                print(f"PASS {platform} {alphabet}: {states} states, {edges} edges, no cycle")
     return int(failed)
 
 

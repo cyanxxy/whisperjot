@@ -1,38 +1,39 @@
 # Local model ownership and idle unloading
 
-A setting changed during recognition can give a transcript the wrong
-model ID on either platform. The Windows runtime can also miss its only
-idle unload when the speech detector is active.
+On Windows, changing the model during recognition can give a transcript
+the wrong model ID. macOS now binds the model to each batch request.
+The Windows runtime can also miss its only idle unload when the speech
+detector is active.
 
 The checks use temporary files, scripted model outputs and simulated
 devices. They do not load a model or change the machine's GPU settings.
 
-## History can name the wrong model
+## History can name the wrong model on Windows
 
 1. Select model A and retry a recording from History.
 2. Once the decoder has received A, select B. Let A return the words.
 3. Reindex History and inspect the row's session metadata. The words are
    from A, but the model ID says B.
 
+The [Windows service](../../windows/src/WhisperJot.Core/Transcription/EngineTranscriptionService.cs)
+reads the model ID after recognition. The [Windows engine](../../windows/src/WhisperJot.Core/Transcription/Gguf/LocalModelEngine.cs)
+chooses the model before the run. A switch between these two reads can
+change the label without changing which model processed the recording.
+
+Before the Mac fix, both platforms reproduced eight mismatches in twelve
+cases. All four unchanged controls kept the correct ID. Removing the
+selection gave the fallback ID `gguf` on Mac and `none` on Windows.
+The original words, provider and partial flag survived.
+
 The [Swift service](../../macos/JotCore/Sources/TranscriptionClient/Engines/EngineTranscriptionService.swift)
-and [Windows service](../../windows/src/WhisperJot.Core/Transcription/EngineTranscriptionService.cs)
-read the engine's model ID when building the result, after awaiting
-recognition. The [Mac engine](../../macos/JotCore/Sources/TranscriptionClient/GGUF/GGUFEngine.swift)
-and [Windows engine](../../windows/src/WhisperJot.Core/Transcription/Gguf/LocalModelEngine.cs)
-choose a model before the run. Their ID properties ask for the current
-selection again. A switch between these two reads can change the label
-without changing which model actually processed the recording.
-
-Each native test uses two starting models, a final choice of either
-model or no selection, and partial or complete text. All four unchanged
-controls kept the right ID. All eight switches or removals recorded the
-wrong ID. Removing the selection gave the fallback ID `gguf` on Mac and
-`none` on Windows. The original words, provider and partial flag survived.
-This is a metadata problem. It does not show a transfer to another service.
-
-The [Swift fixture](../../macos/JotCore/Tests/JotCoreTests/ModelIdentityVerificationTests.swift)
-uses the real GGUFEngine ID property and scripts the model selection
-inside the engine request. The [C# fixture](../../windows/tests/WhisperJot.Core.Tests/Transcription/ModelIdentityVerificationTests.cs)
+now binds the GGUF artifact or Parakeet variant once per request. Decoding,
+automatic retries and History all use that selection. A subsequent request
+reads Settings again. The [Swift fixture](../../macos/JotCore/Tests/JotCoreTests/ModelIdentityVerificationTests.swift)
+uses the production request binding and changes Settings during scripted
+inference. It covers twelve GGUF cases (two starting models, either model
+or no selection at completion, partial or complete text) and all four
+Parakeet variant pairs. These tests run in the regular Mac suite.
+The [C# fixture](../../windows/tests/WhisperJot.Core.Tests/Transcription/ModelIdentityVerificationTests.cs)
 uses LocalModelEngine with a scripted runtime behind it. Both use the
 production service, retry queue, session metadata and SQLite index.
 
@@ -107,14 +108,14 @@ or speech detector exhibits the modeled timing on a particular machine.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each command below from the root. The
-state exploration, Windows runtime and model identity checks currently
-report the two findings. The Mac actor probe should pass.
+state exploration and Windows checks still report the two findings.
+The Mac actor probe and Mac identity tests should pass.
 
 ```bash
 python3 verification/runtime/check.py
 python3 verification/runtime/mac.py
 python3 verification/runtime/windows.py
-JOT_VERIFY=1 ./macos/scripts/test.sh --filter ModelIdentityVerificationTests
+./macos/scripts/test.sh --filter ModelIdentityVerificationTests
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
   --filter-class '*ModelIdentityVerificationTests' --minimum-expected-tests 1)
 ```

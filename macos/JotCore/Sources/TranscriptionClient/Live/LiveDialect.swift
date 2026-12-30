@@ -45,8 +45,8 @@ public protocol LiveDialect: Sendable {
     func audioFrame(_ pcm: Data) -> LiveFrame
     /// Sent once every chunk is on the wire: the user has stopped.
     func turnEndFrames() -> [LiveFrame]
-    /// What a server frame means. `.turnComplete` must only mean "every final
-    /// for the ended turn has been delivered".
+    /// What a server frame means. Gemini can signal completion separately
+    /// from the last input transcript, which the session allows time to arrive.
     func decode(_ data: Data) -> [LiveEvent]
     /// The finals of one turn, as one transcript.
     func joinFinals(_ finals: [String]) -> String

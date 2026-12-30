@@ -77,13 +77,17 @@ filtered before upload. Recovery can reach the encoder without that check.
 
 [WAVEncoder](../../macos/JotCore/Sources/TranscriptionClient/Meta/WAVEncoder.swift)
 accepts both 16 kHz and 24 kHz. The [Meta client](../../macos/JotCore/Sources/TranscriptionClient/Meta/MetaClient.swift)
-uses the size-based [duration helper](../../macos/JotCore/Sources/TranscriptionClient/AudioLimits.swift)
-which always divides the payload by 32,000 bytes per second. It therefore
-counts a 401-second 24 kHz file as 601.5 seconds and a ten-minute file
-as fifteen minutes. Both fit the separate byte limit but fail the duration
-check. The 400-second 24 kHz case and all three 16 kHz controls pass.
-This is a component mismatch for the alternate accepted rate. The app's
-normal microphone capture uses 16 kHz.
+now passes the encoded WAV to the [duration helper](../../macos/JotCore/Sources/TranscriptionClient/AudioLimits.swift).
+It reads the little-endian sample rate at byte 24 of the encoder's fixed
+44-byte header and divides the actual payload size by two bytes per frame
+and the sample rate. The previous 16 kHz assumption counted 401 seconds
+at 24 kHz as 601.5 seconds. Normal microphone capture uses 16 kHz.
+
+The [Swift regression test](../../macos/JotCore/Tests/JotCoreTests/EncodingVerificationTests.swift)
+checks 400, 401 and 600 seconds at both rates, plus one frame past ten
+minutes. All fixtures fit the separate upload budget. Only the extra
+frame should trigger the duration limit. This calculation assumes the
+app's canonical mono PCM16 layout and does not parse arbitrary RIFF chunks.
 
 ## Evidence and bounds
 
@@ -110,7 +114,9 @@ supply the format conventions. The checked arithmetic includes the following.
   compression guarantee.
 - The base64 preflight permits at most 14,950,848 audio bytes. The JSON
   model distinguishes the preflight from the final escaped size. It also
-  checks the duration mismatch and the OpenRouter family decision.
+  checks the OpenRouter family decision. For both Mac WAV rates the
+  combined duration and byte checks admit exactly the frame counts
+  through ten minutes.
 
 The Windows tests use the repository's [independent decoder](../../windows/tests/WhisperJot.Core.Tests/Transcription/FlacEncoderTests.cs)
 for all 4,096 final-block lengths with one dangling byte, plus six input
@@ -130,8 +136,8 @@ recognition or every OS version. No provider request left the fixtures.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each command below from the root. The
-symbolic checks should pass. The implementation checks currently report
-the four discrepancies above.
+symbolic checks should pass. The Mac WAV checks cover the corrected duration calculation.
+The other discrepancies above have separate implementation checks.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

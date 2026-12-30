@@ -72,7 +72,8 @@ private enum StreamKind: CaseIterable, Sendable {
 }
 
 private enum Reply: Sendable {
-    case full, onlyPreview, sendFailure, failedEndAfterReply, receiveFailure, clear, lateTurn, lateGeneration
+    case full, onlyPreview, sendFailure, failedEndAfterReply, receiveFailure, clear
+    case lateTurn, lateGeneration, combinedTurn, combinedGeneration
 }
 
 private actor VerificationSocket: LiveTransport {
@@ -175,7 +176,7 @@ private actor VerificationSocket: LiveTransport {
             }
         case .clear:
             publish(#"{"serverContent":{"inputTranscription":{},"turnComplete":true}}"#)
-        case .lateTurn, .lateGeneration:
+        case .lateTurn, .lateGeneration, .combinedTurn, .combinedGeneration:
             // Schedule both updates before the client can finish. Delivery
             // of the second segment is independent of the client's outcome.
             lastSegment = Task { [kind, incoming] in
@@ -187,10 +188,13 @@ private actor VerificationSocket: LiveTransport {
                 if case .terminated = incoming.yield(Data(kind.lastSegment.utf8)) { return false }
                 return true
             }
-            publish(#"{"serverContent":{"inputTranscription":{"text":"first"}}}"#)
-            publish(reply == .lateTurn
-                ? #"{"serverContent":{"turnComplete":true}}"#
-                : #"{"serverContent":{"generationComplete":true}}"#)
+            let flag = reply == .lateTurn || reply == .combinedTurn ? "turnComplete" : "generationComplete"
+            if reply == .combinedTurn || reply == .combinedGeneration {
+                publish(#"{"serverContent":{"inputTranscription":{"text":"first"},"\#(flag)":true}}"#)
+            } else {
+                publish(#"{"serverContent":{"inputTranscription":{"text":"first"}}}"#)
+                publish(#"{"serverContent":{"\#(flag)":true}}"#)
+            }
         case .sendFailure:
             throw ProbeError.unexpectedFrame
         }
@@ -324,9 +328,10 @@ extension LiveVerificationTests {
     // The generic Live reference leaves input ordering unspecified (2026-12-26).
     // Test the weaker contract separately, without attributing it to a real server.
     func testCompletionBeforeTheLastInputTranscript() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for the ordering probe")
         for kind in [StreamKind.smart, .verbatim] {
-            for reply in [Reply.lateTurn, .lateGeneration] { try await dictate(kind, reply) }
+            for reply in [Reply.lateTurn, .lateGeneration, .combinedTurn, .combinedGeneration] {
+                try await dictate(kind, reply)
+            }
         }
     }
 
@@ -406,7 +411,7 @@ extension LiveVerificationTests {
             XCTAssertEqual(stored.errorCode, "voiceEditCleared", trace)
             XCTAssertNil(inserter.insertedText, trace)
             XCTAssertEqual(batch.callCount, 0, trace)
-        case .lateTurn, .lateGeneration:
+        case .lateTurn, .lateGeneration, .combinedTurn, .combinedGeneration:
             let delivery = await socket.lastSegmentAccepted()
             let accepted = try XCTUnwrap(delivery)
             let safe = inserter.insertedText == "first last" || (inserter.insertedText == "batch" && batch.callCount == 1)

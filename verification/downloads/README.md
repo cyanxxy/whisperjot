@@ -1,8 +1,15 @@
 # Model downloads, retries and progress ownership
 
-Both GGUF installers can keep requesting the same bytes indefinitely.
-Separately, on Mac a delayed progress callback from a completed attempt
-can change the progress shown for the next one.
+The [Mac installer](../../macos/JotCore/Sources/TranscriptionClient/GGUF/GGUFDownloader.swift)
+now requires an HTTP 200 body to match the pinned size before replacing
+any saved bytes. Empty and short bodies use the three-attempt budget and
+return to the origin URL. Valid nonempty 206 ranges still advance the
+offset and reset the budget. The [Mac tracker](../../macos/JotCore/Sources/Support/ModelDownloads.swift)
+accepts progress only from the active attempt for that category.
+
+The Windows installer still has both cycles described below. The tables
+and traces in the next two sections record the original findings before
+the Mac fixes.
 
 The tests use 4,096-byte fixtures in temporary directories, injected
 transports, and no real models or network requests. They exercise the
@@ -10,7 +17,7 @@ production download loops, file writes, validation and final installation.
 The scripted responses include malformed bodies and server errors. The
 results say nothing about the frequency of these responses at a vendor.
 
-## No progress despite repeated successful responses
+## Original failure with repeated successful responses
 
 1. Start with the first 1,024 bytes of the synthetic file in a partial.
 2. Ask for the remainder. The simulated server ignores the range and
@@ -41,7 +48,7 @@ Windows rejects an empty body, but it has already truncated the partial.
 The next successful range can restore the same prefix and reset the
 failure counter. Mac also accepts an empty 200 as a successful restart.
 
-## A previous attempt can overwrite Mac progress
+## Original failure with delayed Mac progress
 
 Start a download, retain its progress callback and let it finish. Start
 a new download in the same category and report 25%. Deliver an old
@@ -61,15 +68,16 @@ implies that stale progress changes the bytes installed.
 [check.py](check.py) explores two download items and up to two attempts
 per item. Progress labels identify the reporting attempt. Reports can
 arrive after completion or after a new start. Mac also allows clearing
-a stored failure. The Mac graph has 100 states and 620 edges. Windows
+a stored failure. The Mac graph has 81 states and 486 edges. Windows
 has 81 states and 450 edges. Controls deliberately allow duplicate starts,
-leave progress visible when idle or drop the Windows ownership check.
+leave progress visible when idle or drop either ownership check.
 
 A separate four-unit transfer model tracks file length, consecutive
 failures and the origin or redirected URL. It has no cycle with strictly
 advancing 206 replies, complete 200 replies and failures that preserve
-the partial. With short or empty 200 replies, a repeated state provides
-a concrete loop on both platforms.
+the partial. With short and empty 200 replies included,
+the Mac graph has 17 states and 60 edges with no cycle. Windows still
+has a repeated state for each of the two problematic patterns.
 
 [prove.py](prove.py) checks 16 symbolic obligations. Under the advancing
 contract, the positive integer
@@ -106,6 +114,14 @@ tests each replay 864 scripts. They stop consuming the script at success
 or exhaustion. They check every requested range, the switch back to origin
 after failure, reported fractions, saved bytes and final destination.
 
+The regular Swift suite also checks short 200 bodies from zero, equal
+and longer saved prefixes, empty bodies, and an empty response alternating
+with a replay of the first range. All five scripts must stop after three
+requests and preserve the partial and previous destination. A separate
+script alternates empty responses with ranges that start at the requested
+offset. Those ranges must finish the download. The delayed progress test
+runs after success and failure for every category in the regular suite.
+
 The Windows fixture sets the piece timeout to infinite. Its RetryClock
 advances each one-shot retry as soon as the downloader registers it.
 This keeps a slow file write from using up a fixed number of scheduler
@@ -125,8 +141,8 @@ through an OS write or after the last byte but before promotion.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run each of these commands from the root.
-The model and native reproductions currently report the two findings.
-The arithmetic checks should pass.
+The combined model still exits with failures for the Windows cycles.
+The Mac checks and arithmetic checks should pass.
 
 ```bash
 export JOT_DOWNLOAD_CASES="$(mktemp)"

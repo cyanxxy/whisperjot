@@ -96,6 +96,20 @@ public enum AppleSpeech {
             .contains { $0.identifier(.bcp47) == wanted }
     }
 
+    /// Match the engine’s effective language before advertising readiness.
+    /// DictationTranscriber.supportedLocale(equivalentTo:) and installedLocales,
+    /// Apple Speech, checked 2026-12-30.
+    public static func languageReady(for requested: Locale) async -> Bool {
+        await languageReady(for: requested, resolve: resolvedLocale, installed: isInstalled)
+    }
+
+    static func languageReady(
+        for requested: Locale, resolve: (Locale) async -> Locale?, installed: (Locale) async -> Bool
+    ) async -> Bool {
+        guard let resolved = await resolve(requested), !Task.isCancelled else { return false }
+        return await installed(resolved)
+    }
+
     /// Downloads this locale's assets. Explicit, from Settings — never from
     /// the dictation path, where it would turn one hold into a silent
     /// several-hundred-megabyte download.

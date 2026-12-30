@@ -19,6 +19,9 @@ import Foundation
 /// the Dictionary failing open — lives once, in
 /// `EngineTranscriptionService`.
 public protocol TranscriptionEngine: Sendable {
+    /// Bind a mutable selection once for decoding, retries and History.
+    func forRequest() -> Self
+
     /// Recorded in History as the model that produced the text.
     var modelID: String { get }
 
@@ -40,6 +43,7 @@ public protocol TranscriptionEngine: Sendable {
 }
 
 public extension TranscriptionEngine {
+    func forRequest() -> Self { self }
     var answersTheSameTwice: Bool { false }
 
     func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
@@ -79,6 +83,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+        let engine = self.engine.forRequest()
         let keywords = DictionaryStore().sanitizedVocabulary(adding: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
 
@@ -86,14 +91,14 @@ public struct EngineTranscriptionService: TranscriptionServicing {
             durationSeconds: durationSeconds,
             primary: {
                 try await EngineHTTP.withTransientRetry(label: engine.modelID, retryLocalModel: true) {
-                    try await send(audioURL, keywords: keywords, deadline: deadline)
+                    try await send(engine, audioURL, keywords: keywords, deadline: deadline)
                 }
             },
             // The re-send exists for a cloud model's nondeterminism. A local
             // one would only make the user wait twice for "no speech".
             resend: engine.answersTheSameTwice
                 ? nil
-                : { try await send(audioURL, keywords: keywords, deadline: deadline) },
+                : { try await send(engine, audioURL, keywords: keywords, deadline: deadline) },
             isPlausible: context.accepts(from: settings)
         )
 
@@ -104,7 +109,9 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     /// is retried once without them: one odd Dictionary entry must never break
     /// a dictation. (Every engine maps a bad key to `.auth`, so this cannot
     /// mask one.)
-    private func send(_ audioURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
+    private func send(
+        _ engine: any TranscriptionEngine, _ audioURL: URL, keywords: [String], deadline: TimeInterval
+    ) async throws -> EngineTranscript {
         do {
             return try await engine.transcript(cafURL: audioURL, keywords: keywords, deadline: deadline)
         } catch TranscriptionError.badRequest(let message) where !keywords.isEmpty && !AudioLimits.isLimitMessage(message) {

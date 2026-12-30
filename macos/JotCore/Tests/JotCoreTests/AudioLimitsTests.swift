@@ -72,6 +72,18 @@ final class AudioLimitsTests: XCTestCase {
         XCTAssertEqual(AudioLimits.pcm16Duration(bytes: 0), 0, accuracy: 0.001, "a truncated file is not negative time")
     }
 
+    func testMetaDurationUsesTheEncodedRateAndActualPayloadSize() {
+        for rate in [16_000, 24_000] {
+            let wav = WAVEncoder.wav(pcm: Data(count: rate * 2), sampleRate: rate)
+            XCTAssertEqual(AudioLimits.pcm16Duration(wav: wav), 1)
+        }
+        XCTAssertEqual(AudioLimits.pcm16Duration(wav: Data(count: 43)), 0)
+        for rate in [0, 48_000] {
+            let wav = WAVEncoder.wav(pcm: Data(count: 32_000), sampleRate: rate)
+            XCTAssertEqual(AudioLimits.pcm16Duration(wav: wav), 1)
+        }
+    }
+
     /// A limit that refuses an ordinary dictation would be worse than no limit
     /// at all, so the headroom is asserted rather than assumed.
     func testShortDictationsAreNeverRefused() throws {

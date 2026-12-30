@@ -20,6 +20,9 @@ public enum TimeoutPolicy {
     /// One finish budget preserves the previous worst case on slow links
     /// (two seconds to flush the end plus six for the final reply).
     public static let liveFinal: TimeInterval = 8
+    // A Gemini completion can overtake a final. Cover the
+    // 250 ms regression trace with scheduling headroom inside liveFinal.
+    static let geminiInputGrace: Duration = .milliseconds(350)
 
     /// TCP+TLS connect budget before the attempt is abandoned.
     public static let connect: TimeInterval = 5

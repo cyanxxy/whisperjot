@@ -240,6 +240,16 @@ final class LiveTranscriptionSessionTests: XCTestCase {
                        "every final up to the end of the turn belongs in the transcript")
     }
 
+    func testInputGraceCannotExtendTheFinishBudget() async throws {
+        let transport = FakeTransport(script: [setupCompleteFrame()],
+                                      afterEnd: [finalFrame("prefix"), turnCompleteFrame()])
+        let session = makeSession(transport)
+        try await session.start()
+        let outcome = await session.finish(deadline: 0.1)
+        guard case .unusable = outcome else { return XCTFail("Accepted an unsettled turn") }
+        XCTAssertEqual(transport.closeCount, 1)
+    }
+
     /// Finals without an end-of-turn are a transcript that may be missing its
     /// tail. The upload decides, never the prefix.
     func testFinalsWithoutTurnCompleteAreUnusable() async throws {

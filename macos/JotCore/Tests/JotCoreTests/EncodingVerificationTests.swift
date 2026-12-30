@@ -134,17 +134,21 @@ final class EncodingVerificationTests: RetryFixture {
     func testMetaDurationUsesTheRateInTheEncodedFile() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for both accepted sample rates")
         for rate in [16_000, 24_000] {
-            for seconds in [400, 401, 600] {
-                let input = [Int16](repeating: 7, count: rate * seconds)
+            for frames in [400 * rate, 401 * rate, 600 * rate, 600 * rate + 1] {
+                let input = [Int16](repeating: 7, count: frames)
                 let wav = try WAVEncoder.encode(cafURL: write(input, rate: rate))
                 XCTAssertEqual(wav.count, 44 + input.count * 2)
                 let encodedRate = wav[24..<28].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
                 XCTAssertEqual(Int(encodedRate), rate)
-                let duration = AudioLimits.pcm16Duration(bytes: wav.count)
+                let duration = AudioLimits.pcm16Duration(wav: wav)
+                XCTAssertEqual(duration, Double(frames) / Double(rate))
                 // Apply the same two local checks as MetaClient.transcribe.
                 XCTAssertNoThrow(try AudioLimits.checkUpload(audioBytes: wav.count, provider: .meta))
-                XCTAssertNoThrow(try AudioLimits.checkDuration(duration, provider: .meta),
-                                 "rate=\(rate), actual seconds=\(seconds), calculated=\(duration)")
+                if frames > 600 * rate {
+                    XCTAssertThrowsError(try AudioLimits.checkDuration(duration, provider: .meta))
+                } else {
+                    XCTAssertNoThrow(try AudioLimits.checkDuration(duration, provider: .meta))
+                }
             }
         }
     }

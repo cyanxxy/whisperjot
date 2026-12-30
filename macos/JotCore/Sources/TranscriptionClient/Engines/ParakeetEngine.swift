@@ -247,15 +247,18 @@ public enum ParakeetModel {
 actor ParakeetRuntime {
     static let shared = ParakeetRuntime()
 
-    private var manager: AsrManager?
-    private var loadedVariant: ParakeetVariant?
-    /// The compiled bundles behind `manager`, kept so the vocabulary-boosting
-    /// path can be handed the same models instead of loading a second copy of
-    /// a 600 MB model (`SlidingWindowAsrManager.loadModels(_:)`).
-    private var loadedModels: AsrModels?
+    // FluidAudio 0.18.5 (AsrManager/AsrModels, checked 2026-12-30):
+    // the actor and its Sendable bundles can travel together. A concurrent
+    // warm-up must never substitute another variant's bundles after an await.
+    private struct Loaded: Sendable {
+        let variant: ParakeetVariant
+        let manager: AsrManager
+        let models: AsrModels
+    }
+    private var resident: Loaded?
     /// A load in flight, so a dictation arriving mid-prewarm waits for it
     /// instead of starting a second one.
-    private var loading: Task<AsrManager, Error>?
+    private var loading: Task<Loaded, Error>?
     private var loadingVariant: ParakeetVariant?
     /// When this model last ran any inference, silent pass included. A loaded
     /// model is not necessarily a warm one: Core ML and the Neural Engine
@@ -274,7 +277,7 @@ actor ParakeetRuntime {
     var isLoading: Bool { loading != nil }
 
     /// Whether the compiled bundles are resident, or about to be.
-    var holdsModel: Bool { manager != nil || loading != nil }
+    var holdsModel: Bool { resident != nil || loading != nil }
 
     /// Whether an inference ran recently enough that a refresher would be
     /// wasted work.
@@ -286,16 +289,12 @@ actor ParakeetRuntime {
     /// The model was used without an inference running here: the streaming
     /// session decodes on its own manager over these same bundles.
     func noteUse() {
-        guard manager != nil else { return }
+        guard resident != nil else { return }
         lastRunAt = ContinuousClock.now
     }
 
     func isReady(_ variant: ParakeetVariant) -> Bool {
-        manager != nil && loadedVariant == variant
-    }
-
-    fileprivate func adopt(models: AsrModels) {
-        loadedModels = models
+        resident?.variant == variant
     }
 
     /// The loaded bundles, for a second consumer that must not load its own
@@ -303,8 +302,8 @@ actor ParakeetRuntime {
     /// different variant is — the caller then falls back to the batch path,
     /// which is what loads it.
     func models(for variant: ParakeetVariant) -> AsrModels? {
-        guard loadedVariant == variant else { return nil }
-        return loadedModels
+        guard resident?.variant == variant else { return nil }
+        return resident?.models
     }
 
     /// Transcribes with the user's vocabulary biasing the decoder, when that
@@ -318,12 +317,7 @@ actor ParakeetRuntime {
         guard ParakeetVocabulary.shouldBoost(keywords: keywords) else {
             return try await transcribe(cafURL, variant: variant)
         }
-        // Loading the plain manager first is deliberate: it is what warms the
-        // model and fills `loadedModels`, and it is the fallback.
-        _ = try await loaded(variant)
-        guard let models = loadedModels else {
-            return try await transcribe(cafURL, variant: variant)
-        }
+        let models = try await loaded(variant).models
         do {
             let started = ContinuousClock.now
             let text = try await ParakeetVocabulary.shared.transcribe(
@@ -350,7 +344,7 @@ actor ParakeetRuntime {
     }
 
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
-        let manager = try await loaded(variant)
+        let manager = try await loaded(variant).manager
         // A fresh decoder state per clip: state carried over would continue
         // the previous dictation's sentence.
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
@@ -372,8 +366,8 @@ actor ParakeetRuntime {
     /// while the user is still speaking, which is the whole point of calling
     /// it at key-down rather than at transcription time.
     func prewarm(_ variant: ParakeetVariant) async throws {
-        if loadedVariant == variant, manager != nil, ranRecently() { return }
-        let manager = try await loaded(variant)
+        if isReady(variant), ranRecently() { return }
+        let manager = try await loaded(variant).manager
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let started = ContinuousClock.now
         _ = try await manager.transcribe([Float](repeating: 0, count: 16_000), decoderState: &state)
@@ -386,23 +380,20 @@ actor ParakeetRuntime {
     /// costs seconds, so this is only worth it to give back the hundreds of
     /// megabytes a loaded model holds.
     func unloadIfIdle(after idle: Duration) -> Bool {
-        guard manager != nil, let lastRunAt else { return false }
+        guard let variant = resident?.variant, let lastRunAt else { return false }
         guard ContinuousClock.now - lastRunAt >= idle else { return false }
-        let variant = loadedVariant
-        manager = nil
-        loadedVariant = nil
-        loadedModels = nil
+        resident = nil
         self.lastRunAt = nil
         Log.transcription.info(
-            "unloaded Parakeet \(variant?.rawValue ?? "model", privacy: .public) after \(idle.components.seconds, privacy: .public)s idle"
+            "unloaded Parakeet \(variant.rawValue, privacy: .public) after \(idle.components.seconds, privacy: .public)s idle"
         )
         return true
     }
 
-    private func loaded(_ variant: ParakeetVariant) async throws -> AsrManager {
-        if let manager, loadedVariant == variant { return manager }
+    private func loaded(_ variant: ParakeetVariant) async throws -> Loaded {
+        if let resident, resident.variant == variant { return resident }
         if let loading, loadingVariant == variant { return try await loading.value }
-        let task = Task<AsrManager, Error>(executorPreference: Self.loadExecutor) { [weak self] in
+        let task = Task<Loaded, Error>(executorPreference: Self.loadExecutor) {
             let started = ContinuousClock.now
             // Neural Engine only. The GPU encoder option was removed: its
             // Core ML compile wrote a 1.1 GB cache over ~7 minutes at full CPU
@@ -410,11 +401,10 @@ actor ParakeetRuntime {
             let models = try await AsrModels.load(from: ParakeetModel.directory(variant), version: variant.version)
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
-            await self?.adopt(models: models)
             Log.transcription.info(
                 "Parakeet \(variant.rawValue, privacy: .public) loaded in \(started.elapsedMilliseconds) ms"
             )
-            return manager
+            return Loaded(variant: variant, manager: manager, models: models)
         }
         loading = task
         loadingVariant = variant
@@ -426,11 +416,10 @@ actor ParakeetRuntime {
             }
         }
         do {
-            let manager = try await task.value
-            self.manager = manager
-            loadedVariant = variant
+            let loaded = try await task.value
+            resident = loaded
             ParakeetModel.announce(.ready)
-            return manager
+            return loaded
         } catch {
             ParakeetModel.announce(.failed)
             throw error
@@ -447,10 +436,8 @@ actor ParakeetRuntime {
 
     /// nil = whatever is loaded.
     func unload(_ variant: ParakeetVariant?) {
-        guard variant == nil || variant == loadedVariant else { return }
-        manager = nil
-        loadedVariant = nil
-        loadedModels = nil
+        guard variant == nil || variant == resident?.variant else { return }
+        resident = nil
         lastRunAt = nil
     }
 }
@@ -480,9 +467,14 @@ final class QueueTaskExecutor: TaskExecutor {
 /// way the Dictionary's replacement rules still run on the text afterwards,
 /// as on every path.
 public struct ParakeetEngine: TranscriptionEngine {
-    public init() {}
+    private let pinnedVariant: ParakeetVariant?
+    private var variant: ParakeetVariant { pinnedVariant ?? ParakeetModel.selected }
 
-    public var modelID: String { ParakeetModel.modelID }
+    public init() { pinnedVariant = nil }
+    private init(variant: ParakeetVariant) { pinnedVariant = variant }
+
+    public func forRequest() -> Self { Self(variant: variant) }
+    public var modelID: String { variant.modelID }
 
     /// Every clip starts from a fresh decoder state, boosted or not, so it
     /// repeats itself.
@@ -509,11 +501,11 @@ public struct ParakeetEngine: TranscriptionEngine {
     }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
-        let variant = ParakeetModel.selected
+        let variant = self.variant
         guard ParakeetModel.isInstalled(variant) else {
             // Kept, not failed: the recording waits for the download.
             throw TranscriptionError.modelUnavailable(
-                model: modelID, detail: "Download the Parakeet model in Settings → Transcription"
+                model: variant.modelID, detail: "Download the Parakeet model in Settings → Transcription"
             )
         }
         // Waiting on a load (the first one on a Mac can take minutes): say so,

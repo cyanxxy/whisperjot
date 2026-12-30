@@ -72,14 +72,26 @@ public enum AudioLimits {
     /// actually spends against its ceiling.
     static func base64Size(_ bytes: Int) -> Int { (bytes + 2) / 3 * 4 }
 
-    /// Seconds of audio in an uncompressed 16 kHz mono Int16 payload — the
-    /// format every capture in this app produces, so byte count is an exact
-    /// duration rather than an estimate. The 44-byte WAV header is subtracted
-    /// when present; being a fraction of a second out either way cannot matter
-    /// against a ten-minute ceiling.
+    /// The byte-only API assumes the microphone's 16 kHz capture format.
     public static func pcm16Duration(bytes: Int) -> TimeInterval {
-        let bytesPerSecond = 16_000.0 * 2
-        return Double(max(0, bytes - 44)) / bytesPerSecond
+        pcm16Duration(bytes: bytes, sampleRate: 16_000)
+    }
+
+    /// Only for WAVEncoder's fixed 44-byte mono PCM16 header. WAVEFORMATEX
+    /// nSamplesPerSec starts four bytes into fmt (Microsoft Learn, 2026-12-30).
+    static func pcm16Duration(wav: Data) -> TimeInterval {
+        guard wav.count >= 44 else { return 0 }
+        let rate = wav.withUnsafeBytes {
+            Double(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self)))
+        }
+        // Keep the conservative capture-rate estimate for unrecognized headers.
+        guard WAVEncoder.acceptedSampleRates.contains(rate) else { return pcm16Duration(bytes: wav.count) }
+        return pcm16Duration(bytes: wav.count, sampleRate: rate)
+    }
+
+    private static func pcm16Duration(bytes: Int, sampleRate: Double) -> TimeInterval {
+        guard bytes > 44 else { return 0 }
+        return Double(bytes - 44) / (sampleRate * 2)
     }
 
     /// For providers that inline the audio as base64 in a JSON body.

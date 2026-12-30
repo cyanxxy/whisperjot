@@ -52,7 +52,7 @@ public final class MetaClient: Sendable {
     ) async throws -> String {
         // Meta's limits are 10 minutes and 32 MB; check before upload so a
         // capped clip isn't uploaded twice (keyword-retry) before failing.
-        try AudioLimits.checkDuration(AudioLimits.pcm16Duration(bytes: wav.count), provider: .meta)
+        try AudioLimits.checkDuration(AudioLimits.pcm16Duration(wav: wav), provider: .meta)
         try AudioLimits.checkUpload(audioBytes: wav.count, provider: .meta)
 
         let form = try Self.multipart(

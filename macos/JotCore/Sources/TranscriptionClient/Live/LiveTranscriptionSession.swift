@@ -98,9 +98,9 @@ public actor LiveTranscriptionSession {
     /// completion handler.
     private var activityEndSent = false
     private var activityEndFlushed = false
-    /// The server's end-of-turn, received after activityEnd. The ONLY thing that
-    /// says the finals in hand are all of them.
+    /// The server's end-of-turn, received after activityEnd.
     private var turnEnded = false
+    private var waitForInputUntil: ContinuousClock.Instant?
     private var closed = false
     /// We ended it — `abort()`, or `finish()` before the handshake landed — as
     /// opposed to the socket or the server failing. Only the latter is live
@@ -337,11 +337,22 @@ public actor LiveTranscriptionSession {
                         finals.append(text)
                         accumulatedPartial = ""
                         latestPartial = ""
+                        if turnEnded, isGemini {
+                            waitForInputUntil = .now + TimeoutPolicy.geminiInputGrace
+                        }
                     case .turnComplete:
                         // Only an end-of-turn for OUR activityEnd counts. One that
                         // arrives earlier ends some other turn, and taking it
                         // would accept the finals before the user stopped talking.
-                        if activityEndSent { turnEnded = true }
+                        guard activityEndSent, !turnEnded else { continue }
+                        turnEnded = true
+                        // Gemini Live API reference, BidiGenerateContentServerContent
+                        // (2026-12-30). Input transcription has no ordering guarantee.
+                        // A final alongside the flag can still be a prefix.
+                        // This bounds the wait, not the server's possible lateness.
+                        if isGemini {
+                            waitForInputUntil = .now + TimeoutPolicy.geminiInputGrace
+                        }
                     case .goAway:
                         // Live session management, 2026-12-25. A drain
                         // warning can precede the final for our ended turn.
@@ -362,9 +373,8 @@ public actor LiveTranscriptionSession {
         }
     }
 
-    /// Once the turn is complete the transcript is whole, and nothing the server
-    /// does afterwards — closing the socket, sending goAway — can take words
-    /// out of it. Before that, anything at all disqualifies the session.
+    /// A disconnect following the completion signal doesn't invalidate
+    /// already delivered text. Earlier failures disqualify the session.
     private func recordFailure(_ why: String) {
         guard !turnEnded else { return }
         if failure == nil { failure = why }
@@ -405,9 +415,10 @@ public actor LiveTranscriptionSession {
 
         // The end send and the final reply can land in either order. A turn
         // can contain several finals, so the first final alone is only a prefix.
-        while !(activityEndFlushed && turnEnded), failure == nil, !closed, !Task.isCancelled {
+        while failure == nil, !closed, !Task.isCancelled {
             let now = ContinuousClock.now
             guard now < expiry else { break }
+            if activityEndFlushed, turnEnded, waitForInputUntil.map({ $0 <= now }) ?? true { break }
             let poll = now + .milliseconds(activityEndFlushed ? 30 : 20)
             try? await Task.sleep(until: min(poll, expiry), clock: .continuous)
         }

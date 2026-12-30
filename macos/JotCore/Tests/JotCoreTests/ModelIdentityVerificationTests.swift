@@ -12,33 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import Synchronization
 import XCTest
 @testable import JotCore
 
-private final class SwitchingEngine: TranscriptionEngine {
-    typealias Model = GGUFCatalog.Artifact
-    let selection: Mutex<Model?>
-    let after: Model?
+/// Use the production selection and request binding, scripting only inference.
+private struct SwitchingEngine: TranscriptionEngine {
+    let base: any TranscriptionEngine
+    let changeSelection: @Sendable () -> Void
     let partial: Bool
     let answersTheSameTwice = true
 
-    init(before: Model, after: Model?, partial: Bool) {
-        selection = Mutex(before)
-        self.after = after
-        self.partial = partial
+    func forRequest() -> Self {
+        Self(base: base.forRequest(), changeSelection: changeSelection, partial: partial)
     }
 
-    // Read the same dynamic property the service reads in production.
-    var modelID: String { GGUFEngine(artifact: { self.selection.withLock { $0 } }).modelID }
+    var modelID: String { base.modelID }
 
     func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
-        // GGUFEngine.transcript takes one artifact before the native run.
-        // The text labels its producer independently of the result metadata.
-        let producer = selection.withLock { $0?.id }
-        await Task.yield()
-        selection.withLock { $0 = after }
-        return EngineTranscript(text: producer ?? "missing", isPartial: partial)
+        let producer = base.modelID
+        changeSelection()
+        // A second attempt on this same request must also use the original model.
+        XCTAssertEqual(base.modelID, producer)
+        return EngineTranscript(text: producer, isPartial: partial)
     }
 
     func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
@@ -49,33 +44,60 @@ private final class SwitchingEngine: TranscriptionEngine {
 @MainActor
 final class ModelIdentityVerificationTests: RetryFixture {
     func testStoredModelIdentifiesTheRunEvenWhenSelectionChanges() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment["JOT_VERIFY"] != "1", "Run scripts/verify.sh for model ownership")
+        let settings = SettingsStore()
+        let previous = UserDefaults.standard.object(forKey: "ggufModel")
+        defer { UserDefaults.standard.set(previous, forKey: "ggufModel") }
         let models = Array(GGUFCatalog.all.prefix(2))
         XCTAssertEqual(models.count, 2)
-        var lost = [String]()
+        let engine = GGUFEngine()
         for before in models {
-            for after: GGUFCatalog.Artifact? in [models[0], models[1], nil] {
+            for after in models.map({ Optional($0.id) }) + [nil] {
                 for partial in [true, false] {
-                    let engine = SwitchingEngine(before: before, after: after, partial: partial)
-                    let folder = try makeRow(.failed)
-                    let queue = RetryQueue(store: store, transcription: EngineTranscriptionService(engine: engine),
-                                           isOnline: { false }, audioRetentionDays: { 0 }, currentProvider: { .gguf })
-                    let outcome = await queue.retrySingle(record(folder))
-                    XCTAssertEqual(outcome, partial ? .recoveredPartly : .recovered)
-                    store.reindex()
-                    let saved = meta(folder)
-                    let indexed = try XCTUnwrap(store.records().first)
-                    XCTAssertEqual(saved.provider, "gguf")
-                    XCTAssertEqual(saved.rawTranscript, before.id)
-                    XCTAssertEqual(indexed.rawTranscript, before.id)
-                    XCTAssertEqual(saved.isPartial, partial)
-                    if saved.modelID != before.id {
-                        lost.append("decoder=\(before.id), stored=\(saved.modelID ?? "missing"), partial=\(partial)")
+                    settings.setGGUFModel(before.id)
+                    try await checkRetry(.gguf, engine, producer: before.id, partial: partial) {
+                        settings.setGGUFModel(after)
                     }
-                    XCTAssertTrue(store.delete(id: indexed.id, removeFolder: true))
+                    XCTAssertEqual(engine.forRequest().modelID, after ?? "gguf")
                 }
             }
         }
-        XCTAssertTrue(lost.isEmpty, "\(lost.count) of 12 model mismatches. \(lost.prefix(4))")
+    }
+
+    func testParakeetSwitchAppliesToNextRequest() async throws {
+        let settings = SettingsStore()
+        let previous = UserDefaults.standard.object(forKey: "parakeetVariant")
+        defer { UserDefaults.standard.set(previous, forKey: "parakeetVariant") }
+        let engine = ParakeetEngine()
+        for before in ParakeetVariant.allCases {
+            for after in ParakeetVariant.allCases {
+                settings.setParakeetVariant(before)
+                try await checkRetry(.parakeet, engine, producer: before.modelID, partial: false) {
+                    settings.setParakeetVariant(after)
+                }
+                XCTAssertEqual(engine.forRequest().modelID, after.modelID)
+            }
+        }
+    }
+
+    private func checkRetry(
+        _ provider: SettingsStore.TranscriptionProvider, _ base: any TranscriptionEngine,
+        producer: String, partial: Bool, changeSelection: @escaping @Sendable () -> Void
+    ) async throws {
+        let engine = SwitchingEngine(base: base, changeSelection: changeSelection, partial: partial)
+        let folder = try makeRow(.failed)
+        let queue = RetryQueue(store: store, transcription: EngineTranscriptionService(engine: engine),
+                               isOnline: { false }, audioRetentionDays: { 0 }, currentProvider: { provider })
+        let outcome = await queue.retrySingle(record(folder))
+        XCTAssertEqual(outcome, partial ? .recoveredPartly : .recovered)
+        store.reindex()
+        let saved = meta(folder)
+        let indexed = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(saved.provider, provider.rawValue)
+        XCTAssertEqual(saved.rawTranscript, producer)
+        XCTAssertEqual(indexed.rawTranscript, producer)
+        XCTAssertEqual(saved.isPartial, partial)
+        XCTAssertEqual(indexed.isPartial, partial)
+        XCTAssertEqual(saved.modelID, producer)
+        XCTAssertTrue(store.delete(id: indexed.id, removeFolder: true))
     }
 }

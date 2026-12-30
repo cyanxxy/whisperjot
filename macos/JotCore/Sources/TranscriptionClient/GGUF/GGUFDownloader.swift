@@ -32,8 +32,8 @@ import Foundation
 ///    `Content-Range` does not start where we asked is refused: appending it
 ///    would silently corrupt the file, and the digest would only catch that
 ///    after the whole download.
-///  - **A 200 means the server ignored the range**, so the partial is
-///    truncated and started again rather than appended to.
+///  - **A 200 means the server ignored the range**, so only a full-size
+///    response can replace the partial.
 ///  - **Never exceed the pinned size.** A server sending more than promised
 ///    is a failure, not something to keep reading.
 ///  - **Verify, then promote.** The bytes are fsynced, renamed atomically,
@@ -89,7 +89,7 @@ public actor GGUFDownloader {
         case unreachable(String)
         case rangeMismatch
         case tooMuchData
-        /// A 206 with no bytes in it: accepted silently it would never finish.
+        /// A response with no bytes in it: accepted silently it would never finish.
         case emptyPiece
         case cancelled
         case install(String)
@@ -245,6 +245,11 @@ public actor GGUFDownloader {
             // to disk as they arrive; doing the same here means the fetch
             // handing back a file rather than `Data`.
             guard Int64(response.body.count) <= artifact.bytes else { throw Failure.tooMuchData }
+            // RFC 9110 §14.2 (checked 2026-12-30) allows ignoring Range.
+            // A short replacement could erase resumable bytes and reset
+            // the retry budget forever. Refuse it before touching the file.
+            guard !response.body.isEmpty else { throw Failure.emptyPiece }
+            guard Int64(response.body.count) == artifact.bytes else { throw Failure.rangeMismatch }
             try response.body.write(to: partial, options: .atomic)
             return Int64(response.body.count)
         case let status:

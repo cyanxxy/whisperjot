@@ -30,13 +30,14 @@ public final class ModelDownloads {
         case parakeet, parakeetVocabulary, gguf, speechDetector, appleSpeech
     }
 
-    private var running: Set<Item> = []
+    private final class Attempt: Sendable {}
+    private var running: [Item: Attempt] = [:]
     private var fractions: [Item: Double] = [:]
     private var failures: [Item: any Error] = [:]
 
     public init() {}
 
-    public func isRunning(_ item: Item) -> Bool { running.contains(item) }
+    public func isRunning(_ item: Item) -> Bool { running[item] != nil }
 
     /// 0…1 once the download has reported; nil before that, and when idle.
     public func progress(_ item: Item) -> Double? { fractions[item] }
@@ -54,25 +55,26 @@ public final class ModelDownloads {
         _ item: Item,
         _ work: @escaping @Sendable (_ progress: @escaping @Sendable (Double) -> Void) async throws -> Void
     ) -> Task<Void, Never>? {
-        guard !running.contains(item) else { return nil }
+        guard !isRunning(item) else { return nil }
         failures[item] = nil
-        running.insert(item)
+        let attempt = Attempt()
+        running[item] = attempt
         return Task { [weak self] in
             do {
                 try await work { fraction in
-                    Task { @MainActor in self?.report(fraction, for: item) }
+                    Task { @MainActor in self?.report(fraction, for: item, attempt: attempt) }
                 }
             } catch {
                 self?.failures[item] = error
             }
-            self?.running.remove(item)
+            self?.running[item] = nil
             self?.fractions[item] = nil
         }
     }
 
-    /// A report that lands after the download ended must not bring its bar back.
-    private func report(_ fraction: Double, for item: Item) {
-        guard running.contains(item) else { return }
+    /// A queued report can land after another download of the same item starts.
+    private func report(_ fraction: Double, for item: Item, attempt: Attempt) {
+        guard running[item] === attempt else { return }
         fractions[item] = fraction
     }
 }

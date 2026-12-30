@@ -35,9 +35,8 @@ public enum LiveEvent: Equatable, Sendable {
     /// arriving says nothing about whether more are coming — that is what
     /// `turnComplete` is for.
     case final(String)
-    /// The server has finished the turn: every final for the audio in front of
-    /// `activityEnd` has been sent. Until this arrives, the finals in hand may be
-    /// only a prefix of the transcript, and a prefix reads exactly like a whole.
+    /// The server signalled completion. A Gemini input transcript may
+    /// still be in flight independently of this signal.
     case turnComplete
     /// The server is closing the session — the 10-minute cap, or its own reasons.
     case goAway

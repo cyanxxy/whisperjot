@@ -21,6 +21,25 @@ import XCTest
 /// does with a clip that has nothing in it. Both skip on a Mac with no
 /// installed locale, which is what a clean CI machine is.
 final class AppleSpeechTests: XCTestCase {
+    func testLanguageReadinessUsesTheResolvedModelAndNeverFallsBack() async {
+        let requested = Locale(identifier: "en_NL")
+        let resolved = Locale(identifier: "en_US")
+        for present in [true, false] {
+            let ready = await AppleSpeech.languageReady(for: requested, resolve: { locale in
+                XCTAssertEqual(locale, requested)
+                return resolved
+            }, installed: { locale in
+                XCTAssertEqual(locale, resolved)
+                return present
+            })
+            XCTAssertEqual(ready, present)
+        }
+        let unsupported = await AppleSpeech.languageReady(for: requested, resolve: { _ in nil }, installed: { _ in
+            XCTFail("No language to check")
+            return true
+        })
+        XCTAssertFalse(unsupported)
+    }
 
     override func tearDown() {
         for key in ["transcriptionProvider", "appleSpeechLocale"] {

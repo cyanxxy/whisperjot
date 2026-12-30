@@ -120,11 +120,12 @@ def limits():
            (frames + 4095) / 4096 <= 65536)
     verify("the Windows worst-case FLAC and canonical WAV fit the multipart budget", capped,
            And(flac_bound <= 26_214_400 - 65536, 44 + 2 * frames <= 26_214_400 - 65536))
-    verify("a 24 kHz mono WAV crosses the 16 kHz duration test above 400 seconds",
-           And(frames >= 0, frames <= 24_000 * 600),
-           ((44 + 2 * frames) - 44 > 32_000 * 600) == (frames > 24_000 * 400))
-    verify("a ten-minute 24 kHz WAV fits the separate Meta byte budget",
-           And(0 <= frames, frames <= 24_000 * 600), 44 + 2 * frames <= 32_000_000 - 65536)
+    for rate in (16_000, 24_000):
+        wav_bytes = 44 + 2 * frames
+        verify(f"Mac Meta at {rate} Hz admits exactly ten minutes or less within the byte budget",
+               frames >= 0,
+               And(wav_bytes - 44 <= 2 * rate * 600, wav_bytes <= 32_000_000 - 65536)
+               == (frames <= rate * 600))
     google_before, google_after = Bool("google_at_encode"), Bool("google_at_send")
     wav = Not(google_before)
     verify("the OpenRouter format agrees exactly when both selections use the same family",

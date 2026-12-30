@@ -80,19 +80,21 @@ The [Live Transcribe guide](https://aistudio.google.com/docs/live-api/live-trans
 uses either completion flag to end a turn. The
 [Live API reference](https://aistudio.google.com/api-reference/live) gives
 no ordering guarantee for input transcription relative to other server
-messages. Checked 2026-12-28.
+messages. Checked 2026-12-30.
 
-Run the weaker-ordering reproduction separately. It deliberately tests a
-stronger safety requirement than the documented examples establish.
+The regular suite now runs the late-input regression. To isolate it, run
 
 ```bash
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter LiveVerificationTests/testCompletionBeforeTheLastInputTranscript
 ```
 
-All four scripted schedules still save and insert only the first segment
-when completion precedes a later final update. This is a counterexample
-under the weaker ordering assumption, not an observed production trace.
-A fixed delay cannot exclude a later arrival.
+For Gemini, a completion leaves the socket open for 350 ms within
+the original finish deadline. A later final restarts this interval. The
+eight regression cases deliver a final after 250 ms, in both modes and
+with either completion flag, alone or with a first segment. The extra
+100 ms is scheduling headroom. A missed deadline falls back to the
+recording. Input arriving after this interval remains a risk. There is
+no observed production trace or documented bound on lateness.
 
 ## Negative controls
 

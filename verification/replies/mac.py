@@ -55,6 +55,10 @@ def run(tmp):
                 build / "include/CNemoTextProcessing", libs / "MachTaskSelfWrapper/include",
                 libs / "FastClusterWrapper/include"]
     flags = [arg for path in includes for arg in ("-I", path)]
+    # Swift driver Options.td, 2026-12-30. A GGUF build imports a framework
+    # through JotCore, even though these tests only exercise cloud engines.
+    if (build / "CTranscribe.framework").exists():
+        flags.extend(["-F", build, "-framework", "CTranscribe", "-Xlinker", "-rpath", "-Xlinker", build])
     subprocess.run(["swiftc", "-parse-as-library", "-target", "arm64-apple-macos26.0", "-swift-version", "6",
                     *flags, source_file, "-L", build, "-lJotCore", "-lc++", "-lsqlite3", "-lz",
                     "-ltext_processing_rs", "-o", binary], check=True)

@@ -68,7 +68,10 @@ def warnings():
     before, after, failed = Ints("saved_before saved_after rejected")
     run = And(before >= 0, after >= 0, before + after > 0, failed > 0)
     warned = before > 0
-    verify("one contiguous run of refusals goes unreported exactly at the start", run,
+    opening = And(before == 0, failed > 0)
+    verify("Mac warns on either an opening loss or a positive gap", run, opening | warned)
+    verify("a positive offset alone misses leading refusals", run, warned, negative=True)
+    verify("Windows misses one contiguous run of refusals exactly at the start", run,
            Not(warned) == (after == before + after))
 
 

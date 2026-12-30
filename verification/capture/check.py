@@ -68,9 +68,11 @@ def explore(windows, mutation=None, count=7):
                 continue  # no insertion
             lost = len(q.disk) < count or q.reopened > 0
             for partial in (False, True):
-                missing = partial or q.failures == 3 or any(t > 0 for t in q.gaps)
-                if mutation == "forget partial":
-                    missing = q.failures == 3 or any(t > 0 for t in q.gaps)
+                # Mac markGapAndLand records a refused opening packet
+                # independently of the zero-time device change marker.
+                opening = not windows and mutation != "forget opening" and 0 in q.gaps
+                missing = ((partial and mutation != "forget partial") or opening
+                           or q.failures == 3 or any(t > 0 for t in q.gaps))
                 if partial and not missing:
                     violations.setdefault("model warning", path)
                 elif not lost and not partial and missing:
@@ -99,6 +101,8 @@ def main():
         controls = {"send refused": "forwarded before write", "forget partial": "model warning"}
         if windows:
             controls["no reset"] = "stopped without three consecutive failures"
+        else:
+            controls["forget opening"] = "leading loss"
         for mutation, expected in controls.items():
             if expected in findings or expected not in explore(windows, mutation)[1]:
                 raise RuntimeError(f"ineffective control: {mutation}")

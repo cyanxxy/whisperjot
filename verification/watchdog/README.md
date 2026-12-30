@@ -1,30 +1,21 @@
 # Microphone startup and restart limits
 
-The Mac can restart a microphone that has already delivered a buffer
-if the callback arrives before the first-buffer watchdog is armed.
-The internal capture interface permits this schedule. Its occurrence on
-a physical device remains unconfirmed.
-
-## Conditional risk from an early callback
+## First-buffer ownership
 
 [AudioCaptureEngine](../../macos/JotCore/Sources/AudioEngine/AudioCaptureEngine.swift)
-installs the tap before calling `engine.start()`. After that call returns,
-`armFirstBufferWatchdog` increments `startGeneration`. A buffer arriving
-inside this interval enters `ingest` with the previous generation number.
-It reaches the recording and live sink, but the next timeout sees no
-delivery for the current start.
+uses the same `startGraph` for warm starts, cold starts and rebuilds.
+It advances the generation under the state lock, releases the lock,
+then calls `engine.start()`. A tap callback during that call credits the
+new generation. Only a successful return schedules the timer for that
+generation. A failed attempt leaves older timers superseded.
 
-1. Begin with both generation counters at zero. Deliver one buffer
-   before the first start returns. The new timer is armed for generation
-   one. The recorded delivery still belongs to zero.
-2. With no further input on this graph, the timer requests a rebuild.
-   The restart count is now one.
-3. During the second start a fresh buffer advances the delivered
-   generation to one and clears the restart count. The timer is then
-   armed for generation two. Its delivery is again one generation behind.
-4. The next timeout can repeat step two. The first-buffer budget alone
-   cannot bound this sequence. Key release, cancellation, a later buffer
-   or the coordinator's independent ten-minute limit can end it.
+Previously the generation advanced after start returned. A callback
+during a restart could clear the previous generation's retry count
+while leaving the new graph uncredited. The negative control replays
+this cycle. Apple's [start reference](https://developer.apple.com/documentation/avfaudio/avaudioengine/start%28%29)
+and [tap documentation](https://developer.apple.com/documentation/avfaudio/avaudionode/installaudiotap%28onbus%3Abuffersize%3Aformat%3Atapprovider%3A%29)
+do not specify that ordering. The scripted probe exercises the schedule
+without establishing whether it occurs on physical hardware.
 
 The [Swift probe](../../macos/JotCore/Tests/JotCoreTests/WatchdogVerificationTests.swift)
 uses the production engine, timers, write queue, sink and CAF writer
@@ -34,21 +25,16 @@ amplitude on each start avoids the repeated-input detector. A 60-second
 stall interval isolates first-buffer checks. The production interval
 for detecting a later stall is two seconds.
 
-| Script | Starts | Saved and forwarded frames | Gap positions in seconds | Engine death callbacks |
+| Expected script outcome | Starts | Saved and forwarded frames | Gap positions in seconds | Engine death callbacks |
 | --- | ---: | ---: | --- | ---: |
 | No audio | 3 | 0 | None | 1 |
 | A buffer just after start returns | 1 | 1,600 | None | 0 |
-| A buffer during each start | 5 | 8,000 | 0.1, 0.2, 0.3, 0.4 | 0 |
+| A buffer during start | 1 | 1,600 | None | 0 |
+| Silent first start, buffer during restart | 2 | 1,600 | None | 0 |
 
-The two signal probes stop after three seconds or five starts, whichever
-comes first. The no-signal control allows ten seconds for the failure
-callback. Counts can vary with timer delivery and device transport.
-The assertion checks whether a signal prevents a first-buffer restart.
-The real tap does not run in this test. Apple's
-[start reference](https://developer.apple.com/documentation/avfaudio/avaudioengine/start%28%29)
-does not establish the order between a callback and the app updating
-its generation counter. A single early buffer followed by a timely
-second buffer would give the new generation credit.
+The signal probes allow three seconds for one start or five seconds
+when the first graph is silent. The no-signal control allows ten seconds
+for the failure callback. All probes stop early at five starts or failure.
 
 ## Bounds on restarts
 
@@ -65,16 +51,15 @@ and byte counts cannot affect those decisions under these assumptions.
 | One credited callback on every graph, stall timer | 3 | 2 | 3 |
 | Either of those arrivals, both timers | 12 | 16 | 9 |
 | Same arrivals, plus configuration changes | 72 | 216 | 24 |
-| Also allow callbacks during startup | 72 | 324 | Repeating state |
-| Credit each early callback to the graph that produced it | 72 | 324 | 24 |
+| Also allow callbacks during startup | 72 | 324 | 24 |
 
-The last row is a comparison model. The real callback order corresponds
-to the preceding row. The search checks for a path back to each reachable
+The search checks for a path back to each reachable
 state, then computes the longest path when no cycle exists. A control
-clears the stall counter on every restart and must produce a cycle.
+clears the stall counter on every restart and must produce a cycle. A second control advances the generation after
+start returns and must cycle with only during-start arrivals.
 
-[prove.py](prove.py) checks nine Z3 obligations and two negative controls.
-Five checks concern stop, superseded timers, current input, stall samples
+[prove.py](prove.py) checks ten Z3 obligations and two negative controls.
+Six checks concern startup credit, stop, superseded timers, current input, stall samples
 and obsolete configuration notices. Four check a decreasing integer
 when callbacks are credited to the correct start. Give each remaining
 stall and configuration restart three units. Add the remaining
@@ -141,8 +126,7 @@ and caused the silent microphone to start four times instead of three.
 ## Reproduction
 
 Run `./scripts/verify.sh`, or run the commands below from the root.
-The model and Swift timing test expose the conditional startup risk.
-The solver and isolated pool replay pass.
+The timing tests require `JOT_VERIFY=1`.
 
 ```bash
 python3 verification/watchdog/check.py
@@ -151,3 +135,21 @@ uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 
   python -m verification.watchdog.prove
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter WatchdogVerificationTests
 ```
+
+
+## Onboarding microphone checks
+
+The [mic check](../../macos/JotCore/Sources/AudioEngine/MicrophoneCheck.swift)
+meters the same capture graph as dictation. It keeps only levels in memory.
+The [scripted tests](../../macos/JotCore/Tests/JotCoreTests/MicrophoneCheckTests.swift)
+replay a Bluetooth to built-in switch with a zero-channel format, a delayed
+default change, a rejected selection, a persistent failure followed by
+Retry, rapid reselection, repeated samples, loss before the first buffer
+and closing setup during a wait. The pool replay also retires a warm-up
+that completes after setup takes the microphone.
+
+The [device tests](../../macos/JotCore/Tests/JotCoreTests/AudioInputDevicesTests.swift)
+cover input eligibility flags and temporary aggregate names. The
+`CADefaultDeviceAggregate-` prefix was observed locally and is undocumented.
+These tests use simulated devices. Actual driver timing and permission
+prompts require a physical Mac.

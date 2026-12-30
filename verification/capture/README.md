@@ -1,6 +1,7 @@
 # Capture gaps and automatic submission
 
-Both coordinators treat a gap at zero seconds as microphone startup. Two
+The Mac capture engine now distinguishes a refused opening packet from a
+device change at zero. The original implementations treated both as startup. Two
 different failures can produce that same timestamp. The tests below use
 temporary recordings, synthetic input and scripted recognition. No audio
 is sent to an external service and no real key is pressed.
@@ -11,7 +12,7 @@ is sent to an external service and no real key is pressed.
    the Mac or fail the first file write on Windows, then resume normally.
 2. The capture engine records a gap at the number of frames already
    written, which is zero. The first buffer never reaches transcription.
-3. Return a complete transcript of the remaining audio. Both coordinators
+3. Return a complete transcript of the remaining audio. Originally, both coordinators
    insert the result and omit the missing-words warning. On Mac, with
    automatic submission enabled and focus unchanged, the insertion path
    also requests Return.
@@ -20,11 +21,11 @@ The [Mac audio engine](../../macos/JotCore/Sources/AudioEngine/AudioCaptureEngin
 meters the buffer before conversion. Its first level can trigger
 `onFirstAudio` even if conversion of that buffer fails. The
 [Mac coordinator](../../macos/JotCore/Sources/SessionCoordinator/DictationCoordinator.swift)
-classifies only positive offsets or terminal capture errors as dropouts.
+also checks the separate opening-loss flag alongside positive offsets and terminal errors.
 That decision supplies `allowSubmit` to the
 [insertion coordinator](../../macos/JotCore/Sources/InsertionEngine/InsertionCoordinator.swift).
 The [Windows coordinator](../../windows/src/WhisperJot.Core/Session/DictationCoordinator.cs)
-uses the same warning rule. The Windows check ends at insertion and the
+still checks offsets and terminal errors alone. The Windows check ends at insertion and the
 warning event. It makes no claim about Return on Windows.
 
 The [Swift test](../../macos/JotCore/Tests/JotCoreTests/CaptureVerificationTests.swift)
@@ -32,10 +33,10 @@ checks all 16 conversion outcomes for the first four 100 ms buffers,
 followed by one uninterrupted second. Each runs with a complete and a
 partial model result. It checks the surviving samples in the actual CAF
 at the transcription boundary, saved gaps, insertion, warning and Return
-callback. Four of the 32 cases lost the first one to four buffers, had no
+callback. Before the fix, four of the 32 cases lost the first one to four buffers, had no
 later gap, and requested Return without warning. Positive gap markers
 prevented Return, as did a partial model result. The first-audio callback
-is observed separately. Its exact position depends on scheduling.
+is observed separately. Its exact position depends on scheduling. The Mac regression checks all 32 outcomes with the opening-loss flag.
 
 The [Windows test](CaptureProbe.cs) exercises no refused writes, one or
 two leading refusals, and one or two refusals after a successful write,
@@ -85,19 +86,19 @@ their future exploration.
 | Windows | 9,931 | 14,896 | 1,022 |
 
 The sink stays an ordered prefix of the written stream and catches up on
-drain. A reported partial result always warns in the model. Five negative
+drain. A reported partial result always warns in the model. Six negative
 controls across both platforms check that sending a refused packet,
 ignoring a partial result or failing to reset the Windows counter is
 detected. The command returns failure for the gap counterexamples.
 
-[induction.py](induction.py) uses Z3 to check ten arithmetic obligations.
+[induction.py](induction.py) uses Z3 to check eleven arithmetic obligations.
 For arbitrary positive packet lengths, start with empty outputs and assume
 a serial writer consuming a FIFO, atomic appends or total refusals and a
 synchronous sink accepting every committed packet. After each callback,
 received frames divide into queued, dropped and saved frames. Taking any
 two output positions, their original input positions stay strictly ordered.
 Each forwarded position has the same source as its counterpart on disk.
-Two controls break the ordering and write-before-forward rules. The
+Three controls break ordering, write-before-forward and the opening warning. The
 timestamp checks use integer frame positions, one restart with no write
 loss or one contiguous refusal with no terminal error. The solver checks
 the translated rules, not the compiled programs.
@@ -136,7 +137,7 @@ durability. The Mac test injects conversion failures only.
 
 Run [the full command](../../scripts/verify.sh) or run each command below
 from the repository root. The arithmetic proof should pass. The state
-exploration and both native reproductions currently report failures.
+exploration and Windows reproduction still report Windows failures.
 
 ```bash
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \

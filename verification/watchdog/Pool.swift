@@ -101,7 +101,27 @@ private struct Replay {
     }
 
     @MainActor
+    static func checkMicOwnership() {
+        Harness.allowed = true
+        Harness.warms = true
+        let pool = WarmEnginePool()
+        pool.prewarmNext()
+        Harness.work.removeFirst()()
+        pool.checkingMicrophone = true
+        Harness.replies.removeFirst()()
+        pool.refresh()
+        pool.prewarmNext()
+        precondition(Harness.work.isEmpty, "no warm-up during the mic check")
+        pool.checkingMicrophone = false
+        precondition(Harness.work.count == 1, "resume prewarming after the tap stops")
+        Harness.work.removeFirst()()
+        Harness.replies.removeFirst()()
+        precondition(pool.take().id == Harness.built)
+    }
+
+    @MainActor
     static func main() {
+        checkMicOwnership()
         let count = 823_543 // 7^7
         var trace = Array(repeating: UInt8(0), count: 7)
         for word in 0..<count {

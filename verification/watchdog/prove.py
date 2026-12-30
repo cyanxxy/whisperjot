@@ -23,6 +23,10 @@ def ownership():
     verify("later callback prevents stall at that check", And(valid, seen < packets), Not(stall))
     verify("a stale or running graph cannot request config rebuild",
            And(valid, Or(Not(source), running)), Not(config))
+    previous, = Ints("previous")
+    verify("delivery during start belongs to the generation later armed",
+           And(valid, previous >= 0, current == previous + 1, delivered == previous + 1,
+               armed == current), Not(first))
     verify("callback credited before advancing the generation",
            And(valid, Not(stopping), current == armed, delivered == current - 1),
            Not(first), negative=True)
@@ -57,8 +61,8 @@ def progress():
                0 <= new_stalls, new_stalls <= max_stalls, 0 <= new_changes, new_changes <= max_changes))
     verify("every timely restart strictly reduces remaining rank", step,
            rank(next_credit, new_first, new_stalls, new_changes) < score)
-    # A callback between start and arm can clear the first budget for
-    # the previous generation while leaving the new graph uncredited.
+    # Negative control: advancing after start can clear the previous
+    # generation's retries while leaving the new graph uncredited.
     early = And(step, consume_first, Not(next_credit), first == 0)
     verify("early delivery can leave graph rank unchanged",
            early, rank(False, 0, new_stalls, new_changes) < score, negative=True)

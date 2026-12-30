@@ -28,6 +28,13 @@ public final class WarmEnginePool {
     /// Bumped by `refresh()`. A build from an older generation is dropped on arrival.
     private var generation = 0
 
+    /// The setup meter owns the route until its last tap has stopped.
+    public var checkingMicrophone = false {
+        didSet {
+            if checkingMicrophone != oldValue { refresh() }
+        }
+    }
+
     public init() {}
 
     /// The engine for a session starting now. The next spare is the caller's to
@@ -43,7 +50,7 @@ public final class WarmEnginePool {
     }
 
     public func prewarmNext() {
-        guard spare == nil, !buildingSpare else { return }
+        guard !checkingMicrophone, spare == nil, !buildingSpare else { return }
         // Never touch the mic stack before authorization: it triggers the OS prompt.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         buildingSpare = true

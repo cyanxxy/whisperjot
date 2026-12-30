@@ -116,7 +116,7 @@ final class WatchdogVerificationTests: RetryFixture {
         }
     }
 
-    private enum Arrival: String { case during, after, absent }
+    private enum Arrival: String { case during, after, absent, duringRestart }
 
     private func check(_ timing: Arrival) async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
@@ -125,7 +125,7 @@ final class WatchdogVerificationTests: RetryFixture {
         let first = StartupGraph(format, trace: trace, early: timing == .during)
         let engine = AudioCaptureEngine(makeGraph: {
             if trace.starts.withLock({ $0 }) == 0 { return first }
-            return StartupGraph(format, trace: trace, early: timing == .during)
+            return StartupGraph(format, trace: trace, early: timing == .during || timing == .duringRestart)
         }, stallAfter: 60)
         engine.onEngineDied = { _ in trace.failures.withLock { $0 += 1 } }
         let url = root.appendingPathComponent(timing.rawValue + ".caf")
@@ -134,7 +134,8 @@ final class WatchdogVerificationTests: RetryFixture {
 
         // All real first-buffer deadlines are <= 2 s. Keep the 60 s stall
         // detector out of this window. Stop the replay at the fifth start.
-        let limit = ContinuousClock.now.advanced(by: timing == .absent ? .seconds(10) : .seconds(3))
+        let seconds = timing == .absent ? 10 : (timing == .duringRestart ? 5 : 3)
+        let limit = ContinuousClock.now.advanced(by: .seconds(seconds))
         while ContinuousClock.now < limit && trace.starts.withLock({ $0 }) < 5
                 && trace.failures.withLock({ $0 }) == 0 {
             try await Task.sleep(for: .milliseconds(20))
@@ -143,13 +144,16 @@ final class WatchdogVerificationTests: RetryFixture {
         let starts = trace.starts.withLock { $0 }
         let failures = trace.failures.withLock { $0 }
         XCTAssertEqual(result.framesWritten, Int64(trace.frames.withLock { $0 }))
-        XCTAssertEqual(result.framesWritten, timing == .absent ? 0 : Int64(starts * 1_600))
+        XCTAssertEqual(result.framesWritten, timing == .absent ? 0 : 1_600)
+        XCTAssertTrue(result.gapMarkers.isEmpty)
         XCTAssertEqual(failures, timing == .absent ? 1 : 0)
-        XCTAssertEqual(starts, timing == .absent ? 3 : 1,
+        let expectedStarts = timing == .absent ? 3 : (timing == .duringRestart ? 2 : 1)
+        XCTAssertEqual(starts, expectedStarts,
                        "arrival=\(timing), frames=\(result.framesWritten), gaps=\(result.gapMarkers)")
     }
 
     func testNoSignalStopsAfterTwoRestarts() async throws { try await check(.absent) }
     func testSignalAfterStartSatisfiesWatchdog() async throws { try await check(.after) }
+    func testSignalDuringRestartSatisfiesWatchdog() async throws { try await check(.duringRestart) }
     func testSignalDuringStartSatisfiesWatchdog() async throws { try await check(.during) }
 }

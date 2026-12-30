@@ -16,6 +16,9 @@ import CoreAudio
 import Foundation
 
 public extension Notification.Name {
+    /// Refresh pickers without invalidating the active capture graph.
+    static let jotInputDevicesChanged = Notification.Name("com.ammaar.jot.input-devices-changed")
+
     /// The system default input device changed (AirPods connected, headset
     /// unplugged, picker used). Anything holding device-specific state — a
     /// prewarmed capture graph, a menu checkmark — must refresh.
@@ -48,26 +51,54 @@ public enum AudioInputDevices {
         }
         let count = min(ids.count, Int(size) / MemoryLayout<AudioDeviceID>.size)
         return ids.prefix(count).compactMap { id in
-            guard hasInputStreams(id), let name = name(of: id) else { return nil }
-            return Device(id: id, name: name)
+            selectableDevice(
+                id: id, hasInputStreams: hasInputStreams(id),
+                string: { stringProperty(of: id, selector: $0) },
+                flag: { property(of: id, selector: $0, scope: $1) }
+            )
         }
     }
 
-    private static let monitorLock = NSLock()
-    private nonisolated(unsafe) static var monitoringStarted = false
+    // Apple Core Audio and AudioHardwareBase.h, checked 2026-12-30. Default
+    // eligibility is direction-specific. Some virtual devices omit flags.
+    static func selectableDevice(
+        id: AudioDeviceID, hasInputStreams: Bool,
+        string: (AudioObjectPropertySelector) -> String?,
+        flag: (AudioObjectPropertySelector, AudioObjectPropertyScope) -> UInt32?
+    ) -> Device? {
+        guard id != kAudioObjectUnknown, hasInputStreams,
+              let name = string(kAudioObjectPropertyName), !name.isEmpty,
+              (flag(kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal) ?? 0) == 0,
+              flag(kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal) != 0,
+              flag(kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioDevicePropertyScopeInput) != 0
+        else { return nil }
 
-    /// Signal, never poll: CoreAudio tells us when the default input moves.
-    /// Idempotent so duplicate listeners are never registered.
+        // Route switches can expose these private devices even in the public
+        // list. This observed prefix is undocumented. Keep user aggregates.
+        let privatePrefix = "CADefaultDeviceAggregate-"
+        guard !name.hasPrefix(privatePrefix),
+              string(kAudioDevicePropertyDeviceUID)?.hasPrefix(privatePrefix) != true
+        else { return nil }
+        return Device(id: id, name: name)
+    }
+
     public static func startMonitoringDefaultChanges() {
-        let shouldStart = monitorLock.withLock { () -> Bool in
-            guard !monitoringStarted else { return false }
-            monitoringStarted = true
-            return true
+        _ = installListeners
+    }
+
+    // Static initialization registers each process-lifetime listener once.
+    private static let installListeners: Void = {
+        monitor(kAudioHardwarePropertyDefaultInputDevice, posting: .jotDefaultInputChanged)
+        monitor(kAudioHardwarePropertyDevices, posting: .jotInputDevicesChanged)
+    }()
+
+    private static func monitor(_ selector: AudioObjectPropertySelector, posting notification: Notification.Name) {
+        var address = address(selector)
+        let status = AudioObjectAddPropertyListenerBlock(systemObject, &address, DispatchQueue.main) { _, _ in
+            NotificationCenter.default.post(name: notification, object: nil)
         }
-        guard shouldStart else { return }
-        var address = address(kAudioHardwarePropertyDefaultInputDevice)
-        AudioObjectAddPropertyListenerBlock(systemObject, &address, DispatchQueue.main) { _, _ in
-            NotificationCenter.default.post(name: .jotDefaultInputChanged, object: nil)
+        if status != noErr {
+            Log.audio.error("AudioInputDevices: listener registration failed for \(selector) (\(status))")
         }
     }
 
@@ -78,7 +109,7 @@ public enum AudioInputDevices {
 
     /// Name of whatever the engine will actually record from right now.
     public static func currentDefaultName() -> String? {
-        currentDefaultID().flatMap(name(of:))
+        currentDefaultID().flatMap { stringProperty(of: $0, selector: kAudioObjectPropertyName) }
     }
 
     /// How the default input is attached — built-in, Bluetooth, USB, etc.
@@ -114,6 +145,8 @@ public enum AudioInputDevices {
 
     @discardableResult
     public static func setDefault(id: AudioDeviceID) -> Bool {
+        // A route change may have removed the selected device since the menu opened.
+        guard list().contains(where: { $0.id == id }) else { return false }
         var address = address(kAudioHardwarePropertyDefaultInputDevice)
         var deviceID = id
         let status = AudioObjectSetPropertyData(
@@ -162,15 +195,16 @@ public enum AudioInputDevices {
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
-    private static func name(of id: AudioDeviceID) -> String? {
-        var address = address(kAudioObjectPropertyName)
-        var cfName: Unmanaged<CFString>?
+    // AudioHardwareBase.h assigns ownership of both name and UID to the caller.
+    private static func stringProperty(of id: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
+        var address = address(selector)
+        var value: Unmanaged<CFString>?
         let expectedSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var size = expectedSize
-        let status = withUnsafeMutablePointer(to: &cfName) { ptr in
+        let status = withUnsafeMutablePointer(to: &value) { ptr in
             AudioObjectGetPropertyData(id, &address, 0, nil, &size, ptr)
         }
-        guard status == noErr, size == expectedSize, let retained = cfName else {
+        guard status == noErr, size == expectedSize, let retained = value else {
             return nil
         }
         return retained.takeRetainedValue() as String

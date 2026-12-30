@@ -19,13 +19,12 @@ class State:
     changes: int = 0
 
 
-def start(s, arrival, arm_before=False):
-    # ingest credits startGeneration at callback time. Until arm runs,
-    # this can still name the previous graph. Only a new credit clears
-    # watchdogRestarts, even if an old graph already received a packet.
-    if arrival == "during" and not arm_before and not s.delivered:
+def start(s, arrival, late_generation=False):
+    # Negative control: advancing only after start returns lets an early
+    # callback clear the previous graph's retries without crediting this one.
+    if arrival == "during" and late_generation and not s.delivered:
         s = replace(s, first=0)
-    credited = arrival == "after" or (arm_before and arrival == "during")
+    credited = arrival == "after" or (not late_generation and arrival == "during")
     return replace(s, delivered=credited, first=0 if credited else s.first)
 
 
@@ -40,11 +39,11 @@ def rebuilds(s, allow_changes, reset_stalls=False):
         yield "stall", replace(s, stall=0 if reset_stalls else s.stall + 1)
 
 
-def explore(arrivals, changes, *, arm_before=False, reset_stalls=False):
+def explore(arrivals, changes, *, late_generation=False, reset_stalls=False):
     queue = deque()
     traces, edges = {}, {}
     for arrival in arrivals:
-        s = start(State(), arrival, arm_before)
+        s = start(State(), arrival, late_generation)
         if s not in traces:
             traces[s] = ("start/" + arrival,)
             queue.append(s)
@@ -57,7 +56,7 @@ def explore(arrivals, changes, *, arm_before=False, reset_stalls=False):
         edges[s] = []
         for reason, ready in rebuilds(s, changes, reset_stalls):
             for arrival in arrivals:
-                dest = start(ready, arrival, arm_before)
+                dest = start(ready, arrival, late_generation)
                 step = reason + "/" + arrival
                 edges[s].append((step, dest))
                 if dest not in traces:
@@ -109,24 +108,16 @@ def main():
     check_progress("one timely callback per graph", ("after",), False, 3)
     check_progress("first and stall timers", usual, False, 9)
     check_progress("timers and route changes", usual, True, 24)
-    check_progress("credit early input to the new generation", all_times, True, 24, arm_before=True)
+    check_progress("credit early input to the new generation", all_times, True, 24)
 
     faulty = cycle(*explore(("after",), False, reset_stalls=True))
     if not faulty:
         raise AssertionError("replenished stall budget was missed")
     print("PASS watchdog control: clearing the stall budget permits a cycle")
 
-    edges, paths = explore(all_times, True)
-    print(f"Watchdog with early delivery: {len(edges)} states, {sum(map(len, edges.values()))} transitions")
-    loop = cycle(edges, paths)
-    if loop:
-        prefix, repeat = loop
-        print("FAIL watchdog credit: " + " -> ".join(prefix) + ", repeat " + " -> ".join(repeat))
-        early = cycle(*explore(("during",), False))
-        if early:
-            print("Watchdog native replay: " + " -> ".join(early[0]) + ", repeat " + " -> ".join(early[1]))
-        return 1
-    print("PASS watchdog credit: no repeated restart state")
+    if not cycle(*explore(("during",), False, late_generation=True)):
+        raise AssertionError("late generation advance was missed")
+    print("PASS watchdog control: advancing after start permits a cycle")
     return 0
 
 

@@ -289,11 +289,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 ) {
                     isPrewarmed = false
                     do {
-                        // Before the start: it can itself change the route, and
-                        // a notice posted while it runs would be missed.
-                        observeConfigurationChanges(of: engine)
-                        try engine.start()
-                        armFirstBufferWatchdog()
+                        try startGraph(engine)
                         Log.audio.info("AudioCaptureEngine: engine running (warm start)")
                         return
                     } catch {
@@ -501,15 +497,13 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             Log.audio.info("AudioCaptureEngine: \(reason, privacy: .public) abandoned — the session is stopping")
             return
         }
-        observeConfigurationChanges(of: engine)
         do {
-            try engine.start()
+            try startGraph(engine)
         } catch {
             tearDownEngine()
             throw CaptureError.engineStart(String(describing: error))
         }
 
-        armFirstBufferWatchdog()
         Log.audio.info("AudioCaptureEngine: engine running (\(reason, privacy: .public); hw=\(Int(hwFormat.sampleRate))Hz/\(hwFormat.channelCount)ch, device=\(self.sessionDevice.map(String.init) ?? "default", privacy: .public))")
     }
 
@@ -549,16 +543,21 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         builtSampleRate = nil
     }
 
-    /// Write queue: called after every successful engine.start() — warm, cold,
-    /// config-change rebuild, and the watchdog's own restart.
-    private func armFirstBufferWatchdog() {
+    /// Apple AVAudioEngine.start and AVAudioNode tap docs (2026-12-30)
+    /// give no guarantee that start returns before the first callback.
+    private func startGraph(_ engine: any CaptureGraph) throws {
         dispatchPrecondition(condition: .onQueue(queue))
-        let transport = AudioInputDevices.transportDescription()
-        let deadline = FirstBufferWatchdog.deadline(forTransport: transport)
+        // Starting can itself change the route or deliver the first buffer.
+        observeConfigurationChanges(of: engine)
         let armed = withStateLock { () -> UInt64 in
             startGeneration += 1
             return startGeneration
         }
+        try engine.start()
+
+        // Only a successful start gets a timer and the full transport allowance.
+        let transport = AudioInputDevices.transportDescription()
+        let deadline = FirstBufferWatchdog.deadline(forTransport: transport)
         queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
             self?.checkFirstBuffer(armed: armed, transport: transport, deadline: deadline)
         }

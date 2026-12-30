@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import CryptoKit
 
 /// Transcription seam. M3 provides the Gemini implementation; tests use fakes.
 public protocol TranscriptionServicing: Sendable {
@@ -50,6 +51,11 @@ public enum TranscriptionError: Error, Equatable, Sendable {
     case rateLimitedDaily
     /// 429 per-minute throttle — clears on its own; retryable.
     case rateLimitedTransient
+    /// Credit, billing or project access requires an account change.
+    case accountAction
+    case openRouterLimit(OpenRouter.Budget, reset: Date?)
+    case retryAfter(Date)
+    case retryManually
     case timeout
     /// The model on this Mac failed — a load, the compute device, a run that
     /// never answered. Not `.network` or `.timeout`: those mean "the path may
@@ -76,6 +82,10 @@ public enum TranscriptionError: Error, Equatable, Sendable {
         case .modelUnavailable: return "model"
         case .rateLimitedDaily: return "quota"
         case .rateLimitedTransient: return "rate_limit"
+        case .openRouterLimit(_, let reset): return reset == nil ? "account_action" : "retry_after"
+        case .accountAction: return "account_action"
+        case .retryAfter: return "retry_after"
+        case .retryManually: return "manual_retry"
         case .timeout: return "timeout"
         case .localModel: return "local_model"
         case .emptyTranscript, .untranscribedSpeech: return "empty"
@@ -90,7 +100,9 @@ public enum TranscriptionError: Error, Equatable, Sendable {
         case .badRequest: return .badRequest
         case .auth: return .auth
         case .modelUnavailable: return .modelAccess
-        case .rateLimitedDaily: return .quotaExhausted
+        case .rateLimitedDaily, .accountAction, .openRouterLimit: return .quotaExhausted
+        case .retryAfter: return .rateLimited
+        case .retryManually: return .badRequest
         case .rateLimitedTransient: return .rateLimited
         case .timeout: return .timeout
         case .localModel: return .localModel
@@ -99,8 +111,15 @@ public enum TranscriptionError: Error, Equatable, Sendable {
         }
     }
 
+    var retryDate: Date? {
+        if case .openRouterLimit(_, let reset) = self { return reset }
+        if case .retryAfter(let date) = self { return date }
+        return nil
+    }
+
     var errorDetail: String? {
         switch self {
+        case .openRouterLimit(let limit, _): return limit.rawValue
         case .badRequest(let message), .localModel(let message): return message
         case .modelUnavailable(let model, let detail): return detail ?? "model \(model) not accessible"
         default: return nil
@@ -111,11 +130,8 @@ public enum TranscriptionError: Error, Equatable, Sendable {
 extension TranscriptionServicing {
     /// Transcribes a persisted CAF for retry or crash recovery, estimating duration if missing.
     func transcribeSaved(
-        _ meta: SessionMeta, cafURL: URL, provider: SettingsStore.TranscriptionProvider, askedForAgain: Bool = false
+        _ meta: SessionMeta, cafURL: URL, context: DictationContext
     ) async throws -> TranscriptionResult {
-        var context = meta.dictationContext
-        context.provider = provider
-        context.wasAskedForAgain = askedForAgain
         return try await transcribe(
             audioURL: cafURL,
             durationSeconds: meta.audioDurationSeconds
@@ -130,6 +146,42 @@ extension TranscriptionServicing {
 public struct DictationContext: Equatable, Sendable {
     /// Fixed before speech detection or live setup can suspend.
     public var provider: SettingsStore.TranscriptionProvider?
+    var geminiConfig: GeminiConfig?
+    var credentialVersion: UUID?
+    var openRouterModel: String?
+    var tinyASRSelection: TinyASRSelection?
+
+    /// One snapshot before any suspension. No credential material leaves the key store.
+    mutating func select(_ provider: SettingsStore.TranscriptionProvider) {
+        self.provider = provider
+        credentialVersion = provider.keychainAccount.map { KeychainStore.credentialVersion(for: $0) }
+        geminiConfig = provider == .gemini ? SettingsStore().geminiConfig : nil
+        openRouterModel = provider == .openRouter ? OpenRouter.model : nil
+        tinyASRSelection = provider == .tinyASR ? SettingsStore().tinyASRSelection : nil
+    }
+
+    var requestedModel: String? { openRouterModel ?? tinyASRSelection?.modelID }
+    var requestedRevision: String? { provider == .tinyASR ? TinyASRCatalog.revision : nil }
+
+    /// Compare destinations on recovery without saving the gateway URL or query.
+    /// CryptoKit SHA256.hash(data:), Apple reference checked 2026-12-30.
+    var endpointID: String? {
+        guard let url = geminiConfig?.endpoint else { return nil }
+        return Data(SHA256.hash(data: Data(url.absoluteString.utf8))).base64EncodedString()
+    }
+
+    public static func manualRetrySelection() -> DictationContext? {
+        guard let provider = SettingsStore().selectedProvider else { return nil }
+        var context = DictationContext()
+        context.select(provider)
+        return context
+    }
+
+    var geminiStillAuthorized: Bool {
+        guard let geminiConfig else { return true }
+        return SettingsStore().geminiConfig.endpoint == geminiConfig.endpoint
+            && credentialVersion == KeychainStore.credentialVersion(for: .gemini)
+    }
     public var targetAppBundleID: String?
     public var targetAppName: String?
     public var targetPID: pid_t?
@@ -144,7 +196,7 @@ public struct DictationContext: Equatable, Sendable {
     /// Whether an answer could be what the user said (`SpokenLanguages`). A
     /// recording they pressed Retry on is never refused: they will read it.
     func accepts(from settings: SettingsStore) -> (String) -> Bool {
-        let languages = wasAskedForAgain ? .automatic : settings.spokenLanguages
+        let languages = wasAskedForAgain ? .automatic : (tinyASRSelection?.spokenLanguages ?? settings.spokenLanguages)
         return { languages.couldHaveWritten($0) }
     }
 

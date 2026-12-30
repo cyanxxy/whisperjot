@@ -77,13 +77,9 @@ enum JotUI {
             static let xai = Color(nsColor: .darkGray)
             static let openRouter = Color(nsColor: .systemCyan)
             static let parakeet = Color(nsColor: .systemGreen)
-            /// The other on-device model. Deliberately not `parakeet`'s green:
-            /// the two local services sit side by side in the picker and have
-            /// to be told apart at a glance.
             static let appleSpeech = Color(nsColor: .systemPink)
-            /// The third on-device option: a GGUF model on transcribe.cpp.
-            /// Distinct again from the other two locals, which sit beside it.
             static let gguf = Color(nsColor: .systemBrown)
+            static let tinyASR = Color(nsColor: .systemPurple)
         }
 
         /// The classic "AI shimmer" — appears exclusively in the processing state.

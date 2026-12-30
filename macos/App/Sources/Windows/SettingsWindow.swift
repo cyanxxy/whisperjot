@@ -299,7 +299,7 @@ private struct HeadedPane<Content: View>: View {
 }
 
 /// A destructive button that asks for confirmation first.
-private struct ConfirmedButton: View {
+struct ConfirmedButton: View {
     let title: String
     let question: String
     let consequence: String
@@ -491,27 +491,31 @@ struct DictationPane: View {
                      : "Listens on this Mac for whether anyone spoke, so no service invents words for silence. Needs a one-time download (~1.2 MB) from huggingface.co — nothing is downloaded until you click Download. Once it is here the switch is on, and you can turn it off.")
             }
 
-            Section {
-                Toggle("Smart transcription", isOn: provider.supportsSmart ? $settings.smartTranscriptionEnabled : .constant(false))
-                    .disabled(!provider.supportsSmart)
-            } footer: {
-                if !provider.supportsSmart {
-                    Text("\(provider.displayName) transcribes word for word: it has no Smart transcription.")
-                } else {
-                    Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken.")
-                    if provider == .gemini {
-                        Text("Gemini also takes some sentences as instructions while this is on: say \"delete that\" or \"scratch the last part\" and it may edit the text instead of writing the words.")
+            if provider != .tinyASR {
+                Section {
+                    Toggle("Smart transcription", isOn: provider.supportsSmart ? $settings.smartTranscriptionEnabled : .constant(false))
+                        .disabled(!provider.supportsSmart)
+                } footer: {
+                    if !provider.supportsSmart {
+                        Text("\(provider.displayName) transcribes word for word: it has no Smart transcription.")
+                    } else {
+                        Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. When off, you get your words exactly as spoken.")
+                        if provider == .gemini {
+                            Text("Gemini also takes some sentences as instructions while this is on: say \"delete that\" or \"scratch the last part\" and it may edit the text instead of writing the words.")
+                        }
                     }
                 }
             }
 
             Section {
                 Toggle("Learn words from your edits", isOn: $settings.learnFromEdits)
-                Toggle("Use words on screen", isOn: $settings.useScreenContext)
+                if provider != .tinyASR { Toggle("Use words on screen", isOn: $settings.useScreenContext) }
             } footer: {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
                     Text("Fix a word \(AppIdentity.displayName) got wrong and it's added to your Dictionary: a capitalisation fix at once, a spelling change the second time you make it. \(AppIdentity.displayName) re-reads only the words it just typed, about 10 seconds later — on this Mac, never sent anywhere. In apps it can't re-read, like terminals, fix the text in History instead.")
-                    if provider == .parakeet {
+                    if provider == .tinyASR {
+                        Text("TinyASR applies Dictionary corrections after transcription. It doesn’t use words on screen.")
+                    } else if provider == .parakeet {
                         Text("Parakeet uses your Dictionary and ignores words on screen.")
                     } else if provider.isOnDevice {
                         Text("Words on screen uses up to 30 names and terms from the active window on this Mac. Off by default.")
@@ -539,13 +543,15 @@ struct DictationPane: View {
                     Text("Press Return after inserting")
                     Text("Sends a chat message or a prompt for you: only in the app you began dictating in, and only once \(AppIdentity.displayName) has seen all the words arrive, so it checks pastes too.")
                 }
-                Toggle(isOn: provider.supportsLive ? $settings.liveTranscription : .constant(false)) {
-                    Text("Live transcription")
-                    Text(provider.isOnDevice
-                         ? "Transcribes as you speak instead of once you finish. If it stumbles, the finished recording is transcribed as usual, so nothing is lost."
-                         : "Streams your voice as you speak instead of uploading at the end. If the connection stumbles, it falls back to the normal upload, so nothing is lost.")
+                if provider != .tinyASR {
+                    Toggle(isOn: provider.supportsLive ? $settings.liveTranscription : .constant(false)) {
+                        Text("Live transcription")
+                        Text(provider.isOnDevice
+                             ? "Transcribes as you speak instead of once you finish. If it stumbles, the finished recording is transcribed as usual, so nothing is lost."
+                             : "Streams your voice as you speak instead of uploading at the end. If the connection stumbles, it falls back to the normal upload, so nothing is lost.")
+                    }
+                    .disabled(!provider.supportsLive)
                 }
-                .disabled(!provider.supportsLive)
             } header: {
                 Text("Experimental")
             } footer: {
@@ -553,7 +559,7 @@ struct DictationPane: View {
                     if !provider.supportsLive {
                         Text("\(provider.displayName) has no streaming here, so Live transcription is off while it transcribes.")
                     }
-                    Text("Both off by default.")
+                    Text(provider == .tinyASR ? "Off by default." : "Both off by default.")
                     if provider.supportsLive {
                         let liveStats = LiveStats(provider: provider)
                         if let summary = liveStats.summary { Text(summary) }
@@ -622,23 +628,19 @@ struct PrivacyPane: View {
     private var provider: SettingsStore.TranscriptionProvider { settings.transcriptionProvider }
     private var audioDestination: String {
         switch provider {
-        case .gemini:
-            if let endpoint = SettingsStore.usableEndpointURL(SettingsStore().endpointOverride), let host = endpoint.host {
-                "Sent to your configured Gemini gateway (\(host)) with your key"
-            } else {
-                "Sent to Google’s Gemini API with your key"
-            }
+        case .gemini: "Sent to \(settings.geminiConfig.destination) with your Gemini key"
         case .meta: "Sent to Meta (api.meta.ai) with your key"
         case .microsoft: "Sent to your Azure Speech resource with your key"
         case .elevenLabs: "Sent to ElevenLabs (api.elevenlabs.io) with your key"
         case .openAI: "Sent to OpenAI (api.openai.com) with your key"
         case .xai: "Sent to xAI (api.x.ai), the company behind Grok, with your key"
         case .openRouter: "Sent to OpenRouter (openrouter.ai) with your key, and on to the company serving the model"
-        case .parakeet, .appleSpeech, .gguf: "Never leaves — transcribed on this Mac"
+        case .parakeet, .appleSpeech, .gguf, .tinyASR: "Never leaves — transcribed on this Mac"
         }
     }
 
     private var dictionaryDestination: String {
+        if provider == .gemini { return "Sent with the audio to \(settings.geminiConfig.destination)" }
         if !provider.isOnDevice {
             return "Sent with the audio to \(provider.displayName), so names are spelled right as you speak"
         }
@@ -647,6 +649,7 @@ struct PrivacyPane: View {
 
     private var screenTermsDestination: String {
         guard settings.useScreenContext else { return "Off for transcription" }
+        if provider == .tinyASR { return "Unused by TinyASR" }
         if provider == .parakeet { return "Parakeet uses only your Dictionary" }
         if !provider.isOnDevice {
             return "Up to 30 names and terms from the active window sent per dictation (secrets and links scrubbed)"
@@ -732,7 +735,8 @@ private struct KeyStatusBadge: View {
         Group {
             switch status {
             case .missing: Image(systemName: "key.slash").foregroundStyle(.secondary)
-            case .stored, .savedOffline: Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+            case .stored: Image(systemName: "key").foregroundStyle(JotUI.Colors.onSurfaceVariant)
+            case .savedOffline: Image(systemName: "questionmark.circle").foregroundStyle(JotUI.Colors.onSurfaceVariant)
             case .validating: ProgressView().controlSize(.small)
             case .valid: Image(systemName: "checkmark.circle.fill").foregroundStyle(JotUI.Colors.success)
             case .invalid, .saveFailed: Image(systemName: "xmark.circle.fill").foregroundStyle(JotUI.Colors.error)
@@ -745,9 +749,9 @@ private struct KeyStatusBadge: View {
         switch status {
         case .missing: "No key saved"
         case .stored: "Key saved"
-        case .savedOffline: "Key saved, not checked yet"
+        case .savedOffline: "Key saved, unverified"
         case .validating: "Checking the key"
-        case .valid: "Key checked and working"
+        case .valid: "Key checked"
         case .invalid: "Key not accepted"
         case .saveFailed: "Key not saved"
         }
@@ -767,6 +771,8 @@ private struct ProviderKeyRows: View {
     @State private var status: KeyStatus
     @State private var validation: Task<Void, Never>?
     @State private var removalFailed = false
+    @State private var rejection: String?
+    @State private var checkedVersion: UUID?
 
     init(
         provider: SettingsStore.TranscriptionProvider,
@@ -807,7 +813,7 @@ private struct ProviderKeyRows: View {
             if status == .validating {
                 Button("Cancel", action: cancelCheck)
             } else {
-                Button("Save & Validate", action: saveAndValidate).disabled(!canSave)
+                Button("Save & Check", action: saveAndValidate).disabled(!canSave)
             }
             if hasStoredKey {
                 ConfirmedButton(
@@ -828,6 +834,12 @@ private struct ProviderKeyRows: View {
             }
         }
         .onDisappear(perform: cancelCheck)
+        .onChange(of: settings.geminiConfig) {
+            guard provider == .gemini else { return }
+            cancelCheck()
+            key = ""
+            resetStatus()
+        }
         .onChange(of: microsoftResource) { old, new in
             if provider == .microsoft, old.trimmingCharacters(in: .whitespacesAndNewlines) != new.trimmingCharacters(in: .whitespacesAndNewlines) {
                 cancelCheck()
@@ -839,7 +851,8 @@ private struct ProviderKeyRows: View {
         // Keep badge truthful when keys change elsewhere (onboarding or Privacy → Remove All API Keys).
         .onChange(of: settings.revision) { _, _ in
             let present = KeychainStore.hasKey(account)
-            if !present && [.stored, .valid, .savedOffline].contains(status) { status = .missing }
+            if let checkedVersion, checkedVersion != KeychainStore.credentialVersion(for: account) { resetStatus() }
+            else if !present && [.stored, .valid, .savedOffline].contains(status) { status = .missing }
             else if present && status == .missing { status = .stored }
         }
     }
@@ -849,13 +862,14 @@ private struct ProviderKeyRows: View {
         switch status {
         case .invalid:
             if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
-            return KeychainStore.hasKey(account)
-                ? ("That key didn't work. Your saved key is unchanged.", true)
-                : ("\(provider.displayName) didn't accept that key.", true)
+            let reason = rejection ?? "\(provider.displayName) didn’t accept that key."
+            return (reason + (hasStoredKey ? " Your saved key is unchanged." : ""), true)
         case .saveFailed:
-            return ("The key validated but couldn't be saved to your Keychain. Try again.", true)
+            return ("Couldn’t save the key to your Keychain. Try again.", true)
         case .savedOffline:
-            return ("Couldn't check it just now. The key is saved, and it'll be checked on your first dictation.", false)
+            return ("Key saved. We couldn’t verify it. Your first dictation will try it.", false)
+        case .valid where provider == .gemini || provider == .openRouter:
+            return ("Key checked and saved. This check doesn’t test billing or access to the model.", false)
         case .missing where KeychainStore.isSavedKeyUnreadable(account):
             return ("\(AppIdentity.displayName) can't read the key an earlier version saved. Paste it again.", false)
         default:
@@ -864,6 +878,8 @@ private struct ProviderKeyRows: View {
     }
 
     private func resetStatus() {
+        rejection = nil
+        checkedVersion = nil
         status = KeychainStore.hasKey(account) ? .stored : .missing
     }
 
@@ -874,7 +890,9 @@ private struct ProviderKeyRows: View {
     }
 
     private func saveAndValidate() {
+        guard status != .validating, settings.chosenProvider == provider else { return }
         removalFailed = false
+        checkedVersion = nil
         let typed = key
         let candidate = APIKeyText.clean(typed)
         guard APIKeyText.problem(candidate) == nil else {
@@ -885,12 +903,17 @@ private struct ProviderKeyRows: View {
         let chosen = provider
         let resource = microsoftResource
         status = .validating
-        let pending = KeychainStore.PendingSave(for: account)
+        let pending = ProviderKeyCheck(chosen, account: account)
         validation = Task {
             defer { pending.finish() }
-            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: resource)
             guard !Task.isCancelled else { return }
-            guard pending.isCurrent, chosen == SettingsStore().transcriptionProvider,
+            guard pending.isCurrent else {
+                resetStatus()
+                return
+            }
+            let check = await pending.validate(candidate, microsoftResource: resource)
+            guard !Task.isCancelled else { return }
+            guard pending.isCurrent, chosen == SettingsStore().onboardingProvider,
                   chosen != .microsoft || resource.trimmingCharacters(in: .whitespacesAndNewlines) == SettingsStore().microsoftResource else {
                 key = ""
                 resetStatus()
@@ -900,8 +923,10 @@ private struct ProviderKeyRows: View {
             switch check {
             case .valid, .unreachable:
                 let saved = KeychainStore.saveAPIKey(candidate, account: account)
+                if saved { checkedVersion = KeychainStore.credentialVersion(for: account) }
                 outcome = !saved ? .saveFailed : check == .valid ? .valid : .savedOffline
-            case .rejected:
+            case .rejected(let detail):
+                rejection = pending.rejection(detail)
                 outcome = .invalid
             }
             if outcome != .invalid && outcome != .saveFailed, key == typed { key = "" }
@@ -917,7 +942,7 @@ private struct GeminiKeySection: View {
         } header: {
             Text("Gemini API key")
         } footer: {
-            Text("Stored in your Mac’s Keychain and sent to the Gemini endpoint configured in Advanced.")
+            Text("Your Mac’s Keychain stores the key. Key checks go to \(ObservableSettings.shared.geminiConfig.destination).")
         }
     }
 }
@@ -960,11 +985,13 @@ struct AdvancedPane: View {
 
     var body: some View {
         Form {
-            if provider != .gemini && !provider.isOnDevice {
+            if settings.selectedProvider == nil {
+                Section { CaptionText("Select a service in Transcription to configure its models.") }
+            } else if provider != .gemini && !provider.isOnDevice {
                 ServiceModelSection(provider: provider).id(provider)
             }
 
-            if provider == .gemini {
+            if settings.selectedProvider == .gemini {
                 Section {
                     overrideField("Endpoint", text: $endpoint, prompt: Self.defaultConfig.endpoint.absoluteString,
                                   field: .endpoint, problem: endpointProblem, applied: appliedEndpoint)
@@ -1058,7 +1085,7 @@ private struct ServiceModelSection: View {
                 .focused($focused)
                 .onSubmit(apply)
             if let problem {
-                CaptionText("Not applied. \(problem)", isError: true)
+                CaptionText(normalized == applied ? "Saved model. \(problem)" : "Not applied. \(problem)", isError: true)
             }
             HStack {
                 if normalized != applied { CaptionText("Not applied yet") }
@@ -1089,7 +1116,7 @@ private struct ServiceModelSection: View {
 
     private var footer: String {
         if provider == .openRouter {
-            return "Leave blank for \(ProviderServices.defaultModel(for: provider)). Type any other OpenRouter model as vendor/model — the picker in Transcription offers only the supported ones."
+            return "Enter a synchronous transcription model as vendor/model. Leave blank for \(ProviderServices.defaultModel(for: provider)). Batch-only models can’t transcribe a dictation."
         }
         var text = "Leave blank for \(ProviderServices.defaultModel(for: provider)). Pin another model here when \(provider.displayName) renames one or ships a newer one."
         if provider == .microsoft {
@@ -1129,6 +1156,8 @@ struct TranscriptionPane: View {
     @State private var appleChecked = false
     @State private var appleRevision = 0
     @State private var browseLocal: Bool?
+    @State private var choosingTinyASR = false
+    @State private var selectionFailed = false
     private let appleAvailable = AppleSpeech.isAvailable
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1161,7 +1190,11 @@ struct TranscriptionPane: View {
                     }
                 }
             } footer: {
-                if settings.chosenProvider?.isOnDevice != showsLocal {
+                if selectionFailed {
+                    CaptionText("Couldn’t save your selection. Choose a service again.", isError: true)
+                } else if settings.selectedProvider == nil {
+                    CaptionText("Your saved service isn’t available. Select a service below to resume dictation.", isError: true)
+                } else if settings.chosenProvider?.isOnDevice != showsLocal && !choosingTinyASR {
                     Text("Select a service below to use it for dictation.")
                 }
             }
@@ -1170,10 +1203,27 @@ struct TranscriptionPane: View {
             }
             serviceGroup(showsLocal ? "On this Mac" : "Cloud services",
                          Provider.offered.filter { $0.isOnDevice == showsLocal })
-            if showsLocal, settings.chosenProvider?.isOnDevice == true { setupSection }
-            if settings.chosenProvider != nil { SpokenLanguagesSection(settings: settings) }
+            if showsLocal, choosingTinyASR {
+                Section {
+                    TinyASRSetup(selection: nil) { select(.tinyASR, choice: $0) }
+                    Button("Cancel") { choosingTinyASR = false }
+                } header: {
+                    Text("Set up TinyASR")
+                } footer: {
+                    if let chosen = settings.chosenProvider {
+                        Text("\(chosen.displayName) stays selected until you choose a language.")
+                    }
+                }
+            } else if showsLocal, settings.chosenProvider?.isOnDevice == true {
+                setupSection
+            }
+            if let chosen = settings.chosenProvider, chosen != .tinyASR, !choosingTinyASR {
+                SpokenLanguagesSection(settings: settings)
+            }
         }
+        .onChange(of: showsLocal) { choosingTinyASR = false }
         .onChange(of: settings.chosenProvider) { _, _ in
+            choosingTinyASR = false
             browseLocal = nil
             resource = rawSettings.microsoftResource
             deployment = rawSettings.microsoftStreamingDeployment
@@ -1204,9 +1254,12 @@ struct TranscriptionPane: View {
                 appleSpeechRows
             } else if provider == .gguf {
                 ggufRows
+            } else if provider == .tinyASR {
+                TinyASRSetup(selection: settings.tinyASRSelection) { select(.tinyASR, choice: $0) }
+                if TinyASRRuntime.isAvailable { idleUnloadRows }
             } else if let account = provider.keychainAccount {
                 if provider == .microsoft { microsoftRows }
-                if provider == .openRouter { OpenRouterModelPicker() }
+                if provider == .openRouter { OpenRouterModelPicker(model: $settings.openRouterModel) }
                 ProviderKeyRows(
                     provider: provider,
                     account: account,
@@ -1233,12 +1286,12 @@ struct TranscriptionPane: View {
                         provider: option,
                         modelName: settings.modelName(for: option),
                         selected: option == settings.chosenProvider,
-                        ready: settings.isProviderReady(option, appleSpeechReady: appleSpeechReady),
+                        ready: option.modelProblem == nil && settings.isProviderReady(option, appleSpeechReady: appleSpeechReady),
                         blocker: blocker(for: option),
                         preparing: (option == .parakeet && parakeetPreparing)
                             || (option == .appleSpeech && downloads.isRunning(.appleSpeech))
                     ) {
-                        withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) { settings.transcriptionProvider = option }
+                        select(option, choice: settings.tinyASRSelection)
                     }
                 }
             }
@@ -1246,7 +1299,19 @@ struct TranscriptionPane: View {
         } header: {
             Text(title)
         } footer: {
-            if let chosen = settings.chosenProvider, options.contains(chosen) { Text(footer) }
+            if !choosingTinyASR, let chosen = settings.chosenProvider, options.contains(chosen) { Text(footer) }
+        }
+    }
+
+    private func select(_ option: Provider, choice: TinyASRSelection?) {
+        withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) {
+            if option == .tinyASR, choice == nil {
+                choosingTinyASR = settings.chosenProvider != .tinyASR
+                selectionFailed = false
+                return
+            }
+            choosingTinyASR = false
+            selectionFailed = !settings.selectProvider(option, tinyASR: choice)
         }
     }
 
@@ -1255,7 +1320,9 @@ struct TranscriptionPane: View {
         case .parakeet: "Not downloaded"
         case .appleSpeech: !appleAvailable ? "Unavailable" : appleChecked ? "Choose language" : "Checking…"
         case .microsoft where settings.hasKey(.microsoft): "Check resource"
+        case .openRouter where settings.hasKey(.openRouter): "Check model"
         case .gguf: !TranscribeNative.isAvailable ? "Not in this build" : (settings.ggufModelID == nil ? "No model chosen" : "Not downloaded")
+        case .tinyASR: !TinyASRRuntime.isAvailable ? "Not in this build" : (settings.tinyASRSelection == nil ? "Choose language" : "Not downloaded")
         default: "Needs a key"
         }
     }
@@ -1404,8 +1471,8 @@ struct TranscriptionPane: View {
             }
         }
         CaptionText(settings.unloadLocalModelWhenIdle
-                    ? "Frees a few hundred megabytes once the model has gone unused that long. The next dictation reloads it, which takes a few seconds."
-                    : "The model stays loaded, so every dictation starts immediately.")
+                    ? "Frees memory when the model is idle. The next dictation reloads it."
+                    : "The model stays loaded between dictations.")
     }
 
     private static func idleChoices(including current: Int) -> [Int] {
@@ -1577,16 +1644,15 @@ struct TranscriptionPane: View {
     private var footer: String {
         switch provider {
         case .gemini:
-            if let endpoint = SettingsStore.usableEndpointURL(rawSettings.endpointOverride), let host = endpoint.host {
-                return "Your configured Gemini gateway (\(host)) receives your recordings and API key."
-            }
-            return "Recordings go to Google’s Gemini API with your own key."
+            return "Your recordings, key and language hints go to \(settings.geminiConfig.destination)."
         case .parakeet:
             return "Parakeet runs entirely on this Mac's Neural Engine — after the one-time download from Hugging Face, your recordings never leave it. Your Dictionary always corrects spellings afterwards, and with \"Let the Dictionary guide the model\" on it also guides the model while it transcribes." + Self.sharedNote(provider)
         case .appleSpeech:
             return "Apple Speech uses your Dictionary on this Mac. No API key needed." + Self.sharedNote(provider)
         case .gguf:
             return "A model you choose, running on this Mac's GPU after a one-time download from Hugging Face — for the languages Parakeet doesn't cover. Your recordings never leave the Mac, and your Dictionary guides the model while it transcribes." + Self.sharedNote(provider)
+        case .tinyASR:
+            return "TinyASR transcribes on this Mac after you finish speaking. The language you pick here applies only to TinyASR. No Telegram account or API key needed."
         case .meta:
             return "Recordings go to Meta's Model API (api.meta.ai) under your key and Meta's terms." + Self.sharedNote(provider)
         case .microsoft:
@@ -1625,41 +1691,51 @@ extension SettingsStore.TranscriptionProvider {
         case .parakeet: ("cpu", JotUI.Colors.Tile.parakeet, nil)
         case .appleSpeech: ("apple.logo", JotUI.Colors.Tile.appleSpeech, nil)
         case .gguf: ("shippingbox", JotUI.Colors.Tile.gguf, nil)
+        case .tinyASR: ("character.bubble", JotUI.Colors.Tile.tinyASR, nil)
         }
     }
 
     var symbol: String { uiMeta.symbol }
     var tint: Color { uiMeta.tint }
     var keyPage: URL? { uiMeta.keyURL.flatMap(URL.init(string:)) }
+
+    @MainActor var audioRecipient: String {
+        self == .gemini ? ObservableSettings.shared.geminiConfig.destination : displayName
+    }
+
+    var modelProblem: String? {
+        self == .openRouter ? SettingsStore.modelOverrideProblem(OpenRouter.model, for: self) : nil
+    }
 }
 
-private struct OpenRouterModelPicker: View {
-    private let settings = ObservableSettings.shared
-    private let rawSettings = SettingsStore()
+/// Only an explicit pick changes the binding. Refreshing the list must
+/// preserve private models and even a saved batch-only pin.
+struct OpenRouterModelPicker: View {
+    @Binding var model: String
     @State private var catalog: [OpenRouter.CatalogModel] = []
     @State private var loading = true
-    @State private var model = OpenRouter.model
+    @State private var refresh = false
 
     var body: some View {
         Picker("Model", selection: $model) {
             ForEach(catalog) { entry in Text(entry.name).tag(entry.id) }
-            if !catalog.contains(where: { $0.id == model }) { Text(model).tag(model) }
+            if !catalog.contains(where: { $0.id == model }) { Text(model).tag(model).disabled(true) }
         }
         .disabled(catalog.isEmpty)
-        .onChange(of: model) { _, chosen in
-            guard chosen != OpenRouter.model else { return }
-            rawSettings.setModelOverride(chosen == OpenRouter.defaultModel ? nil : chosen, for: .openRouter)
-        }
-        .task {
-            catalog = await OpenRouter.transcriptionModels()
+        .task(id: refresh) {
+            loading = true
+            let models = await OpenRouter.transcriptionModels()
+            guard !Task.isCancelled else { return }
+            catalog = models
             loading = false
         }
-        .onChange(of: settings.revision) { _, _ in
-            if model != OpenRouter.model { model = OpenRouter.model }
+        if let problem = SettingsStore.modelOverrideProblem(model, for: .openRouter) {
+            CaptionText("\(problem) Choose another model here or clear the override in Advanced.", isError: true)
         }
         HStack {
             CaptionText(caption)
             Spacer()
+            if !loading, catalog.isEmpty { Button("Retry") { refresh.toggle() } }
             if let browse = URL(string: "https://openrouter.ai/models?output_modalities=transcription") {
                 Link("Compare models", destination: browse).jotFont(.labelSmall)
             }
@@ -1668,8 +1744,8 @@ private struct OpenRouterModelPicker: View {
 
     private var caption: String {
         if loading { return "Loading OpenRouter's speech-to-text models…" }
-        if catalog.isEmpty { return "No OpenRouter models to offer right now — you can type one in Advanced." }
-        return "\(catalog.count) models. Any other OpenRouter model can be typed in Advanced."
+        if catalog.isEmpty { return "Model list unavailable. Keeping \(model)." }
+        return "Use Advanced for other synchronous transcription models."
     }
 }
 
@@ -1689,7 +1765,9 @@ private struct ServiceCard: View {
     }
 
     private var readinessText: String {
-        preparing ? "Preparing…" : ready ? "Ready" : blocker
+        if preparing { return "Preparing…" }
+        guard ready else { return blocker }
+        return provider.isOnDevice ? "Ready" : "Key saved"
     }
 
     var body: some View {

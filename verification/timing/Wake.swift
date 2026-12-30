@@ -38,7 +38,8 @@ private final class ClockedHTTP {
         now += .nanoseconds(nanoseconds) + .milliseconds(extra)
     }
 
-    func send(_ url: URL, body: Data, contentType: String, deadline: Double) async throws -> (Data, HTTPURLResponse) {
+    func send(_ url: URL, body: Data, contentType: String, deadline: Double,
+              authorization: (@Sendable () throws -> [String: String])?) async throws -> (Data, HTTPURLResponse) {
         budgets.append(Int((deadline * 1000).rounded()))
         if budgets.count == 1 { now += .milliseconds(elapsed) }
         guard let reply = HTTPURLResponse(url: url, statusCode: budgets.count == 1 ? 429 : 200,

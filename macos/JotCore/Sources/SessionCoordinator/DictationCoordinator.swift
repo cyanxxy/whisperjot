@@ -270,7 +270,7 @@ public final class DictationCoordinator: ObservableObject {
     /// Injectable so the noise behaviours can be exercised both ways headlessly,
     /// without a UserDefaults round-trip in the test.
     private let noiseHandlingEnabled: @MainActor () -> Bool
-    private let currentProvider: @MainActor () -> SettingsStore.TranscriptionProvider
+    private let currentProvider: @MainActor () -> SettingsStore.TranscriptionProvider?
     /// Whether a live transcript could be what the user said; the batch path
     /// asks for itself.
     private let couldHaveBeenSaid: @MainActor (String) -> Bool
@@ -306,7 +306,7 @@ public final class DictationCoordinator: ObservableObject {
         contextProvider: @escaping @MainActor () -> DictationContext = { DictationContext() },
         now: @escaping () -> Date = Date.init,
         noiseHandlingEnabled: @escaping @MainActor () -> Bool = { SettingsStore().experimentalNoiseHandling },
-        currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider },
+        currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider? = { SettingsStore().selectedProvider },
         couldHaveBeenSaid: @escaping @MainActor (String) -> Bool = { SettingsStore().spokenLanguages.couldHaveWritten($0) },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
         makeLiveSession: @escaping @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _, _ in nil },
@@ -482,6 +482,10 @@ public final class DictationCoordinator: ObservableObject {
             coachingHint = Self.busyHint(for: state)
             return false
         }
+        guard let provider = currentProvider() else {
+            coachingHint = "Choose a service in Settings → Transcription"
+            return false
+        }
         // F18: never record over a secure input field.
         if secureInputActive() {
             // Name the app holding it and say what to do. The flag is SYSTEM-WIDE,
@@ -515,10 +519,10 @@ public final class DictationCoordinator: ObservableObject {
             meta.requiresRecoveryPermit = true
             SessionMeta.setRecoveryPermit(true, in: folder)
             var context = contextProvider()
-            context.provider = currentProvider()
+            context.select(provider)
             meta.targetAppBundleID = context.targetAppBundleID
             meta.targetAppName = context.targetAppName
-            meta.provider = context.provider?.rawValue
+            meta.bind(to: context)
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
             screenTermsTask?.cancel()
@@ -626,7 +630,9 @@ public final class DictationCoordinator: ObservableObject {
             // Latched once, here: the user flipping the setting mid-dictation
             // must not produce a recording that is half streamed and half not.
             let termsTask = screenTermsTask
-            let live = !provider.isOnDevice && retryQueue?.isOnline == false ? nil : makeLiveSession(provider) {
+            let allowLive = session?.context.geminiStillAuthorized == true
+                && (provider.isOnDevice || retryQueue?.isOnline != false)
+            let live = !allowLive ? nil : makeLiveSession(provider) {
                 guard let termsTask else { return [] }
                 return await Self.boundedScreenTerms(from: termsTask, timeout: Self.liveScreenTermsGrace)
             }
@@ -1160,7 +1166,13 @@ public final class DictationCoordinator: ObservableObject {
         let failure = transcriptionError?.failure ?? .network
         let code = transcriptionError?.errorCode ?? "unknown"
         let detail = transcriptionError?.errorDetail
-        updateMeta { $0.status = .failed; $0.errorCode = code; $0.errorMessage = detail }
+        updateMeta {
+            $0.status = .failed
+            $0.errorCode = code
+            $0.errorMessage = detail
+            $0.retryNotBefore = transcriptionError?.retryDate
+            if transcriptionError == .rateLimitedDaily { $0.lastRetryAt = now() }
+        }
         apply(.transcriptFailed(failure))
         session = nil
     }

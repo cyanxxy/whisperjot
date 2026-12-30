@@ -33,6 +33,29 @@ public actor TinyASRRuntime {
 
     nonisolated static func supports(version: UInt32) -> Bool { version == 10 }
 
+    public nonisolated static func prewarmIfSelected() {
+        guard isAvailable else { return }
+        Task.detached(priority: .userInitiated) { await shared.prewarm() }
+    }
+
+    private func prewarm() {
+        #if JOT_TINYASR
+        let settings = SettingsStore()
+        guard settings.transcriptionProvider == .tinyASR, let selection = settings.tinyASRSelection,
+              TinyASRCatalog.isInstalled(selection.pack) else {
+            unload()
+            return
+        }
+        do {
+            _ = try load(selection.pack)
+            lastRun = .now
+        } catch {
+            // Foreground loading reports any persisting error to History.
+            Log.transcription.error("TinyASR prewarm failed")
+        }
+        #endif
+    }
+
     public func validate(model: URL, vad: URL, languages: [String]) throws {
         #if JOT_TINYASR
         try Task.checkCancellation()

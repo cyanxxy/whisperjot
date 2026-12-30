@@ -92,8 +92,11 @@ final class TimingVerificationTests: XCTestCase {
                 }
                 let expected = [0, first, first + second].filter { $0 < 30000 }.map { 32000 - $0 }
                 XCTAssertEqual(budgets, expected)
-                XCTAssertEqual(answer.text, Array(repeating: "word", count: expected.count).joined(separator: " "))
-                XCTAssertEqual(answer.isPartial, expected.count < 3)
+                // Admitting a send gives it the remaining budget. A handler
+                // that returns buffered data after expiry cannot add words.
+                let accepted = [first, first + second, first + 2 * second].prefix(expected.count).filter { $0 < 32000 }
+                XCTAssertEqual(answer.text, Array(repeating: "word", count: accepted.count).joined(separator: " "))
+                XCTAssertEqual(answer.isPartial, accepted.count < 3)
             }
         }
     }

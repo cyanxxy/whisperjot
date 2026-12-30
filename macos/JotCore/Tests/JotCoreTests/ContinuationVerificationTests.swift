@@ -16,6 +16,23 @@ import XCTest
 @testable import JotCore
 
 final class ContinuationVerificationTests: XCTestCase {
+    func testOversizedResumeTokenCannotDiscardAnEarlierRound() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
+        let client = GeminiClient(apiKey: { "fixture" }, protocolClasses: [ScriptedReplies.self])
+        // The input is below the preflight ceiling with 64 KiB reserved.
+        // A resumable response can still push the next envelope over 20 MB.
+        let token = String(repeating: "x", count: 80_000)
+        let reply = #"{"status":"requires_continuation","continuation_token":"\#(token)","steps":[{"type":"model_output","content":[{"type":"text","text":"first"}]}]}"#
+        ScriptedReplies.load([(200, [:], reply), (200, [:], "{}")])
+        defer { ScriptedReplies.load([]) }
+        let heard = try await client.transcribeInteraction(
+            audio: Data(repeating: 0, count: 14_950_000), model: "fixture",
+            endpoint: GeminiConfig().endpoint, mode: .verbatim, customVocabulary: [], deadline: 32
+        )
+        XCTAssertEqual(heard, EngineTranscript(text: "first", isPartial: true))
+        XCTAssertEqual(ScriptedReplies.served, 1)
+    }
+
     // Google AI Studio Interactions API, checked 2026-12-26. The expected
     // request includes the latest opaque token and the original audio.
     func testEveryReplyScriptThroughTheClient() async throws {
@@ -72,16 +89,23 @@ final class ContinuationVerificationTests: XCTestCase {
     }
 
     func testDeadlineAndRetryBoundaries() async throws {
-        for elapsed in [0.0, 29.0, 29.999, 30, 30.001, 32, 33] {
+        for elapsed in [0.0, 15.999, 16, 29.0, 29.999, 30, 30.001, 32, 33] {
             var now = ContinuousClock.now
             var budgets: [Double] = []
-            let heard = try await GeminiClient.continuedInteraction(deadline: 32, clock: { now }) { token, remaining in
-                budgets.append(remaining)
-                now += .seconds(elapsed)
-                return token == nil ? .init(text: "one", continuationToken: "t") : .init(text: "two", continuationToken: nil)
+            do {
+                let heard = try await GeminiClient.continuedInteraction(deadline: 32, clock: { now }) { token, remaining in
+                    budgets.append(remaining)
+                    now += .seconds(elapsed)
+                    return token == nil ? .init(text: "one", continuationToken: "t") : .init(text: "two", continuationToken: nil)
+                }
+                XCTAssertLessThan(elapsed, 32)
+                XCTAssertEqual(heard, EngineTranscript(text: elapsed < 16 ? "one two" : "one", isPartial: elapsed >= 16))
+            } catch TranscriptionError.timeout {
+                XCTAssertGreaterThanOrEqual(elapsed, 32)
             }
-            XCTAssertEqual(budgets, elapsed < 30 ? [32, 32 - elapsed] : [32])
-            XCTAssertEqual(heard, EngineTranscript(text: elapsed < 30 ? "one two" : "one", isPartial: elapsed >= 30))
+            XCTAssertEqual(budgets.count, elapsed < 30 ? 2 : 1)
+            XCTAssertEqual(budgets.first, 32)
+            if let second = budgets.dropFirst().first { XCTAssertEqual(second, 32 - elapsed, accuracy: 1e-9) }
             for wait in 0...9 {
                 let allowed = wait <= 8 && elapsed + Double(wait) < 32
                 XCTAssertEqual(EngineHTTP.inlineWait(retryAfter: Double(wait), elapsed: elapsed, deadline: 32),

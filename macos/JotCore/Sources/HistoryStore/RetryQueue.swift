@@ -57,13 +57,15 @@ enum RetryDisposition: Equatable {
             // The row's own failure whatever the path is doing: it spends an
             // attempt and the drain carries on.
             return .transient(code: error.errorCode)
-        case .rateLimitedTransient:
+        case .openRouterLimit(_, let reset):
+            return reset == nil ? .accountWall(error, code: error.errorCode) : .throttled
+        case .rateLimitedTransient, .retryAfter:
             return .throttled
-        case .auth, .rateLimitedDaily:
+        case .auth, .rateLimitedDaily, .accountAction:
             return .accountWall(error, code: error.errorCode)
         case .modelUnavailable:
             return .configWall(message: error.errorDetail ?? "")
-        case .badRequest, .emptyTranscript, .untranscribedSpeech, .safetyBlocked, .noSpeech:
+        case .retryManually, .badRequest, .emptyTranscript, .untranscribedSpeech, .safetyBlocked, .noSpeech:
             return .permanent(code: error.errorCode, message: error.errorDetail)
         }
     }
@@ -103,6 +105,14 @@ public final class RetryQueue {
             return codes
         }
 
+        // The shared trigger vector describes the common failure codes.
+        // These scheduled and account failures are new to the Mac client.
+        var eligibleFailedCodes: Set<String> {
+            var codes = failedCodes.union(["quota", "retry_after"])
+            if self == .apiKeyChanged { codes.insert("account_action") }
+            return codes
+        }
+
         /// Whether a "quota" row may be re-sent even on the same quota day.
         var mayLiftQuota: Bool { self == .launch || self == .apiKeyChanged }
 
@@ -132,7 +142,7 @@ public final class RetryQueue {
     private let isOnlineOverride: (@MainActor () -> Bool)?
     private let now: () -> Date
     private let audioRetentionDays: () -> Int
-    private let currentProvider: () -> SettingsStore.TranscriptionProvider
+    private let currentProvider: () -> SettingsStore.TranscriptionProvider?
     private var draining = false
     private(set) var connectionGeneration = 0
     private var lateArrivals: Set<String> = []
@@ -182,7 +192,7 @@ public final class RetryQueue {
         isOnline: (@MainActor () -> Bool)? = nil,
         now: @escaping () -> Date = Date.init,
         audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays },
-        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider }
+        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider? = { SettingsStore().selectedProvider }
     ) {
         self.store = store
         self.transcription = transcription
@@ -268,7 +278,7 @@ public final class RetryQueue {
             let trigger = takeNextPendingTrigger()
             let only = trigger == nil ? lateArrivals : nil
             lateArrivals.removeAll()
-            let provider = currentProvider()
+            guard let provider = currentProvider() else { continue }
             if previous != provider { attempted.removeAll() }
             previous = provider
             await runDrain(trigger ?? .networkRestored, only: only, provider: provider, attempted: &attempted)
@@ -288,7 +298,7 @@ public final class RetryQueue {
                           provider: SettingsStore.TranscriptionProvider, attempted: inout [String: Attempt]) async {
         // "quota" rows are always fetched; process() decides whether this
         // trigger or a new quota day lets them go.
-        let codes = trigger.failedCodes.union(["quota"])
+        let codes = trigger.eligibleFailedCodes
         let retryable = store.retryableRecords(failedCodes: codes.sorted())
             .filter { only?.contains($0.id) ?? true }
         guard !retryable.isEmpty else { return }
@@ -338,7 +348,7 @@ public final class RetryQueue {
         case recoveredPartly
         /// Offline: the row now waits for the network and drains automatically.
         case queuedForNetwork
-        /// A one-time request to another service went offline. The original still owns the queue entry.
+        /// A one-time request to another destination went offline. The original still owns the row.
         case waitingForOriginalService
         /// Offline, and the row already has its words — nothing changed.
         case offline
@@ -367,13 +377,21 @@ public final class RetryQueue {
     /// draining guard so it can't double-process a record the drain is
     /// already sending (audit L20).
     public func retrySingle(_ record: DictationRecord, provider: SettingsStore.TranscriptionProvider? = nil) async -> RetryOutcome {
+        guard let provider = provider ?? currentProvider() else { return .failed }
+        var selection = DictationContext()
+        selection.select(provider)
+        return await retrySingle(record, selection: selection)
+    }
+
+    public func retrySingle(_ record: DictationRecord, selection: DictationContext) async -> RetryOutcome {
         guard !draining else { return .busy }
+        guard selection.provider != nil else { return .failed }
         // History shows a row as soon as it has a transcript — while the
         // coordinator is still inserting it. A re-upload then would race the
         // coordinator's own final meta write, and whichever landed last won.
         guard !isInFlight(record) else { return .inFlight }
         draining = true
-        let outcome = await processManual(record, provider: provider ?? currentProvider())
+        let outcome = await processManual(record, selection: selection)
         draining = false
         // Signals that arrived meanwhile still run — but the user's notice for
         // THIS row must not wait behind a whole drain.
@@ -395,11 +413,14 @@ public final class RetryQueue {
         guard var meta = SessionMeta.read(from: folder), meta.id.uuidString == record.id,
               (meta.retryAttempts ?? 0) < Self.maxAttempts,
               (meta.status == .queuedForRetry && meta.errorCode != "recovered") ||
-              (meta.status == .failed && (meta.errorCode == "quota" || trigger.failedCodes.contains(meta.errorCode ?? "")))
+              (meta.status == .failed && trigger.eligibleFailedCodes.contains(meta.errorCode ?? ""))
         else { return .skipped }
         // A spent daily quota stays spent until the quota day turns over —
         // re-sending on every network flap just re-hits the wall.
-        if meta.status == .failed, meta.errorCode == "quota", !trigger.mayLiftQuota,
+        // A restart alone cannot change a known Gemini quota. Older rows
+        // without a captured destination retain the shared launch policy.
+        let mayLiftQuota = trigger == .apiKeyChanged || (trigger.mayLiftQuota && meta.endpointID == nil)
+        if meta.status == .failed, meta.errorCode == "quota", !mayLiftQuota,
            !Self.isNewQuotaDay(since: meta.lastRetryAt ?? meta.startedAt, now: now()) {
             return .skipped
         }
@@ -422,7 +443,14 @@ public final class RetryQueue {
         }
         // Waits, promise intact, for the service it was made for; Retry in
         // History sends it to the one chosen now.
-        guard meta.mayGo(to: provider) else { return .skipped }
+        var context = meta.dictationContext
+        context.select(provider)
+        guard meta.mayGo(to: context) else { return .skipped }
+        if provider == .tinyASR, !SettingsStore().isProviderReady(provider) { return .skipped }
+        if let earliest = meta.retryNotBefore {
+            guard trigger == .apiKeyChanged || now() >= earliest else { return .skipped }
+            meta.retryNotBefore = nil
+        }
         if let first = meta.firstRetryAt, now().timeIntervalSince(first) >= Self.retryWindow {
             fail(&meta, folder: folder, code: "retry_exhausted",
                  message: "Stopped retrying automatically after 24 hours. Retry to try again.")
@@ -430,19 +458,25 @@ public final class RetryQueue {
         }
         let generation = connectionGeneration
         do {
-            try await transcribe(&meta, cafURL: cafURL, provider: provider)
+            try await transcribe(&meta, cafURL: cafURL, context: context)
             return finish(meta, folder: folder) ? .recovered : .skipped
         } catch {
             switch RetryDisposition.classify(error, online: isOnline) {
             case .offline:
                 return .offline
             case .throttled:
+                if let date = (error as? TranscriptionError)?.retryDate {
+                    meta.retryNotBefore = date
+                    // A long budget hold must not consume the 24-hour
+                    // transport retry window. Keep the attempt count.
+                    if let first = meta.firstRetryAt {
+                        meta.firstRetryAt = first.addingTimeInterval(max(0, date.timeIntervalSince(now())))
+                    }
+                    fail(&meta, folder: folder, code: "retry_after", message: (error as? TranscriptionError)?.errorDetail)
+                }
                 return .throttled
             case .accountWall(let wall, _):
-                // NOT this row's fault: its status is untouched so the promise
-                // survives. Stamp the attempt so a quota row waits for a new day.
-                meta.lastRetryAt = now()
-                store.persist(meta: meta, folder: folder)
+                recordAccountFailure(wall, meta: &meta, folder: folder)
                 return .blocked(wall)
             case .configWall(let message):
                 fail(&meta, folder: folder, code: "model", message: message)
@@ -494,7 +528,7 @@ public final class RetryQueue {
     }
 
     /// The user's manual Retry of one row: force a re-transcription from audio.
-    private func processManual(_ record: DictationRecord, provider: SettingsStore.TranscriptionProvider) async -> RetryOutcome {
+    private func processManual(_ record: DictationRecord, selection: DictationContext) async -> RetryOutcome {
         let folder = record.folderURL
         guard var meta = SessionMeta.read(from: folder) else {
             return FileManager.default.fileExists(atPath: folder.path)
@@ -519,9 +553,13 @@ public final class RetryQueue {
         meta.retryAttempts = nil
         meta.firstRetryAt = nil
         var attempt = meta
-        attempt.provider = provider.rawValue
+        var context = selection
+        context.targetAppBundleID = meta.targetAppBundleID
+        context.targetAppName = meta.targetAppName
+        context.wasAskedForAgain = true
+        attempt.bind(to: context)
         do {
-            try await transcribe(&attempt, cafURL: cafURL, provider: provider, askedForAgain: true)
+            try await transcribe(&attempt, cafURL: cafURL, context: context)
             guard FileManager.default.fileExists(atPath: folder.path) else { return .deleted }
             // `attempt` was built from meta read before the upload. Writing it
             // now would put back the text the user just corrected, and nothing
@@ -555,27 +593,30 @@ public final class RetryQueue {
                 default: return .failedKeptText
                 }
             }
+            // A one-time send elsewhere must never turn a manual-only
+            // recording into a queued upload or spend the owner's budget.
+            guard meta.mayGo(to: context) else {
+                if case .accountWall(let wall, _) = disposition {
+                    onDrainBlocked?(wall)
+                    return .blocked
+                }
+                return disposition == .offline ? .waitingForOriginalService : .failed
+            }
+            meta.retryNotBefore = (error as? TranscriptionError)?.retryDate
             switch disposition {
             case .offline:
                 // Make the promise true: the row now drains on reconnect.
                 meta.status = .queuedForRetry
                 meta.errorCode = "offline"
                 guard store.persist(meta: meta, folder: folder) else { return writeFailure(in: folder) }
-                return meta.mayGo(to: provider) ? .queuedForNetwork : .waitingForOriginalService
-            case .accountWall(let wall, let code):
-                // A row already queued keeps its promise; anything else (incl.
-                // an older crash interruption, which no automatic drain picks
-                // up) becomes a failed row the lifting signal WILL re-send.
-                if meta.status == .queuedForRetry, meta.errorCode != "recovered" {
-                    store.persist(meta: meta, folder: folder)
-                } else {
-                    fail(&meta, folder: folder, code: code, message: nil)
-                }
+                return .queuedForNetwork
+            case .accountWall(let wall, _):
+                recordAccountFailure(wall, meta: &meta, folder: folder)
                 onDrainBlocked?(wall)
                 return .blocked
             default:
                 let (code, message): (String, String?) = switch disposition {
-                case .throttled: ("rate_limit", nil)
+                case .throttled: (meta.retryNotBefore == nil ? "rate_limit" : "retry_after", (error as? TranscriptionError)?.errorDetail)
                 case .configWall(let msg): ("model", msg)
                 case .permanent(let code, let msg): (code, msg)
                 case .transient(let code): (code, nil)
@@ -588,6 +629,18 @@ public final class RetryQueue {
     }
 
     // MARK: - Helpers
+
+    private func recordAccountFailure(_ wall: TranscriptionError, meta: inout SessionMeta, folder: URL) {
+        meta.lastRetryAt = now()
+        if wall == .auth, meta.status == .queuedForRetry, meta.errorCode != "recovered" {
+            store.persist(meta: meta, folder: folder)
+            return
+        }
+        // Gemini rate limits, 2026-12-30. An offline row that gets a
+        // daily refusal must now wait for Pacific midnight too.
+        if wall != .auth { meta.firstRetryAt = nil }
+        fail(&meta, folder: folder, code: wall.errorCode, message: wall.errorDetail)
+    }
 
     /// Statuses only a running session holds. RecoveryScanner moves every one
     /// left over from an earlier process to a settled status at launch, so in
@@ -602,11 +655,9 @@ public final class RetryQueue {
     }
 
     private func transcribe(
-        _ meta: inout SessionMeta, cafURL: URL, provider: SettingsStore.TranscriptionProvider, askedForAgain: Bool = false
+        _ meta: inout SessionMeta, cafURL: URL, context: DictationContext
     ) async throws {
-        let result = try await transcription.transcribeSaved(
-            meta, cafURL: cafURL, provider: provider, askedForAgain: askedForAgain
-        )
+        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, context: context)
         onTranscriptionSucceeded?()
         meta.applyRecovered(result)
     }

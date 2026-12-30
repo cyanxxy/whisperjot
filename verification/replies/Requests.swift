@@ -33,6 +33,21 @@ final class Destination: Sendable {
     }
 }
 
+/// Each script row is one response. Engine-level retries are exercised
+/// separately by OpenRouter's URLProtocol tests.
+struct BufferedOpenRouter: TranscriptionEngine {
+    let http: Destination
+    let modelID = OpenRouter.defaultModel
+
+    func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
+        let upload = try OpenRouterUpload(cafURL: cafURL, model: modelID)
+        let form = upload.form(keywords: keywords, languages: .automatic)
+        let data = try await http.post(OpenRouterUpload.url, multipart: form, deadline: deadline, label: modelID,
+                                       error: { OpenRouter.httpError(status: $0, data: $1, model: modelID) })
+        return try OpenRouter.extractText(from: data)
+    }
+}
+
 /* engines */
 
 @main enum Requests {

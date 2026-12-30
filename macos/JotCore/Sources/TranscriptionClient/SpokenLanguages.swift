@@ -63,7 +63,7 @@ public struct SpokenLanguages: Equatable, Sendable {
         case .openAI: return codes.map { ("languages[]", $0) }
         case .elevenLabs: return only.map { [("language_code", $0)] } ?? []
         case .xai, .openRouter: return only.map { [("language", $0)] } ?? []
-        case .gemini, .meta, .microsoft, .parakeet, .appleSpeech, .gguf: return []
+        case .gemini, .meta, .microsoft, .parakeet, .appleSpeech, .gguf, .tinyASR: return []
         }
     }
 
@@ -192,6 +192,7 @@ public struct SpokenLanguages: Equatable, Sendable {
         let covered: Set<String>
         switch provider {
         case .parakeet: covered = Self.parakeet
+        case .tinyASR: return [] // Has its own explicit language picker.
         case .gguf: covered = Set(gguf?.languages ?? [])
         case .gemini: covered = Set(Self.geminiTags.keys)
         case .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter, .appleSpeech: covered = []

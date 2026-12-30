@@ -98,6 +98,7 @@ public extension GeminiClient {
 /// The Live/WebSocket dialect cites its own pages in `LiveDialect`.
 public final class GeminiClient: Sendable {
     private let http: EngineHTTP
+    private let apiKey: @Sendable () -> String?
 
     public convenience init(apiKey: @escaping @Sendable () -> String?) {
         self.init(apiKey: apiKey, protocolClasses: nil)
@@ -105,13 +106,19 @@ public final class GeminiClient: Sendable {
 
     /// `protocolClasses` lets a test answer the requests itself.
     init(apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]?) {
-        // Header, never ?key= — query strings leak into logs and proxies.
-        self.http = EngineHTTP(
-            auth: { apiKey().map { ["x-goog-api-key": $0] } ?? [:] }, protocolClasses: protocolClasses
-        )
+        self.apiKey = apiKey
+        self.http = EngineHTTP(auth: { [:] }, protocolClasses: protocolClasses)
     }
 
     // MARK: - Calls
+
+    // Google AI Studio API keys and ListModels, checked 2026-12-30.
+    // Resolve the key once per dispatch. A key deleted while an upload was
+    // waiting must stop that upload before even the audio leaves this Mac.
+    private func headers() -> [String: String]? {
+        guard let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        return ["x-goog-api-key": key]
+    }
 
     /// Cheap key validation for onboarding/Settings.
     /// Why a key check failed, because "false" is not enough to act on.
@@ -130,16 +137,32 @@ public final class GeminiClient: Sendable {
     }
 
     public func validateKey(endpoint: URL) async -> KeyCheck {
-        await http.validateKey(
-            endpoint.appendingPathComponent("v1beta/models").appending(queryItems: [URLQueryItem(name: "pageSize", value: "1")]),
-            errorMessage: Self.errorMessage(from:)
-        )
+        guard let headers = headers() else { return .rejected("Enter a Gemini API key.") }
+        let url = endpoint.appendingPathComponent("v1beta/models")
+            .appending(queryItems: [URLQueryItem(name: "pageSize", value: "1")])
+        guard let (data, status) = await http.get(url, headers: headers) else { return .unreachable }
+        switch status {
+        case 200:
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  root["error"] == nil, let models = root["models"] as? [[String: Any]],
+                  models.allSatisfy({ ($0["name"] as? String)?.hasPrefix("models/") == true })
+            else { return .unreachable }
+            return .valid
+        case 401:
+            return .rejected("Check your key. A new key may take a minute to activate.")
+        case 408, 429, 500...599:
+            return .unreachable
+        default:
+            return .rejected("The configured Gemini endpoint refused the key check (HTTP \(status)).")
+        }
     }
 
     /// Only a definite refusal warrants an access warning. A timeout or
     /// throttle on models.get says nothing about inference access.
     public func modelAccessDenied(model: String, endpoint: URL) async -> Bool {
-        guard let (_, status) = await http.get(endpoint.appendingPathComponent("v1beta/models/\(model)"), timeout: 8)
+        guard let headers = headers(),
+              let (_, status) = await http.get(endpoint.appendingPathComponent("v1beta/models/\(model)"),
+                                               timeout: 8, headers: headers)
         else { return false }
         return status == 403 || status == 404
     }
@@ -152,32 +175,63 @@ public final class GeminiClient: Sendable {
         endpoint: URL,
         deadline: TimeInterval,
         modelLabel: String,
-        modelIsInPath: Bool
+        isAuthorized: @escaping @Sendable () -> Bool
     ) async throws -> Data {
         func classify(_ status: Int, _ data: Data) -> TranscriptionError {
-            Self.httpError(status: status, data: data, modelLabel: modelLabel, modelIsInPath: modelIsInPath)
+            let info = Self.errorInfo(from: data)
+            let error = Self.httpError(status: status, data: data, modelLabel: modelLabel, modelIsInPath: false, info: info)
+            return Self.requestError(error, status: status, info: info)
         }
-        // Google AI Studio API errors and RFC 9110 §15.5.16, 2026-12-28.
-        // A short delay cannot lift a daily quota. Dropping hints cannot
-        // change the media type of the original recording.
         return try await http.post(
             endpoint.appendingPathComponent(path),
             body: body, contentType: "application/json", deadline: deadline,
-            label: "GeminiClient (\(modelLabel))",
+            label: "Gemini",
+            authorization: { [self] in
+                let headers = self.headers()
+                guard isAuthorized() else { throw TranscriptionError.retryManually }
+                guard let headers else { throw TranscriptionError.auth }
+                return headers
+            },
             waitsOnce: { status, data in status == 429 && classify(status, data) == .rateLimitedTransient },
             retryDelay: { response, data in Self.retryDelaySeconds(from: data, headers: response) },
-            error: { status, data in
-                let error = classify(status, data)
-                if status == 415, case .badRequest(let detail) = error {
-                    return AudioLimits.unsupportedMedia(detail)
-                }
-                return error
-            }
+            error: classify
         )
     }
 
-    /// Non-200 status + body → the error the rest of the app branches on. Pure,
-    /// so the mapping is pinned by canned bodies (GeminiErrorMappingTests).
+    // Google AI Studio API errors, checked 2026-12-30. The shared wire
+    // classification includes upstream prose. Only local guidance may
+    // reach logs, History or the prompt to fix a failed Mac dictation.
+    private static func requestError(_ error: TranscriptionError, status: Int, info: ErrorInfo) -> TranscriptionError {
+        if error == .auth { return error }
+        if status == 402 || info.requiresAccountAction { return .accountAction }
+        // The shared wire classifier groups account walls with hard quota.
+        // Only a daily quota may be retried automatically after midnight.
+        if error == .rateLimitedDaily, DocumentedCode.matches(DocumentedCode.accountWall, info.code) {
+            return .accountAction
+        }
+        if status == 413 || DocumentedCode.matches(["payload_too_large"], info.code) {
+            return AudioLimits.unsupportedMedia("Gemini refused the size of this request.")
+        }
+        if status == 415 || DocumentedCode.matches(["unsupported_media_type"], info.code) {
+            return AudioLimits.unsupportedMedia("Gemini does not support this recording format.")
+        }
+        if status == 501 || DocumentedCode.matches(["unimplemented"], info.code) {
+            return AudioLimits.unsupportedMedia("This endpoint does not support the requested operation.")
+        }
+        switch error {
+        case .badRequest:
+            return .badRequest("Gemini could not process this request.")
+        case .modelUnavailable(let model, _):
+            return .modelUnavailable(model: model, detail: "Check the Gemini model and endpoint in Settings → Advanced.")
+        case .network:
+            return .network(status == 200 ? "interaction_response" : "http_\(status)")
+        default:
+            return error
+        }
+    }
+
+    /// Shared wire classification. requestError applies the Mac retry policy
+    /// and strips server details before they reach the app.
     ///
     /// The status alone lies about key problems: a bad or expired key is 400
     /// API_KEY_INVALID on this API (measured), and a blocked/suspended key is
@@ -185,10 +239,17 @@ public final class GeminiClient: Sendable {
     /// wall and resumes on key change, but marks `.badRequest` rows permanently
     /// failed, and the pill only points at the key for `.auth`.
     static func httpError(status: Int, data: Data, modelLabel: String, modelIsInPath: Bool) -> TranscriptionError {
-        let info = errorInfo(from: data)
+        httpError(status: status, data: data, modelLabel: modelLabel, modelIsInPath: modelIsInPath, info: errorInfo(from: data))
+    }
+
+    private static func httpError(
+        status: Int, data: Data, modelLabel: String, modelIsInPath: Bool, info: ErrorInfo
+    ) -> TranscriptionError {
         // A key problem outranks everything: it is the one failure whose copy
         // must point at the key, and it arrives on several statuses.
         if status == 401 || info.isKeyProblem { return .auth }
+        if DocumentedCode.matches(DocumentedCode.quota, info.code) { return .rateLimitedDaily }
+        if DocumentedCode.matches(DocumentedCode.throttle, info.code) { return .rateLimitedTransient }
         switch status {
         // Gemini API errors, checked 2026-12-25. Billing prerequisites
         // need account action. Unsupported operations never recover on retry.
@@ -253,8 +314,6 @@ public final class GeminiClient: Sendable {
             // The documented split is `quota_exceeded` versus
             // `rate_limit_exceeded`/`too_many_requests`, so the code decides
             // whenever the body carries one.
-            if DocumentedCode.matches(DocumentedCode.quota, info.code) { return .rateLimitedDaily }
-            if DocumentedCode.matches(DocumentedCode.throttle, info.code) { return .rateLimitedTransient }
             // `quotaId` is NOT in the documented Interactions error schema
             // (which is `code` + `message` only), so the legacy regex survives
             // only as a fallback for the generateContent surface, where it was
@@ -371,16 +430,45 @@ public final class GeminiClient: Sendable {
         /// and the HTTP_REFERRER/IP_ADDRESS/…_BLOCKED restrictions.
         static let keyReasons: Set<String> = ["CONSUMER_SUSPENDED", "SERVICE_DISABLED", "ACCESS_TOKEN_TYPE_UNSUPPORTED"]
 
-        var isKeyProblem: Bool {
+        var rejectedCredential: Bool {
             if DocumentedCode.matches(DocumentedCode.auth, code) { return true }
-            if reasons.contains(where: { $0.hasPrefix("API_KEY_") || Self.keyReasons.contains($0) }) {
+            return reasons.contains { $0.hasPrefix("API_KEY_") || Self.keyReasons.contains($0) }
+        }
+
+        var isKeyProblem: Bool {
+            if rejectedCredential { return true }
+            // Some 400s have no Google RPC details. A reference to the key
+            // in a quota, permission or model message alone is not a refusal.
+            guard code.isEmpty || DocumentedCode.matches(["invalid_argument", "invalid_request", "permission_denied"], code)
+            else { return false }
+            let lowered = (message ?? "").lowercased().replacingOccurrences(of: "_", with: " ")
+            return ["api key not valid", "invalid api key", "api key invalid", "api key is invalid",
+                    "api key expired", "api key blocked", "api key is blocked", "unregistered callers"]
+                .contains { lowered.contains($0) }
+        }
+
+        var requiresAccountAction: Bool {
+            if DocumentedCode.matches(["payment_required", "failed_precondition", "free_tier_verification_required"], code) {
                 return true
             }
-            // interactions sometimes sends only a message — no details, String
-            // code. Every observed key failure names the key in the message.
-            let lowered = message?.lowercased() ?? ""
-            return lowered.contains("api key") || lowered.contains("api_key")
-                || lowered.contains("unregistered callers")
+            if GeminiClient.needsAccountAction("", reasons: reasons) { return true }
+            guard code.isEmpty || DocumentedCode.matches(["permission_denied"], code) else { return false }
+            return GeminiClient.needsAccountAction(message ?? "", reasons: [])
+        }
+
+        // A retryable or unfamiliar fault must not hide a later hard refusal.
+        enum Priority: Int { case unknown, transient, permanent, limited, account, credential }
+
+        var priority: Priority {
+            if rejectedCredential { return .credential }
+            if requiresAccountAction { return .account }
+            if isKeyProblem || DocumentedCode.matches(DocumentedCode.quota, code) { return .limited }
+            if DocumentedCode.matches(DocumentedCode.blocked, code)
+                || DocumentedCode.matches(DocumentedCode.permanent, code)
+                || DocumentedCode.matches(DocumentedCode.notFound, code) { return .permanent }
+            if DocumentedCode.matches(DocumentedCode.throttle, code)
+                || DocumentedCode.matches(DocumentedCode.retryable, code) { return .transient }
+            return .unknown
         }
     }
 
@@ -388,10 +476,11 @@ public final class GeminiClient: Sendable {
     static func errorInfo(from data: Data) -> ErrorInfo {
         let root = try? JSONSerialization.jsonObject(with: data)
         let object = (root as? [String: Any]) ?? (root as? [[String: Any]])?.first
-        return ErrorInfo(fault: object?["error"] as? [String: Any])
+        return interactionFault(in: object ?? [:])
     }
 
-    /// A 403 the user fixes on their ACCOUNT, not in this app. The docs list
+    /// Google AI Studio project troubleshooting, checked 2026-12-30. A
+    /// restricted project needs account action. The docs list
     /// `FREE_TIER_VERIFICATION_REQUIRED` and billing-gated 403s among the
     /// reasons a key that authenticates still cannot run inference — which is
     /// also why a 200 from `models.list` is not proof the key works.
@@ -400,7 +489,7 @@ public final class GeminiClient: Sendable {
         let lowered = message.lowercased()
         return lowered.contains("verification") || lowered.contains("verify")
             || lowered.contains("billing") || lowered.contains("free tier")
-            || lowered.contains("credits")
+            || lowered.contains("credits") || lowered.contains("project has been denied access")
     }
 
     /// The error the documented code alone justifies, or nil when the body
@@ -450,7 +539,8 @@ public final class GeminiClient: Sendable {
         mode: TranscriptionMode,
         customVocabulary: [String],
         languageCodes: [String] = [],
-        deadline: TimeInterval
+        deadline: TimeInterval,
+        isAuthorized: @escaping @Sendable () -> Bool = { true }
     ) async throws -> EngineTranscript {
         // Refuse before the upload rather than after it: the audio is inlined
         // base64 in the request body, and the server's rejection costs the user
@@ -479,13 +569,29 @@ public final class GeminiClient: Sendable {
         // is the one part of the shape that docs do not state outright and it
         // has not been probed live.
         return try await Self.continuedInteraction(deadline: deadline) { token, remaining in
+            let start = ContinuousClock.now
             if let token { body["continuation_token"] = token }
+            let encoded = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+            try Self.checkRequestSize(encoded.count)
+            let budget = remaining - (ContinuousClock.now - start) / .seconds(1)
+            guard budget > 0 else { throw TranscriptionError.timeout }
             let data = try await post(
-                path: "v1beta/interactions",
-                body: try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes),
-                endpoint: endpoint, deadline: remaining, modelLabel: model, modelIsInPath: false
+                path: "v1beta/interactions", body: encoded, endpoint: endpoint,
+                deadline: budget, modelLabel: model, isAuthorized: isAuthorized
             )
-            return try Self.parseInteraction(from: data, modelLabel: model)
+            do {
+                return try Self.parseInteraction(from: data, modelLabel: model)
+            } catch let error as TranscriptionError {
+                throw Self.requestError(error, status: 200, info: Self.errorInfo(from: data))
+            }
+        }
+    }
+
+    // Google AI Studio audio guide, checked 2026-12-30. Its 20 MB ceiling
+    // includes the entire envelope, even an opaque continuation token.
+    static func checkRequestSize(_ bytes: Int) throws {
+        if let ceiling = AudioLimits.requestCeilingBytes(.gemini), bytes > ceiling {
+            throw AudioLimits.unsupportedMedia("This Gemini request exceeds the 20 MB limit.")
         }
     }
 
@@ -524,6 +630,9 @@ public final class GeminiClient: Sendable {
             let response: InteractionResponse
             do {
                 response = try await send(token, remaining)
+                guard (clock() - started) / .seconds(1) < deadline else {
+                    throw TranscriptionError.timeout
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -635,19 +744,14 @@ public final class GeminiClient: Sendable {
             throw TranscriptionError.network("unparseable_response")
         }
         let raw = json["status"] as? String ?? "missing"
-        let text = interactionText(in: json)
         let token = (json["continuation_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         switch InteractionStatus(rawValue: raw) {
         case .completed:
-            // A completed interaction with no `steps` key at all is a shape we
-            // do not understand, not an empty transcript — keep it retryable.
-            guard json["steps"] is [[String: Any]] else {
-                throw TranscriptionError.network("no_steps")
-            }
-            return InteractionResponse(text: text, continuationToken: nil)
+            return try InteractionResponse(text: interactionText(in: json), continuationToken: nil)
 
         case .incomplete:
+            let text = try interactionText(in: json)
             // Hit a ceiling mid-decode. The docs' SSE variant says the
             // continuation token is set on THIS status, so offer it on; if
             // there is none, the partial text is the whole answer and still
@@ -659,6 +763,7 @@ public final class GeminiClient: Sendable {
             throw TranscriptionError.network("interaction_incomplete_empty")
 
         case .requiresContinuation:
+            let text = try interactionText(in: json)
             guard let token else {
                 // Resumable with nothing to resume from: salvage what came
                 // back, and keep the row retryable only if nothing did.
@@ -679,13 +784,24 @@ public final class GeminiClient: Sendable {
 
     /// `steps[].content[].text` over `model_output` steps only, so tool calls
     /// and reasoning never reach the cursor.
-    static func interactionText(in json: [String: Any]) -> String {
-        let steps = json["steps"] as? [[String: Any]] ?? []
-        return steps
-            .filter { ($0["type"] as? String) == "model_output" }
-            .flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
-            .compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
-            .joined()
+    // Google AI Studio Interactions TextContent, 2026-12-30. Never turn
+    // a malformed part into silence or deliver its prefix as complete.
+    static func interactionText(in json: [String: Any]) throws -> String {
+        guard let steps = json["steps"] as? [[String: Any]] else { throw TranscriptionError.network("no_steps") }
+        let invalid = TranscriptionError.network("invalid_output")
+        var text = ""
+        for step in steps {
+            guard let type = step["type"] as? String else { throw invalid }
+            guard type == "model_output" else { continue }
+            guard let parts = step["content"] as? [[String: Any]] else { throw invalid }
+            for part in parts {
+                guard let kind = part["type"] as? String else { throw invalid }
+                guard kind == "text" else { continue }
+                guard let value = part["text"] as? String else { throw invalid }
+                text += value
+            }
+        }
+        return text
     }
 
     /// HTTP 200 with a non-"completed" status. Unknown statuses map to `.network`
@@ -713,30 +829,29 @@ public final class GeminiClient: Sendable {
     /// read now because reading both costs nothing and only one of them can be
     /// wrong.
     static func interactionFault(in json: [String: Any]) -> ErrorInfo {
-        let fault = (json["errors"] as? [[String: Any]])?.first ?? (json["error"] as? [String: Any])
-        return ErrorInfo(fault: fault)
+        var faults = (json["errors"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        if let error = json["error"] as? [String: Any] { faults.append(error) }
+        return faults.map { ErrorInfo(fault: $0) }
+            .max { $0.priority.rawValue < $1.priority.rawValue } ?? ErrorInfo(fault: nil)
     }
 
     static func mapInteractionStatus(
         _ status: String, json: [String: Any], modelLabel: String = ""
     ) -> TranscriptionError {
         guard status == "failed" || status == "error" || status == "cancelled" else {
-            Log.transcription.error("interactions unexpected status \(status, privacy: .public)")
+            Log.transcription.error("Gemini returned an unfamiliar interaction status")
             return .network("interaction_status_\(status)")
         }
         let info = interactionFault(in: json)
         let detail = info.message ?? ""
-        Log.transcription.error("interactions \(status, privacy: .public) [\(info.code, privacy: .public)]: \(detail, privacy: .private)")
 
         // The documented code is the authority; the message substrings below
         // only cover bodies that arrive without one.
+        if info.isKeyProblem { return .auth }
         if let documented = documentedError(info, modelLabel: modelLabel) { return documented }
         let lowered = detail.lowercased()
         if lowered.contains("safety") || lowered.contains("blocked") {
             return .safetyBlocked
-        }
-        if info.isKeyProblem {
-            return .auth
         }
         // "decode" rather than "could not decode": the server says "could not
         // BE decoded", which the literal phrases missed, and a message about

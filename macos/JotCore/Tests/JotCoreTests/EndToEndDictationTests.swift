@@ -36,7 +36,8 @@ final class EndToEndDictationTests: XCTestCase {
     private var heldFor: TimeInterval = 0
     private var wordsMissing: [DictationCoordinator.MissingWords] = []
     private let pressedAt = Date()
-    private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries", "spokenLanguages"]
+    private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries", "spokenLanguages",
+                                 "ggufModel", "previousGGUFModel", "tinyASRSelection", "modelOverride.openRouter"]
     private var defaultsBefore: [String: Any] = [:]
 
     override func setUp() async throws {
@@ -87,6 +88,54 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(ScriptedReplies.served, 1)
         XCTAssertEqual(inserter.insertedText, "Hey, check this out!")
     }
+
+    func testMalformedGeminiTailCannotInsertAPrefixOrDiscardTheAudio() async throws {
+        let reply = #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"first"},{"type":"text","text":7}]}]}"#
+        answer(with: Array(repeating: (200, [:], reply), count: 2))
+        try await dictate(on: [.speaking(Speech.samples(seconds: 1))])
+        XCTAssertNil(inserter.insertedText)
+        XCTAssertEqual(try meta().status, .failed)
+        XCTAssertTrue(FileLayout.hasAudio(in: try folder()))
+        XCTAssertEqual(ScriptedReplies.served, 2)
+    }
+
+    #if JOT_TINYASR
+    func testLocalTinyASRInstallThroughInsertionAndHistory() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["JOT_TINYASR_FIXTURES"] else {
+            throw XCTSkip("Set JOT_TINYASR_FIXTURES to the pinned audio and compressed packs")
+        }
+        let source = URL(fileURLWithPath: directory)
+        let selection = try XCTUnwrap(TinyASRSelection(packID: "en-ru-uk", language: "en"))
+        let installer = TinyASRInstaller(
+            transfer: ModelTransfer(fetch: { url, start, end in
+                let file = source.appendingPathComponent(url.lastPathComponent)
+                let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+                return .init(status: 206, body: bytes.subdata(in: Int(start)..<Int(end + 1)), finalURL: url, rangeStart: start)
+            }, retryPause: .zero),
+            validate: { try await TinyASRRuntime.shared.validate(model: $0, vad: $1, languages: $2) },
+            unload: { await TinyASRRuntime.shared.unload() }
+        )
+        try await installer.install(selection.pack) { _ in }
+        let settings = SettingsStore()
+        settings.setTinyASRSelection(selection)
+        settings.setTranscriptionProvider(.tinyASR)
+        XCTAssertTrue(settings.hasTranscriptionKey)
+        let audio = try Self.samples(of: source.appendingPathComponent("ten-minutes.caf"))
+        let expected = "Please bring the green notebook to our meeting on Friday morning."
+        let router = RoutingTranscriptionService(gemini: HearsNothing(), others: [
+            .tinyASR: try XCTUnwrap(ProviderServices.transcriptionServices()[.tinyASR])
+        ])
+        try await dictate(on: [.speaking(Array(audio.prefix(64_000)))], heldFor: 4, through: router)
+        XCTAssertEqual(inserter.insertedText, expected)
+        XCTAssertEqual(try meta().requestedModel, selection.modelID)
+        XCTAssertEqual(try meta().modelID, selection.modelID)
+        XCTAssertEqual(try meta().provider, "tinyasr")
+        XCTAssertEqual(store.records().first?.displayText, expected)
+        XCTAssertEqual(ScriptedReplies.served, 0)
+        try await installer.remove(selection.pack)
+        XCTAssertFalse(settings.hasTranscriptionKey)
+    }
+    #endif
 
     func testADictationSendsExactlyWhatWasSaidAndInsertsTheAnswer() async throws {
         let said = Speech.samples(seconds: 2)

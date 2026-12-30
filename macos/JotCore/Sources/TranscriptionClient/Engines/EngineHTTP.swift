@@ -93,6 +93,20 @@ public struct Multipart: Sendable {
     }
 }
 
+/// An automatic 307/308 can replay the audio even if the redirected
+/// request loses its authorization header. These endpoints are final.
+/// URLSessionTaskDelegate redirect callback, Apple docs, 2026-12-30.
+final class RefuseUploadRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 /// The transport every engine shares: one ephemeral session, the overall
 /// deadline, URLError → failure-matrix mapping. What differs per service —
 /// the URL, the auth headers, the body, the status mapping — is passed in.
@@ -110,7 +124,7 @@ public final class EngineHTTP: Sendable {
         config.waitsForConnectivity = false // fail fast into the retry/queue path
         config.timeoutIntervalForResource = TimeoutPolicy.resourceCeiling
         if let protocolClasses { config.protocolClasses = protocolClasses }
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: RefuseUploadRedirects(), delegateQueue: nil)
         self.auth = auth
     }
 
@@ -136,25 +150,26 @@ public final class EngineHTTP: Sendable {
 
     public func post(
         _ url: URL, body: Data, contentType: String, deadline: TimeInterval, label: String,
+        authorization: (@Sendable () throws -> [String: String])? = nil,
         waitsOnce: (Int, Data) -> Bool = { _, _ in false },
         retryDelay: ((HTTPURLResponse, Data) -> TimeInterval?)? = nil,
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
         let started = ContinuousClock.now
-        let (data, http) = try await send(url, body: body, contentType: contentType, deadline: deadline)
+        let (data, http) = try await send(url, body: body, contentType: contentType, deadline: deadline, authorization: authorization)
         if http.statusCode == 200 { return data }
         let hint = retryDelay?(http, data) ?? Self.retryAfter(http)
         if waitsOnce(http.statusCode, data),
            let wait = Self.inlineWait(retryAfter: hint,
                                       elapsed: (ContinuousClock.now - started) / .seconds(1), deadline: deadline) {
-            Log.transcription.info("\(label, privacy: .public): HTTP \(http.statusCode), Retry-After \(wait, format: .fixed(precision: 1))s — waiting once")
+            Log.transcription.info("\(label, privacy: .private): HTTP \(http.statusCode), Retry-After \(wait, format: .fixed(precision: 1))s — waiting once")
             // Task.sleep throws on cancellation (Swift Task reference, 2026-12-27).
             try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             let remaining = deadline - (ContinuousClock.now - started) / .seconds(1)
             // The wait can fit but wake late. Preserve the original HTTP
             // failure instead of starting another upload with no time left.
             guard remaining > 0 else { throw failure(http.statusCode, data, label: label, mapError) }
-            let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: remaining)
+            let (retried, retriedHTTP) = try await send(url, body: body, contentType: contentType, deadline: remaining, authorization: authorization)
             if retriedHTTP.statusCode == 200 { return retried }
             throw failure(retriedHTTP.statusCode, retried, label: label, mapError)
         }
@@ -182,31 +197,41 @@ public final class EngineHTTP: Sendable {
         _ status: Int, _ data: Data, label: String, _ mapError: (Int, Data) -> TranscriptionError
     ) -> TranscriptionError {
         let error = mapError(status, data)
-        Log.transcription.error("\(label, privacy: .public): HTTP \(status) → \(String(describing: error), privacy: .private)")
+        Log.transcription.error("\(label, privacy: .private): HTTP \(status) → \(error.errorCode, privacy: .public)")
         return error
     }
 
-    private func send(_ url: URL, body: Data, contentType: String, deadline: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+    /// One dispatch. Providers with their own retry policy inspect the response
+    /// headers and use this directly, without nesting another retry loop.
+    func send(
+        _ url: URL, body: Data, contentType: String, deadline: TimeInterval,
+        authorization: (@Sendable () throws -> [String: String])? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
+        let started = ContinuousClock.now
+        let headers = try authorization?() ?? auth()
+        let remaining = deadline - (ContinuousClock.now - started) / .seconds(1)
+        guard remaining > 0 else { throw TranscriptionError.timeout }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = deadline
-        for (header, value) in auth() { request.setValue(value, forHTTPHeaderField: header) }
+        request.timeoutInterval = remaining
+        for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
         request.httpBody = body
 
         let data: Data
         let response: URLResponse
         do {
             // URLRequest.timeoutInterval is an IDLE timer; enforce the overall deadline.
-            (data, response) = try await TimeoutPolicy.withDeadline(seconds: deadline) { [session, request] in
+            (data, response) = try await TimeoutPolicy.withDeadline(seconds: remaining) { [session, request] in
                 try Task.checkCancellation()
                 return try await session.data(for: request)
             }
         } catch is TimeoutPolicy.DeadlineExceeded {
             throw TranscriptionError.timeout
         } catch let error as URLError {
+            try Task.checkCancellation()
             switch error.code {
             // Not `.networkConnectionLost`: that is one dropped connection on a
             // working network (a stale keep-alive socket), and as `.offline` the
@@ -219,19 +244,23 @@ public final class EngineHTTP: Sendable {
                 throw TranscriptionError.network(error.code.rawValue.description)
             }
         }
+        try Task.checkCancellation()
+        guard (ContinuousClock.now - started) / .seconds(1) < deadline else { throw TranscriptionError.timeout }
         guard let http = response as? HTTPURLResponse else {
             throw TranscriptionError.network("non-http")
         }
+        guard !(300...399).contains(http.statusCode) else { throw TranscriptionError.retryManually }
         return (data, http)
     }
 
     /// For key checks and probes: the body and status, or nil when no answer came back.
-    public func get(_ url: URL, timeout: TimeInterval = 10) async -> (Data, Int)? {
+    public func get(_ url: URL, timeout: TimeInterval = 10, headers: [String: String]? = nil) async -> (Data, Int)? {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
-        for (header, value) in auth() { request.setValue(value, forHTTPHeaderField: header) }
+        for (header, value) in headers ?? auth() { request.setValue(value, forHTTPHeaderField: header) }
         guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse else { return nil }
+              !Task.isCancelled, let http = response as? HTTPURLResponse,
+              !(300...399).contains(http.statusCode) else { return nil }
         return (data, http.statusCode)
     }
 
@@ -240,12 +269,13 @@ public final class EngineHTTP: Sendable {
     /// `.valid` (after optional `on200` inspection), everything else `.rejected`.
     func validateKey(
         _ url: URL,
+        headers: [String: String]? = nil,
         acceptedStatuses: Set<Int> = [200],
         on200: ((Data) -> GeminiClient.KeyCheck)? = nil,
         on404: ((Data) -> String)? = nil,
         errorMessage: (Data) -> String? = Multipart.errorMessage(from:)
     ) async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await get(url) else { return .unreachable }
+        guard let (data, status) = await get(url, headers: headers) else { return .unreachable }
         if status == 200, let on200 { return on200(data) }
         if acceptedStatuses.contains(status) { return .valid }
         switch status {
@@ -294,7 +324,7 @@ public final class EngineHTTP: Sendable {
             default: shouldRetry = false
             }
             guard shouldRetry else { throw error }
-            Log.transcription.info("\(label, privacy: .public) retrying after \(String(describing: error), privacy: .public)")
+            Log.transcription.info("\(label, privacy: .private) retrying after \(error.errorCode, privacy: .public)")
             try await Task.sleep(nanoseconds: 500_000_000)
             return try await work()
         }

@@ -28,6 +28,31 @@ final class TinyASREngineTests: XCTestCase {
         #endif
     }
 
+    func testNoSelectionCannotReadTheRecordingOrTriggerAnotherRun() async throws {
+        let engine = TinyASREngine(selection: nil)
+        XCTAssertTrue(engine.answersTheSameTwice)
+        XCTAssertTrue(engine.handlesRequestRetries)
+        do {
+            _ = try await engine.transcribe(cafURL: URL(fileURLWithPath: "/dev/null"), keywords: [], deadline: 30)
+            XCTFail("No language selected")
+        } catch let error as TranscriptionError {
+            guard case .modelUnavailable = error else { return XCTFail("Expected model unavailable, got \(error)") }
+        }
+    }
+
+    func testLanguageStaysWithTheRequest() throws {
+        let english = try XCTUnwrap(TinyASRSelection(packID: "en-ru-uk", language: "en"))
+        let persian = try XCTUnwrap(TinyASRSelection(packID: "fa", language: "fa"))
+        var context = DictationContext()
+        context.provider = .tinyASR
+        context.tinyASRSelection = english
+        let engine = TinyASREngine(selection: nil)
+        let bound = engine.forRequest(context: context)
+        context.tinyASRSelection = persian
+        XCTAssertEqual(bound.modelID, "tinyasr/en-ru-uk/en")
+        XCTAssertEqual(engine.forRequest(context: context).modelID, "tinyasr/fa/fa")
+    }
+
     func testDrainsEveryBlockAndTheUnpaddedTailBeforeFinalDrain() throws {
         var samples = [Int16](repeating: 0, count: 16_001)
         samples[0] = .min

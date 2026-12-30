@@ -22,6 +22,7 @@ enum AVCaptureDevice {
 }
 enum ParakeetModel { static func prewarmIfSelected() {} }
 enum TranscribeNative { static func prewarmIfSelected() {} }
+enum TinyASRRuntime { static func prewarmIfSelected() {} }
 struct EarconPlayer {
     enum Earcon { case start, stop, lock, error, cancel, success }
     var cues: [Earcon] = []

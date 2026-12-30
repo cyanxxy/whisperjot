@@ -14,18 +14,17 @@ CLIENT = CORE / "TranscriptionClient"
 
 def source():
     bodies = []
-    for name in ("Microsoft", "OpenAI", "OpenRouter", "ElevenLabs", "Grok"):
+    # OpenRouterUpload now exposes the real encoder and form builder
+    # separately from retries. Requests.swift submits that form directly.
+    for name in ("Microsoft", "OpenAI", "ElevenLabs", "Grok"):
         engine = (CLIENT / f"Engines/{name}Engine.swift").read_text()
         start = engine.index("    public var modelID: String")
         end = engine.index("\n}", start)
         methods = engine[start:end].split("    public func validateKey(")[0]
         if methods.count("http.post(") != 1 or ".extractText(from: data)" not in methods:
             raise ValueError(f"review response dispatch: {name}")
-        # Keep the actual request and the extra helper for OpenRouter.
         stop = methods.rindex("\n    }")
         methods = methods[:stop + 6]
-        if name == "OpenRouter":
-            methods = "    private let refusals = KeytermRefusals()\n" + methods
         bodies.append(f"""struct Buffered{name}: TranscriptionEngine {{
     let http: Destination
     func clean() -> Bool {{ true }}
@@ -59,6 +58,9 @@ def run(tmp):
     # through JotCore, even though these tests only exercise cloud engines.
     if (build / "CTranscribe.framework").exists():
         flags.extend(["-F", build, "-framework", "CTranscribe", "-Xlinker", "-rpath", "-Xlinker", build])
+    tiny = package.parent / "build/TinyASR.xcframework/macos-arm64"
+    if (tiny / "libCTinyASR.a").exists():
+        flags.extend(["-I", tiny / "Headers", "-L", tiny, "-lCTinyASR"])
     subprocess.run(["swiftc", "-parse-as-library", "-target", "arm64-apple-macos26.0", "-swift-version", "6",
                     *flags, source_file, "-L", build, "-lJotCore", "-lc++", "-lsqlite3", "-lz",
                     "-ltext_processing_rs", "-o", binary], check=True)

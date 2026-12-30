@@ -268,18 +268,29 @@ struct HistoryPane: View {
 
     /// Failed, and still picked up by the retry queue when its wall lifts.
     private static func retriesItself(_ code: String?) -> Bool {
-        code == "auth" || code == "quota"
+        code == "auth" || code == "quota" || code == "retry_after"
     }
 
     private static func waitingTitle(_ record: DictationRecord, detail: Bool) -> String {
         guard let meta = SessionMeta.read(from: record.folderURL) else { return "Recording details unavailable" }
-        let current = ObservableSettings.shared.transcriptionProvider
+        let _ = ObservableSettings.shared.revision
+        guard let current = SettingsStore().selectedProvider else { return "Choose a service in Settings → Transcription" }
         // SessionMeta.mayGo permits a missing legacy ID, but never an unknown one.
         if let id = meta.provider, id != current.rawValue {
             guard let service = SettingsStore.TranscriptionProvider(rawValue: id) else {
                 return "Original service unavailable — Retry to use \(current.displayName)"
             }
             return "Waiting for \(service.displayName) — Retry to use \(current.displayName)"
+        }
+        if !meta.matchesSelection(current) {
+            let target = meta.requestedModel ?? "original endpoint"
+            return "Waiting for \(target) — Retry to use the current selection"
+        }
+        if current == .tinyASR && !SettingsStore().isProviderReady(.tinyASR) {
+            return "Waiting for the TinyASR pack — check Settings → Transcription"
+        }
+        if let earliest = meta.retryNotBefore {
+            return "Retry eligible from \(earliest.formatted(date: .abbreviated, time: .standard))"
         }
         return switch record.errorCode {
         case "auth": "API key was rejected — retries once you fix it in Settings → Transcription"
@@ -305,6 +316,10 @@ struct HistoryPane: View {
         case .failed where record.errorCode == "tooNoisy":
             return "Too noisy — no speech heard"
         case .failed where record.errorCode == "bad_request": return "Couldn't process this one"
+        case .failed where record.errorCode == "account_action":
+            return "Check account access or credits, then press Retry"
+        case .failed where record.errorCode == "manual_retry":
+            return "Check your service settings, then press Retry"
         case .failed where record.errorCode == "model": return "Model not available — see Settings → Transcription"
         case .failed where record.errorCode == "no_speech": return "No speech heard — Retry to transcribe it anyway"
         case .failed where record.errorCode == "empty": return "The model heard no words — Retry to ask again"

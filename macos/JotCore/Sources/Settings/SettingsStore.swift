@@ -122,7 +122,20 @@ public struct SettingsStore: Sendable {
     public var ggufModel: GGUFCatalog.Artifact? {
         Self.defaults.string(forKey: "ggufModel").flatMap(GGUFCatalog.artifact(id:))
     }
-    public func setGGUFModel(_ id: String?) { Self.set(id, forKey: "ggufModel") }
+    public func setGGUFModel(_ id: String?) {
+        Self.set(id, forKey: Self.usesTinyMarker ? "previousGGUFModel" : "ggufModel")
+    }
+
+    /// Keep pack and language together. UserDefaults writes are independent
+    /// (Apple Foundation UserDefaults, checked 2026-12-30).
+    public var tinyASRSelection: TinyASRSelection? {
+        guard let pair = Self.defaults.stringArray(forKey: "tinyASRSelection"), pair.count == 2 else { return nil }
+        return TinyASRSelection(packID: pair[0], language: pair[1])
+    }
+
+    public func setTinyASRSelection(_ selection: TinyASRSelection?) {
+        Self.set(selection.map { [$0.packID, $0.language] }, forKey: "tinyASRSelection")
+    }
 
     /// Let the Dictionary bias Parakeet's decoder using the optional word-spotting model.
     public var parakeetVocabularyBoosting: Bool { Self.bool("parakeetVocabularyBoosting") }
@@ -200,6 +213,7 @@ public struct SettingsStore: Sendable {
         /// Parakeet does not cover. Only offered in a build that has the
         /// native runtime (`TranscribeNative.isAvailable`).
         case gguf
+        case tinyASR = "tinyasr"
 
         /// The Keychain item holding this service's key; nil for a local model.
         public var keychainAccount: KeychainStore.Account? {
@@ -211,7 +225,7 @@ public struct SettingsStore: Sendable {
             case .openAI: return .openAI
             case .xai: return .xai
             case .openRouter: return .openRouter
-            case .parakeet, .appleSpeech, .gguf: return nil
+            case .parakeet, .appleSpeech, .gguf, .tinyASR: return nil
             }
         }
 
@@ -234,7 +248,14 @@ public struct SettingsStore: Sendable {
         /// to see what to change away from.
         public static var offered: [TranscriptionProvider] {
             let selected = SettingsStore().transcriptionProvider
-            return allCases.filter { $0 == selected || $0 != .gguf || TranscribeNative.isAvailable }
+            return allCases.filter { provider in
+                if provider == selected { return true }
+                switch provider {
+                case .gguf: return TranscribeNative.isAvailable
+                case .tinyASR: return TinyASRRuntime.isAvailable
+                default: return true
+                }
+            }
         }
 
         /// The company, for status lines ("Couldn't reach …").
@@ -250,6 +271,7 @@ public struct SettingsStore: Sendable {
             case .parakeet: return "Parakeet"
             case .appleSpeech: return "Apple Speech"
             case .gguf: return "Local model"
+            case .tinyASR: return "Telegram TinyASR"
             }
         }
 
@@ -274,6 +296,9 @@ public struct SettingsStore: Sendable {
                 guard let locale = SettingsStore().appleSpeechLocale else { return "The Mac's language" }
                 return locale.localizedString(forIdentifier: locale.identifier) ?? locale.identifier(.bcp47)
             case .gguf: return SettingsStore().ggufModel?.displayName ?? "No model chosen"
+            case .tinyASR:
+                guard let choice = SettingsStore().tinyASRSelection else { return "Choose a language" }
+                return choice.displayName
             }
         }
 
@@ -285,7 +310,7 @@ public struct SettingsStore: Sendable {
             case .gemini, .microsoft, .xai, .parakeet: return true
             // transcribe.cpp streams, but Jot's GGUF path is whole-clip for
             // now: the streaming surface is a separate piece of work.
-            case .meta, .elevenLabs, .openAI, .openRouter, .appleSpeech, .gguf: return false
+            case .meta, .elevenLabs, .openAI, .openRouter, .appleSpeech, .gguf, .tinyASR: return false
             }
         }
 
@@ -294,21 +319,35 @@ public struct SettingsStore: Sendable {
         public var supportsSmart: Bool {
             switch self {
             case .gemini, .microsoft, .elevenLabs, .xai: return true
-            case .meta, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf: return false
+            case .meta, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf, .tinyASR: return false
             }
         }
     }
 
-    /// An unknown stored value (a newer build's provider) reads as Gemini.
-    public var transcriptionProvider: TranscriptionProvider {
-        Self.rawEnum("transcriptionProvider", default: .gemini)
+    // Older versions interpret an unknown provider as Gemini. A deliberately
+    // unresolvable local model keeps a downgrade offline.
+    private static var usesTinyMarker: Bool {
+        defaults.string(forKey: "ggufModel") == TranscriptionProvider.tinyASR.rawValue
     }
+
+    public var selectedProvider: TranscriptionProvider? {
+        let stored = Self.defaults.string(forKey: "transcriptionProvider")
+        if Self.usesTinyMarker {
+            return stored == TranscriptionProvider.gguf.rawValue ? .tinyASR : nil
+        }
+        guard Self.defaults.object(forKey: "transcriptionProvider") != nil else { return .gemini }
+        return stored.flatMap(TranscriptionProvider.init(rawValue:))
+    }
+
+    /// Picker fallback only. Capture and background work require selectedProvider.
+    public var transcriptionProvider: TranscriptionProvider { selectedProvider ?? .gemini }
 
     /// The fallback provider is not a user's choice. An existing Gemini
     /// key can predate the provider preference.
     public var onboardingProvider: TranscriptionProvider? {
-        Self.onboardingProvider(stored: Self.defaults.string(forKey: "transcriptionProvider"),
-                                hasLegacyKey: KeychainStore.hasAPIKey)
+        guard let selection = selectedProvider else { return nil }
+        if Self.defaults.object(forKey: "transcriptionProvider") != nil { return selection }
+        return Self.onboardingProvider(stored: nil, hasLegacyKey: KeychainStore.hasAPIKey)
     }
 
     static func onboardingProvider(stored: String?, hasLegacyKey: @autoclosure () -> Bool) -> TranscriptionProvider? {
@@ -317,7 +356,21 @@ public struct SettingsStore: Sendable {
     }
 
     public func setTranscriptionProvider(_ provider: TranscriptionProvider) {
-        Self.set(provider.rawValue, forKey: "transcriptionProvider")
+        let defaults = Self.defaults
+        if provider == .tinyASR {
+            if !Self.usesTinyMarker {
+                defaults.set(defaults.string(forKey: "ggufModel"), forKey: "previousGGUFModel")
+                defaults.set(provider.rawValue, forKey: "ggufModel")
+            }
+            defaults.set(TranscriptionProvider.gguf.rawValue, forKey: "transcriptionProvider")
+        } else {
+            defaults.set(provider.rawValue, forKey: "transcriptionProvider")
+            if Self.usesTinyMarker {
+                defaults.set(defaults.string(forKey: "previousGGUFModel"), forKey: "ggufModel")
+                defaults.removeObject(forKey: "previousGGUFModel")
+            }
+        }
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "transcriptionProvider")
     }
 
     /// Whether `provider` is configured and ready to transcribe.
@@ -331,6 +384,9 @@ public struct SettingsStore: Sendable {
         case .parakeet: return ParakeetModel.isInstalled
         case .appleSpeech: return appleSpeechReady
         case .gguf: return ggufModel.map(GGUFCatalog.isInstalled) ?? false
+        case .tinyASR:
+            guard TinyASRRuntime.isAvailable, let choice = tinyASRSelection else { return false }
+            return TinyASRCatalog.isInstalled(choice.pack)
         case .microsoft:
             return KeychainStore.hasKey(.microsoft) && Microsoft.resourceNameProblem(microsoftResource) == nil
         case .gemini, .meta, .elevenLabs, .openAI, .xai, .openRouter:
@@ -339,7 +395,7 @@ public struct SettingsStore: Sendable {
     }
 
     /// Whether the currently selected transcription service is ready to run.
-    public var hasTranscriptionKey: Bool { isProviderReady(transcriptionProvider) }
+    public var hasTranscriptionKey: Bool { selectedProvider.map { isProviderReady($0) } ?? false }
 
     /// Which Parakeet build runs on this Mac.
     public var parakeetVariant: ParakeetVariant { Self.rawEnum("parakeetVariant", default: .v3) }
@@ -384,14 +440,18 @@ public struct SettingsStore: Sendable {
             return nil
         default:
             guard let raw = Self.trimmed(Self.defaults.string(forKey: Self.modelOverrideKey(provider))),
-                  Self.modelOverrideProblem(raw, for: provider) == nil else { return nil }
+                  (provider == .openRouter ? OpenRouter.modelProblem(raw) : GeminiConfig.modelOverrideProblem(raw)) == nil else { return nil }
             return raw
         }
     }
 
     /// Why a typed model can't be pinned for this service, or nil if it can.
     public static func modelOverrideProblem(_ raw: String, for provider: TranscriptionProvider) -> String? {
-        provider == .openRouter ? OpenRouter.modelProblem(raw) : GeminiConfig.modelOverrideProblem(raw)
+        guard provider == .openRouter else { return GeminiConfig.modelOverrideProblem(raw) }
+        if OpenRouter.isBatchOnly(raw.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return "Choose a synchronous transcription model. Batch models cannot transcribe a dictation."
+        }
+        return OpenRouter.modelProblem(raw)
     }
 
     public func setModelOverride(_ raw: String?, for provider: TranscriptionProvider) {

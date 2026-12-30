@@ -39,8 +39,8 @@ def controller():
     s = "\n".join(method(app, name) for name in decisions)
     s += "\n" + block(app, "    private static func copy(for failure:")
     s += "\n" + block(app, "    private static func retryNotice(")
-    binding = "if let notice = Self.retryNotice(for: await queue.retrySingle(record, provider: provider)) {"
-    if app.count(binding) != 1:
+    binding = "if let notice = Self.retryNotice(for: await queue.retrySingle(record, selection: selection)) {"
+    if app.count(binding) != 1 or app.count("guard let selection = DictationContext.manualRetrySelection()") != 1:
         raise ValueError("review manual retry binding")
     call = app.split(binding)[1].split("\n", 2)[1].strip()
     if call != "self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)":

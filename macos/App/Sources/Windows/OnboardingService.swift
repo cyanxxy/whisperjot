@@ -37,7 +37,7 @@ struct ServiceSetupScreen: View {
         case rejected(String)
         case saveFailed
         case savedUnverified
-        case savedNoModelAccess
+        case savedLookupRefused
     }
 
     private enum AppleStatus: Equatable {
@@ -81,6 +81,7 @@ struct ServiceSetupScreen: View {
     @State private var place: Place
     @State private var localProvider: Provider
     @State private var cloudProvider: Provider?
+    @State private var openRouterDraft: String?
     @State private var showingOtherModels = false
 
     @State private var key = ""
@@ -94,6 +95,8 @@ struct ServiceSetupScreen: View {
     @State private var variant = SettingsStore().parakeetVariant
     @State private var preparing = false
     @State private var ggufID = SettingsStore().ggufModel?.id
+    @State private var tinyASR = SettingsStore().tinyASRSelection
+    @State private var selectionFailed = false
 
     /// A BCP-47 tag, or nil to follow the Mac's language.
     @State private var appleLanguage = SettingsStore().appleSpeechLocale?.identifier(.bcp47)
@@ -121,8 +124,14 @@ struct ServiceSetupScreen: View {
             "You can change this anytime in Settings."
         ) {
             VStack(alignment: .leading, spacing: JotUI.Spacing.s) {
+                if settings.selectedProvider == nil {
+                    setupCaption("Your saved service isn’t available. Choose a service to resume dictation.", isError: true)
+                }
                 placeCards
                 SetupCard { setup }
+                if selectionFailed {
+                    setupCaption("Couldn’t save your selection. Choose a service again.", isError: true)
+                }
                 actions
             }
         }
@@ -138,6 +147,12 @@ struct ServiceSetupScreen: View {
         }
         .onChange(of: key) { clearRefusal() }
         .onChange(of: resource) { clearRefusal() }
+        .onChange(of: settings.geminiConfig) {
+            guard provider == .gemini else { return }
+            cancelCheck()
+            key = ""
+            saveState = .idle
+        }
         .onChange(of: saveState) { _, state in
             if let notice = notice(for: state) { AccessibilityNotification.Announcement(notice.text).post() }
         }
@@ -168,8 +183,10 @@ struct ServiceSetupScreen: View {
         withAnimation(reduceMotion ? JotMotion.reducedMotion : JotMotion.fastEffects) {
             change()
             key = ""
+            openRouterDraft = nil
             resource = SettingsStore().microsoftResource
             saveState = .idle
+            selectionFailed = false
             replacing = false
             showingOtherModels = false
         }
@@ -209,8 +226,7 @@ struct ServiceSetupScreen: View {
     private var primaryAction: PrimaryAction {
         let blocked = PrimaryAction(title: "Continue", enabled: false) {}
         let proceed = PrimaryAction(title: "Continue", continues: true) {
-            commit()
-            onNext()
+            if commit() { onNext() }
         }
         guard let provider else { return blocked }
         if !provider.isOnDevice {
@@ -225,9 +241,19 @@ struct ServiceSetupScreen: View {
             case .ready: return proceed
             case .missing(let locale):
                 return PrimaryAction(title: downloadTitle("Download language", .appleSpeech)) {
-                    commit()
+                    guard commit() else { return }
                     downloads.start(.appleSpeech) { try await AppleSpeech.install(locale, progress: $0) }
                 }
+            }
+        }
+        if provider == .tinyASR {
+            _ = settings.revision
+            guard TinyASRRuntime.isAvailable, let pack = tinyASR?.pack else { return blocked }
+            let item = ModelDownloads.Item.tinyASR(pack.id)
+            if downloads.isRunning(item) || TinyASRCatalog.isInstalled(pack) { return proceed }
+            return PrimaryAction(title: downloadTitle("Download pack", item)) {
+                guard commit() else { return }
+                TinyASRSetup.download(pack)
             }
         }
         guard let model = downloadableModel, provider != .gguf || TranscribeNative.isAvailable else { return blocked }
@@ -241,8 +267,8 @@ struct ServiceSetupScreen: View {
 
     /// The one place a draft becomes the setting. The model goes first, so
     /// whatever reacts to the new service already finds the right one.
-    private func commit() {
-        guard let provider else { return }
+    private func commit() -> Bool {
+        guard let provider else { return false }
         let store = SettingsStore()
         switch provider {
         case .appleSpeech:
@@ -253,12 +279,13 @@ struct ServiceSetupScreen: View {
             if variant != store.parakeetVariant { store.setParakeetVariant(variant) }
         case .gguf:
             if ggufID != store.ggufModel?.id { store.setGGUFModel(ggufID) }
-        case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:
+        case .openRouter:
+            if let openRouterDraft { settings.openRouterModel = openRouterDraft }
+        case .tinyASR, .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai:
             break
         }
-        if store.onboardingProvider != provider {
-            store.setTranscriptionProvider(provider)
-        }
+        selectionFailed = !settings.selectProvider(provider, tinyASR: tinyASR)
+        return !selectionFailed
     }
 
     // MARK: - On this Mac
@@ -269,6 +296,12 @@ struct ServiceSetupScreen: View {
         case .appleSpeech:
             ServiceHeader(provider: .appleSpeech, detail: "Built into macOS. Recordings never leave this Mac.")
             appleSetup
+        case .tinyASR:
+            ServiceHeader(provider: .tinyASR, detail: "Transcribes one language on this Mac after you finish speaking.")
+            TinyASRSetup(selection: tinyASR, onboarding: true) { tinyASR = $0 }
+            if let tinyASR, downloads.isRunning(.tinyASR(tinyASR.packID)) {
+                setupCaption("You can continue. Dictations wait in History until the pack is ready.")
+            }
         case .gguf:
             ServiceHeader(provider: .gguf, detail: "Open models for more languages. Recordings never leave this Mac.")
             if TranscribeNative.isAvailable {
@@ -330,6 +363,7 @@ struct ServiceSetupScreen: View {
         switch option {
         case .appleSpeech: "Built into macOS. The simplest choice."
         case .parakeet: "25 European languages. Needs a one-time download."
+        case .tinyASR: "Small language packs. No Telegram account needed."
         default: "Whisper and others, for more languages. Needs a download."
         }
     }
@@ -435,7 +469,7 @@ struct ServiceSetupScreen: View {
     }
 
     private func downloadModel() {
-        commit()
+        guard commit() else { return }
         switch localProvider {
         case .parakeet:
             let chosen = variant
@@ -516,14 +550,21 @@ struct ServiceSetupScreen: View {
             }
         }
         if let cloudProvider {
+            if cloudProvider == .openRouter {
+                OpenRouterModelPicker(model: Binding(
+                    get: { openRouterDraft ?? settings.openRouterModel },
+                    set: { openRouterDraft = $0 }
+                ))
+                .disabled(saveState == .validating)
+            }
             if showingField {
                 keyFields(cloudProvider)
             } else {
-                ReadyLabel("Your \(cloudProvider.displayName) key is in this Mac's Keychain.")
+                setupCaption("Your \(cloudProvider.displayName) key is in this Mac’s Keychain.")
             }
             if let notice = notice(for: saveState) { setupCaption(notice.text, isError: notice.isError) }
             keyLinks(cloudProvider)
-            setupCaption(Self.privacyNote(cloudProvider))
+            setupCaption(privacyNote(cloudProvider))
         } else {
             setupCaption("You need an API key from the service. It's kept in this Mac's Keychain, and any charges go to your account with them.")
         }
@@ -550,7 +591,7 @@ struct ServiceSetupScreen: View {
             if showingField, let page = service.keyPage {
                 Link("Get a \(service.displayName) key", destination: page).jotFont(.labelSmall)
             }
-            if saveState == .savedUnverified || saveState == .savedNoModelAccess {
+            if saveState == .savedUnverified || saveState == .savedLookupRefused {
                 SecondaryButton(title: "Check again") { save() }
             }
             if stored, saveState != .validating {
@@ -565,30 +606,29 @@ struct ServiceSetupScreen: View {
     }
 
     /// Recipients as listed in docs/PRIVACY.md and Settings.
-    private static func privacyNote(_ service: Provider) -> String {
+    private func privacyNote(_ service: Provider) -> String {
+        if service == .gemini {
+            return "The key is stored in Keychain. Key checks, recordings and language hints go to \(settings.geminiConfig.destination)."
+        }
         let recipient = switch service {
-        case .gemini: "Google"
         case .microsoft: "your Azure resource"
         case .xai: "xAI"
-        case .openRouter: "OpenRouter, then to the company behind the model you pick in Settings"
+        case .openRouter: "OpenRouter, then to the provider serving your model"
         default: service.displayName
         }
-        if service == .gemini, SettingsStore.usableEndpointURL(SettingsStore().endpointOverride) != nil {
-            return "Your configured Gemini gateway receives your recordings and API key. The key is stored in Keychain."
-        }
-        return "Recordings go to \(recipient). The key is checked when you save and stored in Keychain."
+        return "Recordings go to \(recipient). Saving checks the key and stores it in Keychain."
     }
 
     private func notice(for state: SaveState) -> (text: String, isError: Bool)? {
-        let name = cloudProvider?.displayName ?? "the service"
+        let config = settings.geminiConfig
         return switch state {
         case .idle, .validating: nil
         case .rejected(let message): (message, true)
         case .saveFailed: ("Couldn't save to your Mac's Keychain. Try again.", true)
         case .savedUnverified:
-            ("Saved, but \(name) couldn't be reached to check the key. Check again, or continue and find out with your first dictation.", false)
-        case .savedNoModelAccess:
-            ("Saved. The key works, but it can't use Gemini's transcription model yet. Ask Google for access, then check again.", true)
+            ("Key saved. We couldn’t verify it. Check again or continue to try it with your first dictation.", false)
+        case .savedLookupRefused:
+            ("Key saved. \(config.destination) refused the lookup for \(config.transcribeModel). Check the model in Advanced. Transcription hasn’t been tested.", true)
         }
     }
 
@@ -596,7 +636,7 @@ struct ServiceSetupScreen: View {
     private func clearRefusal() {
         switch saveState {
         case .rejected, .saveFailed: saveState = .idle
-        case .idle, .validating, .savedUnverified, .savedNoModelAccess: break
+        case .idle, .validating, .savedUnverified, .savedLookupRefused: break
         }
     }
 
@@ -606,7 +646,7 @@ struct ServiceSetupScreen: View {
         if saveState == .validating { saveState = .idle }
     }
 
-    private func accept(_ pending: KeychainStore.PendingSave) -> Bool {
+    private func accept(_ pending: ProviderKeyCheck) -> Bool {
         if pending.isCurrent { return true }
         key = ""
         saveState = .idle
@@ -622,23 +662,23 @@ struct ServiceSetupScreen: View {
         }
         saveState = .validating
         let azureResource = resource
-        let pending = KeychainStore.PendingSave(for: account)
+        let pending = ProviderKeyCheck(chosen, account: account)
         saveTask = Task {
             defer { pending.finish() }
             guard !Task.isCancelled, isCurrent(), accept(pending) else { return }
-            let check = await ProviderServices.validate(chosen, key: candidate, microsoftResource: azureResource)
+            let check = await pending.validate(candidate, microsoftResource: azureResource)
             guard !Task.isCancelled, isCurrent() else { return }
             guard accept(pending) else { return }
             if case .rejected(let detail) = check {
                 // "Check again" can refuse a key that was already saved: show the field.
                 replacing = true
-                saveState = .rejected(detail.map { "That key was rejected: \($0)" } ?? "That key didn't work. Check it and try again.")
+                let unchanged = settings.hasKey(account) ? " Your saved key is unchanged." : ""
+                saveState = .rejected(pending.rejection(detail) + unchanged)
                 return
             }
-            var noModelAccess = false
-            if chosen == .gemini, check == .valid {
-                let config = SettingsStore().geminiConfig
-                noModelAccess = await GeminiClient(apiKey: { candidate }).modelAccessDenied(
+            var lookupRefused = false
+            if let config = pending.gemini, check == .valid {
+                lookupRefused = await GeminiClient(apiKey: { candidate }).modelAccessDenied(
                     model: config.transcribeModel, endpoint: config.endpoint
                 )
             }
@@ -651,11 +691,14 @@ struct ServiceSetupScreen: View {
             }
             // Save the resource with the key, not before a rejected check.
             if chosen == .microsoft { SettingsStore().setMicrosoftResource(azureResource) }
-            commit()
+            guard commit() else {
+                saveState = .idle
+                return
+            }
             replacing = false
             // Both warnings need reading, so Continue is the user's call.
-            if noModelAccess {
-                saveState = .savedNoModelAccess
+            if lookupRefused {
+                saveState = .savedLookupRefused
             } else if check == .unreachable {
                 saveState = .savedUnverified
             } else {

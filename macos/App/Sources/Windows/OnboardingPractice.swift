@@ -219,7 +219,8 @@ final class SetupWatch {
             keyStarting: grant != .none && microphone == .authorized && !keyLive && !keyStartSettled,
             microphone: microphone,
             provider: provider,
-            serviceReady: store.isProviderReady(provider, appleSpeechReady: appleSpeechInstalled == true),
+            serviceReady: store.onboardingProvider != nil && provider.modelProblem == nil
+                && store.isProviderReady(provider, appleSpeechReady: appleSpeechInstalled == true),
             serviceChecking: usesAppleSpeech && appleSpeechInstalled == nil,
             downloadingModel: downloadingModel(for: provider, store: store)
         )
@@ -230,6 +231,9 @@ final class SetupWatch {
         switch provider {
         case .parakeet: return downloads.isRunning(.parakeet) ? store.parakeetVariant.displayName : nil
         case .gguf: return downloads.isRunning(.gguf) ? store.ggufModel?.displayName ?? "your local model" : nil
+        case .tinyASR:
+            guard let choice = store.tinyASRSelection, downloads.isRunning(.tinyASR(choice.packID)) else { return nil }
+            return "TinyASR · \(choice.packID)"
         case .appleSpeech: return downloads.isRunning(.appleSpeech) ? "Apple’s speech model" : nil
         default: return nil
         }
@@ -543,7 +547,7 @@ struct TryItScreen: View {
                     if landing == nil {
                         setupCaption(snapshot.provider.isOnDevice
                             ? "Practice uses \(snapshot.provider.displayName) on this Mac. Your dictation appears in History."
-                            : "Practice sends audio to \(snapshot.provider.displayName) and saves the dictation in History.")
+                            : "Practice sends audio to \(snapshot.provider.audioRecipient) and saves the dictation in History.")
                     }
                     result
                 }
@@ -578,9 +582,9 @@ struct TryItScreen: View {
                 ? "Next, try it in an app you allowed in System Settings."
                 : "Next, try dictating where you normally type."
         }
-        return isBlocked
-            ? "Fix this step to try dictation, or skip practice for now."
-            : "Hold the key, say the line, then let go."
+        if isBlocked { return "Fix this step to try dictation, or skip practice for now." }
+        if snapshot.provider == .tinyASR { return "Hold the key, say a sentence, then let go." }
+        return "Hold the key, say the line, then let go."
     }
 
     private var blockedCard: some View {
@@ -610,11 +614,16 @@ struct TryItScreen: View {
             HStack(alignment: .center, spacing: JotUI.Spacing.m) {
                 Keycap(legend: .dictation(settings.hotkeyKey), scale: JotUI.SetupPractice.largeKeyScale)
                 VStack(alignment: .leading, spacing: JotUI.Spacing.xxs) {
-                    setupCaption("Say this, or anything you like")
-                    Text("“\(practiceLine)”")
-                        .jotFont(.bodyLarge)
-                        .foregroundStyle(JotUI.Colors.onSurface)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if snapshot.provider == .tinyASR, let choice = settings.tinyASRSelection {
+                        setupCaption("Speak in your chosen language")
+                        Text(choice.displayName).jotFont(.bodyLarge)
+                    } else {
+                        setupCaption("Say this, or anything you like")
+                        Text("“\(practiceLine)”")
+                            .jotFont(.bodyLarge)
+                            .foregroundStyle(JotUI.Colors.onSurface)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -947,11 +956,13 @@ struct DoneScreen: View {
             // A saved key is all this knows; only a dictation proves it works.
             provider.isOnDevice
                 ? "Transcribes on this Mac"
-                : "Sends your recordings to \(provider.displayName) with your saved key"
+                : "Sends your recordings to \(provider.audioRecipient) with your saved key"
         } else if snapshot.serviceChecking {
             "Checking…"
         } else if let model = snapshot.downloadingModel {
             "Downloading \(model)…"
+        } else if let problem = provider.modelProblem {
+            problem
         } else {
             "Not set up yet"
         }
@@ -964,9 +975,12 @@ struct DoneScreen: View {
     private func row(
         _ title: String, detail: String, ready: Bool, checking: Bool = false, fix: OnboardingStep?
     ) -> some View {
-        StatusRow(
-            icon: ready ? "checkmark.circle.fill" : checking ? "ellipsis.circle" : "exclamationmark.circle.fill",
-            tint: ready ? JotUI.Colors.success : checking ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.voice,
+        let savedKey = ready && fix == .apiKey && !snapshot.provider.isOnDevice
+        let readyIcon = savedKey ? "key" : "checkmark.circle.fill"
+        let readyTint = savedKey ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.success
+        return StatusRow(
+            icon: ready ? readyIcon : checking ? "ellipsis.circle" : "exclamationmark.circle.fill",
+            tint: ready ? readyTint : checking ? JotUI.Colors.onSurfaceVariant : JotUI.Colors.voice,
             title: title,
             detail: detail
         ) {

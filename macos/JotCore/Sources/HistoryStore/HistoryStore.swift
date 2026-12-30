@@ -55,7 +55,14 @@ public struct DictationRecord: Codable, Equatable, Identifiable, FetchableRecord
         self.rawTranscript = meta.rawTranscript
         self.cleanedTranscript = meta.cleanedTranscript
         self.errorCode = meta.errorCode
-        self.errorMessage = meta.errorMessage
+        // The folder keeps a stable budget source. The UI only sees local
+        // instructions, never a provider's response or an internal identifier.
+        if (meta.errorCode == "account_action" || meta.errorCode == "retry_after"),
+           let budget = meta.errorMessage.flatMap(OpenRouter.Budget.init(rawValue:)) {
+            self.errorMessage = budget.guidance
+        } else {
+            self.errorMessage = meta.errorMessage
+        }
         self.pipelineSeconds = meta.pipelineSeconds
     }
 }

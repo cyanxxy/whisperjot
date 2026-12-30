@@ -92,18 +92,29 @@ Choose a service in **Settings → Transcription**. WhisperJot needs no account 
 | --- | --- | :---: | :---: |
 | Apple Speech | Mac | — | — |
 | NVIDIA Parakeet | Mac | — | ✓ |
+| Telegram TinyASR (builds with the decoder) | Mac | — | — |
 | Local GGUF models, including Whisper and Qwen3-ASR | Mac | — | — |
 | Gemini, Microsoft MAI, xAI Grok | Cloud | ✓ | ✓ |
 | ElevenLabs Scribe | Cloud | ✓ | — |
 | OpenAI, Meta Muse, OpenRouter | Cloud | — | — |
 
+**TinyASR** transcribes after you release the key. Choose one language and pack,
+then click Download. A pack takes 30–40 MB to download, plus about 2 MB
+for the shared speech detector on first use. Your audio stays on the Mac.
+No Telegram account is needed. [Available languages and scripts](docs/design/transcription/packs.md)
+
 Mac API keys live in Keychain. History stays on your Mac, with seven days of audio retention by default. Change it in **Settings → Privacy & Storage**.
 
-**Before retrying**, check the selected service. Manual retries use that service, even for audio originally recorded with a local model. Automatic retries wait for the original service when known. [Read the privacy guide](docs/PRIVACY.md)
+**Before retrying**, check the selected service. Manual retries use that service, even for audio originally recorded with a local model. Automatic retries wait for the original service when known. New recordings also remember the OpenRouter model, TinyASR pack and language, or Gemini destination. [Read the privacy guide](docs/PRIVACY.md)
 
 ## Build and test
 
 For the Mac app, use Xcode 27 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen). From the repository root, run `./scripts/build.sh macos` for a Debug build or `./macos/scripts/install.sh` to install a Release build. [Windows build instructions](windows/README.md)
+
+For TinyASR in a source build, install Rust 1.96.0 and run
+`./macos/scripts/build-tinyasr.sh` before the Mac build or install command.
+The library builds separately from GGUF. A build without it still runs
+and keeps an existing TinyASR selection local.
 
 - `./scripts/test.sh` runs the standard suites available on your machine.
 - `./scripts/verify-dictation.sh` checks the Mac dictation flow against Lean proofs and replays failure cases.

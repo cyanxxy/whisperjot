@@ -30,6 +30,7 @@ public enum ProviderServices {
         case .parakeet: return ParakeetVariant.v3.modelID
         case .appleSpeech: return AppleSpeech.modelID
         case .gguf: return SettingsStore().ggufModel?.id ?? "gguf"
+        case .tinyASR: return SettingsStore().tinyASRSelection?.modelID ?? "tinyasr"
         }
     }
 
@@ -55,6 +56,7 @@ public enum ProviderServices {
             .parakeet: service(ParakeetEngine()),
             .appleSpeech: service(AppleSpeechEngine()),
             .gguf: service(GGUFEngine()),
+            .tinyASR: service(TinyASREngine(selection: nil)),
         ]
     }
 
@@ -78,7 +80,7 @@ public enum ProviderServices {
             return await GrokEngine(apiKey: { key }, clean: { true }).validateKey()
         case .openRouter:
             return await OpenRouterEngine(apiKey: { key }).validateKey()
-        case .parakeet, .appleSpeech, .gguf:
+        case .parakeet, .appleSpeech, .gguf, .tinyASR:
             return .valid
         }
     }
@@ -135,11 +137,18 @@ public enum ProviderServices {
             guard KeychainStore.hasAPIKey else { return nil }
             let smart = settings.smartTranscriptionEnabled
             let endpoint = settings.geminiConfig.endpoint
+            let version = KeychainStore.credentialVersion(for: .gemini)
+            let authorized: @Sendable () -> Bool = {
+                settings.geminiConfig.endpoint == endpoint && KeychainStore.credentialVersion(for: .gemini) == version
+            }
             let model = settings.geminiLiveModelOverride ?? LiveSetup.defaultModel
             let languages = settings.spokenLanguages.codes
             let session = LiveTranscriptionSession(build: {
                 let vocab = await vocabulary()
-                let transport = WebSocketTransport(endpoint: endpoint, apiKey: { KeychainStore.loadAPIKey() ?? "" })
+                let transport = WebSocketTransport(endpoint: endpoint, apiKey: {
+                    guard authorized(), let key = KeychainStore.loadAPIKey(), authorized() else { return "" }
+                    return key
+                }, isAuthorized: authorized)
                 let setup = LiveSetup(model: model, smart: smart, customVocabulary: vocab, languageCodes: languages)
                 return (transport, GeminiLiveDialect(setup: setup))
             })
@@ -173,7 +182,7 @@ public enum ProviderServices {
                 return (transport, GrokLiveDialect())
             })
             return (session, "\(Grok.model)-live")
-        case .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf:
+        case .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf, .tinyASR:
             return nil
         }
     }

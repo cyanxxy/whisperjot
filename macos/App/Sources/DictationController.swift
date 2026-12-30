@@ -158,8 +158,9 @@ final class DictationController {
             // Read the key out here: `Notification` is not Sendable, so only the
             // String may cross into the main-actor task.
             let key = note.object as? String
+            let account = note.userInfo?["account"] as? String
             Task { @MainActor in
-                self?.applySettingChange(key: key)
+                self?.applySettingChange(key: key, account: account)
             }
         }
         // Parakeet's first load on a Mac can take minutes (a one-time Neural
@@ -339,7 +340,8 @@ final class DictationController {
 
     private var serviceReady: Bool {
         let store = SettingsStore()
-        return store.isProviderReady(store.transcriptionProvider,
+        guard let provider = store.selectedProvider else { return false }
+        return store.isProviderReady(provider,
             appleSpeechReady: installedSpeechLanguage == (store.appleSpeechLocale ?? .current))
     }
 
@@ -486,7 +488,7 @@ final class DictationController {
         engine.setDoubleTapLockEnabled(settings.doubleTapLockEnabled)
     }
 
-    private func applySettingChange(key: String?) {
+    private func applySettingChange(key: String?, account: String?) {
         switch key {
         case "transcriptionProvider", "appleSpeechLocale", "appleSpeechInstalled":
             refreshSpeechLanguage()
@@ -515,13 +517,16 @@ final class DictationController {
             // fires then, and nothing else would start the key.
             if !engineActive || !shortcutAuthorized { activateEngine() }
             else { refreshStatus() }
-        case "apiKey", "microsoftResourceReady", "transcriptionProvider", "parakeetVariant", "ggufModel":
+        case "apiKey", "microsoftResourceReady", "transcriptionProvider", "parakeetVariant", "ggufModel",
+             "tinyASRSelection", "tinyASRPackInstalled", "tinyASRPackRemoved":
+            if key?.hasPrefix("tinyASR") == true && SettingsStore().selectedProvider != .tinyASR { return }
             // Save and delete keep `hasKey` current before they post this. A
             // service switch asks the same question of the other service's key.
             // Parakeet and GGUF load as soon as chosen (or release when another
             // service is picked), so the first dictation is not the slow one.
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
+            TinyASRRuntime.prewarmIfSelected()
             if SettingsStore().hasTranscriptionKey {
                 // A new key is the fix an auth / model-access icon asked for.
                 // If it is no better, the next dictation raises it again.
@@ -534,7 +539,16 @@ final class DictationController {
                 // Fires only on a SUCCESSFUL save. Dictations parked behind a
                 // rejected key or missing model retry now — that is the promise
                 // the queue made.
-                Task { await retryQueue?.drain(trigger: .apiKeyChanged) }
+                // Local downloads also publish "apiKey". They cannot lift a
+                // cloud account hold, nor can a save for another service.
+                let selected = SettingsStore().selectedProvider
+                let replaced = account != nil && selected?.keychainAccount?.rawValue == account
+                let trigger: RetryQueue.DrainTrigger = replaced || (key == "microsoftResourceReady" && selected == .microsoft)
+                    ? .apiKeyChanged : .transcriptionConfigChanged
+                Task {
+                    guard SettingsStore().selectedProvider == selected else { return }
+                    await retryQueue?.drain(trigger: trigger)
+                }
             } else {
                 // Through the one writer, never around it: painting the gap
                 // directly left refreshStatus's cache believing "Ready" was
@@ -623,6 +637,10 @@ final class DictationController {
         queue.onDrainBlocked = { [weak self] error in
             let message: String
             switch error {
+            case .openRouterLimit(let budget, _):
+                message = budget.guidance + ", then retry in History."
+            case .accountAction:
+                message = "Check your account access or credit balance, then retry in History."
             case .auth:
                 message = "Queued dictations are waiting — fix your API key in Settings → Transcription"
             case .modelUnavailable:
@@ -665,10 +683,13 @@ final class DictationController {
             mainWindow = MainWindowController(
                 store: historyStore,
                 onRetry: { [weak self] record in
-                    let provider = SettingsStore().transcriptionProvider
+                    guard let selection = DictationContext.manualRetrySelection() else {
+                        self?.showNotice("Choose a service in Settings → Transcription", for: 4.0, sound: nil)
+                        return
+                    }
                     Task { @MainActor [weak self] in
                         guard let self, let queue = self.retryQueue else { return }
-                        if let notice = Self.retryNotice(for: await queue.retrySingle(record, provider: provider)) {
+                        if let notice = Self.retryNotice(for: await queue.retrySingle(record, selection: selection)) {
                             self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
                         }
                     }
@@ -707,7 +728,7 @@ final class DictationController {
         switch outcome {
         case .recovered: return ("Transcribed again — the new text is in History", 3.0, .success)
         case .recoveredPartly: return ("Transcribed again — some words may still be missing", 4.0, nil)
-        case .waitingForOriginalService: return ("Offline — switch back to the original service or press Retry when online", 5.0, nil)
+        case .waitingForOriginalService: return ("Retry failed. The original service and retry settings are unchanged.", 5.0, nil)
         case .queuedForNetwork: return ("Still offline — will retry automatically when you're back", 4.0, nil)
         case .offline: return ("You're offline — try again when you're back. Your text is unchanged", 4.0, nil)
         case .busy: return ("Already retrying your queued dictations…", 2.5, nil)
@@ -928,6 +949,7 @@ final class DictationController {
             sessionStartedAt = ContinuousClock.now
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
+            TinyASRRuntime.prewarmIfSelected()
             waitingForMicrophone = FirstBufferWatchdog.cueWaitsForAudio()
             if !waitingForMicrophone { earcons.play(.start) }
             hud.repositionToActiveScreen()
@@ -1220,7 +1242,7 @@ final class DictationController {
                 : "API key isn't working — saved to History"
         case .modelAccess: return "\(MenuBarStatus.modelRefusedLine). Saved to History"
         case .badRequest: return "\(name) rejected the request — saved to History"
-        case .rateLimited: return "Rate limited — History will retry it shortly"
+        case .rateLimited: return "Rate limited — recording saved to History"
         case .noMicrophone: return "No microphone found — connect one to dictate"
         case .quotaExhausted:
             return settings.transcriptionProvider == .gemini

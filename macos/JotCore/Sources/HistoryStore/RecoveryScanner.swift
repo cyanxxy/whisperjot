@@ -23,7 +23,7 @@ public final class RecoveryScanner {
     private let store: HistoryStore
     private let transcription: TranscriptionServicing
     private let audioRetentionDays: () -> Int
-    private let currentProvider: () -> SettingsStore.TranscriptionProvider
+    private let currentProvider: () -> SettingsStore.TranscriptionProvider?
     public var onRecovered: ((String) -> Void)?
 
     private static func recoveredMessage(for meta: SessionMeta) -> String {
@@ -36,7 +36,7 @@ public final class RecoveryScanner {
         store: HistoryStore,
         transcription: TranscriptionServicing,
         audioRetentionDays: @escaping () -> Int = { SettingsStore().audioRetentionDays },
-        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider = { SettingsStore().transcriptionProvider }
+        currentProvider: @escaping () -> SettingsStore.TranscriptionProvider? = { SettingsStore().selectedProvider }
     ) {
         self.store = store
         self.transcription = transcription
@@ -77,11 +77,15 @@ public final class RecoveryScanner {
             // shared/vectors/recovery.json — including the ordering, which is
             // the part that matters: see RecoveryTriage.decide.
             let cafURL = FileLayout.audioCAF(in: folder)
-            let provider = currentProvider()
+            var context = meta.dictationContext
+            if let provider = currentProvider() { context.select(provider) }
+            let matches = meta.mayGo(to: context)
+            let waitingForPack = matches && context.provider == .tinyASR && !SettingsStore().isProviderReady(.tinyASR)
+            let waitingForSelection = !matches && meta.requestedModel != nil
             let disposition = RecoveryTriage.decide(
                 hasTranscript: meta.rawTranscript != nil,
                 hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
-                isMostRecent: isMostRecent && meta.mayGo(to: provider)
+                isMostRecent: isMostRecent && matches && !waitingForPack
             )
 
             guard SessionMeta.read(from: folder) == meta else { continue }
@@ -100,7 +104,7 @@ public final class RecoveryScanner {
 
             case .autoTranscribe:
                 do {
-                    let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, provider: provider)
+                    let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, context: context)
                     guard SessionMeta.read(from: folder) == meta else { continue }
                     meta.applyRecovered(result)
                     // Deleted while the upload ran (Delete All at launch): stay deleted.
@@ -113,6 +117,12 @@ public final class RecoveryScanner {
                 }
 
             case .manualRetry:
+                if isMostRecent && (waitingForPack || waitingForSelection) {
+                    meta.status = .queuedForRetry
+                    meta.errorCode = "waiting_model"
+                    store.persist(meta: meta, folder: folder)
+                    continue
+                }
                 // Keep the audio, make the row visible, and never upload it
                 // unasked. The labels are pure too, for the same reason.
                 let labels = RecoveryTriage.manualRetryLabels(
@@ -138,13 +148,15 @@ public final class RecoveryScanner {
             switch RetryDisposition.classify(error, online: true) {
             case .offline: (.queuedForRetry, "offline", nil)
             case .transient(let code): (.queuedForRetry, code, nil)
-            case .throttled: (.queuedForRetry, "rate_limit", nil)
-            case .accountWall(_, let code): (.failed, code, nil)
+            case .throttled: (.queuedForRetry, "rate_limit", (error as? TranscriptionError)?.errorDetail)
+            case .accountWall(let wall, let code): (.failed, code, wall.errorDetail)
             case .configWall(let message): (.failed, "model", message)
             case .permanent(let code, let message): (.failed, code, message)
             }
+        meta.retryNotBefore = (error as? TranscriptionError)?.retryDate
+        if (error as? TranscriptionError) == .rateLimitedDaily { meta.lastRetryAt = Date() }
         meta.status = status
-        meta.errorCode = code
+        meta.errorCode = meta.retryNotBefore == nil ? code : "retry_after"
         if let message { meta.errorMessage = message }
         store.persist(meta: meta, folder: folder)
         Log.history.warning("RecoveryScanner: recovery transcription failed — \(meta.status.rawValue, privacy: .public)/\(meta.errorCode ?? "-", privacy: .public) (\(error))")

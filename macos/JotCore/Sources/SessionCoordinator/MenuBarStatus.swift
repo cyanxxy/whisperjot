@@ -52,6 +52,8 @@ public enum SetupGap: Equatable, Sendable {
                 return "Choose a language for \(provider.displayName) in Settings → Transcription"
             // Its display name is already "Local model", so "the … model"
             // would read "the Local model model".
+            case .tinyASR:
+                return "Choose and download a TinyASR language in Settings → Transcription"
             case .gguf:
                 return "Choose a model in Settings → Transcription"
             case .gemini, .meta, .microsoft, .elevenLabs, .openAI, .xai, .openRouter:

@@ -39,7 +39,12 @@ final class SharedVectorSpokenLanguagesTests: XCTestCase {
     ]
 
     func testSpokenLanguagesVectorMatchesSwift() throws {
-        let providers = SettingsStore.TranscriptionProvider.allCases
+        // The Windows replay only knows the shared services. TinyASR has
+        // its own explicit language picker and never sends language hints.
+        let providers = SettingsStore.TranscriptionProvider.allCases.filter { $0 != .tinyASR }
+        for codes in Self.spoken {
+            XCTAssertTrue(SpokenLanguages(codes).hintFields(for: .tinyASR).isEmpty)
+        }
         try SharedVectors.check("spoken-languages.json", generated: Vector(
             catalog: SpokenLanguages.catalog.map { .init(code: $0.code, script: $0.script.rawValue) },
             hints: Self.spoken.flatMap { codes in

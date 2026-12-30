@@ -21,6 +21,10 @@ import Foundation
 public protocol TranscriptionEngine: Sendable {
     /// Bind a mutable selection once for decoding, retries and History.
     func forRequest() -> Self
+    func forRequest(context: DictationContext) -> Self
+
+    /// A protocol-aware retry plan must not be repeated by the generic service.
+    var handlesRequestRetries: Bool { get }
 
     /// Recorded in History as the model that produced the text.
     var modelID: String { get }
@@ -44,11 +48,29 @@ public protocol TranscriptionEngine: Sendable {
 
 public extension TranscriptionEngine {
     func forRequest() -> Self { self }
+    func forRequest(context: DictationContext) -> Self { forRequest() }
+    var handlesRequestRetries: Bool { false }
     var answersTheSameTwice: Bool { false }
 
     func transcript(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> EngineTranscript {
         EngineTranscript(text: try await transcribe(cafURL: cafURL, keywords: keywords, deadline: deadline))
     }
+}
+
+extension OpenRouterEngine {
+    public func forRequest(context: DictationContext) -> Self {
+        guard let model = context.openRouterModel else { return forRequest() }
+        return forRequest(model: model, credentialVersion: context.credentialVersion)
+    }
+    public var handlesRequestRetries: Bool { true }
+}
+
+extension TinyASREngine {
+    public func forRequest(context: DictationContext) -> Self {
+        guard context.provider == .tinyASR else { return self }
+        return Self(selection: context.tinyASRSelection)
+    }
+    public var handlesRequestRetries: Bool { true }
 }
 
 /// What an engine heard.
@@ -83,14 +105,17 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        let engine = self.engine.forRequest()
+        let engine = self.engine.forRequest(context: context)
         let keywords = DictionaryStore().sanitizedVocabulary(adding: context.screenTerms)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
 
         let heard = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,
             primary: {
-                try await EngineHTTP.withTransientRetry(label: engine.modelID, retryLocalModel: true) {
+                if engine.handlesRequestRetries {
+                    return try await engine.transcript(cafURL: audioURL, keywords: keywords, deadline: deadline)
+                }
+                return try await EngineHTTP.withTransientRetry(label: engine.modelID, retryLocalModel: true) {
                     try await send(engine, audioURL, keywords: keywords, deadline: deadline)
                 }
             },
@@ -114,7 +139,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     ) async throws -> EngineTranscript {
         do {
             return try await engine.transcript(cafURL: audioURL, keywords: keywords, deadline: deadline)
-        } catch TranscriptionError.badRequest(let message) where !keywords.isEmpty && !AudioLimits.isLimitMessage(message) {
+        } catch TranscriptionError.badRequest(let message) where !engine.handlesRequestRetries && !keywords.isEmpty && !AudioLimits.isLimitMessage(message) {
             Log.transcription.error("\(engine.modelID, privacy: .public) rejected the request with keywords (\(message, privacy: .private)) — retrying without them")
             return try await engine.transcript(cafURL: audioURL, keywords: [], deadline: deadline)
         }

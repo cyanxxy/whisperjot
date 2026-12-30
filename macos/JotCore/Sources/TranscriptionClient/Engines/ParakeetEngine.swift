@@ -174,6 +174,7 @@ public enum ParakeetModel {
                 // "Local model" is the setting's word, and a GGUF model is
                 // one: hundreds of megabytes of Metal buffers, held the same way.
                 await GGUFRuntime.shared.unloadIfIdle(after: idle)
+                await TinyASRRuntime.shared.unloadIfIdle(after: idle)
             }
         }
     }

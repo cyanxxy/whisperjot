@@ -166,6 +166,7 @@ public enum KeychainStore {
     // MARK: - In-memory state
 
     private struct Memory {
+        var version = UUID()
         var presence: Bool?
         /// The secret, once read. Every write goes through this type, so the
         /// copy stays true for the life of the process; an edit made behind
@@ -197,8 +198,15 @@ public enum KeychainStore {
         withMemory(account) { $0.unreadable }
     }
 
+    /// A generation token lets requests detect replacement without keeping
+    /// the secret in a session. The initial Keychain read is not a change.
+    public static func credentialVersion(for account: Account) -> UUID {
+        withMemory(account) { $0.version }
+    }
+
     static func remember(key: String, _ account: Account = .gemini) {
         withMemory(account) {
+            $0.version = UUID()
             $0.cachedKey = key
             $0.presence = true
             $0.unreadable = false
@@ -229,7 +237,7 @@ public enum KeychainStore {
     // MARK: - Read
 
     public static func loadAPIKey(_ account: Account = .gemini) -> String? {
-        let known = withMemory(account) { ($0.cachedKey, $0.unreadable) }
+        let known = withMemory(account) { ($0.cachedKey, $0.unreadable, $0.version) }
         if let key = known.0 { return key }
         // Already refused this launch: another query would only raise the
         // same dialog again.
@@ -250,7 +258,14 @@ public enum KeychainStore {
                     recordPresence(false, account)
                     return nil
                 }
-                remember(key: key, account)
+                let accepted = withMemory(account) { memory in
+                    guard memory.version == known.2 else { return false }
+                    memory.cachedKey = key
+                    memory.presence = true
+                    memory.unreadable = false
+                    return true
+                }
+                guard accepted else { return nil }
                 if !dataProtection { promoteToDataProtection(key, account) }
                 return key
             case errSecItemNotFound, errSecMissingEntitlement:
@@ -405,7 +420,7 @@ public enum KeychainStore {
                 Log.permissions.info("KeychainStore: \(account.rawValue, privacy: .public) saved (\(dataProtection ? "data-protection" : "login", privacy: .public) keychain)")
                 // One name for every service's key: its observers (the menu
                 // bar, the retry queue) react the same way to either.
-                NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+                NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey", userInfo: ["account": account.rawValue])
                 return true
             }
             if status != errSecMissingEntitlement {
@@ -442,7 +457,7 @@ public enum KeychainStore {
         }
         withMemory(account) { $0 = Memory(presence: cleared ? false : nil) }
         if notify, changed || !cleared {
-            NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+            NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey", userInfo: ["account": account.rawValue])
         }
         return cleared
     }

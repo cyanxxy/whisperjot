@@ -42,6 +42,10 @@ final class SharedVectorTranscriptionTests: XCTestCase {
             case .modelUnavailable(let m, let d): kind = "modelUnavailable"; model = m; detail = d
             case .rateLimitedDaily: kind = "rateLimitedDaily"
             case .rateLimitedTransient: kind = "rateLimitedTransient"
+            case .accountAction: kind = "accountAction"
+            case .openRouterLimit: kind = "openRouterLimit"
+            case .retryAfter: kind = "retryAfter"
+            case .retryManually: kind = "retryManually"
             case .timeout: kind = "timeout"
             case .localModel(let d): kind = "localModel"; detail = d
             case .emptyTranscript, .untranscribedSpeech: kind = "emptyTranscript"

@@ -18,7 +18,7 @@ import Foundation
 /// OpenRouter's speech-to-text: `POST https://openrouter.ai/api/v1/audio/transcriptions`,
 /// one key for many vendors' transcription models. From the speech-to-text
 /// guide (docs/guides/overview/multimodal/stt), the create-transcription API
-/// reference and the errors page, as of 2026-11-12; the 401 and 404 bodies
+/// reference and the errors page, checked 2026-12-30. The 401 and 404 bodies
 /// were confirmed against the live API with a fake key. The keyterm refusal
 /// and the missing-model reply were read off the live API with a real key on
 /// 2026-12-04: both are checked before the balance, so neither costs credit.
@@ -32,7 +32,7 @@ public enum OpenRouter {
     public static let host = URL(string: "https://openrouter.ai")!
     /// Google's own model. It stays on 3.5 while the Gemini path ships
     /// `gemini-transcribe-1` because OpenRouter does not list Transcribe 1
-    /// (https://openrouter.ai/google as of 2026-12-16): move it when it does.
+    /// (public STT catalog checked 2026-12-30).
     /// It is billed per token, not per second, which is what OpenRouter's
     /// in-flight budget holds against a small balance (see `httpError`).
     public static let defaultModel = "google/gemini-3.5-transcribe"
@@ -80,17 +80,18 @@ public enum OpenRouter {
         return nil
     }
 
-    /// A model that cannot use keyterms rejects the whole request with a 400
-    /// (create-transcription reference): "The selected model does not support
-    /// keyterms." OpenRouter refuses it itself, before any vendor is asked,
-    /// and the status is shared with every other bad request, so the signal
-    /// is the message naming the parameter. A vendor's own 400 does not name
-    /// it (OpenAI's Whisper answers "HTTP 400: Invalid request.") and may be
-    /// about one term rather than all of them, so it is not remembered: the
-    /// shared service's resend without the Dictionary covers it.
+    /// Keep a stored :batch slug readable. Dropping it would silently send
+    /// the recording to the default model instead (Models API, 2026-12-30).
+    public static func isBatchOnly(_ model: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(":batch")
+    }
+
+    /// Only a model-wide refusal is evidence about the next request.
+    /// A per-term length or validation error names the same parameter.
     static func refusesKeyterms(_ error: TranscriptionError) -> Bool {
         guard case .badRequest(let message) = error else { return false }
-        return message.localizedCaseInsensitiveContains("keyterm")
+        let sentence = message.lowercased().prefix { $0 != "." }.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sentence.hasSuffix("model does not support keyterms") || sentence.hasSuffix("model cannot use keyterms")
     }
 
     /// A 502 is "Provider returned error": the vendor failed, for a reason
@@ -135,6 +136,7 @@ public enum OpenRouter {
     struct Limit: Equatable {
         var source: String?
         var reason: String?
+        var reset: Date?
 
         /// One request's up-front estimate is larger than the whole in-flight
         /// budget. The page pairs it with `openrouter_credits`; it is checked
@@ -149,19 +151,42 @@ public enum OpenRouter {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let error = root["error"] as? [String: Any],
               let metadata = error["metadata"] as? [String: Any] else { return Limit() }
-        return Limit(source: metadata["limit_source"] as? String, reason: metadata["reason"] as? String)
+        let reset = (metadata["resets_at"] as? String).flatMap(budgetReset)
+        return Limit(source: metadata["limit_source"] as? String, reason: metadata["reason"] as? String, reset: reset)
+    }
+
+    /// OpenRouter limits and Foundation ISO8601FormatStyle, 2026-12-30.
+    /// parse() accepts trailing garbage and rolls February 31 into March.
+    /// Neither is permission to send another recording automatically.
+    private static func budgetReset(_ raw: String) -> Date? {
+        guard raw.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)/) != nil,
+              let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains(".")).parse(raw),
+              date.formatted(.iso8601).prefix(19) == raw.prefix(19) else { return nil }
+        return date
     }
 
     /// The limit sources of a spent budget: a guardrail's, the workspace's
     /// or the key's own credit limit. They reset on their own schedule.
-    static let budgetSources: Set<String> = [
-        "openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit",
-    ]
+    public enum Budget: String, Sendable, CaseIterable {
+        case credits = "openrouter_credits"
+        case guardrail = "openrouter_guardrail_budget"
+        case workspace = "openrouter_workspace_budget"
+        case key = "openrouter_key_limit"
 
-    /// The replies worth waiting out once, inside the dictation, for as long
-    /// as their `Retry-After` header says: a rate limit, and the in-flight
-    /// budget, which a balance below OpenRouter's threshold fills for a few
-    /// seconds after every dictation while its cost settles.
+        public var guidance: String {
+            switch self {
+            case .credits: "Add OpenRouter credits"
+            case .guardrail: "Ask your administrator to check the OpenRouter guardrail"
+            case .workspace: "Check the OpenRouter workspace budget"
+            case .key: "Check the spending limit on your OpenRouter key"
+            }
+        }
+    }
+
+    static let budgetSources = Set(Budget.allCases.filter { $0 != .credits }.map(\.rawValue))
+
+    /// Shared rate and credit limits. The Mac also honors overload hints
+    /// on a 503 once routing refusals have been ruled out.
     static func waitsForRetryAfter(status: Int, data: Data) -> Bool {
         status == 429 || (status == 402 && limit(from: data).isInFlightHold)
     }
@@ -190,8 +215,76 @@ public enum OpenRouter {
         }
     }
 
+    /// OpenRouter errors and capacity limits, 2026-12-30. Keep a server
+    /// backoff through the outer retry and any later queue drain.
+    static func responseError(_ response: HTTPURLResponse, data: Data, model: String, now: Date) -> TranscriptionError {
+        let status = response.statusCode
+        let error = httpError(status: status, data: data, model: model)
+        if error == .rateLimitedDaily {
+            let metadata = limit(from: data)
+            let budget = metadata.source.flatMap(Budget.init(rawValue:)) ?? .credits
+            let reset = metadata.reset.flatMap { $0 > now ? $0 : nil }
+            return .openRouterLimit(budget, reset: reset)
+        }
+        if status == 429, response.value(forHTTPHeaderField: "X-Should-Retry")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "false" { return .retryManually }
+        if (status == 503 && error == .network("http_503")) || waitsForRetryAfter(status: status, data: data) {
+            if let seconds = EngineHTTP.retryAfter(response) {
+                let retry = now.addingTimeInterval(seconds)
+                return retry <= Date.distantFuture ? .retryAfter(retry) : .retryManually
+            }
+            if status == 429, let reset = response.value(forHTTPHeaderField: "X-RateLimit-Reset"),
+               let milliseconds = Int64(reset) {
+                let retry = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+                if retry > now, retry <= Date.distantFuture { return .retryAfter(retry) }
+            }
+        }
+        // The original 400 message is used only to choose the next field
+        // set. No provider text is allowed into a persisted error.
+        switch error {
+        case .modelUnavailable where status == 402:
+            return .modelUnavailable(model: model, detail: "Choose a cheaper model or add OpenRouter credits.")
+        case .modelUnavailable where status == 503:
+            return .modelUnavailable(model: model, detail: "No provider meets your OpenRouter routing requirements.")
+        case .modelUnavailable where status == 400:
+            return .modelUnavailable(model: model, detail: "Model \(model) does not exist")
+        case .modelUnavailable:
+            return .modelUnavailable(model: model, detail: nil)
+        case .badRequest where status == 413:
+            return AudioLimits.unsupportedMedia("This recording is too large for OpenRouter.")
+        case .badRequest where status == 415:
+            return AudioLimits.unsupportedMedia("OpenRouter cannot read this audio format.")
+        case .badRequest where status != 400:
+            return .badRequest("OpenRouter rejected this request (HTTP \(status)).")
+        case .network:
+            return .network("http_\(status)")
+        default: return error
+        }
+    }
+
     static func extractText(from data: Data) throws -> String {
-        try EngineHTTP.extractString(from: data)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["error"] == nil || json["error"] is NSNull,
+              let text = json["text"] as? String else {
+            throw TranscriptionError.network("unparseable transcribe response")
+        }
+        return text
+    }
+
+    /// GET /api/v1/key returns a management key's own metadata too.
+    /// Check both current and legacy role names (key reference, 2026-12-30).
+    static func keyCheck(_ data: Data) -> GeminiClient.KeyCheck {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["error"] == nil || json["error"] is NSNull,
+              let key = json["data"] as? [String: Any] else { return .unreachable }
+        let roles = ["is_management_key", "is_provisioning_key"].compactMap { key[$0] }
+        // NSNumber bridges 0 and 1 to Bool. Only JSON booleans assert a role.
+        let flags = roles.compactMap { value -> Bool? in
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+        if flags.contains(true) { return .rejected("Use a standard OpenRouter API key.") }
+        return !flags.isEmpty && flags.count == roles.count ? .valid : .unreachable
     }
 
     /// One entry of the transcription catalog, for the model picker.
@@ -200,12 +293,9 @@ public enum OpenRouter {
         public let name: String
     }
 
-    /// The models the picker offers: OpenRouter's listing of each model the
-    /// app also reaches with the vendor's own key (Settings → Transcription),
-    /// not the thirty-odd in its catalog. Each was sent a recording in this
-    /// engine's request, Dictionary terms attached, on 2026-12-04. ElevenLabs is
-    /// absent because OpenRouter lists Scribe v2, not the v3 the app uses.
-    /// A model typed in Advanced is still sent.
+    /// Each picker model was tested with Dictionary terms on 2026-12-04.
+    /// The public catalog now includes Scribe v3 too (2026-12-30), but
+    /// listing alone does not verify its uploads. Advanced accepts other pins.
     static let offeredModels: Set<String> = [
         "google/gemini-3.5-transcribe", "meta/muse-voice-transcribe-1.0", "microsoft/mai-transcribe-2.5",
         "openai/gpt-transcribe", "x-ai/grok-stt-2.0",
@@ -217,10 +307,19 @@ public enum OpenRouter {
     /// Windows port reproduces exactly (a locale-aware sort could not be
     /// pinned by a vector).
     static func catalog(from data: Data) -> [CatalogModel] {
+        parseCatalog(data) ?? []
+    }
+
+    /// Keep a valid empty catalog distinct from an invalid reply so a
+    /// captive portal cannot poison the cache for an hour.
+    static func parseCatalog(_ data: Data) -> [CatalogModel]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let entries = root["data"] as? [[String: Any]] else { return [] }
+              root["error"] == nil || root["error"] is NSNull,
+              let entries = root["data"] as? [Any] else { return nil }
+        var seen = Set<String>()
         return entries.compactMap { entry in
-            guard let id = entry["id"] as? String, offeredModels.contains(id) else { return nil }
+            guard let entry = entry as? [String: Any], let id = entry["id"] as? String,
+                  offeredModels.contains(id), seen.insert(id).inserted else { return nil }
             return CatalogModel(id: id, name: (entry["name"] as? String) ?? id)
         }
         .sorted { sortKey($0).lexicographicallyPrecedes(sortKey($1)) }
@@ -269,84 +368,213 @@ actor CatalogCache {
     private static func fetch(_ http: EngineHTTP) async -> [OpenRouter.CatalogModel]? {
         var components = URLComponents(url: OpenRouter.host.appendingPathComponent("api/v1/models"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "output_modalities", value: "transcription")]
-        guard let url = components?.url, let (data, status) = await http.get(url), status == 200,
-              (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] is [[String: Any]] else { return nil }
-        return OpenRouter.catalog(from: data)
+        guard let url = components?.url, let (data, status) = await http.get(url), status == 200 else { return nil }
+        return OpenRouter.parseCatalog(data)
     }
 }
 
-/// The models that refused keyterms this launch. The resend without them is
-/// `EngineTranscriptionService`'s, as for every engine; this only spares the
-/// next dictation on such a model the rejected upload.
-actor KeytermRefusals {
-    private var models: Set<String> = []
+/// Share refusals across requests, never across credential replacements.
+private actor KeytermRefusals {
+    private var models: [String: UUID] = [:]
 
-    func contains(_ model: String) -> Bool { models.contains(model) }
-    func insert(_ model: String) { models.insert(model) }
+    func contains(_ model: String, version: UUID) -> Bool { models[model] == version }
+    func insert(_ model: String, version: UUID) { models[model] = version }
+}
+
+/// Keep the encoded bytes and the model that selected their format together.
+struct OpenRouterUpload {
+    static let url = OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions")
+
+    let model: String
+    private let audio: Data
+    private let format: String
+
+    init(cafURL: URL, model: String) throws {
+        guard !OpenRouter.isBatchOnly(model) else {
+            throw TranscriptionError.modelUnavailable(model: model, detail: "Choose a non-batch OpenRouter model in Settings.")
+        }
+        self.model = model
+        if OpenRouter.sendsWAV(model: model) {
+            format = "wav"
+            audio = try WAVEncoder.encode(cafURL: cafURL)
+        } else {
+            format = "flac"
+            audio = try AudioUpload.flac(from: cafURL)
+        }
+        try AudioLimits.checkUpload(audioBytes: audio.count, provider: .openRouter)
+    }
+
+    func form(keywords: [String], languages: SpokenLanguages) -> Multipart {
+        Multipart(
+            fields: OpenRouter.formFields(model: model, keywords: keywords) + languages.hintFields(for: .openRouter),
+            filename: "audio.\(format)", contentType: "audio/\(format)", data: audio
+        )
+    }
+}
+
+/// A generic 400 can be caused by either optional field. Each subset
+/// gets at most one try, except for a single transport retry across all
+/// subsets. Never reintroduce a field the provider explicitly rejected.
+private struct OpenRouterHints {
+    struct Fields: OptionSet {
+        let rawValue: Int
+        static let terms = Fields(rawValue: 1)
+        static let language = Fields(rawValue: 2)
+    }
+
+    private(set) var current: Fields = []
+    private var remaining: [Fields] = []
+    private(set) var refusedTerms = false
+
+    init(terms: [String], languages: SpokenLanguages) {
+        if !terms.isEmpty { current.insert(.terms) }
+        if !languages.hintFields(for: .openRouter).isEmpty { current.insert(.language) }
+        if current == [.terms, .language] { remaining = [.terms, .language] }
+        if !current.isEmpty { remaining.append([]) }
+    }
+
+    mutating func dropTerms() {
+        current.remove(.terms)
+        remaining.removeAll { $0.contains(.terms) || $0 == current }
+    }
+
+    mutating func advance(after message: String) -> Bool {
+        guard !remaining.isEmpty else { return false }
+        if current.contains(.terms), message.localizedCaseInsensitiveContains("keyterm") {
+            refusedTerms = OpenRouter.refusesKeyterms(.badRequest(message))
+            dropTerms()
+        } else if current.contains(.language), message.localizedCaseInsensitiveContains("language") {
+            current.remove(.language)
+            remaining.removeAll { $0.contains(.language) || $0 == current }
+        } else {
+            current = remaining.removeFirst()
+        }
+        return true
+    }
 }
 
 public struct OpenRouterEngine: TranscriptionEngine {
     private let http: EngineHTTP
+    private let apiKey: @Sendable () -> String?
     private let refusals = KeytermRefusals()
+    private var boundModel: String?
+    private var credentialVersion: UUID?
+    private let clock: @Sendable () -> ContinuousClock.Instant
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     public init(apiKey: @escaping @Sendable () -> String?) {
         self.init(apiKey: apiKey, protocolClasses: nil)
     }
 
-    /// `protocolClasses` lets a test answer the requests itself.
-    init(apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]?) {
-        self.http = EngineHTTP(
-            auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] }, protocolClasses: protocolClasses
-        )
+    init(
+        apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]?,
+        clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        now: @escaping @Sendable () -> Date = { .now },
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.apiKey = apiKey
+        self.clock = clock
+        self.now = now
+        self.sleep = sleep
+        self.http = EngineHTTP(auth: { [:] }, protocolClasses: protocolClasses)
     }
 
-    public var modelID: String { OpenRouter.model }
+    public var modelID: String { boundModel ?? OpenRouter.model }
+
+    public func forRequest() -> Self {
+        forRequest(model: modelID, credentialVersion: credentialVersion)
+    }
+
+    func forRequest(model: String, credentialVersion: UUID?) -> Self {
+        var request = self
+        request.boundModel = model
+        request.credentialVersion = credentialVersion ?? KeychainStore.credentialVersion(for: .openRouter)
+        return request
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
-        // The longest recording is 19.2 MB as WAV: inside the 25 MB multipart
-        // cap, and Prime Intellect's 23 MiB (its API reference, 2026-11-23).
+        let start = clock()
         let model = modelID
-        let audio = OpenRouter.sendsWAV(model: model)
-            ? EncodedAudio(data: try WAVEncoder.encode(cafURL: cafURL), filename: "audio.wav", contentType: "audio/wav")
-            : EncodedAudio(data: try AudioUpload.flac(from: cafURL), filename: "audio.flac", contentType: "audio/flac")
-        try AudioLimits.checkUpload(audioBytes: audio.data.count, provider: .openRouter)
-        let terms = await refusals.contains(model) ? [] : OpenRouter.keyterms(keywords)
-        do {
-            return try await send(audio, model: model, keywords: terms, deadline: deadline)
-        } catch let error as TranscriptionError where !terms.isEmpty && OpenRouter.refusesKeyterms(error) {
-            Log.transcription.info("\(model, privacy: .public) refuses keyterms; leaving them off from now on")
-            await refusals.insert(model)
-            throw error
-        } catch let error as TranscriptionError where !terms.isEmpty && OpenRouter.maySurfaceKeyterms(error) {
-            Log.transcription.info("\(model, privacy: .public) failed upstream; sending once more without keyterms")
-            return try await send(audio, model: model, keywords: [], deadline: deadline)
+        let version = credentialVersion ?? KeychainStore.credentialVersion(for: .openRouter)
+        let languages = SettingsStore().spokenLanguages
+        let upload = try OpenRouterUpload(cafURL: cafURL, model: model)
+        let terms = await refusals.contains(model, version: version) ? [] : OpenRouter.keyterms(keywords)
+        var hints = OpenRouterHints(terms: terms, languages: languages)
+        var retried = false
+        func remaining() -> TimeInterval { deadline - (clock() - start) / .seconds(1) }
+
+        while true {
+            try Task.checkCancellation()
+            let form = upload.form(
+                keywords: hints.current.contains(.terms) ? terms : [],
+                languages: hints.current.contains(.language) ? languages : .automatic
+            )
+            let body = form.finished()
+            let budget = remaining()
+            guard budget > 0 else { throw TranscriptionError.timeout }
+            do {
+                let (data, response) = try await http.send(
+                    OpenRouterUpload.url, body: body, contentType: form.contentType, deadline: budget,
+                    authorization: {
+                        guard let key = apiKey(), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw TranscriptionError.auth
+                        }
+                        guard KeychainStore.credentialVersion(for: .openRouter) == version else {
+                            throw TranscriptionError.retryManually
+                        }
+                        return ["Authorization": "Bearer \(key)"]
+                    }
+                )
+                try Task.checkCancellation()
+                guard remaining() > 0 else { throw TranscriptionError.timeout }
+                if response.statusCode == 200 {
+                    let text = try OpenRouter.extractText(from: data)
+                    if hints.refusedTerms { await refusals.insert(model, version: version) }
+                    return text
+                }
+                let received = now()
+                let error = OpenRouter.responseError(response, data: data, model: model, now: received)
+                switch error {
+                case .badRequest(let message) where response.statusCode == 400:
+                    guard hints.advance(after: message) else {
+                        throw TranscriptionError.badRequest("OpenRouter rejected this request (HTTP 400).")
+                    }
+                case .retryAfter(let date) where !retried && (
+                    response.statusCode == 503 || OpenRouter.waitsForRetryAfter(status: response.statusCode, data: data)
+                ):
+                    let delay = date.timeIntervalSince(received)
+                    guard EngineHTTP.inlineWait(retryAfter: delay, elapsed: 0, deadline: remaining()) != nil else {
+                        throw error
+                    }
+                    retried = true
+                    try await sleep(delay)
+                    try Task.checkCancellation()
+                    guard remaining() > 0 else { throw error }
+                default: throw error
+                }
+            } catch let error as TranscriptionError {
+                guard !retried else { throw error }
+                switch error {
+                case .network, .timeout:
+                    guard remaining() > 0.5 else { throw error }
+                    if OpenRouter.maySurfaceKeyterms(error) { hints.dropTerms() }
+                    retried = true
+                    try await sleep(0.5)
+                default: throw error
+                }
+            }
         }
     }
 
-    private struct EncodedAudio {
-        var data: Data
-        var filename: String
-        var contentType: String
-    }
-
-    private func send(_ audio: EncodedAudio, model: String, keywords: [String], deadline: TimeInterval) async throws -> String {
-        let hints = SettingsStore().spokenLanguages.hintFields(for: .openRouter)
-        let data = try await SpokenLanguages.sending(hints, none: []) { hints in
-            let form = Multipart(
-                fields: OpenRouter.formFields(model: model, keywords: keywords) + hints,
-                filename: audio.filename, contentType: audio.contentType, data: audio.data
-            )
-            return try await http.post(
-                OpenRouter.host.appendingPathComponent("api/v1/audio/transcriptions"), multipart: form, deadline: deadline,
-                label: model, waitsOnce: OpenRouter.waitsForRetryAfter(status:data:),
-                error: { OpenRouter.httpError(status: $0, data: $1, model: model) }
-            )
-        }
-        return try OpenRouter.extractText(from: data)
-    }
-
-    /// The key resource answers 401 for a bad key. Only the key is checked.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        await http.validateKey(OpenRouter.host.appendingPathComponent("api/v1/key"))
+        guard let key = apiKey(), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .rejected("Enter an OpenRouter API key.")
+        }
+        return await http.validateKey(
+            OpenRouter.host.appendingPathComponent("api/v1/key"),
+            headers: ["Authorization": "Bearer \(key)"],
+            on200: OpenRouter.keyCheck, errorMessage: { _ in nil }
+        )
     }
 }

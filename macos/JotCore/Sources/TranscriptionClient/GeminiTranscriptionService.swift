@@ -27,7 +27,14 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        let config = settings.geminiConfig
+        try Task.checkCancellation()
+        return try await transcribe(parts: Self.inlineParts(audioURL), durationSeconds: durationSeconds, context: context)
+    }
+
+    func transcribe(parts: [Data], durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
+        guard !parts.isEmpty else { throw TranscriptionError.emptyTranscript }
+        let config = context.geminiConfig ?? settings.geminiConfig
+        let isAuthorized: @Sendable () -> Bool = { context.geminiStillAuthorized }
 
         // Read once per dictation: a toggle flipped mid-flight must not change
         // the rules this transcript is being produced under.
@@ -35,23 +42,41 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
         let spoken = settings.spokenLanguages
         let languages = SpokenLanguages.geminiLocales(spoken.codes)
         let accepted = context.wasAskedForAgain ? SpokenLanguages.automatic : spoken
-        var mode: GeminiClient.TranscriptionMode = settings.smartTranscriptionEnabled ? .smart : .verbatim
-        let parts = try Self.inlineParts(audioURL)
+        let selectedMode: GeminiClient.TranscriptionMode = settings.smartTranscriptionEnabled ? .smart : .verbatim
         let partDuration = durationSeconds / Double(parts.count)
         let deadline = TimeoutPolicy.overallDeadline(audioDuration: partDuration)
         var transcripts: [String] = []
+        var modes = Set<GeminiClient.TranscriptionMode>()
         var partial = false
         for part in parts {
             try Task.checkCancellation()
-            let heard = try await transcribePart(
-                part, durationSeconds: partDuration, accepted: accepted,
-                config: config, mode: &mode, languages: languages, vocabulary: vocabulary, deadline: deadline
-            )
-            transcripts.append(heard.text)
-            partial = partial || heard.isPartial
+            // A verbatim second chance is local to this part. Never silently
+            // downgrade the rest of a Smart dictation.
+            var mode = selectedMode
+            do {
+                let heard = try await transcribePart(
+                    part, durationSeconds: partDuration, accepted: accepted,
+                    config: config, mode: &mode, languages: languages, vocabulary: vocabulary,
+                    deadline: deadline, isAuthorized: isAuthorized
+                )
+                transcripts.append(heard.text)
+                modes.insert(mode)
+                partial = partial || heard.isPartial
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                guard !transcripts.isEmpty else { throw error }
+                // Preserve validated words and the original audio, as on a
+                // failed continuation within a single part.
+                partial = true
+                break
+            }
         }
+        try Task.checkCancellation()
         let heard = EngineTranscript(text: LiveProtocol.joinFinals(transcripts), isPartial: partial)
-        return heard.result(modelID: "\(config.transcribeModel)/\(mode.rawValue)")
+        let mode = modes.count > 1 ? "mixed" : (modes.first ?? selectedMode).rawValue
+        return heard.result(modelID: "\(config.transcribeModel)/\(mode)")
     }
 
     /// The audio guide still specifies 20 MB including base64 (2026-12-25).
@@ -99,7 +124,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     private func transcribePart(
         _ flacData: Data, durationSeconds: Double, accepted: SpokenLanguages, config: GeminiConfig,
         mode: inout GeminiClient.TranscriptionMode, languages: [String],
-        vocabulary: VocabularyPlan, deadline: TimeInterval
+        vocabulary: VocabularyPlan, deadline: TimeInterval, isAuthorized: @escaping @Sendable () -> Bool
     ) async throws -> EngineTranscript {
         var selected = mode
         defer { mode = selected }
@@ -109,7 +134,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 try await EngineHTTP.withTransientRetry(label: "transcribe") {
                     try await sendTranscribe(
                         flacData: flacData, config: config, mode: selected, languages: languages,
-                        vocabulary: vocabulary, deadline: deadline
+                        vocabulary: vocabulary, deadline: deadline, isAuthorized: isAuthorized
                     )
                 }
             },
@@ -119,7 +144,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
                 if !languages.isEmpty { selected = .verbatim }
                 return try await sendTranscribe(
                     flacData: flacData, config: config, mode: selected, languages: languages,
-                    vocabulary: vocabulary, deadline: deadline
+                    vocabulary: vocabulary, deadline: deadline, isAuthorized: isAuthorized
                 )
             },
             isPlausible: { accepted.couldHaveWritten($0) }
@@ -251,13 +276,14 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     /// silent retry, and the empty-transcript second chance — goes through here.
     private func sendTranscribe(
         flacData: Data, config: GeminiConfig, mode: GeminiClient.TranscriptionMode, languages: [String],
-        vocabulary: VocabularyPlan, deadline: TimeInterval
+        vocabulary: VocabularyPlan, deadline: TimeInterval, isAuthorized: @escaping @Sendable () -> Bool
     ) async throws -> EngineTranscript {
         try await Self.sendWithVocabularyFallback(plan: vocabulary) { terms in
             try await SpokenLanguages.sending(mode == .verbatim ? languages : [], none: []) { codes in
                 try await client.transcribeInteraction(
                     audio: flacData, model: config.transcribeModel, endpoint: config.endpoint,
-                    mode: mode, customVocabulary: terms, languageCodes: codes, deadline: deadline
+                    mode: mode, customVocabulary: terms, languageCodes: codes, deadline: deadline,
+                    isAuthorized: isAuthorized
                 )
             }
         }

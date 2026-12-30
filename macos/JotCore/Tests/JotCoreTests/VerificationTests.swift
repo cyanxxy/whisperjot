@@ -67,7 +67,9 @@ final class DestinationVerificationTests: RetryFixture {
                             audioRetentionDays: { 7 }, currentProvider: { selected }
                         ).drain()
                     }
-                    let allowed = origin == nil || origin == selected.rawValue
+                    // There is no installed TinyASR pair in this temporary
+                    // root. Even a matching row must wait for its pack.
+                    let allowed = selected != .tinyASR && (origin == nil || origin == selected.rawValue)
                     let trace = "\(status) for \(origin ?? "legacy") → \(selected)"
                     let requests = await log.requests
                     XCTAssertEqual(requests, allowed ? [selected] : [], trace)

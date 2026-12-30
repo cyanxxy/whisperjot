@@ -49,8 +49,25 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Whether a background retry may send this recording to `current`. The
     /// audio was meant for one service: switching to another, or from one that
     /// runs on this Mac, does not hand it the recordings still waiting.
-    func mayGo(to current: SettingsStore.TranscriptionProvider) -> Bool {
-        provider == nil || provider == current.rawValue
+    func mayGo(to context: DictationContext) -> Bool {
+        guard let current = context.provider, provider == nil || provider == current.rawValue else { return false }
+        if let requestedModel, requestedModel != context.requestedModel { return false }
+        if let requestedRevision, requestedRevision != context.requestedRevision { return false }
+        if let endpointID, endpointID != context.endpointID { return false }
+        return true
+    }
+
+    mutating func bind(to context: DictationContext) {
+        provider = context.provider?.rawValue
+        requestedModel = context.requestedModel
+        requestedRevision = context.requestedRevision
+        endpointID = context.endpointID
+    }
+
+    public func matchesSelection(_ provider: SettingsStore.TranscriptionProvider) -> Bool {
+        var context = DictationContext()
+        context.select(provider)
+        return mayGo(to: context)
     }
 
     var dictationContext: DictationContext {
@@ -65,6 +82,7 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         cleanedTranscript = result.cleanedTranscript
         modelID = result.modelID
         status = .recovered
+        retryNotBefore = nil
         errorCode = result.isPartial ? Self.partialTranscriptCode : nil
         errorMessage = nil
     }
@@ -113,6 +131,18 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// (`SettingsStore.TranscriptionProvider`). A retry nobody asked for goes
     /// to that one only. Nil in files written before it was recorded.
     public var provider: String?
+    /// The requested target exists before the first successful result. Missing
+    /// on legacy rows, which retain their original provider-only rule.
+    public var requestedModel: String?
+    var requestedRevision: String?
+    var endpointID: String?
+    // The existing ISO date encoder drops fractions. Preserve subsecond
+    // eligibility at the boundary, even across a restart.
+    private var retryNotBeforeReferenceSeconds: TimeInterval?
+    public var retryNotBefore: Date? {
+        get { retryNotBeforeReferenceSeconds.map(Date.init(timeIntervalSinceReferenceDate:)) }
+        set { retryNotBeforeReferenceSeconds = newValue?.timeIntervalSinceReferenceDate }
+    }
     /// Key-up → terminal-state latency, for the local stats overlay.
     public var pipelineSeconds: Double?
     /// How loud the room was (10th-percentile level, dBFS) and how loud the

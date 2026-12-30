@@ -3,7 +3,7 @@
 ## The promise
 
 Choose how to transcribe during setup or in **Settings → Transcription**.
-With Apple Speech, Parakeet or a local GGUF model, dictation audio stays
+With Apple Speech, Parakeet, Telegram TinyASR or a local GGUF model, dictation audio stays
 on your Mac. With a cloud service, WhisperJot sends your audio to the
 service you select using your own key. WhisperJot runs no relay server
 and collects no analytics or telemetry.
@@ -28,6 +28,7 @@ The app does not check for updates unless you turn that on. See
    | OpenRouter (Gemini 3.5 Transcribe, MAI-Transcribe-2.5, GPT-Transcribe, Muse Voice Transcribe or Grok STT 2.0) | `openrouter.ai`, which forwards the audio to the company serving the model you pick (Google, Microsoft, OpenAI, Meta or xAI; whichever serves it, for a model you type in Advanced). Your OpenRouter account's privacy settings — training, retention, zero data retention — decide which of them may receive it; WhisperJot sends no routing preferences of its own. Settings → Transcription also reads OpenRouter's public model list from `openrouter.ai`, without your key, to fill its model picker. |
    | NVIDIA Parakeet TDT 0.6B v3 (or its Ultra build) | none — it runs on this Mac. The one-time model download (480–630 MB, by model) comes from `huggingface.co`, when you click Download. Letting the Dictionary guide the model fetches one more file from there, also only when you ask. |
    | Apple Speech | none — it runs on this Mac, on models macOS owns. WhisperJot downloads nothing: asking for a language hands the request to macOS, which fetches it the same way system Dictation does. |
+   | Telegram TinyASR | Runs on this Mac. When you click Download, `huggingface.co` and its download CDN provide your chosen pack and a shared Silero speech detector. No Telegram service, key or account is involved. |
    | A local GGUF model (Whisper, Qwen3-ASR, SenseVoice, GigaAM) | none — it runs on this Mac. The one-time model download comes from `huggingface.co` and its download CDN, when you click Download. |
 
    Gemini batch requests set `store: false` on every round to opt out of
@@ -54,6 +55,12 @@ The app does not check for updates unless you turn that on. See
    services while you speak takes effect on the next dictation.
 
    Automatic retries and crash recovery normally use the original service.
+   New Mac recordings also retain the OpenRouter model, the TinyASR pack,
+   revision and language, or a digest of the configured Gemini endpoint.
+   Switching those choices cannot authorize an automatic upload to a
+   different target. Older recordings without this metadata keep the
+   service-only rule. For deferred retries, History can retain a server
+   retry time. A billing issue without a reset needs account action.
    If a recording loses its metadata, recovery keeps the audio for manual
    Retry. An older History entry cannot authorize an automatic upload. Pressing
    **Retry** in History sends that recording to the service selected when you

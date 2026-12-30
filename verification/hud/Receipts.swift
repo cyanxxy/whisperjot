@@ -23,8 +23,8 @@ public enum AccessibilityTrust {
 
 struct SettingsStore {
     enum Provider {
-        case gemini, meta, microsoft, elevenLabs, openAI, xai, openRouter, parakeet, appleSpeech, gguf
-        var isOnDevice: Bool { [.parakeet, .appleSpeech, .gguf].contains(self) }
+        case gemini, meta, microsoft, elevenLabs, openAI, xai, openRouter, parakeet, appleSpeech, gguf, tinyASR
+        var isOnDevice: Bool { [.parakeet, .appleSpeech, .gguf, .tinyASR].contains(self) }
         var displayName: String { "Fixture" }
     }
     let transcriptionProvider = Provider.gemini

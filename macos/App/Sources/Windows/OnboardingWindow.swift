@@ -462,7 +462,8 @@ private struct SetupRail: View {
         case .howTo: return watch.snapshot?.keyLive == true ? .ready : .reached
         case .apiKey:
             guard let snapshot = watch.snapshot, !snapshot.serviceChecking else { return .reached }
-            return snapshot.serviceReady ? .ready : .incomplete
+            guard snapshot.serviceReady else { return .incomplete }
+            return snapshot.provider.isOnDevice ? .ready : .keySaved
         case .microphone: return watch.snapshot?.microphone == .authorized ? .ready : .incomplete
         case .accessibility:
             guard let snapshot = watch.snapshot else { return .reached }
@@ -474,7 +475,7 @@ private struct SetupRail: View {
 }
 
 private struct RailRow: View {
-    enum Mark { case current, ready, incomplete, reached, upcoming }
+    enum Mark { case current, ready, keySaved, incomplete, reached, upcoming }
 
     let step: OnboardingStep
     let mark: Mark
@@ -491,6 +492,7 @@ private struct RailRow: View {
     private var symbol: String {
         switch mark {
         case .ready: "checkmark.circle.fill"
+        case .keySaved: "key"
         case .incomplete: "exclamationmark.circle"
         case .current, .reached, .upcoming: step.railSymbol
         }
@@ -500,7 +502,7 @@ private struct RailRow: View {
         switch mark {
         case .current, .incomplete: JotUI.Colors.voice
         case .ready: JotUI.Colors.success
-        case .reached, .upcoming: JotUI.Colors.onSurfaceVariant
+        case .keySaved, .reached, .upcoming: JotUI.Colors.onSurfaceVariant
         }
     }
 
@@ -508,6 +510,7 @@ private struct RailRow: View {
         switch mark {
         case .current: "Current step"
         case .ready: "Ready"
+        case .keySaved: "Key saved"
         case .incomplete: "Not set up yet"
         case .reached: ""
         case .upcoming: "Not reached yet"

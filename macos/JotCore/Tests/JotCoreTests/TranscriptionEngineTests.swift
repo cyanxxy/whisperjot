@@ -293,27 +293,21 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertNotNil(SettingsStore.modelOverrideProblem("openai/gpt-transcribe", for: .openAI))
     }
 
-    /// OpenRouter's own refusal names keyterms, and the model gets none from
-    /// then on. Any other 400 is passed up after the one upload and says
-    /// nothing about the model: one term a vendor dislikes must not switch
-    /// the Dictionary off until relaunch.
-    func testOpenRouterRemembersOnlyARefusalThatNamesKeyterms() async throws {
+    func testOpenRouterRemembersOnlyAModelRefusalAfterSuccessfulFallback() async throws {
         let settings = SettingsStore()
-        defer { settings.setModelOverride("", for: .openRouter) }
+        let previous = settings.spokenLanguages
+        defer { settings.setSpokenLanguages(previous) }
+        settings.setSpokenLanguages(.automatic)
         let caf = try capture()
         func keytermsSent(after refusal: String, model: String) async throws -> [Bool] {
             settings.setModelOverride(model, for: .openRouter)
             ScriptedReplies.load([
-                (400, [:], #"{"error":{"message":"\#(refusal)","code":400}}"#), (200, [:], #"{"text":"Again."}"#),
+                (400, [:], #"{"error":{"message":"\#(refusal)","code":400}}"#),
+                (200, [:], #"{"text":"Heard."}"#), (200, [:], #"{"text":"Again."}"#),
             ])
             let engine = OpenRouterEngine(apiKey: { "k" }, protocolClasses: [ScriptedReplies.self])
-            do {
-                _ = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
-                XCTFail("the refusal goes up: the resend is the shared service's")
-            } catch let error as TranscriptionError {
-                XCTAssertEqual(error, .badRequest(refusal))
-            }
             _ = try await engine.transcribe(cafURL: caf, keywords: ["Kubernetes"], deadline: 30)
+            _ = try await engine.transcribe(cafURL: caf, keywords: ["Spanner"], deadline: 30)
             return ScriptedReplies.bodies.map { $0.contains("keyterms[]") }
         }
 
@@ -323,8 +317,10 @@ final class TranscriptionEngineTests: XCTestCase {
         )
         let unnamed = try await keytermsSent(after: "HTTP 400: Invalid request.", model: "openai/whisper-1")
 
-        XCTAssertEqual(named, [true, false])
-        XCTAssertEqual(unnamed, [true, true])
+        let invalid = try await keytermsSent(after: "keyterms[0] is too long", model: "openai/whisper-1")
+        XCTAssertEqual(named, [true, false, false])
+        XCTAssertEqual(unnamed, [true, false, true])
+        XCTAssertEqual(invalid, [true, false, true])
     }
 
     /// A 0.2 s capture, in the format the app records.
@@ -488,7 +484,7 @@ final class TranscriptionEngineTests: XCTestCase {
         XCTAssertEqual(P.allCases.filter(\.supportsLive), [.gemini, .microsoft, .xai, .parakeet])
         XCTAssertEqual(P.allCases.filter(\.supportsSmart), [.gemini, .microsoft, .elevenLabs, .xai])
         // The on-device models need no key; everything else does.
-        XCTAssertEqual(P.allCases.filter { $0.keychainAccount == nil }, [.parakeet, .appleSpeech, .gguf])
+        XCTAssertEqual(P.allCases.filter { $0.keychainAccount == nil }, [.parakeet, .appleSpeech, .gguf, .tinyASR])
         let keyed = P.allCases.compactMap(\.keychainAccount)
         XCTAssertEqual(Set(keyed).count, keyed.count, "one Keychain item each, never shared")
     }

@@ -119,10 +119,32 @@ final class ObservableSettings {
     }
 
     var chosenProvider: SettingsStore.TranscriptionProvider? { read(\.onboardingProvider) }
+    var selectedProvider: SettingsStore.TranscriptionProvider? { read(\.selectedProvider) }
 
-    var transcriptionProvider: SettingsStore.TranscriptionProvider {
-        get { read(\.transcriptionProvider) }
-        set { if newValue != store.onboardingProvider { store.setTranscriptionProvider(newValue) } }
+    var transcriptionProvider: SettingsStore.TranscriptionProvider { read(\.transcriptionProvider) }
+    var tinyASRSelection: TinyASRSelection? { read(\.tinyASRSelection) }
+    var geminiConfig: GeminiConfig { read(\.geminiConfig) }
+
+    var openRouterModel: String {
+        get { modelName(for: .openRouter) }
+        set {
+            guard newValue != OpenRouter.model, SettingsStore.modelOverrideProblem(newValue, for: .openRouter) == nil else { return }
+            store.setModelOverride(newValue == OpenRouter.defaultModel ? nil : newValue, for: .openRouter)
+        }
+    }
+
+    /// Settings and setup must both stage the exact choice before activating
+    /// TinyASR. Never acknowledge a partial preference change.
+    func selectProvider(_ provider: SettingsStore.TranscriptionProvider, tinyASR: TinyASRSelection?) -> Bool {
+        if provider == .tinyASR {
+            guard let tinyASR else { return false }
+            if store.tinyASRSelection != tinyASR {
+                store.setTinyASRSelection(tinyASR)
+                guard store.tinyASRSelection == tinyASR else { return false }
+            }
+        }
+        if provider != store.onboardingProvider { store.setTranscriptionProvider(provider) }
+        return store.onboardingProvider == provider && (provider != .tinyASR || store.tinyASRSelection == tinyASR)
     }
 
     var spokenLanguages: SpokenLanguages {

@@ -127,10 +127,13 @@ the app from the ZIP and manages upgrades independently of Sparkle.
    It verifies the public ZIP against the local build and sets the version,
    tag prefix and SHA-256 in the cask. Commit the cask and check the README
    links. If a tap push fails, rerun just this step with the original ZIP.
-3. On a clean Apple silicon Mac running macOS 26 or later, test the tap.
+3. On a clean Apple silicon Mac running macOS 26 or later, review the cask
+   and test the tap. Homebrew 7 requires [trust](https://docs.brew.sh/Manpage)
+   for third-party casks. Scope approval to WhisperJot.
 
 ```bash
 brew tap cyanxxy/whisperjot https://github.com/cyanxxy/whisperjot.git
+brew trust --cask cyanxxy/whisperjot/whisperjot
 brew install --cask cyanxxy/whisperjot/whisperjot
 spctl -a -t exec -vv /Applications/WhisperJot.app
 ```

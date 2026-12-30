@@ -43,8 +43,11 @@ Open-source dictation for Mac and Windows. Run it on your device or use your own
 <details>
 <summary>Install with Homebrew or download the ZIP</summary>
 
+Review the [Homebrew cask](Casks/whisperjot.rb) first. The trust command applies only to WhisperJot. Skip that line if your version of Homebrew predates `brew trust`.
+
 ```sh
 brew tap cyanxxy/whisperjot https://github.com/cyanxxy/whisperjot.git
+brew trust --cask cyanxxy/whisperjot/whisperjot
 brew install --cask cyanxxy/whisperjot/whisperjot
 ```
 

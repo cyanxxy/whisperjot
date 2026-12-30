@@ -23,6 +23,9 @@ public protocol TranscriptionEngine: Sendable {
     func forRequest() -> Self
     func forRequest(context: DictationContext) -> Self
 
+    /// A cold on-device model can need time to compile before inference.
+    func requestDeadline(audioDuration: TimeInterval) async -> TimeInterval
+
     /// A protocol-aware retry plan must not be repeated by the generic service.
     var handlesRequestRetries: Bool { get }
 
@@ -49,6 +52,9 @@ public protocol TranscriptionEngine: Sendable {
 public extension TranscriptionEngine {
     func forRequest() -> Self { self }
     func forRequest(context: DictationContext) -> Self { forRequest() }
+    func requestDeadline(audioDuration: TimeInterval) async -> TimeInterval {
+        TimeoutPolicy.overallDeadline(audioDuration: audioDuration)
+    }
     var handlesRequestRetries: Bool { false }
     var answersTheSameTwice: Bool { false }
 
@@ -107,7 +113,7 @@ public struct EngineTranscriptionService: TranscriptionServicing {
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
         let engine = self.engine.forRequest(context: context)
         let keywords = DictionaryStore().sanitizedVocabulary(adding: context.screenTerms)
-        let deadline = TimeoutPolicy.overallDeadline(audioDuration: durationSeconds)
+        let deadline = await engine.requestDeadline(audioDuration: durationSeconds)
 
         let heard = try await GeminiTranscriptionService.transcriptWithSecondChance(
             durationSeconds: durationSeconds,

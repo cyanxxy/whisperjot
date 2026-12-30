@@ -39,6 +39,14 @@ public enum TimeoutPolicy {
         30 + audioDuration / 4
     }
 
+    /// FluidAudio 0.18.5 AsrModels.load loads components in sequence (checked
+    /// 2026-12-30). On an M1 Pro the first encoder compile alone took 63.5s.
+    /// Allow a second minute for slower cold loads and the first decode.
+    static func parakeetDeadline(audioDuration: TimeInterval, isReady: Bool) -> TimeInterval {
+        let normal = overallDeadline(audioDuration: audioDuration)
+        return isReady ? normal : max(normal, 120)
+    }
+
     /// Backstop for `URLSessionConfiguration.timeoutIntervalForResource`: a
     /// whole-request ceiling URLSession enforces even if our own deadline race
     /// is somehow not running. It must stay ABOVE `overallDeadline` for every

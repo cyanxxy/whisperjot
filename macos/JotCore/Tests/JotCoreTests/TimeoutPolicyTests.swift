@@ -23,6 +23,16 @@ final class TimeoutPolicyTests: XCTestCase {
         XCTAssertEqual(TimeoutPolicy.overallDeadline(audioDuration: 600), 180, accuracy: 0.01)
     }
 
+    func testOnlyColdParakeetNeedsTimeForTheFirstCompile() async {
+        XCTAssertEqual(TimeoutPolicy.parakeetDeadline(audioDuration: 5, isReady: false), 120)
+        XCTAssertEqual(TimeoutPolicy.parakeetDeadline(audioDuration: 5, isReady: true), 31.25)
+        XCTAssertEqual(TimeoutPolicy.parakeetDeadline(audioDuration: 600, isReady: false), 180)
+        let engine: any TranscriptionEngine = ParakeetEngine().forRequest()
+        let deadline = await engine.requestDeadline(audioDuration: 5)
+        let ready = await ParakeetRuntime.shared.isReady(ParakeetModel.selected)
+        XCTAssertEqual(deadline, ready ? 31.25 : 120)
+    }
+
     func testSlowStateFiresWellBeforeFirstByteDeadline() {
         XCTAssertLessThan(TimeoutPolicy.slowStateUI, TimeoutPolicy.timeToFirstByte)
     }

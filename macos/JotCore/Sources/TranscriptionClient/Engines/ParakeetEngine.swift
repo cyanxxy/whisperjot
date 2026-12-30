@@ -477,6 +477,11 @@ public struct ParakeetEngine: TranscriptionEngine {
     public func forRequest() -> Self { Self(variant: variant) }
     public var modelID: String { variant.modelID }
 
+    public func requestDeadline(audioDuration: TimeInterval) async -> TimeInterval {
+        let ready = await ParakeetRuntime.shared.isReady(variant)
+        return TimeoutPolicy.parakeetDeadline(audioDuration: audioDuration, isReady: ready)
+    }
+
     /// Every clip starts from a fresh decoder state, boosted or not, so it
     /// repeats itself.
     public var answersTheSameTwice: Bool { true }

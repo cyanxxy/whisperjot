@@ -55,6 +55,65 @@ final class MicrophoneCheckTests: XCTestCase {
         XCTAssertEqual(check.level, 0)
     }
 
+    func testMeterRetainsOwnershipUntilCloseAndAcrossAnExplicitRestart() async throws {
+        for replace in [false, true] {
+            activity = []
+            let meter = ClosingMeter()
+            defer { meter.allowClose.signal() }
+            let next = ScriptedMicrophone(.speaking([]))
+            let check = makeCheck(graph: {
+                if meter.source.didStart { return next }
+                return meter
+            })
+            check.start()
+            try await waitUntil { meter.closing.wait(timeout: .now()) == .success }
+            XCTAssertEqual(check.phase, .heard)
+            XCTAssertTrue(meter.isRunning)
+            XCTAssertTrue(check.isActive)
+            if replace { check.start() }
+            meter.allowClose.signal()
+            try await waitUntil { replace ? next.didStart : !check.isActive }
+            XCTAssertFalse(meter.isRunning)
+            if replace {
+                XCTAssertEqual(activity, [true], "a stale close must not prewarm over a new graph")
+                XCTAssertTrue(check.isActive)
+                XCTAssertTrue(next.isRunning)
+            }
+            try await stop(check)
+            XCTAssertEqual(activity, [true, false])
+            XCTAssertFalse(next.isRunning)
+        }
+    }
+
+    func testHearingReleasesTheMeterAndADeviceChangeDoesNotRestartIt() async throws {
+        let graph = ScriptedMicrophone(.speaking([Int16](repeating: 600, count: 7 * 1600)))
+        let check = makeCheck(graph: { graph })
+        check.start()
+        try await waitUntil { check.phase == .heard && !graph.isRunning && check.openedInput == nil }
+        XCTAssertFalse(check.isActive)
+        XCTAssertEqual(activity, [true, false])
+        let settled = check.generation
+        current = builtIn.id
+        check.refreshInputs()
+        XCTAssertEqual(check.generation, settled)
+        XCTAssertEqual(check.selectedInput, builtIn.id)
+        XCTAssertEqual(check.phase, .heard)
+        XCTAssertFalse(check.isActive)
+        try await stop(check)
+        XCTAssertEqual(activity, [true, false])
+    }
+
+    func testBusyDictationDoesNotEvenBrieflyClaimTheMeter() async {
+        available = false
+        let graph = ScriptedMicrophone(.speaking([]))
+        let check = makeCheck(graph: { graph })
+        check.start()
+        XCTAssertFalse(check.isActive)
+        XCTAssertTrue(activity.isEmpty)
+        guard case .failed = check.phase else { return XCTFail("show a busy explanation immediately") }
+        XCTAssertFalse(graph.didStart)
+    }
+
     func testBluetoothSwitchStopsFirstAndRetriesZeroChannelFormat() async throws {
         let previous = ScriptedMicrophone(.speaking([Int16](repeating: 0, count: 1600)))
         let empty = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 0, channels: 0))
@@ -221,5 +280,27 @@ final class MicrophoneCheckTests: XCTestCase {
         guard case .failed(let reason) = check.phase else { return XCTFail() }
         XCTAssertTrue(reason.contains("No audio"))
         try await stop(check)
+    }
+}
+
+/// Stop is synchronous on the meter actor. The owner chooses when to
+/// release it, independently of microphone and scheduler timing.
+private final class ClosingMeter: CaptureGraph {
+    let source = ScriptedMicrophone(.speaking([Int16](repeating: 600, count: 7 * 1600)))
+    let closing = DispatchSemaphore(value: 0)
+    let allowClose = DispatchSemaphore(value: 0)
+    var isRunning: Bool { source.isRunning }
+    var hardwareFormat: AVAudioFormat { source.hardwareFormat }
+    var notificationSource: AnyObject { source.notificationSource }
+
+    func installTap(format: AVAudioFormat, deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try source.installTap(format: format, deliver: deliver)
+    }
+    func prepare() { source.prepare() }
+    func start() throws { try source.start() }
+    func stop() {
+        closing.signal()
+        XCTAssertEqual(allowClose.wait(timeout: .now() + 5), .success)
+        source.stop()
     }
 }

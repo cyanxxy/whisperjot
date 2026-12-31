@@ -108,6 +108,9 @@ public final class MicrophoneCheck {
         guard phase != .idle else { return }
         let previous = selectedInput
         readInputs()
+        // A completed check belongs to the result screen. Only Test Again
+        // or choosing a microphone explicitly can take the route back.
+        guard phase != .heard else { return }
         // An open graph may still be waiting for its first buffer. Only
         // suppress notifications while the requested route is settling.
         if let openedInput {
@@ -131,6 +134,10 @@ public final class MicrophoneCheck {
     }
 
     private func restart(choosing id: AudioDeviceID?) {
+        guard canStart() else {
+            if !isActive { phase = .failed("Finish your current dictation, then try again.") }
+            return
+        }
         let previous = retire()
         let attempt = generation
         phase = .starting
@@ -146,7 +153,7 @@ public final class MicrophoneCheck {
             await self.run(choosing: id)
             guard self.generation == attempt else { return }
             self.openedInput = nil
-            if case .failed = self.phase { self.isActive = false }
+            self.isActive = false
         }
     }
 
@@ -163,10 +170,6 @@ public final class MicrophoneCheck {
     }
 
     private func run(choosing requested: AudioDeviceID?) async {
-        guard canStart() else {
-            phase = .failed("Finish your current dictation, then try again.")
-            return
-        }
         if let requested, current() != requested, !select(requested) {
             readInputs()
             phase = .failed("Your Mac couldn’t switch microphones. Check the connection or choose another input.")

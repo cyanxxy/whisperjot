@@ -26,14 +26,18 @@ private actor WakeGate: TranscriptionServicing, LiveTranscribing {
     private let (wake, resume) = AsyncStream<Void>.makeStream()
     private let path: SleepPath
     private let expected: [Float]
+    private let partial: Bool
+    private let pauseLiveFailure: Bool
     nonisolated let bytes = Mutex(Data())
     nonisolated let partials = AsyncStream<String> { $0.finish() }
     private(set) var batch = 0
     private(set) var finishes = 0
     private(set) var waiting = false
 
-    init(_ path: SleepPath, samples: [Int16]) {
+    init(_ path: SleepPath, samples: [Int16], partial: Bool = false, pauseLiveFailure: Bool = false) {
         self.path = path
+        self.partial = partial
+        self.pauseLiveFailure = pauseLiveFailure
         expected = samples.map { Float($0) / 32_768 }
     }
 
@@ -45,12 +49,13 @@ private actor WakeGate: TranscriptionServicing, LiveTranscribing {
     private func answer() async -> TranscriptionResult {
         waiting = true
         for await _ in wake { break }
-        return TranscriptionResult(rawTranscript: "words", cleanedTranscript: "words", modelID: "fixture")
+        return TranscriptionResult(rawTranscript: "words", cleanedTranscript: "words", modelID: "fixture", isPartial: partial)
     }
 
     func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult? {
         finishes += 1
         XCTAssertEqual(framesWritten, Int64(expected.count))
+        if pauseLiveFailure { _ = await answer() }
         return path == .fallback ? nil : await answer()
     }
 
@@ -68,6 +73,349 @@ final class SleepVerificationTests: RetryFixture {
     @MainActor private final class Desktop {
         var front = DictationContext(targetPID: 41)
         var secure = false
+    }
+
+    private func waitFor(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { throw TimeoutPolicy.DeadlineExceeded() }
+            await Task.yield()
+        }
+    }
+
+    func testReplyThatCrossesSleepOrQuitNeverReachesTheDesktop() async throws {
+        for path in [SleepPath.live, .batch] {
+            for partial in [false, true] {
+                for interruption in ["sleep", "wake", "quit", "deleted"] {
+                    let trace = "\(path) \(interruption) partial=\(partial)"
+                    let input = Speech.samples(seconds: 1)
+                    let microphones = ScriptedMicrophones([.speaking(input)])
+                    let gate = WakeGate(path, samples: input, partial: partial)
+                    let inserter = DictationCoordinatorTests.FakeInserter()
+                    let coordinator = DictationCoordinator(
+                        audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+                        transcription: gate, insertion: inserter,
+                        noiseHandlingEnabled: { false }, currentProvider: { .gemini },
+                        couldHaveBeenSaid: { _ in true }, secureInputActive: { false },
+                        makeLiveSession: { _, _ in path == .live ? gate : nil }
+                    )
+                    let db = try XCTUnwrap(store)
+                    coordinator.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+                    XCTAssertTrue(coordinator.handle(.begin))
+                    let folder = try XCTUnwrap(coordinator.activeSessionFolder)
+                    let id = try XCTUnwrap(SessionMeta.read(from: folder)).id.uuidString
+                    try await waitFor { microphones.finished }
+                    coordinator.handle(.finalize)
+                    try await waitFor { await gate.waiting }
+                    XCTAssertEqual(coordinator.state, .transcribing)
+                    switch interruption {
+                    case "deleted": XCTAssertTrue(db.delete(id: id, removeFolder: true))
+                    case "quit": coordinator.beginTermination()
+                    default:
+                        coordinator.prepareForSleep()
+                        if interruption == "wake" { coordinator.didWake(); coordinator.didWake() }
+                    }
+                    await gate.release()
+                    try await waitFor { coordinator.state.isTerminal }
+                    XCTAssertNil(inserter.insertedText, trace)
+                    XCTAssertNil(coordinator.lastResult, trace)
+                    let requests = await gate.batch
+                    XCTAssertEqual(requests, path == .live ? 0 : 1, trace)
+                    if interruption == "deleted" {
+                        XCTAssertNil(try db.record(id: id), trace)
+                        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), trace)
+                    } else {
+                        db.reindex()
+                        let row = try XCTUnwrap(db.record(id: id))
+                        XCTAssertEqual(row.cleanedTranscript, "words", trace)
+                        XCTAssertEqual(row.status, "recovered", trace)
+                        XCTAssertEqual(try XCTUnwrap(SessionMeta.read(from: folder)).isPartial, partial)
+                        XCTAssertTrue(FileLayout.hasAudio(in: folder))
+                    }
+                    XCTAssertTrue(db.deleteAll(removeFolders: true))
+                }
+            }
+        }
+    }
+
+    func testSleepDuringUnusableLiveFinishDefersBatchUntilWake() async throws {
+        let input = Speech.samples(seconds: 1)
+        let microphones = ScriptedMicrophones([.speaking(input)])
+        let gate = WakeGate(.fallback, samples: input, pauseLiveFailure: true)
+        let insertion = DictationCoordinatorTests.FakeInserter()
+        let db = try XCTUnwrap(store)
+        let queue = RetryQueue(store: db, transcription: gate, isOnline: { true },
+                               audioRetentionDays: { 0 }, currentProvider: { .gemini })
+        let c = DictationCoordinator(
+            audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+            transcription: gate, insertion: insertion, noiseHandlingEnabled: { false },
+            currentProvider: { .gemini }, secureInputActive: { false }, makeLiveSession: { _, _ in gate }
+        )
+        c.retryQueue = queue
+        c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+        XCTAssertTrue(c.handle(.begin))
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        try await waitFor { microphones.finished }
+        c.handle(.finalize)
+        try await waitFor { await gate.waiting }
+        c.prepareForSleep()
+        await gate.release()
+        try await waitFor { c.state.isTerminal }
+        let before = await gate.batch
+        XCTAssertEqual(before, 0)
+        XCTAssertNil(insertion.insertedText)
+        guard before == 0 else { return }
+        c.didWake()
+        c.didWake()
+        try await waitFor { SessionMeta.read(from: folder)?.status == .recovered }
+        let after = await gate.batch
+        XCTAssertEqual(after, 1)
+        XCTAssertNil(insertion.insertedText)
+    }
+
+    func testSleepingOwnerHoldsDrainsAndRejectsCaptureUntilWake() async throws {
+        let row = try makeRow(.queuedForRetry, code: "offline")
+        let queue = makeQueue()
+        let capture = DictationCoordinatorTests.FakeCapture()
+        let c = DictationCoordinator(audioFactory: { capture }, transcription: stub,
+                                     insertion: DictationCoordinatorTests.FakeInserter(),
+                                     currentProvider: { .gemini }, secureInputActive: { false })
+        c.retryQueue = queue
+        c.prepareForSleep()
+        for trigger in RetryQueue.DrainTrigger.allCases { await queue.drain(trigger: trigger) }
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertFalse(c.handle(.begin))
+        XCTAssertNil(c.activeSessionFolder)
+        if case .busy = await c.pasteLast(in: .init()) {} else { XCTFail("Paste Last admitted during sleep") }
+        c.didWake()
+        try await waitFor { self.meta(row).status == .recovered }
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertTrue(c.handle(.begin))
+        c.handle(.cancel)
+        await c.prepareForTermination()
+        _ = try makeRow(.queuedForRetry, code: "offline")
+        c.didWake()
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, 1)
+    }
+
+    func testInterruptedPasteLastNeverRestagesItsPromiseOrOverwritesANewerCopy() async throws {
+        for quit in [false, true] {
+            for waitAtAX in [false, true] {
+                for otherCopy in [false, true] {
+                    let board = FakePasteboard()
+                    board.userCopy("original")
+                    let capture = DictationCoordinatorTests.FakeCapture()
+                    let endpoint = ScriptedTranscription()
+                    endpoint.answerAll { _ in .init(rawTranscript: "three words here",
+                                                      cleanedTranscript: "Three\nwords\there.", modelID: "test") }
+                    var firstInsert = true
+                    var posted = 0
+                    var resumeAX: CheckedContinuation<Void, Never>?
+                    let ladder = InsertionCoordinator(
+                        paster: PasteInserter(pasteboard: board, restoreDelay: 30, waitsForRead: { true }) {
+                            posted += 1
+                            return true
+                        },
+                        axInsert: { _, _ in
+                            if firstInsert { firstInsert = false; return .landed }
+                            if waitAtAX { await withCheckedContinuation { resumeAX = $0 } }
+                            return .notPossible
+                        },
+                        isSecureInputActive: { false }, frontmostApp: { .init(targetPID: 41) },
+                        canPostKeystrokes: { true }
+                    )
+                    let c = DictationCoordinator(audioFactory: { capture }, transcription: endpoint, insertion: ladder,
+                                                 currentProvider: { .gemini }, secureInputActive: { false })
+                    XCTAssertTrue(c.handle(.begin))
+                    try await waitFor { capture.started }
+                    c.handle(.finalize)
+                    try await waitFor { c.state == .done(.inserted) }
+                    XCTAssertEqual(c.insertedWordCount, 3)
+                    let paste = Task { await c.pasteLast(in: .init(targetPID: 41)) }
+                    try await waitFor { waitAtAX ? resumeAX != nil : board.holdsUnreadPromise }
+                    if otherCopy { board.userCopy("new copy") }
+                    if quit { c.beginTermination() }
+                    else { c.prepareForSleep(); c.didWake() }
+                    resumeAX?.resume()
+                    let result = await paste.value
+                    guard case .delivered(.frontmostChanged) = result else {
+                        return XCTFail("No app read the interrupted paste")
+                    }
+                    XCTAssertEqual(board.string, otherCopy ? "new copy" : "original")
+                    XCTAssertEqual(posted, waitAtAX ? 0 : 1)
+                    XCTAssertFalse(board.holdsUnreadPromise)
+                }
+            }
+        }
+    }
+
+    func testLateInsertionReceiptCannotOverwriteAReplacementOrFutureSchema() async throws {
+        for replacement in [true, false] {
+            let capture = DictationCoordinatorTests.FakeCapture()
+            let insertion = DictationCoordinatorTests.FakeInserter()
+            let c = DictationCoordinator(audioFactory: { capture }, transcription: stub, insertion: insertion,
+                                         currentProvider: { .gemini }, secureInputActive: { false })
+            XCTAssertTrue(c.handle(.begin))
+            let folder = try XCTUnwrap(c.activeSessionFolder)
+            var other = try XCTUnwrap(SessionMeta.read(from: folder))
+            if replacement { other.id = UUID() } else { other.schemaVersion = SessionMeta.currentSchemaVersion + 1 }
+            other.status = .recovered
+            other.rawTranscript = "other"
+            other.cleanedTranscript = "Other."
+            insertion.during = { XCTAssertTrue(other.write(to: folder)) }
+            try await waitFor { capture.started }
+            c.handle(.finalize)
+            try await waitFor { c.state.isTerminal }
+            XCTAssertEqual(SessionMeta.read(from: folder), other)
+            XCTAssertNil(c.lastResult)
+        }
+    }
+
+    func testReplyCannotOverwriteAReplacedOrUnrecognizedSession() async throws {
+        for duringInsertion in [false, true] {
+            for version in ["other", "future", "unknown", "different-layout"] {
+                let capture = DictationCoordinatorTests.FakeCapture()
+                let insertion = DictationCoordinatorTests.FakeInserter()
+                let gate = WakeGate(.live, samples: Speech.samples(seconds: 1))
+                let c = DictationCoordinator(audioFactory: { capture }, transcription: stub, insertion: insertion,
+                                             currentProvider: { .gemini }, couldHaveBeenSaid: { _ in true },
+                                             secureInputActive: { false }, makeLiveSession: { _, _ in gate })
+                XCTAssertTrue(c.handle(.begin))
+                let folder = try XCTUnwrap(c.activeSessionFolder)
+                var other = try XCTUnwrap(SessionMeta.read(from: folder))
+                if version == "other" { other.id = UUID() } else { other.schemaVersion = 2 }
+                other.status = .recorded
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let json = String(decoding: try encoder.encode(other), as: UTF8.self)
+                let updated = json.replacingOccurrences(of: "recorded", with: version == "unknown" ? "future-status" : "recorded")
+                let data = Data((version == "different-layout" ? #"{"version":2,"state":"done"}"# : updated).utf8)
+                let file = FileLayout.metaJSON(in: folder)
+                try await waitFor { capture.started }
+                c.handle(.finalize)
+                try await waitFor { await gate.waiting }
+                if duringInsertion {
+                    insertion.during = {
+                        do { try data.write(to: file) } catch { XCTFail("Replacement failed: \(error)") }
+                    }
+                } else {
+                    try data.write(to: file)
+                }
+                await gate.release()
+                try await waitFor { c.state.isTerminal }
+                XCTAssertEqual(try Data(contentsOf: file), data)
+                if !duringInsertion { XCTAssertNil(insertion.insertedText) }
+                XCTAssertNil(c.lastResult)
+            }
+        }
+    }
+
+    func testLosingTheLatestDeliveryCannotRevealAnOlderPasteLast() async throws {
+        for remove in [false, true] {
+            let insertion = DictationCoordinatorTests.FakeInserter()
+            let c = DictationCoordinator(
+                audioFactory: { DictationCoordinatorTests.FakeCapture() }, transcription: stub, insertion: insertion,
+                currentProvider: { .gemini }, secureInputActive: { false }
+            )
+            var observed: [String] = []
+            c.onInserted = { observed.append($0) }
+            for words in ["first", "second"] {
+                stub.answerAll { _ in .init(rawTranscript: words, cleanedTranscript: words, modelID: "test") }
+                XCTAssertTrue(c.handle(.begin))
+                try await waitFor { c.state == .recording(locked: false) }
+                let folder = try XCTUnwrap(c.activeSessionFolder)
+                if words == "second" {
+                    let replacement = SessionMeta(id: UUID(), startedAt: .distantPast, status: .recorded)
+                    insertion.during = {
+                        if remove {
+                            do { try FileManager.default.removeItem(at: folder) } catch { XCTFail("\(error)") }
+                        } else {
+                            XCTAssertTrue(replacement.write(to: folder))
+                        }
+                    }
+                }
+                c.handle(.finalize)
+                try await waitFor { c.state.isTerminal }
+                XCTAssertEqual(insertion.insertedText, words)
+                XCTAssertEqual(c.lastResult, words == "first" ? "first" : nil)
+                XCTAssertEqual(observed, ["first"])
+            }
+        }
+    }
+
+    func testSleepBeforeTheSecondAnswerPreservesTheLastActualDelivery() async throws {
+        let insertion = DictationCoordinatorTests.FakeInserter()
+        let gate = WakeGate(.live, samples: Speech.samples(seconds: 1))
+        var first = true
+        let c = DictationCoordinator(
+            audioFactory: { DictationCoordinatorTests.FakeCapture() }, transcription: stub, insertion: insertion,
+            currentProvider: { .gemini }, couldHaveBeenSaid: { _ in true }, secureInputActive: { false },
+            makeLiveSession: { _, _ in
+                defer { first = false }
+                return first ? nil : gate
+            }
+        )
+        var learned: [String] = []
+        c.onInserted = { learned.append($0) }
+        for i in 0..<2 {
+            XCTAssertTrue(c.handle(.begin))
+            try await waitFor { c.state == .recording(locked: false) }
+            c.handle(.finalize)
+            if i == 1 {
+                try await waitFor { await gate.waiting }
+                c.prepareForSleep()
+                c.didWake()
+                await gate.release()
+            }
+            try await waitFor { c.state.isTerminal }
+            XCTAssertEqual(c.lastResult, "Hello.")
+            XCTAssertEqual(learned, ["Hello."])
+        }
+    }
+
+    func testNoAutomaticRecoveryOfDisputedSpeechAfterRefusedMetadataWrite() async throws {
+        let input = Speech.samples(seconds: 1)
+        let microphones = ScriptedMicrophones([.speaking(input)])
+        let gate = WakeGate(.live, samples: input)
+        let insertion = DictationCoordinatorTests.FakeInserter()
+        let db = try XCTUnwrap(store)
+        let c = DictationCoordinator(
+            audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+            transcription: stub, insertion: insertion, noiseHandlingEnabled: { false },
+            currentProvider: { .gemini }, couldHaveBeenSaid: { _ in true }, secureInputActive: { false },
+            makeLiveSession: { _, _ in gate }, shouldDiscardAsNoSpeech: { _ in true }
+        )
+        c.onSessionUpdate = { db.upsert(meta: $0, folder: $1) }
+        XCTAssertTrue(c.handle(.begin))
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        try await waitFor { microphones.finished }
+        c.handle(.finalize)
+        try await waitFor { await gate.waiting }
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        await gate.release()
+        try await waitFor { c.state.isTerminal }
+        XCTAssertNil(insertion.insertedText)
+        XCTAssertEqual(c.state, .done(.silent))
+        XCTAssertEqual(c.lastSilenceReason, .disputed)
+        let permit = folder.appendingPathComponent("auto-recover")
+        XCTAssertEqual(try Data(contentsOf: permit), Data())
+        // Simulate reopening the refused file in another process. Keep
+        // its on-disk status; the separate permit must do the work.
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var saved = try decoder.decode(SessionMeta.self, from: Data(contentsOf: FileLayout.metaJSON(in: folder)))
+        XCTAssertEqual(saved.status, .recorded)
+        saved.runID = UUID()
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        XCTAssertTrue(saved.write(to: folder))
+        await RecoveryScanner(store: db, transcription: stub).scanAndRecover()
+        let queue = makeQueue()
+        for trigger in RetryQueue.DrainTrigger.allCases { await queue.drain(trigger: trigger) }
+        XCTAssertEqual(stub.callCount, 0)
+        XCTAssertTrue(FileLayout.hasAudio(in: folder))
     }
 
     func testWakeDuringStopStillRoutesOnlyToHistory() async throws {

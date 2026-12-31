@@ -267,7 +267,7 @@ final class RetryQueueTests: RetryFixture {
         stub.answerAll { _ in throw TranscriptionError.auth }
         let queue = makeQueue()
         var blocked: [TranscriptionError] = []
-        queue.onDrainBlocked = { blocked.append($0) }
+        queue.onDrainBlocked = { _, error in blocked.append(error) }
 
         await queue.drain()
 
@@ -495,15 +495,16 @@ final class RetryQueueTests: RetryFixture {
         XCTAssertEqual(store.retryableRecords().map(\.id), [meta(row).id.uuidString])
     }
 
-    func testManualRetryOfAnInterruptionHittingAuthBecomesKeyRetryable() async throws {
+    func testFailedManualRetryDoesNotAuthorizeAKeyChangeDrain() async throws {
         let row = try makeRow(.queuedForRetry, code: "recovered")
         stub.answer(row) { _ in throw TranscriptionError.auth }
 
         let outcome = await makeQueue().retrySingle(record(row))
 
-        XCTAssertEqual(outcome, .blocked)
-        XCTAssertEqual(meta(row).errorCode, "auth")
-        XCTAssertTrue(store.retryableRecords(failedCodes: ["auth"]).contains { $0.folder == row.path })
+        XCTAssertEqual(outcome, .manualRetryRequired)
+        XCTAssertEqual(meta(row).errorCode, "recovered")
+        await makeQueue().drain(trigger: .apiKeyChanged)
+        XCTAssertEqual(stub.callCount, 1)
     }
 
     /// A row with a transcript is visible while the coordinator is still
@@ -543,7 +544,10 @@ final class RetryQueueTests: RetryFixture {
 
         let queue = makeQueue()
         var successes = 0
-        queue.onTranscriptionSucceeded = { successes += 1 }
+        queue.onServiceReply = { _, reply in
+            XCTAssertEqual(reply, .words)
+            successes += 1
+        }
         await queue.drain()
         XCTAssertEqual(successes, 1, "a row recovered from its own text, or a failed send, proves nothing")
 
@@ -819,10 +823,10 @@ private struct SwitchBeforeRouting: TranscriptionServicing {
 }
 
 struct InterruptedRequest: TranscriptionServicing {
-    let failure: @MainActor @Sendable () async -> TranscriptionError?
+    let failure: @MainActor @Sendable () async throws -> TranscriptionError?
 
     func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        if let error = await failure() { throw error }
+        if let error = try await failure() { throw error }
         return TranscriptionResult(rawTranscript: "hello", cleanedTranscript: "Hello.", modelID: "stub")
     }
 }
@@ -831,6 +835,137 @@ struct InterruptedRequest: TranscriptionServicing {
 final class WaitingRecordingsTests: RetryFixture {
     private var running: RetryQueue?
     private var calls = 0
+    private var selected = SettingsStore.TranscriptionProvider.gguf
+
+    func testModelRepairSurvivesAStalledPassOnlyOnItsOwnService() async throws {
+        enum Repair: CaseIterable { case before, during, manual }
+        for repair in Repair.allCases {
+            calls = 0
+            selected = .gguf
+            let interrupted = InterruptedRequest { [unowned self] in
+                self.calls += 1
+                guard self.calls <= 2 else { return nil }
+                if self.calls == 1 {
+                    if repair != .before {
+                        await self.running?.drain(trigger: .transcriptionConfigChanged)
+                    }
+                    self.selected = .gemini
+                }
+                throw LocalTurn.AdmissionExpired()
+            }
+            let queue = RetryQueue(store: store, transcription: interrupted, isOnline: { true },
+                                   currentProvider: { [unowned self] in self.selected })
+            running = queue
+            let repaired = try makeRow(.failed, code: "model")
+            var row = meta(repaired)
+            row.provider = selected.rawValue
+            XCTAssertTrue(store.persist(meta: row, folder: repaired))
+            let cloud = try makeRow(.failed, code: "model")
+            var remote = meta(cloud)
+            remote.provider = SettingsStore.TranscriptionProvider.gemini.rawValue
+            XCTAssertTrue(store.persist(meta: remote, folder: cloud))
+            let trigger = try makeRow(.queuedForRetry, code: repair == .during ? "offline" : "recovered")
+            if repair == .manual {
+                let outcome = await queue.retrySingle(record(trigger))
+                XCTAssertEqual(outcome, .localBusy)
+            } else {
+                await queue.drain(trigger: repair == .before ? .transcriptionConfigChanged : .launch)
+            }
+            XCTAssertEqual(calls, 1, "the pass must not restart at expiry")
+            XCTAssertTrue(store.delete(id: record(trigger).id, removeFolder: true))
+            await queue.drain()
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual(meta(cloud), remote)
+            selected = .gguf
+            await queue.drain(trigger: .launch)
+            XCTAssertEqual(calls, 2, "\(repair) must survive the first stall")
+            XCTAssertEqual(meta(repaired), row)
+            await queue.drain()
+            XCTAssertEqual(calls, 3, "\(repair) must survive the second stall")
+            XCTAssertEqual(meta(repaired).status, .recovered)
+            let later = try makeRow(.failed, code: "model")
+            await queue.drain()
+            XCTAssertEqual(calls, 3, "the earlier repair does not cover a later failure")
+            XCTAssertEqual(meta(later).status, .failed)
+            running = nil
+            XCTAssertTrue(store.deleteAll(removeFolders: true))
+        }
+    }
+
+    func testDeferredModelRepairIsSpentEvenOnAnEmptySkippedOrRejectedPass() async throws {
+        enum Outcome: CaseIterable { case empty, skipped, refused }
+        for outcome in Outcome.allCases {
+            let folder = try makeRow(.failed, code: "model")
+            let queue = RetryQueue(store: store, transcription: stub, isOnline: { true }, currentProvider: { .gguf })
+            let initial = stub.callCount
+            stub.answerAll { _ in throw LocalTurn.AdmissionExpired() }
+            await queue.drain(trigger: .transcriptionConfigChanged)
+            XCTAssertEqual(stub.callCount, initial + 1)
+            switch outcome {
+            case .empty: XCTAssertTrue(store.delete(id: record(folder).id, removeFolder: true))
+            case .skipped: queue.mayRetryAutomatically = { _ in false }
+            case .refused: break
+            }
+            stub.answerAll { _ in throw TranscriptionError.modelUnavailable(model: "local", detail: "missing") }
+            await queue.drain()
+            let expected = initial + (outcome == .refused ? 2 : 1)
+            XCTAssertEqual(stub.callCount, expected)
+            queue.mayRetryAutomatically = { _ in true }
+            _ = try makeRow(.failed, code: "model")
+            await queue.drain()
+            XCTAssertEqual(stub.callCount, expected, "a completed pass consumed the repair")
+            XCTAssertTrue(store.deleteAll(removeFolders: true))
+        }
+    }
+
+    func testCatchingUpOneRecordingDoesNotSpendOrApplyADeferredRepair() async throws {
+        let queue = RetryQueue(store: store, transcription: stub, isOnline: { true }, currentProvider: { .gguf })
+        let before = queue.connectionGeneration
+        await queue.drain(trigger: .launch)
+        let repaired = try makeRow(.failed, code: "model")
+        stub.answerAll { _ in throw LocalTurn.AdmissionExpired() }
+        await queue.drain(trigger: .transcriptionConfigChanged)
+        XCTAssertEqual(stub.callCount, 1)
+
+        let late = try makeRow(.queuedForRetry, code: "offline")
+        stub.answerAll { _ in TranscriptionResult(rawTranscript: "hello", cleanedTranscript: "Hello.", modelID: "stub") }
+        queue.didPark(meta(repaired).id, since: before)
+        queue.didPark(meta(late).id, since: before)
+        try await eventually("late recording caught up") { meta(late).status == .recovered }
+        XCTAssertEqual(stub.callCount, 2)
+        XCTAssertEqual(meta(repaired).status, .failed)
+        await queue.drain()
+        XCTAssertEqual(stub.callCount, 3)
+        XCTAssertEqual(meta(repaired).status, .recovered)
+    }
+
+    func testAKeyRepairCannotReopenAuthenticationForAnotherProvider() async throws {
+        selected = .openAI
+        let busy = try makeRow(.queuedForRetry, code: "offline")
+        let waiting = try makeRow(.failed, code: "auth")
+        var bound = meta(waiting)
+        bound.provider = SettingsStore.TranscriptionProvider.gemini.rawValue
+        XCTAssertTrue(store.persist(meta: bound, folder: waiting))
+        let service = InterruptedRequest { [unowned self] in
+            self.calls += 1
+            if self.calls == 1 {
+                await self.running?.drain(trigger: .apiKeyChanged)
+                self.selected = .gemini
+            }
+            return nil
+        }
+        let queue = RetryQueue(store: store, transcription: service, isOnline: { true },
+                               currentProvider: { [unowned self] in self.selected })
+        running = queue
+        await queue.drain()
+        XCTAssertEqual(meta(busy).status, .recovered)
+        XCTAssertEqual(meta(waiting), bound)
+        XCTAssertEqual(calls, 1)
+        await queue.drain(trigger: .apiKeyChanged)
+        XCTAssertEqual(meta(waiting).status, .recovered)
+        XCTAssertEqual(calls, 2)
+        running = nil
+    }
 
     private func localRow(_ status: SessionMeta.Status) throws -> URL {
         let folder = try makeRow(status, code: status == .queuedForRetry ? "offline" : nil)

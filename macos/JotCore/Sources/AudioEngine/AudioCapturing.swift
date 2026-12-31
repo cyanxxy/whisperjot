@@ -24,6 +24,10 @@ public struct AudioCaptureResult: Equatable, Sendable {
     public var gapMarkers: [Double]
     /// A real input buffer was lost before the first successful write.
     var lostOpeningAudio = false
+    /// The first-buffer watchdog rebuilt the microphone before anything was
+    /// saved. Only a fact: whether the user was already speaking depends on the
+    /// cue they were given (`lostOpening(cueWaitedForAudio:)`).
+    var restartedBeforeAudio = false
     /// Peak metered level (same 0…1 scale as `onLevel`). Distinguishes "held the
     /// key in silence" from "spoke but transcription came back empty" (F9a vs F9b).
     public var peakLevel: Float
@@ -44,6 +48,11 @@ public struct AudioCaptureResult: Equatable, Sendable {
         self.gapMarkers = gapMarkers
         self.peakLevel = peakLevel
         self.peakIsTrustworthy = peakIsTrustworthy
+    }
+
+    /// Whether words said at the start may be missing from the recording.
+    func lostOpening(cueWaitedForAudio: Bool) -> Bool {
+        lostOpeningAudio || (restartedBeforeAudio && !cueWaitedForAudio)
     }
 }
 

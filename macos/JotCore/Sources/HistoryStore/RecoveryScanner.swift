@@ -25,6 +25,13 @@ public final class RecoveryScanner {
     private let audioRetentionDays: () -> Int
     private let currentProvider: () -> SettingsStore.TranscriptionProvider?
     public var onRecovered: ((String) -> Void)?
+    /// Recovery can discover a refusal before the launch drain starts.
+    public var onServiceReply: ((ServiceRequest, ServiceReply) -> Void)?
+    /// The launch scan can yield while the Mac goes to sleep. The normal
+    /// launch drain will pick up the eligible row when the owner resumes.
+    public var canStartRequest: () -> Bool = { true }
+    /// Skip a redundant launch drain only on the already stalled runtime.
+    public private(set) var deferredProvider: SettingsStore.TranscriptionProvider?
 
     private static func recoveredMessage(for meta: SessionMeta) -> String {
         meta.isPartial
@@ -45,11 +52,20 @@ public final class RecoveryScanner {
     }
 
     public func scanAndRecover() async {
+        deferredProvider = nil
         // The reindex walks every recording folder and decodes every meta.json —
         // unbounded as history grows, and the hotkey is already armed by now, so
         // a key press would queue behind it on the main actor.
         let store = self.store
-        await Task.detached(priority: .utility) { store.reindex() }.value
+        let repaired = await Task.detached(priority: .utility) { store.reindexForRecovery() }.value
+        // A completed receipt bypasses interruptedRecords. Use the current
+        // preference only after the repaired words have reached the file.
+        for folder in repaired {
+            if let meta = SessionMeta.read(from: folder), meta.supportsUpdates {
+                RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder,
+                                                      audioRetentionDays: audioRetentionDays())
+            }
+        }
         let interrupted = store.interruptedRecords()
         guard !interrupted.isEmpty else { return }
         Log.history.info("RecoveryScanner: \(interrupted.count) interrupted session(s) found")
@@ -68,10 +84,13 @@ public final class RecoveryScanner {
 
             // The hotkey is armed before the scan. Live rows must neither
             // consume the one recovery slot nor be sent, even after a clock change.
-            guard meta.runID != SessionMeta.currentRunID,
-                  [.recording, .recorded, .transcribing].contains(meta.status) else { continue }
+            guard meta.id.uuidString == record.id, meta.supportsUpdates,
+                  meta.runID != SessionMeta.currentRunID, meta.isInFlight else { continue }
             let isMostRecent = mostRecent
             mostRecent = false
+            // SQLite may hold the only answer while the file remains
+            // read-only. This interruption still consumed the recovery slot.
+            guard meta.containsWords || !record.containsWords else { continue }
 
             // The decision itself is pure and pinned by
             // shared/vectors/recovery.json — including the ordering, which is
@@ -81,14 +100,16 @@ public final class RecoveryScanner {
             if let provider = currentProvider() { context.select(provider) }
             let matches = meta.mayGo(to: context)
             let waitingForPack = matches && context.provider == .tinyASR && !SettingsStore().isProviderReady(.tinyASR)
-            let waitingForSelection = !matches && meta.requestedModel != nil
+            let waitingForSelection = !matches && context.provider != nil
+                && context.provider?.rawValue == meta.provider
+                && (meta.endpointID != nil || meta.requestedModel != nil || meta.requestedRevision != nil)
             let disposition = RecoveryTriage.decide(
-                hasTranscript: meta.rawTranscript != nil,
+                hasTranscript: meta.containsWords,
                 hasAudio: FileManager.default.fileExists(atPath: cafURL.path),
                 isMostRecent: isMostRecent && matches && !waitingForPack
             )
 
-            guard SessionMeta.read(from: folder) == meta else { continue }
+            guard store.currentMeta(for: record) == meta else { continue }
             switch disposition {
             case .surfaceStoredTranscript:
                 meta.status = .recovered
@@ -103,16 +124,40 @@ public final class RecoveryScanner {
                 store.persist(meta: meta, folder: folder)
 
             case .autoTranscribe:
+                guard canStartRequest() else {
+                    meta.status = .queuedForRetry
+                    meta.errorCode = "sleep"
+                    store.persist(meta: meta, folder: folder)
+                    continue
+                }
                 do {
                     let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, context: context)
-                    guard SessionMeta.read(from: folder) == meta else { continue }
+                    guard store.currentMeta(for: record) == meta else { continue }
+                    if let request = context.serviceRequest { onServiceReply?(request, .words) }
                     meta.applyRecovered(result)
                     // Deleted while the upload ran (Delete All at launch): stay deleted.
                     guard store.persistAndPurge(meta: meta, folder: folder, audioRetentionDays: audioRetentionDays()) else { continue }
                     onRecovered?(Self.recoveredMessage(for: meta))
                     Log.history.info("RecoveryScanner: recovered \(record.id, privacy: .public)")
                 } catch {
-                    guard SessionMeta.read(from: folder) == meta else { continue }
+                    if error is LocalTurn.AdmissionExpired { deferredProvider = context.provider }
+                    guard store.currentMeta(for: record) == meta else { continue }
+                    if error is LocalTurn.AdmissionExpired {
+                        meta.status = .queuedForRetry
+                        meta.errorCode = "local_busy"
+                        store.persist(meta: meta, folder: folder)
+                        continue
+                    }
+                    if !context.authorizationIsCurrent,
+                       error as? TranscriptionError == .retryManually {
+                        meta.status = .queuedForRetry
+                        meta.errorCode = "waiting_model"
+                        store.persist(meta: meta, folder: folder)
+                        continue
+                    }
+                    if let request = context.serviceRequest, let reply = ServiceReply(rejection: error) {
+                        onServiceReply?(request, reply)
+                    }
                     classifyFailure(error, meta: meta, folder: folder)
                 }
 

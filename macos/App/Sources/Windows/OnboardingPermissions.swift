@@ -457,6 +457,7 @@ struct AccessibilityScreen: View {
     let onNext: () -> Void
     let onMakeRoom: () -> Void
     let dictationKeyLive: () -> Bool
+    @Environment(SetupWatch.self) private var watch
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var grant = AccessibilityTrust.grant
     @State private var needsKey = false
@@ -485,19 +486,14 @@ struct AccessibilityScreen: View {
             .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: requested)
             .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: slowGrant || stillOff)
         }
-        .onAppear {
-            advancing = false
-            if granted, !dictationKeyLive() { retryShortcut() }
-        }
+        .onAppear { advancing = false }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 refresh()
                 let mayStart = granted && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-                let previouslyAllowed = canPost
                 canPost = mayStart && AccessibilityTrust.canPostEvents
-                if needsKey, !previouslyAllowed, canPost { retryShortcut() }
                 needsKey = mayStart && !dictationKeyLive()
             }
         }
@@ -612,8 +608,8 @@ struct AccessibilityScreen: View {
     }
 
     private func retryShortcut() {
-        needsKey = false
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
+        _ = watch.checkShortcut(.accessibility, true)
+        needsKey = !dictationKeyLive()
     }
 
     private var grantedDetail: String {

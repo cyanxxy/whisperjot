@@ -79,6 +79,16 @@ public struct HotkeyRouter {
         return processor.handle(.hotkeyUp, at: now)
     }
 
+    /// A stopped tap cannot see releases. Keep the binding and both
+    /// increasing IDs so an old reset cannot match the next press.
+    mutating func retire() {
+        keyIsDown = false
+        swallowedKeyCodes.removeAll()
+        externalPress = nil
+        processor.reset(press: processor.press)
+        processor.invalidateTapWindow()
+    }
+
     /// The coordinator refused `press`'s .begin — the grammar's session is phantom.
     public mutating func resetGrammar(press: Int) {
         processor.reset(press: press)

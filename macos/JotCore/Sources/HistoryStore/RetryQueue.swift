@@ -147,13 +147,32 @@ public final class RetryQueue {
     private(set) var connectionGeneration = 0
     private var lateArrivals: Set<String> = []
     private var heldForWake: Set<String> = []
+    private enum Admission { case active, asleep, closed }
+    private var admission = Admission.active
+    // Exactly one drain owns the candidate list. Keep its position across
+    // sleep so waking cannot spend a second attempt on an earlier failure.
+    private var pausedDrain: CheckedContinuation<Void, Never>?
+
+    func pauseForSleep() {
+        if admission != .closed { admission = .asleep }
+    }
+
+    func closeAdmission() {
+        admission = .closed
+        pausedDrain?.resume()
+        pausedDrain = nil
+    }
 
     func holdForWake(_ id: UUID) {
         heldForWake.insert(id.uuidString)
     }
 
     func releaseSleepRecordings() {
-        guard !heldForWake.isEmpty else { return }
+        guard admission != .closed else { return }
+        admission = .active
+        pausedDrain?.resume()
+        pausedDrain = nil
+        guard !heldForWake.isEmpty || hasPendingWork else { return }
         // A wake is not a network transition. Retry just the interrupted
         // sessions, coalescing with a drain that may already be running.
         lateArrivals.formUnion(heldForWake)
@@ -169,22 +188,32 @@ public final class RetryQueue {
     /// Triggers waiting to drain. Dropping the ones that arrive while a drain
     /// runs lost real signals: a key fixed during a long drain never re-opened
     /// its "auth" rows.
+    private typealias Provider = SettingsStore.TranscriptionProvider
     private var pendingTriggers: Set<DrainTrigger> = []
+    private var pendingRepairs: [Provider: Set<DrainTrigger>] = [:]
+    // Admission can time out while the repair that would reopen a "model"
+    // row is waiting. Carry that eligibility to the next full pass only.
+    private var deferredModelRepairs: Set<Provider> = []
+
+    private var hasPendingWork: Bool {
+        !pendingTriggers.isEmpty || !pendingRepairs.isEmpty || !lateArrivals.isEmpty
+    }
 
     public var onDrained: ((Int) -> Void)?
     /// Fired once per blocked drain: the queue hit an account-level wall
     /// (auth/daily quota) or a configuration wall (model/endpoint) — rows KEEP
     /// their promise and retry on the next signal that can lift it (launch,
     /// key change, model/endpoint change, a new quota day).
-    public var onDrainBlocked: ((TranscriptionError) -> Void)?
+    public var onDrainBlocked: ((ServiceRequest, TranscriptionError) -> Void)?
     /// The live session's folder (`DictationCoordinator.activeSessionFolder`).
     /// That row is the coordinator's until it lets go of it — see `retrySingle`.
     public var activeSessionFolder: @MainActor () -> URL? = { nil }
-    /// A row really was transcribed — a request went out and came back with
-    /// words (not a row merely recovered from text it already had). Proof the
-    /// key, model and endpoint all work: the app clears a held auth /
-    /// model-access attention icon on it.
-    public var onTranscriptionSucceeded: (() -> Void)?
+    /// One-time attempts can prove that a service failed without
+    /// authorizing another upload or a queued-recordings notice.
+    public var onServiceReply: ((ServiceRequest, ServiceReply) -> Void)?
+    /// A trigger can already be waiting when recovery or another row
+    /// discovers a broken service. An explicit Retry still goes through.
+    public var mayRetryAutomatically: (SettingsStore.TranscriptionProvider) -> Bool = { _ in true }
 
     public init(
         store: HistoryStore,
@@ -247,15 +276,27 @@ public final class RetryQueue {
         monitor.start(queue: .main)
     }
 
-    public func start() {
+    public func start(excluding deferredProvider: SettingsStore.TranscriptionProvider? = nil) async {
         started = true
-        Task { await drain(trigger: .launch) }
+        // Recovery already waited a full admission budget on this runtime.
+        // A switch during recovery still deserves its own launch drain.
+        if let deferredProvider, currentProvider() == deferredProvider { return }
+        await drain(trigger: .launch)
     }
 
     public func drain(trigger: DrainTrigger = .networkRestored) async {
+        guard admission != .closed else { return }
         // Launch covers path changes suppressed while recovery was running.
-        if trigger == .networkRestored || trigger == .launch { connectionGeneration += 1 }
-        pendingTriggers.insert(trigger)
+        switch trigger {
+        case .networkRestored, .launch:
+            connectionGeneration += 1
+            pendingTriggers.insert(trigger)
+        case .apiKeyChanged, .transcriptionConfigChanged:
+            // A switch during a long request must not give the new
+            // provider a repair (or a new quota day) intended for the old.
+            guard let provider = currentProvider() else { return }
+            pendingRepairs[provider, default: []].insert(trigger)
+        }
         await runPending()
     }
 
@@ -268,17 +309,20 @@ public final class RetryQueue {
     }
 
     private func runPending() async {
-        guard !draining else { return }
+        guard !draining, admission == .active else { return }
         draining = true
         // Only a new path can retry a connection failure in the same cycle.
         // Walled rows stay eligible for a trigger that can lift their wall.
         var attempted: [String: Attempt] = [:]
         var previous: SettingsStore.TranscriptionProvider?
-        while !pendingTriggers.isEmpty || !lateArrivals.isEmpty {
-            let trigger = takeNextPendingTrigger()
+        while admission == .active && hasPendingWork {
+            let selected = currentProvider()
+            let trigger = takeNextPendingTrigger(for: selected)
+            // Any remaining repairs belong to other providers.
+            guard trigger != nil || !lateArrivals.isEmpty else { break }
             let only = trigger == nil ? lateArrivals : nil
             lateArrivals.removeAll()
-            guard let provider = currentProvider() else { continue }
+            guard let provider = selected else { continue }
             if previous != provider { attempted.removeAll() }
             previous = provider
             await runDrain(trigger ?? .networkRestored, only: only, provider: provider, attempted: &attempted)
@@ -286,9 +330,14 @@ public final class RetryQueue {
         draining = false
     }
 
-    private func takeNextPendingTrigger() -> DrainTrigger? {
-        guard let next = DrainTrigger.next(from: pendingTriggers) else { return nil }
+    private func takeNextPendingTrigger(for provider: Provider?) -> DrainTrigger? {
+        let repairs = provider.flatMap { pendingRepairs[$0] } ?? []
+        guard let next = DrainTrigger.next(from: pendingTriggers.union(repairs)) else { return nil }
         pendingTriggers.remove(next)
+        if let provider, repairs.contains(next) {
+            pendingRepairs[provider]?.remove(next)
+            if pendingRepairs[provider]?.isEmpty == true { pendingRepairs[provider] = nil }
+        }
         return next
     }
 
@@ -298,7 +347,8 @@ public final class RetryQueue {
                           provider: SettingsStore.TranscriptionProvider, attempted: inout [String: Attempt]) async {
         // "quota" rows are always fetched; process() decides whether this
         // trigger or a new quota day lets them go.
-        let codes = trigger.eligibleFailedCodes
+        var codes = trigger.eligibleFailedCodes
+        if only == nil, deferredModelRepairs.remove(provider) != nil { codes.insert("model") }
         let retryable = store.retryableRecords(failedCodes: codes.sorted())
             .filter { only?.contains($0.id) ?? true }
         guard !retryable.isEmpty else { return }
@@ -306,13 +356,16 @@ public final class RetryQueue {
         defer { if recoveredCount > 0 { onDrained?(recoveredCount) } }
 
         for record in retryable {
-            guard currentProvider() == provider else { return }
+            while admission == .asleep {
+                await withCheckedContinuation { pausedDrain = $0 }
+            }
+            guard admission == .active, currentProvider() == provider else { return }
             guard !heldForWake.contains(record.id) else { continue }
             if let prior = attempted[record.id] {
                 guard trigger == .launch || trigger == .networkRestored,
                       case .connection(let generation) = prior, generation != connectionGeneration else { continue }
             }
-            switch await processQueued(record, trigger: trigger, provider: provider) {
+            switch await processQueued(record, trigger: trigger, eligibleCodes: codes, provider: provider) {
             case .recovered:
                 recoveredCount += 1
             case .failed, .skipped:
@@ -320,21 +373,35 @@ public final class RetryQueue {
             case .transient(let cause):
                 attempted[record.id] = cause
                 continue
+            case .localBusy:
+                coalesceBlockedPass(for: provider, handlingRepair: codes.contains("model"))
+                return
             case .offline:
                 Log.history.info("RetryQueue: offline — pausing drain")
                 return
             case .throttled:
                 Log.history.info("RetryQueue: rate limited — pausing drain until the next signal")
                 return
-            case .blocked(let error):
+            case .blocked(let request, let error):
                 // Walls apply to every remaining row: stop, keep their status,
                 // tell the user ONCE — never silently convert "will retry
                 // automatically" into permanent failures.
                 Log.history.warning("RetryQueue: drain blocked (\(String(describing: error))) — keeping queue intact")
-                onDrainBlocked?(error)
+                onDrainBlocked?(request, error)
                 return
             }
         }
+    }
+
+    /// Do not wait another full budget on each pending signal from this
+    /// pass. A newly selected service can still make progress immediately.
+    private func coalesceBlockedPass(for provider: Provider, handlingRepair: Bool = false) {
+        if pendingRepairs.removeValue(forKey: provider) != nil || handlingRepair {
+            deferredModelRepairs.insert(provider)
+        }
+        guard currentProvider() == provider else { return }
+        pendingTriggers.removeAll()
+        lateArrivals.removeAll()
     }
 
     // MARK: - Manual Retry
@@ -350,6 +417,10 @@ public final class RetryQueue {
         case queuedForNetwork
         /// A one-time request to another destination went offline. The original still owns the row.
         case waitingForOriginalService
+        /// A failed one-time request leaves this recording manual-only.
+        case manualRetryRequired
+        /// Metadata cannot be read safely. The recording may still be present.
+        case detailsUnavailable
         /// Offline, and the row already has its words — nothing changed.
         case offline
         /// Account/config wall — `onDrainBlocked` has told the user which.
@@ -367,6 +438,8 @@ public final class RetryQueue {
         /// The row was deleted while the retry ran.
         case deleted
         case busy
+        /// No local decode could begin within the waiting budget.
+        case localBusy
         /// The row is still being dictated or transcribed — nothing was sent.
         case inFlight
     }
@@ -384,7 +457,7 @@ public final class RetryQueue {
     }
 
     public func retrySingle(_ record: DictationRecord, selection: DictationContext) async -> RetryOutcome {
-        guard !draining else { return .busy }
+        guard !draining, admission == .active else { return .busy }
         guard selection.provider != nil else { return .failed }
         // History shows a row as soon as it has a transcript — while the
         // coordinator is still inserting it. A re-upload then would race the
@@ -395,7 +468,7 @@ public final class RetryQueue {
         draining = false
         // Signals that arrived meanwhile still run — but the user's notice for
         // THIS row must not wait behind a whole drain.
-        if !pendingTriggers.isEmpty || !lateArrivals.isEmpty {
+        if hasPendingWork {
             Task { await self.runPending() }
         }
         return outcome
@@ -403,17 +476,17 @@ public final class RetryQueue {
 
     // MARK: - Processing
 
-    private enum ProcessResult { case recovered, failed, skipped, transient(Attempt), offline, throttled, blocked(TranscriptionError) }
+    private enum ProcessResult { case recovered, failed, skipped, transient(Attempt), offline, throttled, localBusy, blocked(ServiceRequest, TranscriptionError) }
 
     /// The automatic drain's handling of one row.
     private func processQueued(_ record: DictationRecord, trigger: DrainTrigger,
-                               provider: SettingsStore.TranscriptionProvider) async -> ProcessResult {
+                               eligibleCodes: Set<String>, provider: Provider) async -> ProcessResult {
         let folder = record.folderURL
         // The index can still describe a previous occupant of a salvaged folder.
-        guard var meta = SessionMeta.read(from: folder), meta.id.uuidString == record.id,
+        guard var meta = store.currentMeta(for: record), !meta.requiresManualRetry,
               (meta.retryAttempts ?? 0) < Self.maxAttempts,
               (meta.status == .queuedForRetry && meta.errorCode != "recovered") ||
-              (meta.status == .failed && trigger.eligibleFailedCodes.contains(meta.errorCode ?? ""))
+              (meta.status == .failed && eligibleCodes.contains(meta.errorCode ?? ""))
         else { return .skipped }
         // A spent daily quota stays spent until the quota day turns over —
         // re-sending on every network flap just re-hits the wall.
@@ -426,7 +499,7 @@ public final class RetryQueue {
         }
         // Transcript already exists (crash after transcription, audio since
         // purged): recover the WORDS instead of dead-ending on missing audio.
-        if meta.rawTranscript != nil {
+        if meta.containsWords {
             meta.status = .recovered
             if !meta.isPartial { meta.errorCode = nil }
             return finish(meta, folder: folder) ? .recovered : .skipped
@@ -445,8 +518,10 @@ public final class RetryQueue {
         // History sends it to the one chosen now.
         var context = meta.dictationContext
         context.select(provider)
-        guard meta.mayGo(to: context) else { return .skipped }
+        guard meta.mayGo(to: context), let request = context.serviceRequest,
+              mayRetryAutomatically(provider) else { return .skipped }
         if provider == .tinyASR, !SettingsStore().isProviderReady(provider) { return .skipped }
+        let original = meta
         if let earliest = meta.retryNotBefore {
             guard trigger == .apiKeyChanged || now() >= earliest else { return .skipped }
             meta.retryNotBefore = nil
@@ -459,8 +534,16 @@ public final class RetryQueue {
         let generation = connectionGeneration
         do {
             try await transcribe(&meta, cafURL: cafURL, context: context)
+            guard store.currentMeta(for: record) == original else { return .skipped }
             return finish(meta, folder: folder) ? .recovered : .skipped
+        } catch is LocalTurn.AdmissionExpired {
+            return .localBusy
         } catch {
+            guard store.currentMeta(for: record) == original else { return .skipped }
+            // A resource or key change during encoding revokes this
+            // dispatch, not the original row's eligibility for a later one.
+            if !context.authorizationIsCurrent,
+               error as? TranscriptionError == .retryManually { return .skipped }
             switch RetryDisposition.classify(error, online: isOnline) {
             case .offline:
                 return .offline
@@ -477,10 +560,10 @@ public final class RetryQueue {
                 return .throttled
             case .accountWall(let wall, _):
                 recordAccountFailure(wall, meta: &meta, folder: folder)
-                return .blocked(wall)
+                return .blocked(request, wall)
             case .configWall(let message):
                 fail(&meta, folder: folder, code: "model", message: message)
-                return .blocked(error as? TranscriptionError ?? .modelUnavailable(model: "", detail: message))
+                return .blocked(request, error as? TranscriptionError ?? .modelUnavailable(model: "", detail: message))
             case .permanent(code: "empty", message: _):
                 // One silent answer is an attempt, not a verdict, and the row
                 // keeps the code that says what it waits for. A row from before
@@ -529,19 +612,15 @@ public final class RetryQueue {
 
     /// The user's manual Retry of one row: force a re-transcription from audio.
     private func processManual(_ record: DictationRecord, selection: DictationContext) async -> RetryOutcome {
+        guard let request = selection.serviceRequest, request.provider == selection.provider else { return .failed }
         let folder = record.folderURL
-        guard var meta = SessionMeta.read(from: folder) else {
-            return FileManager.default.fileExists(atPath: folder.path)
-                ? .audioGone(hasText: !record.displayText.isEmpty)
-                : .deleted
-        }
-        // An open History menu can outlive reindexing or deletion.
-        guard meta.id.uuidString == record.id else { return .deleted }
-        let hadText = meta.rawTranscript != nil
+        guard var meta = store.currentMeta(for: record) else { return readFailure(record) }
+        let original = meta
+        let hadText = meta.containsWords
         let cafURL = FileLayout.audioCAF(in: folder)
         let audio = FileLayout.audioAvailability(in: folder)
         guard audio == .available else {
-            if audio == .missing, !hadText {
+            if audio == .missing, !hadText, !meta.requiresManualRetry {
                 meta.status = .failed
                 meta.errorCode = "audio_purged"
                 store.persist(meta: meta, folder: folder)
@@ -560,17 +639,18 @@ public final class RetryQueue {
         attempt.bind(to: context)
         do {
             try await transcribe(&attempt, cafURL: cafURL, context: context)
-            guard FileManager.default.fileExists(atPath: folder.path) else { return .deleted }
+            guard let current = store.currentMeta(for: record) else { return readFailure(record) }
             // `attempt` was built from meta read before the upload. Writing it
             // now would put back the text the user just corrected, and nothing
             // would say so.
-            if correctedMeanwhile(since: meta, in: folder) {
+            if current.correctionID != original.correctionID || current.cleanedTranscript != original.cleanedTranscript {
                 Log.history.info("RetryQueue: \(meta.id, privacy: .public) was corrected during its retry — keeping the correction")
                 return .keptCorrection
             }
+            guard current == original else { return .detailsUnavailable }
             // A second opinion that stopped early replaces only a transcript
             // that had as well, and heard less.
-            if attempt.isPartial, let had = meta.rawTranscript,
+            if attempt.isPartial, let had = meta.rawTranscript ?? meta.cleanedTranscript,
                !(meta.isPartial && (attempt.rawTranscript ?? "").utf16.count > had.utf16.count) {
                 Log.history.info("RetryQueue: the retry of \(meta.id, privacy: .public) stopped early — original text kept")
                 return .failedKeptText
@@ -578,8 +658,14 @@ public final class RetryQueue {
             guard finish(attempt, folder: folder) else { return writeFailure(in: folder) }
             return attempt.isPartial ? .recoveredPartly : .recovered
         } catch {
-            guard FileManager.default.fileExists(atPath: folder.path) else { return .deleted }
+            if error is LocalTurn.AdmissionExpired { coalesceBlockedPass(for: request.provider) }
+            guard let current = store.currentMeta(for: record) else { return readFailure(record) }
+            guard current == original else { return .detailsUnavailable }
+            if error is LocalTurn.AdmissionExpired { return .localBusy }
             let disposition = RetryDisposition.classify(error, online: isOnline)
+            // A one-time attempt cannot confer automatic authorization, even
+            // when a missing provider would match every possible destination.
+            guard !meta.requiresManualRetry else { return .manualRetryRequired }
             if hadText {
                 // Never-lose-words: a failed SECOND opinion must not cost the
                 // first one. The row, its text and its status stay exactly as
@@ -588,7 +674,7 @@ public final class RetryQueue {
                 switch disposition {
                 case .offline: return .offline
                 case .accountWall(let wall, _):
-                    onDrainBlocked?(wall)
+                    onDrainBlocked?(request, wall)
                     return .blocked
                 default: return .failedKeptText
                 }
@@ -597,7 +683,7 @@ public final class RetryQueue {
             // recording into a queued upload or spend the owner's budget.
             guard meta.mayGo(to: context) else {
                 if case .accountWall(let wall, _) = disposition {
-                    onDrainBlocked?(wall)
+                    onDrainBlocked?(request, wall)
                     return .blocked
                 }
                 return disposition == .offline ? .waitingForOriginalService : .failed
@@ -612,7 +698,7 @@ public final class RetryQueue {
                 return .queuedForNetwork
             case .accountWall(let wall, _):
                 recordAccountFailure(wall, meta: &meta, folder: folder)
-                onDrainBlocked?(wall)
+                onDrainBlocked?(request, wall)
                 return .blocked
             default:
                 let (code, message): (String, String?) = switch disposition {
@@ -645,29 +731,31 @@ public final class RetryQueue {
     /// Statuses only a running session holds. RecoveryScanner moves every one
     /// left over from an earlier process to a settled status at launch, so in
     /// this process they mean "the coordinator is on it" — or the scanner is.
-    static let inFlightStatuses: Set<SessionMeta.Status> = [.recording, .recorded, .transcribing]
-
     private func isInFlight(_ record: DictationRecord) -> Bool {
-        let folder = record.folderURL.standardizedFileURL
-        if activeSessionFolder()?.standardizedFileURL == folder { return true }
-        guard let meta = SessionMeta.read(from: folder) else { return false }
-        return Self.inFlightStatuses.contains(meta.status)
+        if let active = activeSessionFolder(), record.belongs(to: active) { return true }
+        guard let meta = SessionMeta.read(from: record.folderURL), meta.supportsUpdates else { return false }
+        return meta.id.uuidString == record.id && meta.isInFlight
     }
 
     private func transcribe(
         _ meta: inout SessionMeta, cafURL: URL, context: DictationContext
     ) async throws {
-        let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, context: context)
-        onTranscriptionSucceeded?()
-        meta.applyRecovered(result)
+        do {
+            let result = try await transcription.transcribeSaved(meta, cafURL: cafURL, context: context)
+            if let request = context.serviceRequest { onServiceReply?(request, .words) }
+            meta.applyRecovered(result)
+        } catch {
+            if let request = context.serviceRequest, let reply = ServiceReply(rejection: error) {
+                onServiceReply?(request, reply)
+            }
+            throw error
+        }
     }
 
-    /// The user's fix is newer and deliberate, so it beats a second opinion
-    /// that was requested before it. A row that is gone is not "corrected";
-    /// `finish` reports the delete.
-    private func correctedMeanwhile(since before: SessionMeta, in folder: URL) -> Bool {
-        guard let current = SessionMeta.read(from: folder) else { return false }
-        return current.correctionID != before.correctionID || current.cleanedTranscript != before.cleanedTranscript
+    private func readFailure(_ record: DictationRecord) -> RetryOutcome {
+        if !FileManager.default.fileExists(atPath: record.folder) { return .deleted }
+        if let meta = SessionMeta.read(from: record.folderURL), meta.id.uuidString != record.id { return .deleted }
+        return .detailsUnavailable
     }
 
     private func writeFailure(in folder: URL) -> RetryOutcome {

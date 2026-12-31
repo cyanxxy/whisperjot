@@ -224,7 +224,12 @@ final class DictationProofVerificationTests: RetryFixture {
             XCTAssertEqual(meta?.modelID, source, trace)
         } else if row.answer == "silence" {
             XCTAssertEqual(c.state, .done(.silent), trace)
-            XCTAssertNil(meta, trace)
+            if row.stream == "noise" {
+                XCTAssertEqual(meta?.status, .failed, trace)
+                XCTAssertEqual(meta?.errorCode, "no_speech", trace)
+            } else {
+                XCTAssertNil(meta, trace)
+            }
         } else if row.answer == "offline" {
             XCTAssertEqual(c.state, .done(.queuedForRetry), trace)
             XCTAssertEqual(meta?.status, .queuedForRetry, trace)

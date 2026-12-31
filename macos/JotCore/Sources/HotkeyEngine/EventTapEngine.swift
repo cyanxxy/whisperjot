@@ -41,25 +41,26 @@ public final class EventTapEngine: @unchecked Sendable {
         case running
     }
 
-    /// The tap's state, readable from any thread.
-    ///
-    /// This and the three handles below are written on the TAP thread
-    /// (`threadMain`) and read on the caller's, so they live behind `lock` like
-    /// `router` — the discipline this type's own documentation sets out.
-    /// Unsynchronized, `start()`'s spin on `state` could miss the tap thread's
-    /// write and report failure with the tap live, leaving "Finish setup to
-    /// enable the dictation key" up until the 5s health poll corrected it.
     public var state: State { lock.withLock { _state } }
     private var _state: State = .stopped
 
-    /// Called with each intent and the press it belongs to, on an arbitrary
-    /// internal thread — the owner hops to the main actor, and hands the press
-    /// back with `resetGrammar` and `updateSession`.
-    public var onIntent: (@Sendable (HotkeyIntent, Int) -> Void)? {
+    /// A callback can already be in the owner's AsyncStream when access
+    /// is revoked. Check its generation at consumption, even after restart.
+    public struct PendingIntent: Sendable {
+        public let intent: HotkeyIntent
+        public let press: Int
+        fileprivate let generation: UInt64
+    }
+
+    public var onIntent: (@Sendable (PendingIntent) -> Void)? {
         get { lock.withLock { _onIntent } }
         set { lock.withLock { _onIntent = newValue } }
     }
-    private var _onIntent: (@Sendable (HotkeyIntent, Int) -> Void)?
+    private var _onIntent: (@Sendable (PendingIntent) -> Void)?
+
+    public func accepts(_ pending: PendingIntent) -> Bool {
+        lock.withLock { _state == .running && _generation == pending.generation }
+    }
 
     private let lock = NSLock()
     /// Every consume/pass decision lives here (pure, tested); guarded by `lock`.
@@ -67,7 +68,7 @@ public final class EventTapEngine: @unchecked Sendable {
     private var pendingEffects: [HotkeyProcessor.Effects] = []
     private var draining = false
 
-    private var _tapThread: Thread?
+    private var _starting: DispatchSemaphore?
     private var _tapPort: CFMachPort?
     private var _runLoop: CFRunLoop?
     /// Bumped on every `start()` / `stop()` so a racing thread startup or timer
@@ -111,72 +112,111 @@ public final class EventTapEngine: @unchecked Sendable {
     /// Safe to call again after the user grants Accessibility (onboarding flow).
     @discardableResult
     public func start() -> Bool {
-        let startGeneration: UInt64? = lock.withLock {
-            if _state == .permissionDenied {
-                _tapThread = nil
-                _state = .stopped
+        start(launch: { generation in
+            let thread = Thread { [weak self] in
+                self?.threadMain(generation: generation)
             }
-            guard _tapThread == nil else { return nil }
+            thread.name = "com.ammaar.jot.eventtap"
+            thread.qualityOfService = .userInteractive
+            thread.start()
+        }, wait: { _ = $0.wait(timeout: .now() + 2) })
+    }
+
+    // Foundation Thread.start and DispatchSemaphore.wait(timeout:), Apple,
+    // 2026-12-31. Waiting can end before the worker even starts. Resolve the
+    // race with publication under the same gate as the run-loop handles.
+    func start(launch: (UInt64) -> Void, wait: (DispatchSemaphore) -> Void,
+               monitor: ((UInt64) -> Void)? = nil) -> Bool {
+        let ready = DispatchSemaphore(value: 0)
+        let startGeneration: UInt64? = lock.withLock {
+            guard _starting == nil, _state != .running else { return nil }
             _generation &+= 1
+            _starting = ready
+            _state = .stopped
             return _generation
         }
         guard let generation = startGeneration else { return state == .running }
-
-        let ready = DispatchSemaphore(value: 0)
-        let thread = Thread { [weak self] in
-            self?.threadMain(generation: generation, ready: ready)
-        }
-        thread.name = "com.ammaar.jot.eventtap"
-        thread.qualityOfService = .userInteractive
-        lock.withLock {
-            if _generation == generation {
-                _tapThread = thread
+        launch(generation)
+        wait(ready)
+        let running = lock.withLock {
+            guard _generation == generation else { return false }
+            if _starting != nil {
+                _generation &+= 1
+                _starting = nil
             }
+            return _state == .running
         }
-        thread.start()
-
-        // Wait for tap creation to succeed or fail without polling.
-        _ = ready.wait(timeout: .now() + 2)
-        let running = lock.withLock { _generation == generation && _state == .running }
-        if running {
-            startHealthTimer(generation: generation)
-        }
+        if running { (monitor ?? startHealthTimer)(generation) }
         return running
+    }
+
+    @discardableResult
+    func completeStart(generation: UInt64, attach: () -> Bool) -> Bool {
+        lock.withLock {
+            guard _generation == generation, let ready = _starting else { return false }
+            _state = attach() ? .running : .permissionDenied
+            _starting = nil
+            ready.signal()
+            return _state == .running
+        }
     }
 
     public func stop() {
         let (runLoop, tapPort): (CFRunLoop?, CFMachPort?) = lock.withLock {
             _generation &+= 1
+            _starting?.signal()
+            _starting = nil
             let handles = (_runLoop, _tapPort)
             _tapPort = nil
             _runLoop = nil
-            _tapThread = nil
             _state = .stopped
+            router.retire()
+            pendingEffects.removeAll()
+            draining = false
+            // Enqueue cancellation before a restart can install new timers.
+            // Never wait on timerQueue from an intent callback on that queue.
+            timerQueue.async { [weak self] in
+                guard let self else { return }
+                self.doubleTapTimer?.cancel()
+                self.doubleTapTimer = nil
+                self.healthTimer?.cancel()
+                self.healthTimer = nil
+            }
             return handles
         }
-        // Confined to timerQueue (audit L17) asynchronously so stop() can never
-        // deadlock if invoked from an intent handler fired on timerQueue.
-        timerQueue.async { [weak self] in
-            guard let self else { return }
-            self.doubleTapTimer?.cancel(); self.doubleTapTimer = nil
-            self.healthTimer?.cancel(); self.healthTimer = nil
+        // Invalidation removes the source even if the worker has yet to
+        // enter CFRunLoopRun (Apple CFMachPortInvalidate, 2026-12-31).
+        if let tapPort {
+            CGEvent.tapEnable(tap: tapPort, enable: false)
+            CFMachPortInvalidate(tapPort)
         }
         if let runLoop { CFRunLoopStop(runLoop) }
-        // Disabled only after the handle is out of reach of the tap thread, so
-        // the health poll cannot re-enable a port that is about to be dropped.
-        if let tapPort { CGEvent.tapEnable(tap: tapPort, enable: false) }
     }
 
     // MARK: - Tap thread
 
-    private func threadMain(generation: UInt64, ready: DispatchSemaphore) {
+    private final class CallbackContext {
+        let engine: EventTapEngine
+        let generation: UInt64
+
+        init(_ engine: EventTapEngine, generation: UInt64) {
+            self.engine = engine
+            self.generation = generation
+        }
+    }
+
+    private func threadMain(generation: UInt64) {
         // keyUp only so the release of a key we swallowed (Esc, a locking Space)
         // is swallowed with it; every other key-up passes straight through.
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
 
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        guard lock.withLock({ _generation == generation && _starting != nil }) else { return }
+        // CGEvent.tapCreate calls back on its source's run loop. Keep the
+        // generation alive through invalidation (Apple, 2026-12-31).
+        let context = CallbackContext(self, generation: generation)
+        defer { withExtendedLifetime(context) {} }
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
@@ -184,59 +224,50 @@ public final class EventTapEngine: @unchecked Sendable {
             eventsOfInterest: mask,
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let engine = Unmanaged<EventTapEngine>.fromOpaque(userInfo).takeUnretainedValue()
-                return engine.handle(type: type, event: event)
+                let owner = Unmanaged<CallbackContext>.fromOpaque(userInfo).takeUnretainedValue()
+                return owner.engine.handle(type: type, event: event, generation: owner.generation)
             },
-            userInfo: selfPtr
+            userInfo: Unmanaged.passUnretained(context).toOpaque()
         ) else {
             Log.hotkey.error("EventTapEngine: tap creation failed — Accessibility not granted")
-            lock.withLock {
-                if _generation == generation { _state = .permissionDenied }
-            }
-            ready.signal()
+            completeStart(generation: generation) { false }
             return
         }
 
-        let currentRunLoop = CFRunLoopGetCurrent()
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(currentRunLoop, source, .commonModes)
-
-        let shouldRun = lock.withLock { () -> Bool in
-            guard _generation == generation else { return false }
+        defer { CFMachPortInvalidate(tap) }
+        guard let currentRunLoop = CFRunLoopGetCurrent(),
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            completeStart(generation: generation) { false }
+            return
+        }
+        let shouldRun = completeStart(generation: generation) {
+            CFRunLoopAddSource(currentRunLoop, source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             _tapPort = tap
             _runLoop = currentRunLoop
-            _state = .running
             return true
         }
-        ready.signal()
-        guard shouldRun else {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
-            return
-        }
+        guard shouldRun else { return }
         Log.hotkey.info("EventTapEngine: tap running (key=\(self.currentKey.rawValue, privacy: .public))")
         CFRunLoopRun()
-        CGEvent.tapEnable(tap: tap, enable: false)
-        CFMachPortInvalidate(tap)
         Log.hotkey.info("EventTapEngine: run loop exited")
     }
 
     // MARK: - Event classification (tap thread)
 
-    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    private func handle(type: CGEventType, event: CGEvent, generation: UInt64) -> Unmanaged<CGEvent>? {
         // Tap health: the OS silently disables taps that are slow or during login events.
         // Check and re-enable atomically under `lock` so `stop()` can never race
         // us and leave an enabled tap with an exiting run loop.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             let revived = lock.withLock { () -> Bool in
-                guard let tapPort = _tapPort else { return false }
+                guard _generation == generation, let tapPort = _tapPort else { return false }
                 CGEvent.tapEnable(tap: tapPort, enable: true)
                 return true
             }
             if revived {
                 Log.hotkey.warning("EventTapEngine: tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public) — re-enabled")
-                resyncKeyState()
+                resyncKeyState(generation: generation)
             }
             return Unmanaged.passUnretained(event)
         }
@@ -247,7 +278,7 @@ public final class EventTapEngine: @unchecked Sendable {
         let decision: HotkeyRouter.Decision
         switch type {
         case .flagsChanged:
-            decision = flagsChanged(keyCode: keyCode, flags: event.flags, at: now)
+            decision = flagsChanged(keyCode: keyCode, flags: event.flags, at: now, generation: generation)
 
         case .keyDown:
             // Our own synthetic events (the InsertionEngine's ⌘V) are tagged with a
@@ -256,13 +287,13 @@ public final class EventTapEngine: @unchecked Sendable {
                 return Unmanaged.passUnretained(event)
             }
             let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            decision = keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now)
+            decision = keyDown(keyCode: keyCode, flags: event.flags, isAutorepeat: isAutorepeat, at: now, generation: generation)
 
         case .keyUp:
             guard event.getIntegerValueField(.eventSourceUserData) != SyntheticEventTag.magic else {
                 return Unmanaged.passUnretained(event)
             }
-            decision = lock.withLock { router.keyUp(keyCode: keyCode) }
+            decision = route(generation: generation) { $0.keyUp(keyCode: keyCode) }
 
         default:
             return Unmanaged.passUnretained(event)
@@ -270,38 +301,44 @@ public final class EventTapEngine: @unchecked Sendable {
         return decision.consume ? nil : Unmanaged.passUnretained(event)
     }
 
-    func flagsChanged(keyCode: Int64, flags: CGEventFlags, at now: TimeInterval) -> HotkeyRouter.Decision {
-        route { $0.flagsChanged(keyCode: keyCode, flags: flags, at: now) }
+    func flagsChanged(keyCode: Int64, flags: CGEventFlags, at now: TimeInterval, generation: UInt64? = nil) -> HotkeyRouter.Decision {
+        route(generation: generation) { $0.flagsChanged(keyCode: keyCode, flags: flags, at: now) }
     }
 
-    func keyDown(keyCode: Int64, flags: CGEventFlags, isAutorepeat: Bool, at now: TimeInterval) -> HotkeyRouter.Decision {
-        route { $0.keyDown(keyCode: keyCode, flags: flags, isAutorepeat: isAutorepeat, at: now) }
+    func keyDown(keyCode: Int64, flags: CGEventFlags, isAutorepeat: Bool, at now: TimeInterval,
+                 generation: UInt64? = nil) -> HotkeyRouter.Decision {
+        route(generation: generation) { $0.keyDown(keyCode: keyCode, flags: flags, isAutorepeat: isAutorepeat, at: now) }
     }
 
     // Reserve delivery order with the mutation. Only the first producer
     // drains, so even a reentrant settings change cannot overtake the press.
     // The usual single producer delivers immediately on its own thread.
     @discardableResult
-    private func route(_ classify: (inout HotkeyRouter) -> HotkeyRouter.Decision) -> HotkeyRouter.Decision {
-        var shouldDrain = false
-        let decision = lock.withLock {
+    private func route(generation: UInt64? = nil,
+                       _ classify: (inout HotkeyRouter) -> HotkeyRouter.Decision) -> HotkeyRouter.Decision {
+        var drain: UInt64?
+        let decision: HotkeyRouter.Decision = lock.withLock {
+            if let generation, generation != _generation || _state != .running { return .pass }
             let decision = classify(&router)
             let fx = decision.effects
             if !fx.intents.isEmpty || fx.disarmTimer || fx.armTimer != nil {
                 pendingEffects.append(fx)
-                shouldDrain = !draining
-                draining = true
+                if !draining {
+                    drain = _generation
+                    draining = true
+                }
             }
             return decision
         }
-        if shouldDrain {
-            while let fx = takeNextEffect() { apply(fx) }
+        if let drain {
+            while let fx = takeNextEffect(generation: drain) { apply(fx, generation: drain) }
         }
         return decision
     }
 
-    private func takeNextEffect() -> HotkeyProcessor.Effects? {
+    private func takeNextEffect(generation: UInt64) -> HotkeyProcessor.Effects? {
         lock.withLock {
+            guard _generation == generation else { return nil }
             guard !pendingEffects.isEmpty else { draining = false; return nil }
             return pendingEffects.removeFirst()
         }
@@ -311,14 +348,14 @@ public final class EventTapEngine: @unchecked Sendable {
         lock.withLock { router.key }
     }
 
-    private func apply(_ fx: HotkeyProcessor.Effects) {
+    private func apply(_ fx: HotkeyProcessor.Effects, generation: UInt64) {
         // Timer lifecycle is confined to timerQueue — apply() runs on the tap
         // thread AND the timer queue, and unsynchronized DispatchSourceTimer
         // mutation is a crash (audit L17).
         if fx.disarmTimer || fx.armTimer != nil {
             let delay = fx.armTimer
             timerQueue.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.lock.withLock({ self._generation == generation }) else { return }
                 self.doubleTapTimer?.cancel()
                 self.doubleTapTimer = nil
                 guard let delay else { return }
@@ -326,18 +363,21 @@ public final class EventTapEngine: @unchecked Sendable {
                 timer.schedule(deadline: .now() + delay)
                 timer.setEventHandler { [weak self] in
                     guard let self else { return }
-                    self.route { router in
-                        let effects = router.doubleTapTimeout(armedBy: fx, at: ProcessInfo.processInfo.systemUptime)
-                        return .init(consume: false, effects: effects)
-                    }
+                    self.expireTimer(fx, generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 }
                 timer.resume()
                 self.doubleTapTimer = timer
             }
         }
-        let handler = lock.withLock { _onIntent }
+        let handler = lock.withLock { _generation == generation ? _onIntent : nil }
         for intent in fx.intents {
-            handler?(intent, fx.press)
+            handler?(PendingIntent(intent: intent, press: fx.press, generation: generation))
+        }
+    }
+
+    func expireTimer(_ timer: HotkeyProcessor.Effects, generation: UInt64, at now: TimeInterval) {
+        route(generation: generation) { router in
+            .init(consume: false, effects: router.doubleTapTimeout(armedBy: timer, at: now))
         }
     }
 
@@ -346,12 +386,12 @@ public final class EventTapEngine: @unchecked Sendable {
     /// After re-enabling the tap, reconcile the grammar with the keyboard as it
     /// physically is — a key-up that happened while the tap was off never
     /// reached us.
-    private func resyncKeyState() {
-        let key = currentKey
+    private func resyncKeyState(generation: UInt64) {
+        guard let key = lock.withLock({ _generation == generation && _state == .running ? router.key : nil }) else { return }
         // Read outside the lock: it is a round-trip to the window server.
         let physicallyDown = Self.isPhysicallyDown(key)
         var released = false
-        route { router in
+        route(generation: generation) { router in
             guard router.key == key else { return .pass } // re-keyed meanwhile
             let wasHeld = router.keyIsDown
             let fx = router.resync(keyPhysicallyDown: physicallyDown, at: ProcessInfo.processInfo.systemUptime)
@@ -392,7 +432,7 @@ public final class EventTapEngine: @unchecked Sendable {
                 }
                 guard revived else { return }
                 Log.hotkey.warning("EventTapEngine: health poll found tap disabled — re-enabled")
-                self.resyncKeyState() // takes the lock itself, so never inside it
+                self.resyncKeyState(generation: generation) // takes the lock itself, so never inside it
             }
             self.healthTimer = timer
             timer.resume()

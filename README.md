@@ -105,7 +105,9 @@ No Telegram account is needed. [Available languages and scripts](docs/design/tra
 
 Mac API keys live in Keychain. History stays on your Mac, with seven days of audio retention by default. Change it in **Settings → Privacy & Storage**.
 
-**Before retrying**, check the selected service. Manual retries use that service, even for audio originally recorded with a local model. Automatic retries wait for the original service when known. New recordings also remember the OpenRouter model, TinyASR pack and language, or Gemini destination. [Read the privacy guide](docs/PRIVACY.md)
+**Before retrying**, check the selected service. Manual retries use that service, even for audio originally recorded with a local model. Automatic retries wait for the original service when known. New recordings also remember the OpenRouter model, TinyASR pack and language, or a digest of the Gemini endpoint or Microsoft Azure resource.
+
+If Live returns words but the on-device detector hears silence, the Mac app keeps the audio in History for manual Retry. It discards the disputed text and never resends that recording automatically. [Read the privacy guide](docs/PRIVACY.md)
 
 ## Build and test
 

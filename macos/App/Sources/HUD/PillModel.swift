@@ -37,7 +37,7 @@ enum PillState: Equatable {
 @MainActor
 @Observable
 final class PillModel {
-    var state: PillState = .idleDot
+    var state: PillState = .hidden
     var level: Float = 0
     var elapsed: Duration = .zero
     /// Still-working slow state (>3s in processing — TimeoutPolicy.slowStateUI).

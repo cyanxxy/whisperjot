@@ -35,7 +35,8 @@ public enum ProviderServices {
     }
 
     /// Every non-Gemini service, each reading its key from the Keychain at the
-    /// moment it sends (never captured, so a replaced key applies at once).
+    /// moment it sends. A configurable destination can reject a replacement
+    /// that no longer belongs to the in-flight selection.
     public static func transcriptionServices()
         -> [SettingsStore.TranscriptionProvider: any TranscriptionServicing] {
         let clean: @Sendable () -> Bool = { SettingsStore().smartTranscriptionEnabled }
@@ -89,11 +90,11 @@ public enum ProviderServices {
     /// when live mode is off, paused by the circuit breaker, or unavailable.
     @MainActor
     public static func makeLiveTranscriber(
-        provider: SettingsStore.TranscriptionProvider,
+        context: DictationContext,
         screenTerms: @escaping @Sendable () async -> [String]
     ) -> LiveTranscribing? {
         let settings = SettingsStore()
-        guard settings.liveTranscriptionActive(for: provider) else { return nil }
+        guard let provider = context.provider, settings.liveTranscriptionActive(for: provider) else { return nil }
         let stats = LiveStats(provider: provider)
         if let until = stats.pausedUntil {
             Log.transcription.info(
@@ -104,7 +105,7 @@ public enum ProviderServices {
         let dictionary = DictionaryStore()
         if provider == .parakeet {
             return ParakeetLiveTranscriber(
-                variant: settings.parakeetVariant,
+                variant: context.parakeetVariant ?? settings.parakeetVariant,
                 biasTerms: dictionary.sanitizedVocabulary(),
                 replacementRules: { DictionaryStore().replacementRules() },
                 stats: stats
@@ -116,7 +117,7 @@ public enum ProviderServices {
             return provider == .gemini ? DictionaryStore().geminiVocabulary(adding: extra)
                 : DictionaryStore().sanitizedVocabulary(adding: extra)
         }
-        guard let live = liveSession(for: provider, vocabulary: vocabulary) else { return nil }
+        guard let live = liveSession(for: context, vocabulary: vocabulary) else { return nil }
         return LiveTranscriber(
             session: live.session, modelID: live.modelID,
             replacementRules: { DictionaryStore().replacementRules() },
@@ -127,21 +128,17 @@ public enum ProviderServices {
     /// The live session for the chosen service, or nil where it has none or
     /// its key is missing. The caller has already checked that Live is on.
     public static func liveSession(
-        for provider: SettingsStore.TranscriptionProvider,
+        for context: DictationContext,
         vocabulary: @escaping @Sendable () async -> [String]
     ) -> (session: LiveTranscriptionSession, modelID: String)? {
         let settings = SettingsStore()
+        guard let provider = context.provider, let model = context.liveModel, context.authorizationIsCurrent else { return nil }
+        let authorized: @Sendable () -> Bool = { context.authorizationIsCurrent }
         switch provider {
         case .gemini:
             // Presence from memory; key read off-main on connect to avoid key-press latency.
-            guard KeychainStore.hasAPIKey else { return nil }
+            guard KeychainStore.hasAPIKey, let endpoint = context.geminiConfig?.endpoint else { return nil }
             let smart = settings.smartTranscriptionEnabled
-            let endpoint = settings.geminiConfig.endpoint
-            let version = KeychainStore.credentialVersion(for: .gemini)
-            let authorized: @Sendable () -> Bool = {
-                settings.geminiConfig.endpoint == endpoint && KeychainStore.credentialVersion(for: .gemini) == version
-            }
-            let model = settings.geminiLiveModelOverride ?? LiveSetup.defaultModel
             let languages = settings.spokenLanguages.codes
             let session = LiveTranscriptionSession(build: {
                 let vocab = await vocabulary()
@@ -154,34 +151,39 @@ public enum ProviderServices {
             })
             return (session, model)
         case .microsoft:
-            let resource = settings.microsoftResource
-            guard Microsoft.resourceNameProblem(resource) == nil, KeychainStore.hasKey(.microsoft) else { return nil }
-            let deployment = settings.microsoftStreamingDeployment
+            guard let resource = context.microsoftResource, Microsoft.resourceNameProblem(resource) == nil,
+                  KeychainStore.hasKey(.microsoft) else { return nil }
             // Microsoft Learn's `/mai/v1/realtime?intent=transcription` docs
-            // (checked 2026-11-22) do not document `phrase_list` inside
+            // (checked 2026-12-31) do not document `phrase_list` inside
             // `session.audio.input.transcription`, so vocabulary is not sent here;
             // `ReplacementEngine` still applies Dictionary rules post-transcript.
             let transport = WebSocketTransport(request: {
                 var request = URLRequest(url: MicrosoftLiveDialect.url(resource: resource))
-                request.setValue(KeychainStore.loadAPIKey(.microsoft) ?? "", forHTTPHeaderField: "api-key")
+                guard let key = APIKeyText.headerValue(KeychainStore.loadAPIKey(.microsoft)) else {
+                    throw TranscriptionError.auth
+                }
+                request.setValue(key, forHTTPHeaderField: "api-key")
                 return request
-            })
-            return (LiveTranscriptionSession(transport: transport, dialect: MicrosoftLiveDialect(deployment: deployment)),
-                    "\(deployment)-live")
+            }, isAuthorized: authorized)
+            return (LiveTranscriptionSession(transport: transport, dialect: MicrosoftLiveDialect(deployment: model)),
+                    "\(model)-live")
         case .xai:
             guard KeychainStore.hasKey(.xai) else { return nil }
             let clean = settings.smartTranscriptionEnabled
             let session = LiveTranscriptionSession(build: {
                 let terms = await vocabulary()
-                let url = GrokLiveDialect.url(keywords: terms, clean: clean)
+                let url = GrokLiveDialect.url(keywords: terms, clean: clean, model: model)
                 let transport = WebSocketTransport(request: {
                     var request = URLRequest(url: url)
-                    request.setValue("Bearer \(KeychainStore.loadAPIKey(.xai) ?? "")", forHTTPHeaderField: "Authorization")
+                    guard let key = APIKeyText.headerValue(KeychainStore.loadAPIKey(.xai)) else {
+                        throw TranscriptionError.auth
+                    }
+                    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
                     return request
-                })
+                }, isAuthorized: authorized)
                 return (transport, GrokLiveDialect())
             })
-            return (session, "\(Grok.model)-live")
+            return (session, "\(model)-live")
         case .meta, .elevenLabs, .openAI, .openRouter, .parakeet, .appleSpeech, .gguf, .tinyASR:
             return nil
         }

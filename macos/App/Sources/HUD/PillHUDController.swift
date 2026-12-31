@@ -50,9 +50,16 @@ final class PillHUDController {
         repositionToActiveScreen()
     }
 
-    func show() {
-        repositionToActiveScreen()
-        panel.orderFrontRegardless()
+    // NSWindow.orderFrontRegardless and orderOut (Apple, 2026-12-31).
+    // Present notices independently of shortcut access without taking focus.
+    func setVisible(_ visible: Bool) {
+        guard visible != panel.isVisible else { return }
+        if visible {
+            repositionToActiveScreen()
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderOut(nil)
+        }
     }
 
     /// Bottom-center of the screen hosting the focused window — where the text

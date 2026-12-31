@@ -75,7 +75,7 @@ final class HistoryActionVerificationTests: RetryFixture {
         for view in views {
             XCTAssertEqual(view[4], "hidden")
             XCTAssertEqual(view[5], "hidden")
-            XCTAssertEqual(view[6], "Audio unavailable")
+            XCTAssertEqual(view[6], view[1] == "empty" ? "timeline" : "Audio unavailable")
             XCTAssertFalse(view[7].contains("retries automatically"))
         }
     }

@@ -37,7 +37,8 @@ final class EndToEndDictationTests: XCTestCase {
     private var wordsMissing: [DictationCoordinator.MissingWords] = []
     private let pressedAt = Date()
     private let savedDefaults = ["transcriptionProvider", "smartTranscription", "smartCleanupPass", "dictionaryEntries", "spokenLanguages",
-                                 "ggufModel", "previousGGUFModel", "tinyASRSelection", "modelOverride.openRouter"]
+                                 "ggufModel", "previousGGUFModel", "tinyASRSelection", "modelOverride.openRouter",
+                                 "microsoftResource", "endpointOverride", "transcribeModelOverride"]
     private var defaultsBefore: [String: Any] = [:]
 
     override func setUp() async throws {
@@ -132,6 +133,20 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(try meta().provider, "tinyasr")
         XCTAssertEqual(store.records().first?.displayText, expected)
         XCTAssertEqual(ScriptedReplies.served, 0)
+
+        // Interrupt a real ten-minute decode at admission. Use the same
+        // runtime and the same two recordings after the foreground turn.
+        let short = FileLayout.audioCAF(in: try folder())
+        let long = source.appendingPathComponent("ten-minutes.caf")
+        var context = DictationContext()
+        context.select(.tinyASR)
+        let (foreground, resumed) = try await exerciseLocalPriority(
+            on: TinyASRRuntime.turn, context: context, saved: long, foreground: short
+        ) { url, until in
+            try await TinyASRRuntime.shared.transcribe(cafURL: url, selection: selection, until: until)
+        }
+        XCTAssertEqual(foreground, EngineTranscript(text: expected))
+        XCTAssertEqual(resumed, EngineTranscript(text: Array(repeating: expected, count: 4).joined(separator: " ")))
         try await installer.remove(selection.pack)
         XCTAssertFalse(settings.hasTranscriptionKey)
     }
@@ -347,6 +362,124 @@ final class EndToEndDictationTests: XCTestCase {
         XCTAssertEqual(coordinator.state, .failed(.validation))
         XCTAssertEqual(try meta().errorCode, "empty")
         XCTAssertTrue(FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: try folder()).path))
+    }
+
+    func testAzureSwitchBeforeLiveSetupOrFallbackCannotRetargetTheRecording() async throws {
+        let settings = SettingsStore()
+        settings.setTranscriptionProvider(.microsoft)
+        let engine = MicrosoftEngine(apiKey: { "fixture" }, resource: { SettingsStore().microsoftResource },
+                                     clean: { false }, protocolClasses: [ScriptedReplies.self])
+        let server = EngineTranscriptionService(engine: engine)
+        let history = try XCTUnwrap(store)
+        let said = Speech.samples(seconds: 1)
+        for timing in ["beforeSetup", "beforeFallback", "offline"] {
+            settings.setMicrosoftResource("work-a")
+            let microphones = ScriptedMicrophones([.speaking(said)])
+            let cursor = DictationCoordinatorTests.FakeInserter()
+            let live = LiveFallbackTests.ScriptedLive(outcome: nil)
+            let queue = RetryQueue(store: history, transcription: server, isOnline: { timing != "offline" },
+                                   audioRetentionDays: { 0 }, currentProvider: SettingsStore.chosenProvider)
+            let c = DictationCoordinator(
+                audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+                transcription: server, insertion: cursor,
+                noiseHandlingEnabled: { false }, currentProvider: SettingsStore.chosenProvider,
+                secureInputActive: { false }, makeLiveSession: { selection, _ in
+                    XCTAssertEqual(selection.microsoftResource, "work-a")
+                    return live
+                }
+            )
+            c.retryQueue = queue
+            c.onSessionUpdate = { history.upsert(meta: $0, folder: $1) }
+            answer(with: [(200, [:], #"{"combinedPhrases":[{"text":"Words."}]}"#)])
+            XCTAssertTrue(c.handle(.begin))
+            let folder = try XCTUnwrap(c.activeSessionFolder)
+            if timing == "beforeSetup" { settings.setMicrosoftResource("personal-b") }
+            try await waitUntil("audio") { microphones.finished }
+            if timing == "beforeFallback" { settings.setMicrosoftResource("personal-b") }
+            c.handle(.finalize)
+            try await waitUntil("answer") { c.state.isTerminal }
+            XCTAssertEqual(live.finishedWithFrames != nil, timing == "beforeFallback")
+            XCTAssertNil(cursor.insertedText)
+            XCTAssertTrue(try Self.samples(of: FileLayout.audioCAF(in: folder)).elementsEqual(said))
+            settings.setMicrosoftResource("personal-b")
+            let reopened = try HistoryStore(databaseURL: root.appendingPathComponent("history.sqlite"))
+            await RecoveryScanner(store: reopened, transcription: server).scanAndRecover()
+            let drain = RetryQueue(store: reopened, transcription: server, isOnline: { true },
+                                   audioRetentionDays: { 0 }, currentProvider: SettingsStore.chosenProvider)
+            await drain.drain(trigger: .launch)
+            XCTAssertEqual(ScriptedReplies.served, 0)
+            settings.setMicrosoftResource("work-a")
+            await drain.drain(trigger: .apiKeyChanged)
+            if timing != "offline" {
+                XCTAssertEqual(ScriptedReplies.served, 0)
+                let retry = await drain.retrySingle(try XCTUnwrap(reopened.records().first))
+                XCTAssertEqual(retry, .recovered)
+            }
+            XCTAssertEqual(ScriptedReplies.served, 1)
+            XCTAssertEqual(ScriptedReplies.exchanges.first?.request.url?.host, "work-a.cognitiveservices.azure.com")
+            XCTAssertEqual(SessionMeta.read(from: folder)?.cleanedTranscript, "Words.")
+            XCTAssertTrue(reopened.deleteAll(removeFolders: true))
+        }
+    }
+
+    func testLiveWordsDisputedByTheSpeechDetectorStayPlayableUntilExplicitRetry() async throws {
+        let said = Speech.samples(seconds: 1)
+        for days in [-1, 0] {
+            let microphones = ScriptedMicrophones([.speaking(said)])
+            let live = LiveFallbackTests.ScriptedLive(outcome: .init(
+                rawTranscript: "disputed", cleanedTranscript: "Disputed.", modelID: "live"
+            ))
+            let endpoint = ScriptedTranscription()
+            let cursor = DictationCoordinatorTests.FakeInserter()
+            let c = DictationCoordinator(
+                audioFactory: { AudioCaptureEngine(makeGraph: { microphones.next() }) },
+                transcription: endpoint, insertion: cursor,
+                noiseHandlingEnabled: { false }, currentProvider: { .gemini },
+                couldHaveBeenSaid: { _ in true }, secureInputActive: { false },
+                makeLiveSession: { _, _ in live }, shouldDiscardAsNoSpeech: { _ in true }
+            )
+            let history = try XCTUnwrap(store)
+            c.onSessionUpdate = { meta, folder in
+                history.upsert(meta: meta, folder: folder)
+                RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder, audioRetentionDays: days)
+            }
+            c.onSessionDiscard = { _ = history.delete(id: $0.uuidString, removeFolder: false) }
+            XCTAssertTrue(c.handle(.begin))
+            let folder = try XCTUnwrap(c.activeSessionFolder)
+            try await waitUntil("audio") { microphones.finished }
+            c.handle(.finalize)
+            try await waitUntil("speech verdict") { c.state.isTerminal }
+            XCTAssertEqual(c.state, .done(.silent))
+            XCTAssertNil(c.lastResult)
+            XCTAssertNil(cursor.insertedText)
+            XCTAssertEqual(live.enqueuedBytes, said.count * 2)
+            let reopened = try HistoryStore(databaseURL: root.appendingPathComponent("history.sqlite"))
+            reopened.reindex()
+            let row = try XCTUnwrap(reopened.records().first)
+            XCTAssertEqual(row.status, "failed")
+            XCTAssertEqual(row.errorCode, "no_speech")
+            XCTAssertNil(row.rawTranscript)
+            XCTAssertNil(row.cleanedTranscript)
+            let audio = FileLayout.audioCAF(in: folder)
+            XCTAssertTrue(try Self.samples(of: audio).elementsEqual(said))
+            let queue = RetryQueue(store: reopened, transcription: endpoint, isOnline: { true },
+                                   audioRetentionDays: { days }, currentProvider: { .gemini })
+            for trigger in RetryQueue.DrainTrigger.allCases { await queue.drain(trigger: trigger) }
+            XCTAssertEqual(endpoint.callCount, 0)
+            endpoint.answerAll { _ in throw TranscriptionError.offline }
+            _ = await queue.retrySingle(row)
+            reopened.reindex()
+            await queue.drain(trigger: .launch)
+            XCTAssertEqual(endpoint.callCount, 1)
+            XCTAssertTrue(FileLayout.hasAudio(in: folder))
+            endpoint.answerAll { _ in .init(rawTranscript: "retry", cleanedTranscript: "Retry.", modelID: "batch") }
+            let result = await queue.retrySingle(row)
+            XCTAssertEqual(result, .recovered)
+            XCTAssertEqual(endpoint.callCount, 2)
+            XCTAssertEqual(SessionMeta.read(from: folder)?.cleanedTranscript, "Retry.")
+            XCTAssertEqual(FileLayout.hasAudio(in: folder), days == 0)
+            XCTAssertTrue(reopened.deleteAll(removeFolders: true))
+        }
     }
 
     // MARK: - Real models (opt-in)

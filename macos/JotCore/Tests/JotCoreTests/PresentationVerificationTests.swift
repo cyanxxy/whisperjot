@@ -77,7 +77,8 @@ final class PresentationVerificationTests: RetryFixture {
             for gap in [nil, SetupGap.accessibility, .accessibilitySomeApps, .keyInactive, .microphone, .apiKey] {
                 for failure in [nil, DictationFailure.auth, .modelAccess, .timeout] {
                     let status = MenuBarStatus.derive(state: state, gap: gap, keyProblem: failure, keyName: "probe")
-                    let attention = gap.map { $0 != .accessibilitySomeApps } ?? (failure == .auth || failure == .modelAccess)
+                    let diagnosis = failure == .auth || failure == .modelAccess
+                    let attention = (gap != nil && gap != .accessibilitySomeApps) || diagnosis
                     let icon: MenuBarStatus.Icon = switch state {
                     case .warming, .recording: .listening
                     case .finalizing, .transcribing, .inserting: .processing
@@ -87,7 +88,9 @@ final class PresentationVerificationTests: RetryFixture {
                     XCTAssertEqual(status.canStop, icon == .listening)
                     XCTAssertEqual(status.gap, gap)
                     XCTAssertFalse(status.line.isEmpty)
-                    if state.isAtRest, let gap { XCTAssertEqual(status.line, gap.message) }
+                    if state.isAtRest, let gap, gap != .accessibilitySomeApps || !diagnosis {
+                        XCTAssertEqual(status.line, gap.message)
+                    }
                 }
             }
         }

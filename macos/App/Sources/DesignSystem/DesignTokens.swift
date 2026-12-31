@@ -155,6 +155,11 @@ enum JotUI {
         static let windowHeight: CGFloat = 640
         static let minWindowHeight: CGFloat = 520
         static let sidebarWidth: CGFloat = 220
+        static let historyDetailWidth: CGFloat = 520
+        static let historyTextMinHeight: CGFloat = 120
+        static let historyTextMaxHeight: CGFloat = 260
+        /// Leave room for both versions and the replacement actions in History.
+        static let historyConflictHeight: CGFloat = 96
         /// Sidebar row tile and its glyph.
         static let tileSize: CGFloat = 24
         static let tileGlyph: CGFloat = 12

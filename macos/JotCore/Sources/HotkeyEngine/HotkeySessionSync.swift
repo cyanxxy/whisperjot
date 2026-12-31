@@ -20,6 +20,12 @@ import Foundation
 /// app must correct the grammar's picture — pure, so they are tested here
 /// rather than buried in DictationController.
 public enum HotkeySessionSync {
+    /// The resting dot is a start button. A notice may still be visible
+    /// after revocation, but dismissal cannot expose a dead control.
+    public static func showsIdleDot(shortcutActive: Bool, enabled: Bool) -> Bool {
+        shortcutActive && enabled
+    }
+
     /// A busy begin normally arms a phantom session. The exception is
     /// hands-free started from the UI. Keep that press as a stop, whether
     /// the grammar reports a tap, a hold or another lock gesture.

@@ -20,6 +20,7 @@ private struct DeliveryCase: Decodable, Sendable {
         let status: String?
         let index: String?
         let text: String?
+        let indexText: String?
         let audio: Bool
     }
     let cut: String
@@ -31,7 +32,8 @@ private struct DeliveryCase: Decodable, Sendable {
     let calls: Int
 
     var retention: Int { never ? -1 : 0 }
-    var refused: Bool { cut == "rescued" || cut == "rescuedReceipt" }
+    var indexOnly: Bool { cut == "indexOnly" || cut == "indexOnlyReceipt" }
+    var refused: Bool { cut == "rescued" || cut == "rescuedReceipt" || indexOnly }
 
     static func read(_ root: URL) throws -> Self {
         let data = try Data(contentsOf: root.appendingPathComponent("case.json"))
@@ -84,7 +86,7 @@ extension CaptureExitWorker {
         }
         coordinator.onSessionUpdate = { meta, path in
             if meta.status == .transcribing { script.stop(at: "saved") }
-            db.upsert(meta: meta, folder: path)
+            db.upsert(meta: meta, folder: path, checkFolder: true)
             if meta.status == .transcribing { script.stop(at: "indexed") }
             RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: path, audioRetentionDays: script.retention)
             if script.refused && meta.status == .recorded { writable(false) }
@@ -92,7 +94,7 @@ extension CaptureExitWorker {
         inserter.during = {
             script.stop(at: "placing")
             if script.refused {
-                writable(true)
+                if !script.indexOnly { writable(true) }
                 guard let disk = SessionMeta.read(from: folder), disk.status == .recorded,
                       disk.rawTranscript == nil, FileManager.default.fileExists(atPath: FileLayout.audioCAF(in: folder).path)
                 else { return XCTFail("Expected a refused write with the original recording intact") }
@@ -101,7 +103,9 @@ extension CaptureExitWorker {
                   row.cleanedTranscript == "clean", row.isPartial == script.partial else {
                 return XCTFail("Expected the indexed transcript before delivery")
             }
-            if script.cut == "deleted" {
+            if script.indexOnly {
+                script.stop(at: "indexOnly")
+            } else if script.cut == "deleted" {
                 XCTAssertTrue(db.delete(id: id, removeFolder: true))
                 script.stop(at: "deleted")
             } else if script.cut == "edited" || script.refused {
@@ -117,6 +121,10 @@ extension CaptureExitWorker {
         guard coordinator.state.isTerminal, inserter.insertedText == "clean", inserter.allowedSubmit == !script.partial,
               endpoint.callCount == 1 else { return XCTFail("Did not reach the delivery receipt") }
         guard let status = SessionMeta.read(from: folder)?.status else { return XCTFail("Missing receipt") }
+        if script.indexOnly {
+            XCTAssertEqual(status, .recorded)
+            script.stop(at: "indexOnlyReceipt")
+        }
         script.stop(at: script.refused ? "rescuedReceipt" : status.rawValue)
         XCTFail("Missed delivery cut \(script.cut)")
     }
@@ -151,7 +159,11 @@ extension CaptureExitWorker {
                 XCTAssertEqual(meta.isPartial, snapshot.text != nil && script.partial, trace)
                 let row = try XCTUnwrap(db.record(id: id), trace)
                 XCTAssertEqual(row.status, snapshot.index, trace)
-                if snapshot.index == snapshot.status {
+                if let only = snapshot.indexText {
+                    XCTAssertEqual(row.rawTranscript, "raw", trace)
+                    XCTAssertEqual(row.cleanedTranscript, only, trace)
+                    XCTAssertEqual(row.isPartial, script.partial, trace)
+                } else if snapshot.index == snapshot.status {
                     XCTAssertEqual(row.rawTranscript, meta.rawTranscript, trace)
                     XCTAssertEqual(row.cleanedTranscript, meta.cleanedTranscript, trace)
                     XCTAssertEqual(row.errorCode, meta.errorCode, trace)
@@ -165,6 +177,10 @@ extension CaptureExitWorker {
             }
 
             try check(script.before)
+            if script.indexOnly {
+                let path = try XCTUnwrap(db.record(id: id)).folder
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            }
             let endpoint = ScriptedTranscription { url in
                 guard try WAVEncoder.encode(cafURL: url).dropFirst(44) == expected else {
                     throw TranscriptionError.emptyTranscript

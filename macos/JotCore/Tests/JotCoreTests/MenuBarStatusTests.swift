@@ -124,6 +124,15 @@ final class MenuBarStatusTests: XCTestCase {
                                       microphoneAuthorized: true, hasAPIKey: true), .keyInactive)
     }
 
+    func testScopedGrantKeepsItsActionButCannotHideTheFailedService() {
+        for problem in [DictationFailure.auth, .modelAccess] {
+            let status = derive(.idle, gap: .accessibilitySomeApps, keyProblem: problem)
+            XCTAssertEqual(status.icon, .attention)
+            XCTAssertEqual(status.line, derive(.idle, keyProblem: problem).line)
+            XCTAssertEqual(status.gap, .accessibilitySomeApps)
+        }
+    }
+
     func testKeychainIsNotReadWhileAPermissionIsMissing() {
         var reads = 0
         func hasKey() -> Bool { reads += 1; return true }

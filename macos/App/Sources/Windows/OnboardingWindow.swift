@@ -25,6 +25,7 @@ import SwiftUI
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var onClosed: (() -> Void)?
     private let layout = SetupWindowLayout()
+    var currentStep: OnboardingStep { layout.currentStep }
     /// The user went to System Settings for a permission and it is still off.
     private var awaitingAccess: OnboardingStep?
 
@@ -34,7 +35,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         microphoneCheck: MicrophoneCheck,
         onFinished: @escaping () -> Void,
         onClosed: @escaping () -> Void,
-        latestRecord: @escaping () -> DictationRecord? = { nil },
+        attempt: PracticeAttempt,
+        checkShortcut: @escaping (OnboardingStep, Bool) -> Bool,
         dictationKeyLive: @escaping () -> Bool = { false }
     ) {
         let window = NSWindow(
@@ -63,7 +65,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onMakeRoom: { [weak self] step in self?.makeRoom(for: step) },
                 onAccessChange: { [weak self] step in self?.returnOnceGranted(step) },
-                latestRecord: latestRecord,
+                attempt: attempt,
+                checkShortcut: checkShortcut,
                 dictationKeyLive: dictationKeyLive
             )
             .environment(microphoneCheck)
@@ -165,6 +168,7 @@ extension Notification.Name {
 @Observable
 private final class SetupWindowLayout {
     var showsRail = true
+    var currentStep: OnboardingStep = .welcome
 }
 
 // MARK: - Flow
@@ -174,13 +178,13 @@ private struct OnboardingFlow: View {
     let onFinished: () -> Void
     let onMakeRoom: (OnboardingStep) -> Void
     let onAccessChange: (OnboardingStep) -> Void
-    let latestRecord: () -> DictationRecord?
+    let attempt: PracticeAttempt
     let dictationKeyLive: () -> Bool
 
     @Environment(MicrophoneCheck.self) private var microphoneCheck
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navigation: OnboardingPolicy.Navigation
-    @State private var watch = SetupWatch()
+    @State private var watch: SetupWatch
     private var screen: OnboardingStep { navigation.current }
     @State private var launchAtLogin: Bool?
 
@@ -191,19 +195,22 @@ private struct OnboardingFlow: View {
         onFinished: @escaping () -> Void,
         onMakeRoom: @escaping (OnboardingStep) -> Void,
         onAccessChange: @escaping (OnboardingStep) -> Void,
-        latestRecord: @escaping () -> DictationRecord?,
+        attempt: PracticeAttempt,
+        checkShortcut: @escaping (OnboardingStep, Bool) -> Bool,
         dictationKeyLive: @escaping () -> Bool
     ) {
         self.layout = layout
         self.onFinished = onFinished
         self.onMakeRoom = onMakeRoom
         self.onAccessChange = onAccessChange
-        self.latestRecord = latestRecord
+        self.attempt = attempt
         self.dictationKeyLive = dictationKeyLive
         var path = OnboardingPolicy.Navigation(
             start: start, key: SettingsStore().hotkeyKey, conflict: FnUsageAdvisor.globeKeyConflictsWithFn
         )
         if let repair { path.repair(repair) }
+        layout.currentStep = path.current
+        _watch = State(initialValue: SetupWatch(checkShortcut: checkShortcut))
         _navigation = State(initialValue: path)
     }
 
@@ -223,11 +230,11 @@ private struct OnboardingFlow: View {
         .environment(watch)
         .task(id: screen) {
             guard navigation.furthest.index > OnboardingStep.apiKey.index else { return }
-            await watch.run(dictationKeyLive: dictationKeyLive, practice: screen == .tryIt || screen == .done)
+            await watch.run(dictationKeyLive: dictationKeyLive, screen: screen)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if navigation.furthest.index > OnboardingStep.apiKey.index {
-                watch.refresh(dictationKeyLive: dictationKeyLive)
+                watch.refresh(dictationKeyLive: dictationKeyLive, screen: screen)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
@@ -302,7 +309,7 @@ private struct OnboardingFlow: View {
         case .globeKey: GlobeKeyScreen(onNext: advance, onMakeRoom: { onMakeRoom(source) })
         case .tryIt:
             TryItScreen(
-                onNext: advance, latestRecord: latestRecord,
+                onNext: advance, attempt: attempt,
                 dictationKeyLive: dictationKeyLive, onRepair: repair
             )
         case .done:
@@ -334,6 +341,7 @@ private struct OnboardingFlow: View {
         guard next != navigation else { return }
         if screen == .microphone { microphoneCheck.stop() }
         OnboardingPolicy.saveStep(next.resumeStep)
+        layout.currentStep = next.current
         navigation = next
     }
 }

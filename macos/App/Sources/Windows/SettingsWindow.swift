@@ -27,7 +27,8 @@ final class MainWindowController: NSWindowController {
     init(
         store: HistoryStore?,
         onRetry: @escaping (DictationRecord) -> Void,
-        onCorrect: @escaping (DictationRecord, _ original: String, _ fixed: String) -> Bool,
+        onCorrect: @escaping (DictationRecord, _ original: String, _ fixed: String) -> HistoryCorrection,
+        activeSessionFolder: @escaping () -> URL?,
         onDeleteAllHistory: @escaping () -> Void,
         onRunSetup: @escaping (OnboardingStep) -> Void,
         dictationKeyLive: @escaping () -> Bool
@@ -52,6 +53,7 @@ final class MainWindowController: NSWindowController {
             store: store,
             onRetry: onRetry,
             onCorrect: onCorrect,
+            activeSessionFolder: activeSessionFolder,
             onDeleteAllHistory: onDeleteAllHistory,
             onRunSetup: onRunSetup,
             dictationKeyLive: dictationKeyLive
@@ -62,7 +64,9 @@ final class MainWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(section: MainSection) {
-        model.selection = section
+        // AppKit NSWindow.attachedSheet (2026-12-31). A menu or URL can
+        // bypass a sheet and tear down the pane holding an unsaved draft.
+        if window?.attachedSheet == nil { model.selection = section }
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         showWindow(nil)
         NSApp.activate()
@@ -144,7 +148,8 @@ private struct MainView: View {
     @Bindable var model: MainWindowModel
     let store: HistoryStore?
     let onRetry: (DictationRecord) -> Void
-    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
+    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> HistoryCorrection
+    let activeSessionFolder: () -> URL?
     let onDeleteAllHistory: () -> Void
     let onRunSetup: (OnboardingStep) -> Void
     let dictationKeyLive: () -> Bool
@@ -234,7 +239,8 @@ private struct MainView: View {
             case .history:
                 if let store {
                     HeadedPane(section: .history) {
-                        HistoryPane(store: store, onRetry: onRetry, onCorrect: onCorrect)
+                        HistoryPane(store: store, onRetry: onRetry, onCorrect: onCorrect,
+                                    activeSessionFolder: activeSessionFolder)
                     }
                 } else {
                     ContentUnavailableView(
@@ -762,7 +768,7 @@ private struct KeyStatusBadge: View {
 private struct ProviderKeyRows: View {
     let provider: SettingsStore.TranscriptionProvider
     let account: KeychainStore.Account
-    var microsoftResource: String = ""
+    @Binding var microsoftResource: String
     var extraError: String? = nil
     var beforeSave: () -> Void = {}
 
@@ -777,20 +783,28 @@ private struct ProviderKeyRows: View {
     init(
         provider: SettingsStore.TranscriptionProvider,
         account: KeychainStore.Account,
-        microsoftResource: String = "",
+        microsoftResource: Binding<String> = .constant(""),
         extraError: String? = nil,
         beforeSave: @escaping () -> Void = {}
     ) {
         self.provider = provider
         self.account = account
-        self.microsoftResource = microsoftResource
+        self._microsoftResource = microsoftResource
         self.extraError = extraError
         self.beforeSave = beforeSave
         self._status = State(initialValue: KeychainStore.hasKey(account) ? .stored : .missing)
     }
 
     private var hasStoredKey: Bool { settings.hasKey(account) }
-    private var canSave: Bool { !key.trimmingCharacters(in: .whitespaces).isEmpty && extraError == nil }
+    /// An empty field means the saved key, for correcting only the resource.
+    private var draft: CredentialSave.Draft {
+        let typed = APIKeyText.clean(key)
+        return .init(provider: provider, key: typed.isEmpty ? nil : typed, resource: microsoftResource)
+    }
+    private var canSave: Bool {
+        _ = settings.revision
+        return draft.canSave
+    }
 
     var body: some View {
         HStack {
@@ -808,6 +822,8 @@ private struct ProviderKeyRows: View {
         }
         if let note {
             CaptionText(note.text, isError: note.isError)
+        } else if provider == .microsoft, hasStoredKey, canSave, status != .validating {
+            CaptionText("Not saved yet. Dictation keeps using your saved resource and key until this is checked.")
         }
         HStack {
             if status == .validating {
@@ -843,6 +859,7 @@ private struct ProviderKeyRows: View {
         .onChange(of: microsoftResource) { old, new in
             if provider == .microsoft, old.trimmingCharacters(in: .whitespacesAndNewlines) != new.trimmingCharacters(in: .whitespacesAndNewlines) {
                 cancelCheck()
+                if status == .invalid || status == .saveFailed { resetStatus() }
             }
         }
         .onChange(of: key) { _, _ in
@@ -863,7 +880,7 @@ private struct ProviderKeyRows: View {
         case .invalid:
             if !key.isEmpty, let problem = APIKeyText.problem(APIKeyText.clean(key)) { return (problem, true) }
             let reason = rejection ?? "\(provider.displayName) didn’t accept that key."
-            return (reason + (hasStoredKey ? " Your saved key is unchanged." : ""), true)
+            return (reason + (hasStoredKey ? provider.unchangedCredential : ""), true)
         case .saveFailed:
             return ("Couldn’t save the key to your Keychain. Try again.", true)
         case .savedOffline:
@@ -893,44 +910,35 @@ private struct ProviderKeyRows: View {
         guard status != .validating, settings.chosenProvider == provider else { return }
         removalFailed = false
         checkedVersion = nil
-        let typed = key
-        let candidate = APIKeyText.clean(typed)
-        guard APIKeyText.problem(candidate) == nil else {
+        rejection = nil
+        let draft = draft
+        if let candidate = draft.key, APIKeyText.problem(candidate) != nil {
             status = .invalid
             return
         }
         beforeSave()
-        let chosen = provider
-        let resource = microsoftResource
+        guard let save = CredentialSave(draft) else { return }
         status = .validating
-        let pending = ProviderKeyCheck(chosen, account: account)
         validation = Task {
-            defer { pending.finish() }
+            let outcome = await save.run(isWanted: { self.draft == draft })
+            // The press that cancelled it has already reset the row.
             guard !Task.isCancelled else { return }
-            guard pending.isCurrent else {
+            switch outcome {
+            case .verified, .unverified, .modelRefused:
+                checkedVersion = KeychainStore.credentialVersion(for: account)
+                key = ""
+                status = outcome == .unverified ? .savedOffline : .valid
+            case .rejected(let detail):
+                rejection = provider.rejection(detail)
+                status = .invalid
+            case .notStored:
+                status = .saveFailed
+            case .savedKeyUnreadable:
                 resetStatus()
-                return
-            }
-            let check = await pending.validate(candidate, microsoftResource: resource)
-            guard !Task.isCancelled else { return }
-            guard pending.isCurrent, chosen == SettingsStore().onboardingProvider,
-                  chosen != .microsoft || resource.trimmingCharacters(in: .whitespacesAndNewlines) == SettingsStore().microsoftResource else {
+            case .superseded:
                 key = ""
                 resetStatus()
-                return
             }
-            let outcome: KeyStatus
-            switch check {
-            case .valid, .unreachable:
-                let saved = KeychainStore.saveAPIKey(candidate, account: account)
-                if saved { checkedVersion = KeychainStore.credentialVersion(for: account) }
-                outcome = !saved ? .saveFailed : check == .valid ? .valid : .savedOffline
-            case .rejected(let detail):
-                rejection = pending.rejection(detail)
-                outcome = .invalid
-            }
-            if outcome != .invalid && outcome != .saveFailed, key == typed { key = "" }
-            status = outcome
         }
     }
 }
@@ -1141,11 +1149,11 @@ struct TranscriptionPane: View {
     private let rawSettings = SettingsStore()
     private let downloads = ModelDownloads.shared
 
-    // Azure fields are drafts (commit on Return, focus loss, disappear, or Save).
+    // Azure fields are drafts. The resource belongs to its key, so only Save &
+    // Check stores it. The Live deployment commits on Return or leaving it.
     @State private var resource = SettingsStore().microsoftResource
     @State private var deployment = SettingsStore().microsoftStreamingDeployment
-    private enum AzureField: Hashable { case resource, deployment }
-    @FocusState private var focusedAzureField: AzureField?
+    @FocusState private var editingDeployment: Bool
 
     @State private var parakeetPreparing = false
     @State private var appleLocales: [Locale] = []
@@ -1263,9 +1271,9 @@ struct TranscriptionPane: View {
                 ProviderKeyRows(
                     provider: provider,
                     account: account,
-                    microsoftResource: resource,
+                    microsoftResource: $resource,
                     extraError: provider == .microsoft ? Microsoft.resourceNameProblem(resource) : nil,
-                    beforeSave: commitMicrosoft
+                    beforeSave: commitDeployment
                 )
                 .id(provider)
             }
@@ -1333,29 +1341,22 @@ struct TranscriptionPane: View {
     private var microsoftRows: some View {
         TextField("Azure resource", text: $resource, prompt: Text("my-speech-resource"))
             .font(JotUI.TypeScale.code)
-            .focused($focusedAzureField, equals: .resource)
-            .onSubmit(commitMicrosoft)
         if !resource.isEmpty, let problem = Microsoft.resourceNameProblem(resource) {
             CaptionText(problem, isError: true)
         }
         TextField("Live deployment", text: $deployment, prompt: Text(Microsoft.defaultStreamingDeployment))
             .font(JotUI.TypeScale.code)
-            .focused($focusedAzureField, equals: .deployment)
-            .onSubmit(commitMicrosoft)
-            .onChange(of: focusedAzureField) { previous, _ in
-                if previous != nil { commitMicrosoft() }
+            .focused($editingDeployment)
+            .onSubmit(commitDeployment)
+            .onChange(of: editingDeployment) { _, editing in
+                if !editing { commitDeployment() }
             }
-            .onDisappear(perform: commitMicrosoft)
+            .onDisappear(perform: commitDeployment)
     }
 
-    private func commitMicrosoft() {
-        guard provider == .microsoft else { return }
-        if Microsoft.resourceNameProblem(resource) == nil, resource != rawSettings.microsoftResource {
-            rawSettings.setMicrosoftResource(resource)
-        }
-        if deployment != rawSettings.microsoftStreamingDeployment {
-            rawSettings.setMicrosoftStreamingDeployment(deployment)
-        }
+    private func commitDeployment() {
+        guard provider == .microsoft, deployment != rawSettings.microsoftStreamingDeployment else { return }
+        rawSettings.setMicrosoftStreamingDeployment(deployment)
     }
 
     // MARK: On-device models
@@ -1701,10 +1702,6 @@ extension SettingsStore.TranscriptionProvider {
 
     @MainActor var audioRecipient: String {
         self == .gemini ? ObservableSettings.shared.geminiConfig.destination : displayName
-    }
-
-    var modelProblem: String? {
-        self == .openRouter ? SettingsStore.modelOverrideProblem(OpenRouter.model, for: self) : nil
     }
 }
 

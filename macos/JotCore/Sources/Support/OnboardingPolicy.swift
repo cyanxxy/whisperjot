@@ -247,6 +247,66 @@ public enum OnboardingPolicy {
         accessibility != .none && microphoneAuthorized
     }
 
+    /// One slow tap must not block the main thread on every two-second
+    /// permission poll. Two early retries, then at most one per minute.
+    public struct ShortcutBackoff {
+        private var retryAt: ContinuousClock.Instant?
+        private var failures = 0
+        private var posting = false
+
+        public init() {}
+
+        public mutating func permitsStart(canPost: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+            if canPost != posting {
+                self = Self()
+                posting = canPost
+            }
+            return retryAt.map { now >= $0 } ?? true
+        }
+
+        // ContinuousClock.Instant.advanced(by:), Apple, 2026-12-31.
+        public mutating func timedOut(at now: ContinuousClock.Instant = .now) {
+            let delay = failures == 0 ? 5 : failures == 1 ? 15 : 60
+            retryAt = now.advanced(by: .seconds(delay))
+            failures = min(failures + 1, 2)
+        }
+    }
+
+    /// One attempt per grant, plus one if posting permission arrives later.
+    /// The time belongs to that attempt, even after a long visit to Settings.
+    public struct ShortcutRepair {
+        public enum Action: Equatable { case none, start, stop }
+
+        private var attemptedAt: ContinuousClock.Instant?
+        private var observedPosting = false
+
+        public init() {}
+
+        public mutating func observe(
+            from source: OnboardingStep, current: OnboardingStep?,
+            atRest: Bool, active: Bool, authorized: Bool, canPost: Bool,
+            retry: Bool = false, now: ContinuousClock.Instant = .now
+        ) -> Action {
+            guard current == source, atRest else { return .none }
+            guard authorized, !active else {
+                attemptedAt = nil
+                observedPosting = false
+                return active && !authorized ? .stop : .none
+            }
+            guard source == .accessibility || source == .tryIt || source == .done else { return .none }
+            let gainedPosting = canPost && !observedPosting
+            observedPosting = canPost
+            guard retry || attemptedAt == nil || gainedPosting else { return .none }
+            attemptedAt = now
+            return .start
+        }
+
+        public func isStarting(at now: ContinuousClock.Instant = .now) -> Bool {
+            guard let attemptedAt else { return false }
+            return now - attemptedAt < .seconds(2)
+        }
+    }
+
     /// The practice screen and final checklist share one next action.
     /// A missing mic also keeps the shortcut off, so handle that first.
     public static func repairStep(
@@ -312,18 +372,14 @@ public enum OnboardingPolicy {
         case reveal(raw: String, clean: String)
     }
 
-    /// Decides whether the latest History entry qualifies as a Try It dictation,
-    /// and whether to show the before/after cleanup card or the plain celebration.
+    /// Choose the cleanup card or a plain celebration for a matched delivery.
     /// The card's "You said" is only ever the raw transcript: with none, it
     /// celebrates rather than put the script in the user's mouth.
     public static func tryItOutcome(
         rawTranscript: String?,
-        cleanedTranscript: String?,
-        startedAt: Date,
-        appearedAt: Date
+        cleanedTranscript: String?
     ) -> TryItOutcome {
-        guard startedAt >= appearedAt,
-              let clean = cleanedTranscript,
+        guard let clean = cleanedTranscript,
               !clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .none
         }

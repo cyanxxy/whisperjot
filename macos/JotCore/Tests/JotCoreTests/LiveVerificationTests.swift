@@ -382,7 +382,7 @@ extension LiveVerificationTests {
             transcription: batch, insertion: inserter, noiseHandlingEnabled: { false },
             currentProvider: { provider }, couldHaveBeenSaid: { _ in true }, secureInputActive: { false },
             makeLiveSession: { selected, _ in
-                XCTAssertEqual(selected, provider, trace)
+                XCTAssertEqual(selected.provider, provider, trace)
                 return live
             }
         )

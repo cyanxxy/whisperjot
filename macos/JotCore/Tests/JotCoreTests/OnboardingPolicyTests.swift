@@ -32,6 +32,23 @@ final class OnboardingPolicyTests: XCTestCase {
         super.tearDown()
     }
 
+    func testRepeatedSlowTapStartsBackOffAndGrantChangesReopenAdmission() {
+        var clock = ContinuousClock.now
+        var policy = OnboardingPolicy.ShortcutBackoff()
+        XCTAssertTrue(policy.permitsStart(canPost: false, now: clock))
+        for delay in [5, 15, 60, 60] {
+            policy.timedOut(at: clock)
+            XCTAssertFalse(policy.permitsStart(canPost: false, now: clock + .seconds(2)))
+            clock += .seconds(delay)
+            XCTAssertFalse(policy.permitsStart(canPost: false, now: clock - .milliseconds(1)))
+            XCTAssertTrue(policy.permitsStart(canPost: false, now: clock))
+        }
+        policy.timedOut(at: clock)
+        XCTAssertTrue(policy.permitsStart(canPost: true, now: clock))
+        policy.timedOut(at: clock)
+        XCTAssertTrue(policy.permitsStart(canPost: true, now: clock + .seconds(5)))
+    }
+
     func testInstalledCopyOffersWelcomeOnceEvenWithCompletedSetupAndAllGrants() throws {
         let fm = FileManager.default
         let parent = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -387,32 +404,37 @@ final class OnboardingPolicyTests: XCTestCase {
 
     // MARK: - Try It celebration & reveal
 
-    func testTryItOutcomeIgnoresRecordsFromBeforeScreenAppeared() {
-        let appeared = Date(timeIntervalSince1970: 1_000)
-        let outcome = OnboardingPolicy.tryItOutcome(
-            rawTranscript: "um hello",
-            cleanedTranscript: "Hello.",
-            startedAt: appeared.addingTimeInterval(-1),
-            appearedAt: appeared
-        )
-        XCTAssertEqual(outcome, .none)
+    @MainActor
+    func testTryItRecognizesThisAttemptAfterTheSavedReceiptDropsFractionalSeconds() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let entered = Date(timeIntervalSince1970: 10.25)
+        var meta = SessionMeta(id: UUID(), startedAt: entered.addingTimeInterval(0.5), status: .inserted)
+        meta.cleanedTranscript = "Hello."
+        meta.targetAppBundleID = "test.setup"
+        XCTAssertTrue(meta.write(to: folder))
+        let receipt = try XCTUnwrap(SessionMeta.read(from: folder))
+        XCTAssertLessThan(receipt.startedAt, entered, "control for a lossy saved timestamp")
+        let attempt = PracticeAttempt(appID: "test.setup") { _ in DictationRecord(meta: receipt, folder: folder) }
+        attempt.started(id: meta.id, target: meta.targetAppBundleID)
+        attempt.reset()
+        XCTAssertNil(attempt.update(field: "Hello."), "a start before entry cannot qualify")
+        attempt.started(id: meta.id, target: meta.targetAppBundleID)
+        XCTAssertEqual(attempt.update(field: "Hello."), .landed(heard: nil, written: "Hello.", isPartial: false))
     }
 
     func testTryItOutcomeIgnoresEmptyCleanedTranscript() {
-        let now = Date(timeIntervalSince1970: 1_000)
         XCTAssertEqual(
-            OnboardingPolicy.tryItOutcome(rawTranscript: "hi", cleanedTranscript: "   ", startedAt: now, appearedAt: now),
+            OnboardingPolicy.tryItOutcome(rawTranscript: "hi", cleanedTranscript: "   "),
             .none
         )
     }
 
     func testTryItOutcomeRevealsWhenRawDiffersFromClean() {
-        let now = Date(timeIntervalSince1970: 1_000)
         let outcome = OnboardingPolicy.tryItOutcome(
             rawTranscript: "um let's meet at 1pm actually no 2pm",
-            cleanedTranscript: "Let's meet at 2pm.",
-            startedAt: now,
-            appearedAt: now
+            cleanedTranscript: "Let's meet at 2pm."
         )
         XCTAssertEqual(outcome, .reveal(raw: "um let's meet at 1pm actually no 2pm", clean: "Let's meet at 2pm."))
     }
@@ -420,23 +442,17 @@ final class OnboardingPolicyTests: XCTestCase {
     /// "You said" must be what the user said. With no raw transcript there is
     /// nothing to show there, however close the text is to the script.
     func testTryItOutcomeNeverInventsWhatWasSaid() {
-        let now = Date(timeIntervalSince1970: 1_000)
         let outcome = OnboardingPolicy.tryItOutcome(
             rawTranscript: nil,
-            cleanedTranscript: "Let's schedule the meeting for 2pm.",
-            startedAt: now,
-            appearedAt: now
+            cleanedTranscript: "Let's schedule the meeting for 2pm."
         )
         XCTAssertEqual(outcome, .celebrated)
     }
 
     func testTryItOutcomeCelebratesPlainDictation() {
-        let now = Date(timeIntervalSince1970: 1_000)
         let outcome = OnboardingPolicy.tryItOutcome(
             rawTranscript: "Testing one two three.",
-            cleanedTranscript: "Testing one two three.",
-            startedAt: now,
-            appearedAt: now
+            cleanedTranscript: "Testing one two three."
         )
         XCTAssertEqual(outcome, .celebrated)
     }

@@ -173,27 +173,28 @@ struct SetupSnapshot: Equatable {
 final class SetupWatch {
     private(set) var snapshot: SetupSnapshot?
     /// The key gets a moment to start before being off counts as a fault.
-    @ObservationIgnored private var keyStartSettled = false
+    @ObservationIgnored private var keyStarting = false
+    let checkShortcut: (OnboardingStep, Bool) -> Bool
     /// Nil until macOS has said whether the language's model is on this Mac.
     @ObservationIgnored private var appleSpeechInstalled: Bool?
     @ObservationIgnored private var appleSpeechLanguage: Locale?
 
-    func run(dictationKeyLive: () -> Bool, practice: Bool) async {
-        guard !Task.isCancelled else { return }
-        if practice { NotificationCenter.default.post(name: .gtSettingDidChange, object: "tryIt") }
-        keyStartSettled = false
-        let started = ContinuousClock.now
+    init(checkShortcut: @escaping (OnboardingStep, Bool) -> Bool) {
+        self.checkShortcut = checkShortcut
+    }
+
+    func run(dictationKeyLive: () -> Bool, screen: OnboardingStep) async {
         while !Task.isCancelled {
-            keyStartSettled = ContinuousClock.now - started >= .seconds(2)
-            refresh(dictationKeyLive: dictationKeyLive)
+            refresh(dictationKeyLive: dictationKeyLive, screen: screen)
             if await checkAppleSpeech(), !Task.isCancelled {
-                refresh(dictationKeyLive: dictationKeyLive)
+                refresh(dictationKeyLive: dictationKeyLive, screen: screen)
             }
             try? await Task.sleep(for: .seconds(1))
         }
     }
 
-    func refresh(dictationKeyLive: () -> Bool) {
+    func refresh(dictationKeyLive: () -> Bool, screen: OnboardingStep) {
+        keyStarting = checkShortcut(screen, false)
         let now = read(dictationKeyLive: dictationKeyLive)
         if now != snapshot { snapshot = now }
     }
@@ -216,7 +217,7 @@ final class SetupWatch {
         return SetupSnapshot(
             grant: grant,
             keyLive: keyLive,
-            keyStarting: grant != .none && microphone == .authorized && !keyLive && !keyStartSettled,
+            keyStarting: grant != .none && microphone == .authorized && !keyLive && keyStarting,
             microphone: microphone,
             provider: provider,
             serviceReady: store.onboardingProvider != nil && provider.modelProblem == nil
@@ -500,7 +501,7 @@ struct TryItScreen: View {
     }
 
     let onNext: () -> Void
-    let latestRecord: () -> DictationRecord?
+    let attempt: PracticeAttempt
     let dictationKeyLive: () -> Bool
     let onRepair: (OnboardingStep) -> Void
     private let settings = ObservableSettings.shared
@@ -508,19 +509,16 @@ struct TryItScreen: View {
     @Environment(SetupWatch.self) private var watch
     @State private var text = ""
     @State private var practice = Practice.waiting
-    @State private var attemptStartedAt = Date()
-    /// A dictation History calls inserted whose words are not in the box yet.
-    @State private var unplacedRecord: String?
     @FocusState private var fieldFocused: Bool
 
     init(
         onNext: @escaping () -> Void,
-        latestRecord: @escaping () -> DictationRecord?,
+        attempt: PracticeAttempt,
         dictationKeyLive: @escaping () -> Bool,
         onRepair: @escaping (OnboardingStep) -> Void
     ) {
         self.onNext = onNext
-        self.latestRecord = latestRecord
+        self.attempt = attempt
         self.dictationKeyLive = dictationKeyLive
         self.onRepair = onRepair
     }
@@ -556,8 +554,8 @@ struct TryItScreen: View {
             .animation(reduceMotion ? nil : JotMotion.celebration, value: practice)
             .animation(reduceMotion ? nil : JotMotion.defaultEffects, value: isBlocked)
         }
-        .task(id: unplacedRecord) { await reportIfStillUnplaced() }
-        .onChange(of: text) { _, _ in checkLatestRecord() }
+        .task(id: attempt.pendingHint) { await reportIfStillUnplaced() }
+        .onChange(of: text) { _, _ in checkAttempt() }
         .onChange(of: practice) { _, now in
             switch now {
             case .waiting: break
@@ -566,9 +564,11 @@ struct TryItScreen: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gtHistoryDidChange).receive(on: RunLoop.main)) { _ in
-            checkLatestRecord()
+            checkAttempt()
         }
-        .onAppear { attemptStartedAt = Date() }
+        // SwiftUI onAppear, onDisappear and task(id:), Apple, 2026-12-31.
+        .onAppear { attempt.reset() }
+        .onDisappear { attempt.leave() }
     }
 
     private var headline: String {
@@ -743,77 +743,26 @@ struct TryItScreen: View {
     }
 
     private func tryAgain() {
-        attemptStartedAt = Date()
-        unplacedRecord = nil
+        attempt.reset()
         practice = .waiting
         text = ""
         focusField()
     }
 
-    private func checkLatestRecord() {
-        guard landing == nil, let record = latestRecord(), record.startedAt >= attemptStartedAt,
-              record.targetAppBundleID == Bundle.main.bundleIdentifier else { return }
-        switch SessionMeta.Status(rawValue: record.status) {
-        case .inserted:
-            if let landed = landing(from: record) {
-                unplacedRecord = nil
-                practice = .landed(landed)
-            } else {
-                // ⌘V can reach the box after History has its row.
-                unplacedRecord = record.id
-            }
-        case .copiedToClipboard:
-            practice = .trouble(Trouble(message: "Your words are on the clipboard. Click in the box and press ⌘V, or try again."))
-        case .awaitingChip, .recovered:
-            practice = .trouble(Trouble(message: "Your words are safe in History, but they couldn’t be typed here."))
-        case .heldSecure:
-            practice = .trouble(Trouble(message: "macOS is protecting a password field, so nothing was typed. Your words are in History."))
-        case .queuedForRetry:
-            practice = .trouble(Trouble(message: record.errorCode == "offline"
-                ? "You’re offline. The recording is saved and will be transcribed when you’re back."
-                : "The recording is saved and will be transcribed later."))
-        case .failed:
-            practice = .trouble(failure(record.errorCode))
-        case .cancelled:
-            practice = .trouble(Trouble(message: "Cancelled. The recording is in History."))
-        case .recording, .recorded, .transcribing, .silent, .none:
-            break
-        }
-    }
-
-    /// Success is a finished dictation whose words are in this box. Typed text,
-    /// or a dictation that went to another app, is neither.
-    private func landing(from record: DictationRecord) -> Landing? {
-        guard let written = record.cleanedTranscript,
-              OnboardingPolicy.practiceMatches(target: record.targetAppBundleID, appID: Bundle.main.bundleIdentifier,
-                                              transcript: written, field: text) else { return nil }
-        switch OnboardingPolicy.tryItOutcome(
-            rawTranscript: record.rawTranscript,
-            cleanedTranscript: written,
-            startedAt: record.startedAt,
-            appearedAt: attemptStartedAt
-        ) {
-        case .none: return nil
-        case .celebrated: return Landing(heard: nil, written: written, isPartial: record.isPartial)
-        case .reveal(let raw, let clean): return Landing(heard: raw, written: clean, isPartial: record.isPartial)
-        }
-    }
-
-    private func failure(_ code: String?) -> Trouble {
-        switch code {
-        case "tooNoisy", "empty":
-            Trouble(message: "No clear speech came through. Move closer to the microphone and try again.")
-        case "auth", "model", "quota", "local_model":
-            Trouble(message: "Your transcription service couldn’t do that one. The recording is in History.", needsService: true)
-        default:
-            Trouble(message: "That one didn’t get transcribed. The recording is in History. Try again.")
+    private func checkAttempt() {
+        switch attempt.update(field: text) {
+        case .landed(let heard, let written, let partial):
+            practice = .landed(Landing(heard: heard, written: written, isPartial: partial))
+        case .trouble(let message, let needsService):
+            practice = .trouble(Trouble(message: message, needsService: needsService))
+        case nil: break
         }
     }
 
     private func reportIfStillUnplaced() async {
-        guard let id = unplacedRecord else { return }
+        guard let id = attempt.pendingHint else { return }
         do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
-        guard !Task.isCancelled, landing == nil, unplacedRecord == id, latestRecord()?.id == id else { return }
+        guard !Task.isCancelled, attempt.stillUnplaced(id) else { return }
         practice = .trouble(Trouble(message: "Your words didn’t land in this box. Click in it, then try again. They’re also in History."))
     }
 }

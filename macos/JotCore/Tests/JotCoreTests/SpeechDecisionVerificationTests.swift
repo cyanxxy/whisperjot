@@ -103,8 +103,192 @@ private actor SpeechProbe: SpeechDetecting, TranscriptionEngine {
     }
 }
 
+/// Hold the one shared load open across independent dictations. Zero
+/// expires only the first wait. The loader itself has no timer.
+@MainActor
+private final class ColdModel {
+    let release = BoundedResult<Void>()
+    var loads = 0
+    var waits = 0
+    var expireFirst = false
+    var fails = false
+
+    func load(_ url: URL) async throws -> SileroSpeechDetector.Analyze {
+        loads += 1
+        await release.wait()
+        try Task.checkCancellation()
+        if fails { throw CocoaError(.fileReadCorruptFile) }
+        return { samples in await SileroSpeechDetector.scan(samples) { _ in 0.1 } }
+    }
+
+    func wait(_ load: SileroSpeechDetector.Load) async -> SileroSpeechDetector.Analyze? {
+        waits += 1
+        return await SileroSpeechDetector.waitForLoad(load, seconds: expireFirst && waits == 1 ? 0 : 30)
+    }
+}
+
 @MainActor
 final class SpeechDecisionVerificationTests: RetryFixture {
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            await Task.yield()
+        }
+    }
+
+    private func detector(
+        _ model: ColdModel, read: @escaping SileroSpeechDetector.Reader = CaptureSamples.read
+    ) throws -> SileroSpeechDetector {
+        let models = root.appendingPathComponent("models")
+        let bundle = models.appendingPathComponent("silero-vad-unified-256ms-v6.2.1.mlmodelc")
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("weights"), withIntermediateDirectories: true)
+        try Data([1]).write(to: bundle.appendingPathComponent("coremldata.bin"))
+        try Data(#"program(1.0) { "@model_path/weights/weight.bin" }"#.utf8).write(to: bundle.appendingPathComponent("model.mil"))
+        try Data([1]).write(to: bundle.appendingPathComponent("weights/weight.bin"))
+        return SileroSpeechDetector(modelDirectory: models, read: read, load: model.load, wait: model.wait)
+    }
+
+    func testColdWaitCannotOutliveItsDeadlineOrCancelTheSharedLoader() async throws {
+        let url = root.appendingPathComponent("quiet.caf")
+        try write([Int16](repeating: 0, count: 16_000), to: url)
+        for outcome in ["success", "failure", "expire", "cancel"] {
+            let model = ColdModel()
+            defer { Task { await model.release.resolve(()) } }
+            model.fails = outcome == "failure"
+            model.expireFirst = outcome == "expire"
+            let gate = try detector(model)
+            await gate.prepare()
+            var finished = false
+            let first = Task {
+                defer { finished = true }
+                return await gate.containsSpeech(cafURL: url)
+            }
+            try await waitFor { model.waits == 1 && model.loads == 1 }
+            let second = Task { await gate.containsSpeech(cafURL: url) }
+            try await waitFor { model.waits == 2 }
+            let abandoned = outcome == "expire" || outcome == "cancel"
+            if outcome == "cancel" { first.cancel() }
+            if abandoned { try await waitFor { finished } }
+            await model.release.resolve(())
+            let a = await first.value, b = await second.value
+            let cached = await gate.containsSpeech(cafURL: url)
+            XCTAssertEqual(a, model.fails || abandoned ? nil : false, outcome)
+            XCTAssertEqual(b, model.fails ? nil : false, outcome)
+            XCTAssertEqual(cached, b, outcome)
+            XCTAssertEqual(model.loads, 1, outcome)
+            XCTAssertEqual(model.waits, 2, outcome)
+        }
+    }
+
+    func testOnlyCompleteCaptureFilesCanAuthorizeSilence() async throws {
+        let model = ColdModel()
+        await model.release.resolve(())
+        let url = root.appendingPathComponent("recording.caf")
+        let gate = try detector(model)
+        for (rate, channels, frames) in [(16_000, 1, 0), (24_000, 1, 64), (16_000, 2, 64)] {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(rate),
+                                                     channels: AVAudioChannelCount(channels)))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            if frames > 0 {
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+                buffer.frameLength = buffer.frameCapacity
+                let samples = try XCTUnwrap(buffer.floatChannelData)
+                for index in 0..<channels { samples[index].update(repeating: 0, count: frames) }
+                try file.write(from: buffer)
+            }
+            file.close()
+            let verdict = await gate.containsSpeech(cafURL: url)
+            XCTAssertNil(verdict)
+        }
+        let failed = try detector(model) { _, accept in
+            try [Float](repeating: 0, count: 16_000).withUnsafeBufferPointer(accept)
+            throw CocoaError(.fileReadUnknown)
+        }
+        let result = await failed.containsSpeech(cafURL: url)
+        XCTAssertNil(result)
+        // Truncate after the first real block so AVAudioFile already
+        // knows the full length (FileHandle.truncate, Apple, 2026-12-31).
+        try write([Int16](repeating: 0, count: 16_000 * 60), to: url)
+        let truncated = try detector(model) { source, accept in
+            var first = true
+            try CaptureSamples.read(source) { samples in
+                try accept(samples)
+                if first {
+                    first = false
+                    let handle = try FileHandle(forWritingTo: source)
+                    try handle.truncate(atOffset: 32_000)
+                    try handle.close()
+                }
+            }
+        }
+        let afterTruncation = await truncated.containsSpeech(cafURL: url)
+        XCTAssertNil(afterTruncation)
+        XCTAssertEqual(try Data(contentsOf: url).count, 32_000)
+    }
+
+    func testColdGateThroughBatchAndLiveDelivery() async throws {
+        for liveMode in [false, true] {
+            for outcome in ["expire", "cancel", "negative"] {
+                let model = ColdModel()
+                defer { Task { await model.release.resolve(()) } }
+                model.expireFirst = outcome == "expire"
+                let gate = try detector(model)
+                let live = LiveFallbackTests.ScriptedLive(outcome: .init(
+                    rawTranscript: "live", cleanedTranscript: "live", modelID: "fixture"
+                ))
+                let batch = ScriptedTranscription()
+                let gated = SpeechGatedTranscriptionService(wrapping: batch, detector: gate, enabled: { true })
+                let capture = DictationCoordinatorTests.FakeCapture()
+                capture.result = .init(framesWritten: 16_000, durationSeconds: 1, peakLevel: 1)
+                let insert = DictationCoordinatorTests.FakeInserter()
+                var deliveries = 0
+                insert.during = { deliveries += 1 }
+                let c = DictationCoordinator(
+                    audioFactory: { capture }, transcription: gated, insertion: insert,
+                    noiseHandlingEnabled: { false }, currentProvider: { .openAI }, secureInputActive: { false },
+                    makeLiveSession: { _, _ in liveMode ? live : nil },
+                    shouldDiscardAsNoSpeech: { await gate.containsSpeech(cafURL: $0) == false }
+                )
+                let history = try XCTUnwrap(store)
+                c.onSessionUpdate = { history.upsert(meta: $0, folder: $1) }
+                c.onSessionDiscard = { _ = history.delete(id: $0.uuidString, removeFolder: false) }
+                XCTAssertTrue(c.handle(.begin))
+                try await waitFor { capture.started }
+                let folder = try XCTUnwrap(c.activeSessionFolder)
+                try write([Int16](repeating: 2000, count: 16_000), to: FileLayout.audioCAF(in: folder))
+                c.handle(.finalize)
+                try await waitFor { model.waits == 1 }
+                if outcome == "cancel" { c.handle(.cancel) }
+                if outcome == "negative" { await model.release.resolve(()) }
+                try await waitFor { c.state.isTerminal }
+                await model.release.resolve(())
+                let control = root.appendingPathComponent("control.caf")
+                try write([Int16](repeating: 0, count: 16_000), to: control)
+                let reused = await gate.containsSpeech(cafURL: control)
+                XCTAssertEqual(reused, false)
+                XCTAssertEqual(model.loads, 1)
+                await c.prepareForTermination()
+                history.reindex()
+                let delivered = outcome == "expire"
+                let words = delivered ? (liveMode ? "live" : "Hello.") : nil
+                XCTAssertEqual(c.state, delivered ? .done(.inserted) : outcome == "cancel" ? .cancelled : .done(.silent))
+                XCTAssertEqual(batch.callCount, delivered && !liveMode ? 1 : 0)
+                XCTAssertEqual(deliveries, delivered ? 1 : 0)
+                XCTAssertEqual(insert.insertedText, words)
+                // The separate disputed-speech policy owns retention when
+                // Live supplied words and a complete scan vetoed them.
+                let rows = history.records()
+                if outcome == "negative" && liveMode {
+                    XCTAssertTrue(rows.allSatisfy { $0.rawTranscript == nil && $0.cleanedTranscript == nil })
+                } else {
+                    XCTAssertEqual(rows.map(\.displayText), [words].compactMap { $0 })
+                }
+                XCTAssertTrue(history.deleteAll(removeFolders: true))
+            }
+        }
+    }
+
     func testRollingFloorAndSessionPeak() {
         let low = AudioLevelCurve.dBFS(fromLevel: 0.01)
         let high = AudioLevelCurve.dBFS(fromLevel: 0.5)

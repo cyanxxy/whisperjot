@@ -85,6 +85,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// before a format change or stop.
     private var pendingConverter: AVAudioConverter?
     private var lostOpeningAudio = false
+    private var restartedBeforeAudio = false
     private var engine: (any CaptureGraph)?
     /// A graph built and prepared ahead of the key press, NOT started — no audio
     /// flows and no mic indicator until start(). Building it costs 75–135ms on a
@@ -173,6 +174,9 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     private let makeGraph: @Sendable () -> any CaptureGraph
     /// How long a running microphone may deliver nothing before it is rebuilt.
     private let stallAfter: TimeInterval
+    /// How long a started microphone may take to deliver its first buffer.
+    /// nil asks `FirstBufferWatchdog` for the current transport's allowance.
+    private let firstBufferDeadline: TimeInterval?
 
     public convenience init() {
         self.init(makeGraph: { MicrophoneGraph() })
@@ -182,11 +186,13 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
     /// above it for real.
     init(
         makeGraph: @escaping @Sendable () -> any CaptureGraph, stallAfter: TimeInterval = 2,
+        firstBufferDeadline: TimeInterval? = nil,
         convert: @escaping @Sendable (AVAudioConverter, AVAudioPCMBuffer, AVAudioPCMBuffer) throws -> Void = AudioCaptureEngine.convertBuffer
     ) {
         self.convert = convert
         self.makeGraph = makeGraph
         self.stallAfter = stallAfter
+        self.firstBufferDeadline = firstBufferDeadline
     }
 
     deinit {
@@ -250,6 +256,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             tail = TailDrainTracker()
             gapMarkers = []
             lostOpeningAudio = false
+            restartedBeforeAudio = false
             consecutiveWriteFailures = 0
             writeFailureReported = false
             peakLevel = 0
@@ -385,7 +392,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
             peakLevel: effectivePeak,
             peakIsTrustworthy: metered || written
         )
-        result.lostOpeningAudio = withStateLock { lostOpeningAudio }
+        (result.lostOpeningAudio, result.restartedBeforeAudio) = withStateLock { (lostOpeningAudio, restartedBeforeAudio) }
         return result
     }
 
@@ -557,7 +564,7 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
 
         // Only a successful start gets a timer and the full transport allowance.
         let transport = AudioInputDevices.transportDescription()
-        let deadline = FirstBufferWatchdog.deadline(forTransport: transport)
+        let deadline = firstBufferDeadline ?? FirstBufferWatchdog.deadline(forTransport: transport)
         queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
             self?.checkFirstBuffer(armed: armed, transport: transport, deadline: deadline)
         }
@@ -573,7 +580,10 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
                 deliveredGeneration: deliveredGeneration,
                 restartsSoFar: watchdogRestarts
             )
-            if decision == .restart { watchdogRestarts += 1 }
+            if decision == .restart {
+                watchdogRestarts += 1
+                if framesWritten == 0 { restartedBeforeAudio = true }
+            }
             return (decision, framesWritten)
         }
         switch decision {
@@ -582,7 +592,9 @@ public final class AudioCaptureEngine: AudioCapturing, @unchecked Sendable {
         case .restart:
             // Nothing reached the tap: the engine is "running" on a dead route.
             // Rebuild in place; any audio already on disk stays, and the seam is
-            // marked so the meta shows the hole.
+            // marked so the meta shows the hole. With none on disk there is no
+            // marker: zero already means a harmless route change, and
+            // `restartedBeforeAudio` carries the fact instead.
             let seam = Double(frames) / targetFormat.sampleRate
             if frames > 0 { withStateLock { gapMarkers.append(seam) } }
             Log.audio.warning("no audio \(Int(deadline * 1000))ms after start on \(transport, privacy: .public) — restarting the mic")

@@ -30,6 +30,9 @@ public final class DictationCoordinator: ObservableObject {
     // Keep a reference to this run's last delivery. An edit or Retry can
     // replace its text after insertion. Deletion must never select an older row.
     private var lastDelivery: (id: UUID, folder: URL, unsavedText: String?)?
+    // The receipt describes what landed, even when Paste Last still
+    // refers to a previous session, or History has already been edited.
+    public private(set) var insertedWordCount: Int?
 
     public var lastResult: String? {
         guard let lastDelivery else { return nil }
@@ -45,20 +48,25 @@ public final class DictationCoordinator: ObservableObject {
         lastDelivery = nil
     }
 
-    public enum ManualPaste {
+    public enum ManualPaste: Sendable {
         case busy, unavailable
         case delivered(InsertionOutcome)
     }
 
-    private var pastingLast = false
+    private var manualPaste: Task<InsertionOutcome, Never>?
 
     public func pasteLast(in context: DictationContext) async -> ManualPaste {
-        guard !isTerminating, state.isAtRest, !pastingLast else { return .busy }
+        guard canStartWork, state.isAtRest, manualPaste == nil else { return .busy }
         guard let text = lastResult, !text.isEmpty else { return .unavailable }
-        pastingLast = true
-        defer { pastingLast = false }
-        // A recovery command must never send a message on the user's behalf.
-        return .delivered(await insertion.insert(text, context: context, allowSubmit: false))
+        let task = Task { @MainActor [insertion] in
+            guard !Task.isCancelled else { return InsertionOutcome.frontmostChanged }
+            return await insertion.insert(text, context: context, allowSubmit: false)
+        }
+        manualPaste = task
+        defer { manualPaste = nil }
+        return await withTaskCancellationHandler {
+            .delivered(await task.value)
+        } onCancel: { task.cancel() }
     }
 
     private struct Session {
@@ -229,8 +237,17 @@ public final class DictationCoordinator: ObservableObject {
     /// Shares the path observation with the queue that takes over offline recordings.
     public weak var retryQueue: RetryQueue?
 
+    /// Synchronous with the accepted transition, before the screen
+    /// observes the result or another press replaces this session.
+    public var onServiceReply: ((ServiceRequest, ServiceReply) -> Void)?
+    public var activeProvider: SettingsStore.TranscriptionProvider? { session?.context.provider }
+
+    /// Allows setup to follow an accepted start without scanning History by date.
+    public var onSessionBegan: ((_ id: UUID, _ target: String?) -> Void)?
     /// Fired after every meta.json write — the app mirrors sessions into HistoryStore.
     public var onSessionUpdate: ((SessionMeta, URL) -> Void)?
+    /// Begin observing edits only for an uninterrupted foreground delivery.
+    public var onInserted: ((String) -> Void)?
     /// Why delivered text may be missing words, which the text cannot show.
     public enum MissingWords: Sendable {
         /// The model stopped before the end of the audio. A Retry may hear it.
@@ -274,10 +291,15 @@ public final class DictationCoordinator: ObservableObject {
     /// Keyboard Entry — which is a coin flip for a contributor, not a bug in
     /// their change.
     private let secureInputActive: @MainActor () -> Bool
+    private let shouldCueWaitForAudio: @MainActor () -> Bool
+    /// Whether this dictation's "listening" cue waits for the first sound.
+    /// Decided once, before `.warming` is published: the default input can
+    /// change afterwards, and what the user was told cannot.
+    public private(set) var cueWaitsForAudio = false
     /// Returns a live session, or nil when live mode is off or unavailable.
     /// Receives an async getter for the current session's screen vocabulary
     /// hints (bounded so a slow AX read never stalls a live handshake).
-    private let makeLiveSession: @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing?
+    private let makeLiveSession: @MainActor (DictationContext, @escaping @Sendable () async -> [String]) -> LiveTranscribing?
     /// Vocabulary hints from the target window, gathered off the main actor
     /// while the user speaks. Never awaited on the audio path: a hint that
     /// isn't ready when the recording ends is skipped rather than allowed to
@@ -303,7 +325,8 @@ public final class DictationCoordinator: ObservableObject {
         currentProvider: @escaping @MainActor () -> SettingsStore.TranscriptionProvider? = { SettingsStore().selectedProvider },
         couldHaveBeenSaid: @escaping @MainActor (String) -> Bool = { SettingsStore().spokenLanguages.couldHaveWritten($0) },
         secureInputActive: @escaping @MainActor () -> Bool = { SecureInput.isActive },
-        makeLiveSession: @escaping @MainActor (SettingsStore.TranscriptionProvider, @escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _, _ in nil },
+        cueWaitsForAudio: @escaping @MainActor () -> Bool = { FirstBufferWatchdog.cueWaitsForAudio() },
+        makeLiveSession: @escaping @MainActor (DictationContext, @escaping @Sendable () async -> [String]) -> LiveTranscribing? = { _, _ in nil },
         screenTerms: @escaping @Sendable (DictationContext) async -> [String] = { _ in [] },
         shouldDiscardAsNoSpeech: @escaping @Sendable (URL) async -> Bool = { _ in false }
     ) {
@@ -317,6 +340,7 @@ public final class DictationCoordinator: ObservableObject {
         self.couldHaveBeenSaid = couldHaveBeenSaid
         self.makeLiveSession = makeLiveSession
         self.secureInputActive = secureInputActive
+        self.shouldCueWaitForAudio = cueWaitsForAudio
         self.screenTerms = screenTerms
         self.shouldDiscardAsNoSpeech = shouldDiscardAsNoSpeech
     }
@@ -409,16 +433,32 @@ public final class DictationCoordinator: ObservableObject {
 
     public private(set) var queuedForSleep = false
     private var asleep = false
+    public var canStartWork: Bool { !asleep && !isTerminating }
+    /// Also invalidates a menu action that hasn't reached its task yet.
+    public private(set) var deliveryGeneration = 0
+
+    private func interruptDelivery() {
+        deliveryGeneration &+= 1
+        manualPaste?.cancel()
+        partialPump?.cancel()
+        partialTranscript = ""
+        liveCorrection = nil
+        // A reply already on the way is still valuable. Cancel only the
+        // desktop steps, including a clipboard promise and delayed Return.
+        if state == .inserting { inFlightTask?.cancel() }
+    }
 
     /// A dictation interrupted by sleep belongs in History. Even a wake
     /// before the audio drain finishes must never turn it into a paste.
     public func prepareForSleep() {
         asleep = true
+        retryQueue?.pauseForSleep()
+        interruptDelivery()
         switch state {
         case .warming, .recording:
             session?.saveForWake = true
             finalizeSession(microphoneIsLive: false)
-        case .finalizing:
+        case .finalizing, .transcribing, .inserting:
             session?.saveForWake = true
         default:
             break
@@ -426,6 +466,7 @@ public final class DictationCoordinator: ObservableObject {
     }
 
     public func didWake() {
+        guard !isTerminating else { return }
         asleep = false
         retryQueue?.releaseSleepRecordings()
     }
@@ -440,7 +481,11 @@ public final class DictationCoordinator: ObservableObject {
     }
 
     /// Close admission before the app schedules its asynchronous teardown.
-    public func beginTermination() { isTerminating = true }
+    public func beginTermination() {
+        isTerminating = true
+        retryQueue?.closeAdmission()
+        interruptDelivery()
+    }
 
     /// Cmd-Q mid-dictation. Stops capture, closes the CAF and persists meta, then
     /// returns WITHOUT waiting on the network: RecoveryScanner transcribes the
@@ -463,6 +508,7 @@ public final class DictationCoordinator: ObservableObject {
 
     @discardableResult
     private func beginSession(press: Int?) -> Bool {
+        guard !asleep else { return false }
         guard !isTerminating else {
             coachingHint = "Can’t start dictation while quitting"
             return false
@@ -500,6 +546,7 @@ public final class DictationCoordinator: ObservableObject {
         externalPress -= 1
         coachingHint = nil
         pendingLockIn = false // never inherit a stale latch from a dead session
+        cueWaitsForAudio = shouldCueWaitForAudio()
         // The machine takes a terminal state straight to `.warming`, so there
         // is no longer an assignment here reaching around it.
         apply(.hotkeyBegin)
@@ -519,6 +566,7 @@ public final class DictationCoordinator: ObservableObject {
             meta.bind(to: context)
             meta.write(to: folder)
             session = Session(id: id, folder: folder, startedAt: startedAt, context: context, meta: meta)
+            onSessionBegan?(id, context.targetAppBundleID)
             screenTermsTask?.cancel()
             screenTermsTask = Task { [weak self, screenTerms] () -> [String] in
                 let terms = await screenTerms(context)
@@ -604,9 +652,10 @@ public final class DictationCoordinator: ObservableObject {
             // volume. "Mic didn't start" would send the user after the wrong
             // problem (F22).
             Log.session.error("session folder could not be created: \(error)")
+            // No new folder exists. A previous cancelled session may still
+            // be draining, and only its own stop can decide whether to keep it.
             apply(.engineFailed(.storage))
             capture = nil
-            discardArtifacts(of: session)
             self.session = nil
             return false
         }
@@ -616,7 +665,8 @@ public final class DictationCoordinator: ObservableObject {
     /// the time this runs (Esc during warming, a blip release) — starting the
     /// mic for a dead session would record with no session to own the audio.
     private func startCaptureIfStillWarming(_ capture: AudioCapturing, sessionID: UUID, folder: URL) {
-        guard session?.id == sessionID, let provider = session?.context.provider, self.capture === capture, state == .warming else {
+        guard session?.id == sessionID, let context = session?.context,
+              let provider = context.provider, self.capture === capture, state == .warming else {
             Log.audio.info("engine start skipped — session moved on before the mic came up")
             return
         }
@@ -624,9 +674,9 @@ public final class DictationCoordinator: ObservableObject {
             // Latched once, here: the user flipping the setting mid-dictation
             // must not produce a recording that is half streamed and half not.
             let termsTask = screenTermsTask
-            let allowLive = session?.context.geminiStillAuthorized == true
+            let allowLive = context.authorizationIsCurrent
                 && (provider.isOnDevice || retryQueue?.isOnline != false)
-            let live = !allowLive ? nil : makeLiveSession(provider) {
+            let live = !allowLive ? nil : makeLiveSession(context) {
                 guard let termsTask else { return [] }
                 return await Self.boundedScreenTerms(from: termsTask, timeout: Self.liveScreenTermsGrace)
             }
@@ -648,7 +698,8 @@ public final class DictationCoordinator: ObservableObject {
                         // Late partials from a session the user already ended
                         // must not paint over the next one — same stale-session
                         // guard the transcript completion paths use.
-                        guard self.session?.id == sessionID, self.liveCorrection == nil else { return }
+                        guard self.session?.id == sessionID, self.liveCorrection == nil,
+                              self.session?.saveForWake == false, self.canStartWork else { return }
                         self.lastInterim = text
                         self.partialTranscript = text
                     }
@@ -682,6 +733,7 @@ public final class DictationCoordinator: ObservableObject {
             // Retry would be a lie (blip/discard doctrine).
             let failure: DictationFailure =
                 (error as? AudioCaptureEngine.CaptureError) == .noInputDevice ? .noMicrophone : .audio
+            discardArtifacts(of: session)
             apply(.engineFailed(failure))
             // Release the failed engine + its open CAF handle (audit L19).
             // Tracked like every other teardown, so `needsTerminationGrace` is
@@ -694,7 +746,6 @@ public final class DictationCoordinator: ObservableObject {
                 trackTeardown { _ = await failed.stop() }
             }
             self.capture = nil
-            discardArtifacts(of: session)
             self.session = nil
         }
     }
@@ -873,8 +924,8 @@ public final class DictationCoordinator: ObservableObject {
             }
             // Zero frames = nothing a Retry could ever transcribe. Show the
             // error in the pill, store no dead-end row (blip/discard doctrine).
-            apply(.noAudioCaptured)
             discardArtifacts(of: session)
+            apply(.noAudioCaptured)
             self.session = nil
             return
         }
@@ -884,7 +935,7 @@ public final class DictationCoordinator: ObservableObject {
         let speechPeakDB = roomFloorDB == nil ? nil : noiseFloor.peakDB
         let separation = noiseFloor.measuredSNR
         session.peakLevel = result.peakLevel
-        session.lostOpeningAudio = result.lostOpeningAudio
+        session.lostOpeningAudio = result.lostOpening(cueWaitedForAudio: cueWaitsForAudio)
         session.peakIsTrustworthy = result.peakIsTrustworthy
         session.roseAboveRoom = separation.map { $0 >= Self.discardSNRThreshold } ?? false
         self.session = session
@@ -906,9 +957,9 @@ public final class DictationCoordinator: ObservableObject {
         guard result.durationSeconds >= Self.minimumSendableDuration else {
             // A long hold that left almost nothing AND a gap marker: the mic
             // dropped out. "Didn't catch any speech" would blame the user.
-            if heldFor >= Self.blipHoldThreshold, !result.gapMarkers.isEmpty {
-                apply(.noAudioCaptured)
+            if session.lostOpeningAudio || (heldFor >= Self.blipHoldThreshold && !result.gapMarkers.isEmpty) {
                 discardArtifacts(of: session)
+                apply(.noAudioCaptured)
                 self.session = nil
                 return
             }
@@ -933,12 +984,12 @@ public final class DictationCoordinator: ObservableObject {
         if !result.peakIsTrustworthy {
             Log.audio.info("peak unmeasured — uploading rather than guessing silence")
         } else if result.peakLevel < Self.silencePeakThreshold, separation != nil, !session.roseAboveRoom {
-            discardAsSilence()
+            discardUnsent(session)
             return
         } else if let separation, separation < Self.flatSeparationDB,
                   AudioLevelCurve.dBFS(fromLevel: result.peakLevel) < Self.flatPeakDBFS {
             Log.audio.info("nothing rose above the room — not sending it")
-            discardAsSilence()
+            discardUnsent(session)
             return
         }
         // Quitting: meta already says .recorded and the CAF is closed, which is
@@ -949,19 +1000,11 @@ public final class DictationCoordinator: ObservableObject {
             return
         }
         guard apply(.audioFinalized) else { return }
-        if session.saveForWake {
-            retryQueue?.holdForWake(sessionID)
-            updateMeta { $0.status = .queuedForRetry; $0.errorCode = "sleep" }
-            queuedForSleep = true
-            apply(.queuedForRetry)
-            self.session = nil
-            if !asleep { retryQueue?.releaseSleepRecordings() }
-            return
-        }
+        guard mayStartTranscription(sessionID) else { return }
 
         let finalizeStartedAt = Date()
         inFlightTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.mayStartTranscription(sessionID) else { return }
             var generation: Int?
             do {
                 // Live first, when it is on. Inside this task on purpose: Esc
@@ -974,7 +1017,7 @@ public final class DictationCoordinator: ObservableObject {
                         framesWritten: result.framesWritten
                     )
                     guard !Task.isCancelled else { return }
-                    guard self.session?.id == sessionID else { return }
+                    guard self.ownsRecording(sessionID) else { return }
                     if let liveResult, liveResult.rawTranscript.isEmpty {
                         // SMART cleared the text. Never paste an empty string
                         // over a selection or discard the recording.
@@ -993,15 +1036,27 @@ public final class DictationCoordinator: ObservableObject {
                         // to the cursor.
                         let cafURL = FileLayout.audioCAF(in: session.folder)
                         if await self.shouldDiscardAsNoSpeech(cafURL) {
-                            guard !Task.isCancelled else { return }
-                            await self.failTranscription(sessionID: sessionID, error: TranscriptionError.noSpeech)
+                            guard !Task.isCancelled, self.ownsRecording(sessionID) else { return }
+                            // Neither signal is conclusive here. Revoke the
+                            // independent permit before the metadata write so
+                            // a refused replacement cannot cause a new upload.
+                            SessionMeta.setRecoveryPermit(false, in: session.folder)
+                            self.updateMeta {
+                                $0.status = .failed
+                                $0.errorCode = TranscriptionError.noSpeech.errorCode
+                            }
+                            self.lastSilenceReason = .disputed
+                            self.apply(.silenceOnly)
+                            self.session = nil
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        self.partialTranscript = liveResult.cleanedTranscript
-                        self.liveCorrection = TranscriptDiff.Correction(
-                            verbatim: self.lastInterim, cleaned: liveResult.cleanedTranscript
-                        )
+                        if self.deliveryAllowed {
+                            self.partialTranscript = liveResult.cleanedTranscript
+                            self.liveCorrection = TranscriptDiff.Correction(
+                                verbatim: self.lastInterim, cleaned: liveResult.cleanedTranscript
+                            )
+                        }
                         await self.completeTranscription(
                             sessionID: sessionID, outcome: liveResult, startedAt: finalizeStartedAt
                         )
@@ -1010,12 +1065,15 @@ public final class DictationCoordinator: ObservableObject {
                     // nil means the stream was not clean — dropped audio, a dead
                     // socket, no final in time. The CAF has been accumulating the
                     // whole time, so this costs latency and nothing else.
-                    Log.transcription.info("live result unusable — uploading the recording instead")
+                    if live.usedWindowedDecoder {
+                        self.session?.context.skipParakeetBoost = true
+                    }
+                    Log.transcription.info("live result unusable — transcribing the recording instead")
                 }
                 // Re-read the live session's context rather than the stale value
                 // copy captured before `live.finish()`, so screen hints that
                 // arrived during recording or live fallback still ride along.
-                let latestContext = self.session?.id == sessionID ? (self.session?.context ?? session.context) : session.context
+                guard self.mayStartTranscription(sessionID), let latestContext = self.session?.context else { return }
                 generation = self.retryQueue?.connectionGeneration
                 if latestContext.provider?.isOnDevice == false, self.retryQueue?.isOnline == false {
                     throw TranscriptionError.offline
@@ -1034,8 +1092,60 @@ public final class DictationCoordinator: ObservableObject {
         }
     }
 
+    private var deliveryAllowed: Bool { canStartWork && session?.saveForWake == false }
+
+    /// A removed recording can never regain an index row through a late
+    /// reply. A write refusal in an existing folder still needs the index.
+    private func ownsRecording(_ id: UUID) -> Bool {
+        guard let current = session, current.id == id, state == .transcribing else { return false }
+        guard currentRecording(current) != nil else {
+            session = nil
+            apply(.cancel)
+            return false
+        }
+        return true
+    }
+
+    private func currentRecording(_ original: Session) -> Session? {
+        guard FileManager.default.fileExists(atPath: original.folder.path) else { return nil }
+        switch SessionMeta.readOrFail(from: original.folder) {
+        case .success(let saved):
+            guard saved.id == original.id, saved.supportsUpdates else { return nil }
+            var current = original
+            if saved.containsWords { current.meta = saved }
+            return current
+        case .failure(.missing):
+            // The very first save can fail in a folder we just created.
+            return original
+        case .failure:
+            // Unlike crash recovery, this writer cannot assume an
+            // undecodable replacement belongs to the session it started.
+            return nil
+        }
+    }
+
+    private func mayStartTranscription(_ id: UUID) -> Bool {
+        guard ownsRecording(id) else { return false }
+        guard !isTerminating else {
+            // The closed recording already belongs to launch recovery.
+            session = nil
+            apply(.queuedForRetry)
+            return false
+        }
+        guard deliveryAllowed else {
+            retryQueue?.holdForWake(id)
+            updateMeta { $0.status = .queuedForRetry; $0.errorCode = "sleep" }
+            queuedForSleep = true
+            apply(.queuedForRetry)
+            session = nil
+            if !asleep { retryQueue?.releaseSleepRecordings() }
+            return false
+        }
+        return true
+    }
+
     private func completeTranscription(sessionID: UUID, outcome: TranscriptionResult, startedAt: Date) async {
-        guard session?.id == sessionID else { return } // stale completion
+        guard ownsRecording(sessionID) else { return }
         updateMeta {
             $0.rawTranscript = outcome.rawTranscript
             $0.cleanedTranscript = outcome.cleanedTranscript
@@ -1043,7 +1153,7 @@ public final class DictationCoordinator: ObservableObject {
             if outcome.isPartial { $0.errorCode = SessionMeta.partialTranscriptCode }
             $0.status = .transcribing
         }
-        apply(.transcriptReady)
+        guard apply(.transcriptReady) else { return }
 
         // An initial route change alone is harmless. Losing actual input at
         // the same timestamp must inhibit automatic Return.
@@ -1053,23 +1163,29 @@ public final class DictationCoordinator: ObservableObject {
         } ?? false
         let missing: MissingWords? = outcome.isPartial ? .modelStoppedEarly : droppedOut ? .microphoneDroppedOut : nil
         // Text with a hole in it is never sent on: the user reads it first.
-        let insertionOutcome = await insertion.insert(
-            outcome.cleanedTranscript, context: session?.context ?? DictationContext(), allowSubmit: missing == nil
-        )
+        let insertionOutcome: InsertionOutcome
+        if deliveryAllowed, let session {
+            insertionOutcome = await insertion.insert(
+                outcome.cleanedTranscript, context: session.context, allowSubmit: missing == nil
+            )
+        } else {
+            insertionOutcome = .frontmostChanged
+        }
         // History was editable during insertion. Keep its latest words, or
         // our first copy if the transcript write failed. Deletion wins.
-        guard var current = session, current.id == sessionID else { return }
-        if let saved = SessionMeta.read(from: current.folder), saved.rawTranscript != nil {
-            current.meta = saved
-        }
-        session = FileManager.default.fileExists(atPath: current.folder.path) ? current : nil
+        guard let current = session, current.id == sessionID else { return }
+        let interrupted = !deliveryAllowed
+        session = currentRecording(current)
+        // A deletion or replacement prevents the receipt write, but it
+        // cannot undo an insertion that already reached the editor.
         let pipelineSeconds = Date().timeIntervalSince(startedAt)
         switch insertionOutcome {
         case .inserted:
+            insertedWordCount = session == nil ? nil : outcome.cleanedTranscript.split(whereSeparator: \.isWhitespace).count
             updateMeta { $0.status = .inserted; $0.pipelineSeconds = pipelineSeconds }
             apply(.inserted)
         case .frontmostChanged:
-            updateMeta { $0.status = .awaitingChip; $0.pipelineSeconds = pipelineSeconds }
+            updateMeta { $0.status = interrupted ? .recovered : .awaitingChip; $0.pipelineSeconds = pipelineSeconds }
             apply(.frontmostChangedAwaitingChip)
         case .fellBackToClipboard:
             updateMeta { $0.status = .copiedToClipboard; $0.pipelineSeconds = pipelineSeconds }
@@ -1078,13 +1194,16 @@ public final class DictationCoordinator: ObservableObject {
             updateMeta { $0.status = .heldSecure; $0.pipelineSeconds = pipelineSeconds }
             apply(.insertionBlockedSecure)
         }
-        lastDelivery = session.map { ($0.id, $0.folder, $0.transcriptSaved ? nil : $0.meta.cleanedTranscript) }
+        if !interrupted {
+            lastDelivery = session.map { ($0.id, $0.folder, $0.transcriptSaved ? nil : $0.meta.cleanedTranscript) }
+            if session != nil, insertionOutcome == .inserted { onInserted?(outcome.cleanedTranscript) }
+        }
         session = nil
         if let missing { onWordsMissing?(missing) }
     }
 
     private func failTranscription(sessionID: UUID, error: Error, generation: Int? = nil) async {
-        guard session?.id == sessionID else { return }
+        guard ownsRecording(sessionID) else { return }
         // The speech detector heard no speech, so nothing was sent. It is the
         // authority on that question — the energy heuristics below exist only
         // because, without it, loudness was all we had — so this needs no
@@ -1227,16 +1346,25 @@ public final class DictationCoordinator: ObservableObject {
         if session?.id == cancelled.id { session = nil }
     }
 
+    /// A clip too quiet to send. When its opening was lost, the silence is the
+    /// microphone's: "didn't catch any speech" would blame the user.
+    private func discardUnsent(_ session: Session) {
+        guard session.lostOpeningAudio else { return discardAsSilence() }
+        discardArtifacts(of: session)
+        apply(.noAudioCaptured)
+        self.session = nil
+    }
+
     private func discardAsSilence() {
         lastSilenceReason = .noSpeech
-        apply(.silenceOnly)
         discardArtifacts(of: session)
+        apply(.silenceOnly)
         session = nil
     }
 
     private func discardArtifacts(of session: Session?) {
         guard let session else { return }
-        try? FileManager.default.removeItem(at: session.folder)
+        HistoryStore.discard(session.meta, in: session.folder)
         onSessionDiscard?(session.id)
     }
 
@@ -1263,6 +1391,9 @@ public final class DictationCoordinator: ObservableObject {
         let cancel = DictationStateMachine.transition(next, on: .cancel) != nil
         onHotkeyState?(cancel ? externalPress : nil, ended ? capturePress : nil)
         if ended { capturePress = nil }
+        if let request = session?.context.serviceRequest, let reply = ServiceReply(next) {
+            onServiceReply?(request, reply)
+        }
         state = next
         Log.session.info("state → \(String(describing: next), privacy: .public)")
         return true

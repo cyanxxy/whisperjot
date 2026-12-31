@@ -188,7 +188,7 @@ final class DictationCoordinatorTests: XCTestCase {
             // and a stuck loginwindow or Terminal's Secure Keyboard Entry would
             // fail every begin-a-session test for reasons unrelated to the code.
             secureInputActive: { secureInput },
-            makeLiveSession: { provider, _ in makeLiveSession(provider) },
+            makeLiveSession: { context, _ in context.provider.flatMap(makeLiveSession) },
             screenTerms: screenTerms
         )
         lastCoordinator = coordinator
@@ -1328,9 +1328,9 @@ extension DictationCoordinatorTests {
     func testSessionReplayRekey() async {
         let engine = EventTapEngine()
         let (events, sink) = AsyncStream<HotkeyIntent>.makeStream()
-        engine.onIntent = { [weak engine] intent, _ in
-            if intent == .begin { engine?.setKey(.rightOption) }
-            sink.yield(intent)
+        engine.onIntent = { [weak engine] event in
+            if event.intent == .begin { engine?.setKey(.rightOption) }
+            sink.yield(event.intent)
         }
         _ = engine.flagsChanged(keyCode: 63, flags: .maskSecondaryFn, at: ProcessInfo.processInfo.systemUptime)
         sink.finish()
@@ -1581,12 +1581,15 @@ extension DictationCoordinatorTests {
         let metaURL = FileLayout.metaJSON(in: folder)
         let fm = FileManager.default
         var meta = try XCTUnwrap(SessionMeta.read(from: folder))
-        // A directory in place of the file refuses every atomic replacement.
-        try fm.removeItem(at: metaURL)
-        try fm.createDirectory(at: metaURL, withIntermediateDirectories: false)
+        // Keep the original file readable. An unknown or unreadable
+        // replacement cannot authorize any more work on this recording.
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
         c.handle(.finalize)
         await settle()
         XCTAssertEqual(c.lastResult, "clean")
+        XCTAssertNil(SessionMeta.read(from: folder)?.cleanedTranscript)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
         try fm.removeItem(at: metaURL)
         meta.cleanedTranscript = "rescued"
         XCTAssertTrue(meta.write(to: folder))

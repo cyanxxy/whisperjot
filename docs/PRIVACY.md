@@ -45,19 +45,23 @@ The app does not check for updates unless you turn that on. See
    The optional speech check that decides whether a recording holds any speech
    at all runs on this Mac on Silero VAD (~1.2 MB), downloaded once from
    `huggingface.co` only when you click Download in Settings → Dictation. Until
-   downloaded, nothing is fetched and no recording is dropped by it. Once
-   installed, for uploads a recording it judges silent reaches no service at
-   all; for live streaming, it runs when you finish speaking so background noise
-   isn't typed as a hallucination.
+   downloaded, nothing is fetched and no recording is dropped by it. A
+   complete silence verdict prevents a batch upload. For Live, the check
+   runs when you finish speaking to keep noise from being typed as words.
+   If the detector takes longer than 1.5 seconds to load or cannot read
+   or score the recording reliably, normal transcription can proceed.
+   If Live returns plausible words and the detector hears no speech,
+   the app keeps the audio in History for manual Retry. It discards the
+   disputed text and never resends that recording automatically.
 
    The service you chose when you started dictating handles that recording,
    including the live stream and any upload if the stream fails. Changing
    services while you speak takes effect on the next dictation.
 
    Automatic retries and crash recovery normally use the original service.
-   New recordings on both platforms retain the OpenRouter model or a
-   digest of the configured Gemini endpoint. Windows also records a digest
-   of the selected Azure resource for Microsoft transcription. Mac recordings
+   New recordings on both platforms retain the OpenRouter model, a digest
+   of the configured Gemini endpoint or a digest of the selected Azure
+   resource for Microsoft transcription. Mac recordings
    made with TinyASR retain the pack, revision and language.
    Switching those choices cannot authorize an automatic upload to a
    different target. Older recordings without this metadata keep the
@@ -206,10 +210,11 @@ does:
   skips password fields and checks for secure input before gathering hints.
 - On your Mac, it picks up to 30 names and terms from that text: capitalised
   names, identifiers like `snake_case` or `CamelCase`, and unusual words seen
-  more than once. Everyday words are skipped, and so is anything that could be
-  a secret or personal data: tokens with long runs of digits (keys, hashes,
-  IDs), digit-less secrets and auth headers, links, bare domains, and email
-  addresses.
+  more than once. It filters everyday words, recognizable links and email
+  addresses, long numeric identifiers, common key formats and values labeled
+  as passwords, tokens or authorization headers. A secret can still look
+  like a name, especially if its label falls outside the visible text.
+  Leave this feature off when working with sensitive content.
 - Those terms — never the text they came from — are sent with that one
   dictation as vocabulary hints, the same way your dictionary terms are.
   With an on-device service, nothing is sent.

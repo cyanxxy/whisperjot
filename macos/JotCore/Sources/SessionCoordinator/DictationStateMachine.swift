@@ -216,6 +216,9 @@ public enum DictationStateMachine {
 public enum SilenceReason: Equatable, Sendable {
     /// Genuinely quiet — a held key in a quiet room, or a muted mic.
     case noSpeech
+    /// Live returned words, but the local detector disagreed. Keep the
+    /// recording for an explicit Retry without trusting the text.
+    case disputed
     /// A loud room with nothing rising above it. The recording is KEPT, because a
     /// high absolute peak means the judgement could be wrong.
     case tooNoisy

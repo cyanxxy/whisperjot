@@ -21,6 +21,14 @@ import XCTest
 /// refused begins and state changes fed back through `HotkeySessionSync`.
 @MainActor
 final class HotkeySessionSyncTests: XCTestCase {
+    func testRestingDotRequiresAnActiveShortcutAndOptIn() {
+        for active in [false, true] {
+            for enabled in [false, true] {
+                XCTAssertEqual(HotkeySessionSync.showsIdleDot(shortcutActive: active, enabled: enabled), active && enabled)
+            }
+        }
+    }
+
     private typealias Fakes = DictationCoordinatorTests
     private var router = HotkeyRouter(key: .fn)
     private var coordinator: DictationCoordinator!

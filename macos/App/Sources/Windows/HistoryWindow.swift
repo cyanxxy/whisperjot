@@ -26,7 +26,8 @@ struct HistoryPane: View {
     let onRetry: (DictationRecord) -> Void
     /// Saves the user's fix and learns the words they corrected, against the
     /// text the edit started from.
-    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> Bool
+    let onCorrect: (DictationRecord, _ original: String, _ fixed: String) -> HistoryCorrection
+    let activeSessionFolder: () -> URL?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
@@ -34,7 +35,8 @@ struct HistoryPane: View {
     @State private var stats = HistoryStore.Stats(totalWords: 0, totalDictations: 0, averageWPM: 0)
     @State private var detailRecord: DictationRecord?
     @State private var showAllAttention = false
-    @State private var confirmingDiscardAll = false
+    @State private var discardSelection: [DictationRecord]?
+    @State private var discardReport: HistoryDiscard?
     @State private var deletionFailed = false
     @State private var copyFailed = false
     private let settings = ObservableSettings.shared
@@ -48,6 +50,18 @@ struct HistoryPane: View {
             if deletionFailed {
                 Text("Couldn't delete everything you selected. Try again.")
                     .jotFont(.labelSmall)
+            }
+            if let report = discardReport {
+                if report.skipped > 0 {
+                    CaptionText(report.skipped == 1
+                        ? "Skipped a recording that changed or became unavailable."
+                        : "Skipped \(report.skipped) changed or unavailable recordings.")
+                }
+                if report.failed > 0 {
+                    CaptionText(report.failed == 1
+                        ? "Couldn’t remove one recording. Try again."
+                        : "Couldn’t remove \(report.failed) recordings. Try again.", isError: true)
+                }
             }
             if records.isEmpty {
                 emptyState
@@ -66,11 +80,24 @@ struct HistoryPane: View {
             // animate in; search keystrokes below reload without animation.
             withAnimation(reduceMotion ? nil : JotMotion.defaultEffects) { reload() }
         }
+        // SwiftUI confirmationDialog(presenting:) and Binding, checked
+        // 2026-12-31. The shelf can disappear while the user is deciding.
+        .confirmationDialog("Discard the selected recordings?", isPresented: Binding(
+            get: { discardSelection != nil },
+            set: { if !$0 { discardSelection = nil } }
+        ), presenting: discardSelection) { selected in
+            Button(selected.count == 1 ? "Discard Recording" : "Discard \(selected.count) Recordings", role: .destructive) {
+                discardReport = store.discardAttention(selected, sparing: activeSessionFolder())
+                reload()
+            }
+        } message: { _ in
+            Text("This deletes the selected recordings and their audio. Changed recordings will be skipped.")
+        }
         .sheet(item: $detailRecord) { record in
             RecordDetailSheet(
                 record: record,
                 onRetry: { onRetry(record) },
-                onSave: { original, fixed in onCorrect(record, original, fixed) },
+                onSave: onCorrect,
                 onDelete: {
                     delete([record])
                     detailRecord = nil
@@ -149,15 +176,10 @@ struct HistoryPane: View {
         return groups.map { (day: $0.0, items: $0.1) }
     }
 
-    private static func needsAttention(_ record: DictationRecord) -> Bool {
-        let status = SessionMeta.Status(rawValue: record.status)
-        return record.displayText.isEmpty || status == .queuedForRetry || status == .failed
-    }
-
     /// Rows needing action (retryable) — pinned above the timeline of words.
-    private var attention: [DictationRecord] { records.filter(Self.needsAttention) }
+    private var attention: [DictationRecord] { records.filter(\.needsAttention) }
 
-    private var timeline: [DictationRecord] { records.filter { !Self.needsAttention($0) } }
+    private var timeline: [DictationRecord] { records.filter { !$0.needsAttention } }
 
     private var recordList: some View {
         List {
@@ -182,19 +204,12 @@ struct HistoryPane: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Discard All") {
-                            confirmingDiscardAll = true
+                            discardReport = nil
+                            deletionFailed = false
+                            discardSelection = attention
                         }
                         .buttonStyle(.link)
                         .jotFont(.labelSmall)
-                        .confirmationDialog(
-                            "Discard all \(attention.count) recordings that need attention? Their audio will be deleted.",
-                            isPresented: $confirmingDiscardAll
-                        ) {
-                            Button("Discard \(attention.count) Recordings", role: .destructive) {
-                                delete(attention)
-                                reload()
-                            }
-                        }
                     }
                 }
             }
@@ -268,13 +283,14 @@ struct HistoryPane: View {
 
     /// Failed, and still picked up by the retry queue when its wall lifts.
     private static func retriesItself(_ code: String?) -> Bool {
-        code == "auth" || code == "quota" || code == "retry_after"
+        code == "auth" || code == "quota" || code == "retry_after" || code == "model" ||
+            HistoryStore.transientErrorCodes.contains(code ?? "")
     }
 
     private static func waitingTitle(_ record: DictationRecord, detail: Bool) -> String {
         guard let meta = SessionMeta.read(from: record.folderURL) else { return "Recording details unavailable" }
         let _ = ObservableSettings.shared.revision
-        guard let current = SettingsStore().selectedProvider else { return "Choose a service in Settings → Transcription" }
+        guard let current = SettingsStore.chosenProvider() else { return "Choose a service in Settings → Transcription" }
         // SessionMeta.mayGo permits a missing legacy ID, but never an unknown one.
         if let id = meta.provider, id != current.rawValue {
             guard let service = SettingsStore.TranscriptionProvider(rawValue: id) else {
@@ -295,6 +311,12 @@ struct HistoryPane: View {
         return switch record.errorCode {
         case "auth": "API key was rejected — retries once you fix it in Settings → Transcription"
         case "quota": "Daily quota reached — retries automatically tomorrow"
+        case "model": "Model not available — see Settings → Transcription"
+        case "local_model": "On-device transcription failed — check Settings → Transcription"
+        case "local_busy": "Local model busy — try again in History"
+        case "rate_limit": "Rate limit reached — try again later"
+        case "timeout": "Transcription timed out — try again"
+        case "network": "Couldn’t reach the service — try again"
         default: detail ? "Queued — retries automatically" : "Waiting for network"
         }
     }
@@ -320,7 +342,6 @@ struct HistoryPane: View {
             return "Check account access or credits, then press Retry"
         case .failed where record.errorCode == "manual_retry":
             return "Check your service settings, then press Retry"
-        case .failed where record.errorCode == "model": return "Model not available — see Settings → Transcription"
         case .failed where record.errorCode == "no_speech": return "No speech heard — Retry to transcribe it anyway"
         case .failed where record.errorCode == "empty": return "The model heard no words — Retry to ask again"
         case .failed where record.errorCode == "retry_exhausted": return "Couldn't transcribe after several tries — Retry to try again"
@@ -408,7 +429,7 @@ struct HistoryPane: View {
         case .heldSecure: return "Kept — secure field blocked insertion"
         case .queuedForRetry: return attentionTitle(record, detail: true)
         case .cancelled: return "Cancelled"
-        case .failed: return "Failed"
+        case .failed: return retriesItself(record.errorCode) ? attentionTitle(record, detail: true) : "Failed"
         case .silent: return "No speech detected"
         case .recording, .recorded, .transcribing, .none: return record.status
         }
@@ -474,19 +495,13 @@ struct HistoryPane: View {
 private struct RecordDetailSheet: View {
     let record: DictationRecord
     let onRetry: () -> Void
-    let onSave: (_ original: String, _ fixed: String) -> Bool
+    let onSave: (DictationRecord, _ original: String, _ fixed: String) -> HistoryCorrection
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var showRaw = false
     @State private var copyFailed = false
-    @State private var editing = false
-    @State private var draft = ""
-    /// The text the draft started from. Kept apart from `editableText` because
-    /// a retry can replace the row while the editor is open.
-    @State private var draftBase = ""
-    /// The fix just saved; the record handed in predates it.
-    @State private var savedText: String?
+    @State private var editor = HistoryDraft()
     @State private var audioPlayer = AudioClipPlayer()
 
     var body: some View {
@@ -497,7 +512,10 @@ private struct RecordDetailSheet: View {
                 // the two tabs would be byte-identical. A segmented control whose
                 // halves match reads as broken, so it only appears when a second
                 // model actually rewrote something.
-                if hasDistinctRaw && !editing {
+                if editor.editing {
+                    Text("Your draft").jotFont(.label)
+                        .accessibilityHidden(true)
+                } else if hasDistinctRaw {
                     Picker("", selection: $showRaw) {
                         Text("Cleaned").tag(false)
                         Text("Raw").tag(true)
@@ -506,24 +524,18 @@ private struct RecordDetailSheet: View {
                     .frame(width: 170)
                 }
                 Spacer()
-                if editing {
-                    Button("Cancel") { editing = false }
-                    Button("Save") {
-                        let fixed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !fixed.isEmpty, fixed != draftBase, fixed != editableText else {
-                            editing = false
-                            return
-                        }
-                        // A refused write leaves the draft available for another attempt.
-                        guard onSave(draftBase, fixed) else { return }
-                        savedText = fixed
-                        editing = false
+                if editor.editing {
+                    Button("Cancel") { editor.cancel() }
+                        .keyboardShortcut(.cancelAction)
+                    if editor.conflict == nil {
+                        Button("Save") { editor.save(using: onSave) }
+                            .keyboardShortcut("s", modifiers: .command)
                     }
-                    .keyboardShortcut("s", modifiers: .command)
-                } else if !editableText.isEmpty {
+                } else if !shown.displayText.isEmpty {
                     Button {
-                        startEditing()
+                        editor.begin(on: shown)
                         showRaw = false
+                        copyFailed = false
                     } label: {
                         Label("Fix", systemImage: "pencil")
                     }
@@ -539,21 +551,38 @@ private struct RecordDetailSheet: View {
             if copyFailed {
                 CaptionText("Couldn’t copy. Select the text below and press ⌘C.", isError: true)
             }
-            if editing {
-                TextEditor(text: $draft)
+            if editor.editing {
+                TextEditor(text: $editor.text)
                     .jotFont(.bodyLarge)
-                    .frame(minHeight: 120, maxHeight: 260)
-                if editableText != draftBase {
-                    HStack {
-                        Text("A retry replaced this text while you were editing. Saving keeps your version.")
-                            .jotFont(.labelSmall)
-                        Button("Start from the new text", action: startEditing)
+                    .accessibilityLabel("Your draft")
+                    .frame(minHeight: JotUI.Settings.historyTextMinHeight, maxHeight: JotUI.Settings.historyTextMaxHeight)
+                if let latest = editor.conflict {
+                    VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
+                        Text("New text in History").jotFont(.label)
+                        ScrollView {
+                            Text(latest.displayText)
+                                .jotFont(.body)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: JotUI.Settings.historyConflictHeight)
                     }
+                    .padding(JotUI.Spacing.s)
+                    .background(JotUI.Colors.surfaceContainer, in: RoundedRectangle(cornerRadius: JotUI.Radius.small))
+                    Text("The transcript changed while you were editing. Keeping your draft replaces the new text.")
+                        .jotFont(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Start from the new text") { editor.begin(on: latest) }
+                        Button("Keep my draft") { editor.save(replacing: latest, using: onSave) }
+                    }
+                } else {
+                    Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
+                        .jotFont(.labelSmall)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Fix the words it got wrong. Names and terms you correct are added to your Dictionary.")
-                    .jotFont(.labelSmall)
-                    .foregroundStyle(.secondary)
-            } else if editableText.isEmpty, let message = record.errorMessage, !message.isEmpty {
+            } else if shown.displayText.isEmpty, let message = record.errorMessage, !message.isEmpty {
                 ScrollView {
                     Text(message)
                         .jotFont(.body)
@@ -569,7 +598,7 @@ private struct RecordDetailSheet: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(minHeight: 120, maxHeight: 260)
+                .frame(minHeight: JotUI.Settings.historyTextMinHeight, maxHeight: JotUI.Settings.historyTextMaxHeight)
             }
 
             HStack(spacing: JotUI.Spacing.s) {
@@ -578,74 +607,72 @@ private struct RecordDetailSheet: View {
                     Button("Retry Transcription") { onRetry() }
                 }
                 Spacer()
-                Button(role: .destructive) { onDelete() } label: {
-                    Image(systemName: "trash")
-                }
-                .help("Delete this dictation")
-            }
-
-            Divider()
-
-            Grid(alignment: .leading, horizontalSpacing: JotUI.Spacing.l, verticalSpacing: 4) {
-                if let app = record.targetAppName {
-                    GridRow {
-                        metaLabel("Dictated into"); metaValue(app)
+                if !editor.editing {
+                    Button(role: .destructive) { onDelete() } label: {
+                        Image(systemName: "trash")
                     }
-                }
-                if let duration = record.durationSeconds {
-                    GridRow {
-                        metaLabel("Duration"); metaValue(String(format: "%.1fs", duration))
-                    }
-                }
-                if let pipeline = record.pipelineSeconds {
-                    GridRow {
-                        metaLabel("Pipeline"); metaValue(String(format: "%.2fs", pipeline))
-                    }
-                }
-                GridRow {
-                    metaLabel("Status"); metaValue(HistoryPane.statusDisplayName(record))
-                }
-                if let message = record.errorMessage, !message.isEmpty {
-                    GridRow {
-                        metaLabel("Details"); metaValue(String(message.prefix(160)))
-                    }
+                    .help("Delete this dictation")
                 }
             }
 
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+            if !editor.editing {
+                Divider()
+                details
+                HStack {
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(JotUI.Spacing.l)
-        .frame(width: 520)
+        .frame(width: JotUI.Settings.historyDetailWidth)
+        // SwiftUI interactiveDismissDisabled (Apple, 2026-12-31) covers
+        // user dismissal. Explicit actions must guard the draft separately.
+        .interactiveDismissDisabled(editor.editing)
         .onDisappear { audioPlayer.stop() }
-        // The pane hands in the row as it is now. Once that carries the saved
-        // fix, or a retry's newer text, the local copy would only mask it.
-        .onChange(of: record) { savedText = nil }
+        .onChange(of: record) { editor.refresh(record) }
         .onChange(of: record.id) { audioPlayer.stop() }
     }
 
-    private func startEditing() {
-        draft = editableText
-        draftBase = editableText
-        editing = true
+    private var details: some View {
+        Grid(alignment: .leading, horizontalSpacing: JotUI.Spacing.l, verticalSpacing: JotUI.Spacing.xxs) {
+            if let app = record.targetAppName {
+                GridRow {
+                    metaLabel("Dictated into"); metaValue(app)
+                }
+            }
+            if let duration = record.durationSeconds {
+                GridRow {
+                    metaLabel("Duration"); metaValue(String(format: "%.1fs", duration))
+                }
+            }
+            if let pipeline = record.pipelineSeconds {
+                GridRow {
+                    metaLabel("Pipeline"); metaValue(String(format: "%.2fs", pipeline))
+                }
+            }
+            GridRow {
+                metaLabel("Status"); metaValue(HistoryPane.statusDisplayName(record))
+            }
+            if let message = record.errorMessage, !message.isEmpty {
+                GridRow {
+                    metaLabel("Details"); metaValue(String(message.prefix(160)))
+                }
+            }
+        }
     }
 
+    private var shown: DictationRecord { editor.latest ?? record }
+
     private var hasDistinctRaw: Bool {
-        guard let raw = record.rawTranscript, let clean = record.cleanedTranscript else { return false }
+        guard let raw = shown.rawTranscript, let clean = shown.cleanedTranscript else { return false }
         return raw != clean
     }
 
     private var shownText: String {
-        (showRaw && hasDistinctRaw) ? (record.rawTranscript ?? "—")
-                : (savedText ?? record.cleanedTranscript ?? record.rawTranscript ?? "—")
-    }
-
-    /// What a fix starts from and is compared against.
-    private var editableText: String {
-        savedText ?? record.displayText
+        if showRaw && hasDistinctRaw { return shown.rawTranscript ?? "—" }
+        return shown.displayText.isEmpty ? "—" : shown.displayText
     }
 
     @ViewBuilder

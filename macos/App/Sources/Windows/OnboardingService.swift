@@ -529,11 +529,18 @@ struct ServiceSetupScreen: View {
 
     private var stored: Bool { cloudProvider.map { settings.isProviderReady($0) } ?? false }
     private var showingField: Bool { !stored || replacing }
-    private var cleanedKey: String { APIKeyText.clean(key) }
+    /// An empty field means the saved key, for correcting only the resource.
+    private func draft(_ service: Provider) -> CredentialSave.Draft {
+        let typed = APIKeyText.clean(key)
+        return .init(provider: service, key: typed.isEmpty ? nil : typed, resource: resource)
+    }
     private var resourceProblem: String? {
         cloudProvider == .microsoft ? Microsoft.resourceNameProblem(resource) : nil
     }
-    private var canSave: Bool { !cleanedKey.isEmpty && resourceProblem == nil }
+    private var canSave: Bool {
+        _ = settings.revision
+        return cloudProvider.map { draft($0).canSave } ?? false
+    }
 
     @ViewBuilder
     private var cloudSetup: some View {
@@ -595,7 +602,7 @@ struct ServiceSetupScreen: View {
                 SecondaryButton(title: "Check again") { save() }
             }
             if stored, saveState != .validating {
-                SecondaryButton(title: replacing ? "Keep the saved key" : "Use a different key") {
+                SecondaryButton(title: credentialTitle(service)) {
                     replacing.toggle()
                     key = ""
                     resource = SettingsStore().microsoftResource
@@ -603,6 +610,11 @@ struct ServiceSetupScreen: View {
                 }
             }
         }
+    }
+
+    private func credentialTitle(_ service: Provider) -> String {
+        if service == .microsoft { return replacing ? "Keep the saved resource and key" : "Change resource or key" }
+        return replacing ? "Keep the saved key" : "Use a different key"
     }
 
     /// Recipients as listed in docs/PRIVACY.md and Settings.
@@ -646,62 +658,51 @@ struct ServiceSetupScreen: View {
         if saveState == .validating { saveState = .idle }
     }
 
-    private func accept(_ pending: ProviderKeyCheck) -> Bool {
-        if pending.isCurrent { return true }
-        key = ""
-        saveState = .idle
-        return false
-    }
-
     private func save() {
-        guard isCurrent(), saveState != .validating, let chosen = cloudProvider, let account = chosen.keychainAccount else { return }
-        let candidate = cleanedKey
-        if let problem = APIKeyText.problem(candidate) {
+        guard isCurrent(), saveState != .validating, let chosen = cloudProvider else { return }
+        let draft = draft(chosen)
+        if let candidate = draft.key, let problem = APIKeyText.problem(candidate) {
             saveState = .rejected(problem)
             return
         }
+        guard let save = CredentialSave(draft) else { return }
         saveState = .validating
-        let azureResource = resource
-        let pending = ProviderKeyCheck(chosen, account: account)
         saveTask = Task {
-            defer { pending.finish() }
-            guard !Task.isCancelled, isCurrent(), accept(pending) else { return }
-            let check = await pending.validate(candidate, microsoftResource: azureResource)
+            let outcome = await save.run(checksModel: true, isWanted: {
+                isCurrent() && cloudProvider == chosen && self.draft(chosen) == draft
+            })
             guard !Task.isCancelled, isCurrent() else { return }
-            guard accept(pending) else { return }
-            if case .rejected(let detail) = check {
+            switch outcome {
+            case .superseded:
+                key = ""
+                saveState = .idle
+                return
+            case .rejected(let detail):
                 // "Check again" can refuse a key that was already saved: show the field.
                 replacing = true
-                let unchanged = settings.hasKey(account) ? " Your saved key is unchanged." : ""
-                saveState = .rejected(pending.rejection(detail) + unchanged)
+                let unchanged = settings.hasKey(chosen.keychainAccount ?? .gemini) ? chosen.unchangedCredential : ""
+                saveState = .rejected(chosen.rejection(detail) + unchanged)
                 return
-            }
-            var lookupRefused = false
-            if let config = pending.gemini, check == .valid {
-                lookupRefused = await GeminiClient(apiKey: { candidate }).modelAccessDenied(
-                    model: config.transcribeModel, endpoint: config.endpoint
-                )
-            }
-            // Nothing below awaits, so a cancelled check saves nothing at all.
-            guard !Task.isCancelled, isCurrent() else { return }
-            guard accept(pending) else { return }
-            guard KeychainStore.saveAPIKey(candidate, account: account) else {
+            case .savedKeyUnreadable:
+                replacing = true
+                saveState = .rejected("\(AppIdentity.displayName) can't read the saved key. Paste it again.")
+                return
+            case .notStored:
                 saveState = .saveFailed
                 return
+            case .verified, .unverified, .modelRefused:
+                break
             }
-            // Save the resource with the key, not before a rejected check.
-            if chosen == .microsoft { SettingsStore().setMicrosoftResource(azureResource) }
             guard commit() else {
                 saveState = .idle
                 return
             }
             replacing = false
             // Both warnings need reading, so Continue is the user's call.
-            if lookupRefused {
-                saveState = .savedLookupRefused
-            } else if check == .unreachable {
-                saveState = .savedUnverified
-            } else {
+            switch outcome {
+            case .modelRefused: saveState = .savedLookupRefused
+            case .unverified: saveState = .savedUnverified
+            default:
                 saveState = .idle
                 onNext()
             }

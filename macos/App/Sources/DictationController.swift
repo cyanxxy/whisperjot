@@ -93,6 +93,7 @@ final class DictationController {
             transcription: service,
             insertion: InsertionCoordinator(),
             contextProvider: { Self.frontmostContext(wakeAccessibility: true) },
+            currentProvider: SettingsStore.chosenProvider,
             makeLiveSession: ProviderServices.makeLiveTranscriber,
             screenTerms: ScreenVocabulary.collectTerms,
             shouldDiscardAsNoSpeech: { cafURL in
@@ -114,20 +115,24 @@ final class DictationController {
 
     func start() {
         applyHotkeySettings()
+        services.onLanguageChecked = { [weak self] in
+            guard let self else { return }
+            self.react(to: self.services.languageChecked(problem: &self.keyProblem))
+        }
         refreshSpeechLanguage()
         if SettingsStore().speechGate { Task { [speechDetector] in await speechDetector.prepare() } }
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
-        let (intentStream, continuation) = AsyncStream.makeStream(of: (HotkeyIntent, Int).self)
+        let (intentStream, continuation) = AsyncStream.makeStream(of: EventTapEngine.PendingIntent.self)
         coordinator.onHotkeyState = { [engine] cancelPress, endedPress in
             engine.updateSession(cancelPress: cancelPress, endedPress: endedPress)
         }
-        engine.onIntent = { intent, press in
-            continuation.yield((intent, press))
-        }
+        engine.onIntent = { continuation.yield($0) }
         Task { @MainActor [weak self] in
-            for await (intent, press) in intentStream {
+            for await event in intentStream {
                 guard let self else { break }
+                guard self.engine.accepts(event) else { continue }
+                let (intent, press) = (event.intent, event.press)
                 // The setup meter must never open a second capture or send
                 // the test phrase through the user's transcription service.
                 if intent == .begin, self.microphoneCheck.isActive, self.coordinator.state.isAtRest {
@@ -202,7 +207,10 @@ final class DictationController {
                 Task { @MainActor [weak self] in
                     guard let self, name == NSApplication.didBecomeActiveNotification
                         || self.permissionPoll != nil || self.lastGap == .accessibilitySomeApps else { return }
-                    if name == NSApplication.didBecomeActiveNotification { self.refreshSpeechLanguage() }
+                    if name == NSApplication.didBecomeActiveNotification {
+                        self.shortcutBackoff = .init()
+                        self.refreshSpeechLanguage()
+                    }
                     self.recheckPermissions()
                 }
             }
@@ -271,31 +279,29 @@ final class DictationController {
         )
     }
 
+    private var shortcutBackoff = OnboardingPolicy.ShortcutBackoff()
+
     private func activateEngine() {
         guard shortcutAuthorized else {
+            shortcutBackoff = .init()
             if engineActive, coordinator.state.isAtRest { engine.stop() }
             refreshStatus()
             return
         }
-        if engine.start() {
-            if SettingsStore().hasTranscriptionKey {
-                // A (possibly new) key is in place: clear a lingering auth /
-                // model-access attention icon. With no key, the derived status
-                // says exactly where to go.
-                keyProblem = nil
-                warmEngines.prewarmNext()
-            }
+        guard engineActive || shortcutBackoff.permitsStart(canPost: AccessibilityTrust.canPostEvents) else {
             refreshStatus()
-            hud.show()
-            // Only now does a pill exist to paint into. Called here rather than in
-            // start() because the onboarding path never reaches activateEngine()
-            // until permissions are granted — and the migrating cohort is exactly
-            // the cohort that gets re-prompted.
+            return
+        }
+        if engine.start() {
+            shortcutBackoff = .init()
+            if SettingsStore().hasTranscriptionKey { warmEngines.prewarmNext() }
+            refreshStatus()
             announceSmartRestoredIfNeeded()
             // Idle time, not insert time: Sauce's one-time keyboard-layout
             // lookup otherwise lands between transcript-ready and ⌘V.
             Task { @MainActor in PasteInserter.warmKeyboardLayout() }
         } else {
+            if engine.state == .stopped { shortcutBackoff.timedOut() }
             Log.hotkey.info("dictation key not active yet — watching for the Accessibility grant")
             refreshStatus()
         }
@@ -315,34 +321,20 @@ final class DictationController {
         identifier: "\(Bundle.main.bundleIdentifier ?? "com.ammaar.jot").retention"
     )
 
-    private var languageCheck: Task<Void, Never>?
-    private var installedSpeechLanguage: Locale?
+    /// Which service dictation uses, and which settings changes fix it.
+    private let services = ServiceMonitor()
 
     /// The framework can be present without the language. Check again when
     /// returning from Settings, including changes made outside this app.
-    private func refreshSpeechLanguage() {
-        languageCheck?.cancel()
-        let store = SettingsStore()
-        guard store.transcriptionProvider == .appleSpeech, AppleSpeech.isAvailable else {
-            installedSpeechLanguage = nil
-            languageCheck = nil
-            return
-        }
-        let requested = store.appleSpeechLocale ?? .current
-        languageCheck = Task { [weak self] in
-            let ready = await AppleSpeech.languageReady(for: requested)
-            guard !Task.isCancelled, store.transcriptionProvider == .appleSpeech,
-                  requested == (store.appleSpeechLocale ?? .current) else { return }
-            self?.installedSpeechLanguage = ready ? requested : nil
-            self?.refreshStatus()
-        }
-    }
+    private func refreshSpeechLanguage() { services.checkLanguage() }
 
-    private var serviceReady: Bool {
-        let store = SettingsStore()
-        guard let provider = store.selectedProvider else { return false }
-        return store.isProviderReady(provider,
-            appleSpeechReady: installedSpeechLanguage == (store.appleSpeechLocale ?? .current))
+    private var serviceReady: Bool { services.isReady }
+
+    private func recordServiceReply(_ reply: ServiceReply, for request: ServiceRequest) -> Bool {
+        // A foreground delivery or another explicit Retry can settle a
+        // diagnosis before the earlier queue notice has had a turn.
+        if pendingNotice?.request == request { pendingNotice = nil }
+        return services.record(reply, for: request, problem: &keyProblem)
     }
 
     private func currentSetupGap() -> SetupGap? {
@@ -364,9 +356,14 @@ final class DictationController {
         // the live coordinator is also at rest.
         if state.isAtRest, coordinator.state.isAtRest {
             lastGap = currentSetupGap()
+            if lastGap == .accessibility || lastGap == .microphone {
+                shortcutBackoff = .init()
+                if engineActive { engine.stop() }
+            }
+            refreshRestingPill()
         }
         let status = MenuBarStatus.derive(
-            state: state, gap: lastGap, keyProblem: keyProblem,
+            state: state, gap: lastGap, keyProblem: state.isAtRest ? services.visibleProblem(keyProblem) : nil,
             keyName: SettingsStore().hotkeyKey.displayName
         )
         if status != lastMenuBarStatus {
@@ -395,20 +392,45 @@ final class DictationController {
         }
     }
 
+    private var shortcutRepair = OnboardingPolicy.ShortcutRepair()
+
     private func recheckPermissions() {
-        // Mid-onboarding the wizard paces activation itself (Accessibility
-        // screen, mic grant, Try It) — the key should not go live under the
-        // welcome screen just because a poll happened to tick.
         guard coordinator.state.isAtRest else { return }
-        if engineActive, !shortcutAuthorized {
-            engine.stop()
+        if let step = onboardingWindow?.currentStep {
+            _ = checkSetupShortcut(from: step, retry: false)
             refreshStatus()
-        } else if !engineActive, onboardingWindow == nil, shortcutAuthorized,
+        } else if !engineActive, shortcutAuthorized,
                   engine.state != .permissionDenied || AccessibilityTrust.canPostEvents {
             Log.hotkey.info("Permissions granted — starting the dictation key")
             activateEngine()
         } else {
             refreshStatus()
+        }
+    }
+
+    private func checkSetupShortcut(from source: OnboardingStep, retry: Bool) -> Bool {
+        guard let current = onboardingWindow?.currentStep, current == source else { return false }
+        let authorized = shortcutAuthorized
+        switch shortcutRepair.observe(
+            from: source, current: current, atRest: coordinator.state.isAtRest,
+            active: engineActive, authorized: authorized, canPost: authorized && AccessibilityTrust.canPostEvents,
+            retry: retry
+        ) {
+        case .start:
+            // Setup admits one attempt per new grant or explicit repair.
+            shortcutBackoff = .init()
+            activateEngine()
+        case .stop:
+            engine.stop()
+            refreshStatus()
+        case .none: break
+        }
+        return !engineActive && shortcutRepair.isStarting()
+    }
+
+    private func resumeSetupAtRest() {
+        if let step = onboardingWindow?.currentStep {
+            _ = checkSetupShortcut(from: step, retry: false)
         }
     }
 
@@ -449,6 +471,12 @@ final class DictationController {
             NSApp.activate()
             return
         }
+        let attempt = PracticeAttempt(appID: Bundle.main.bundleIdentifier) { [historyStore] id in
+            try historyStore?.record(id: id)
+        }
+        coordinator.onSessionBegan = { [weak attempt] id, target in
+            attempt?.started(id: id, target: target)
+        }
         let window = OnboardingWindowController(
             start: step, repair: repair,
             microphoneCheck: microphoneCheck,
@@ -460,13 +488,18 @@ final class DictationController {
             onClosed: { [weak self] in
                 guard let self else { return }
                 self.microphoneCheck.stop()
+                self.coordinator.onSessionBegan = nil
+                self.shortcutRepair = .init()
                 self.onboardingWindow = nil
                 self.activateEngine()
                 if self.needsOnboarding {
                     self.refreshStatus()
                 }
             },
-            latestRecord: { [historyStore] in historyStore?.records(limit: 1).first },
+            attempt: attempt,
+            checkShortcut: { [weak self] step, retry in
+                self?.checkSetupShortcut(from: step, retry: retry) ?? false
+            },
             dictationKeyLive: { [weak self] in self?.engineActive ?? false }
         )
         onboardingWindow = window
@@ -475,7 +508,7 @@ final class DictationController {
     }
 
     func selectMicrophone(_ id: AudioDeviceID) {
-        if microphoneCheck.phase != .idle {
+        if microphoneCheck.isActive, microphoneCheck.phase != .idle {
             microphoneCheck.choose(id)
         } else if !AudioInputDevices.setDefault(id: id) {
             showBackgroundNotice("Couldn’t switch microphones. Check your Mac’s sound settings.", for: 4.0, sound: nil)
@@ -490,17 +523,8 @@ final class DictationController {
 
     private func applySettingChange(key: String?, account: String?) {
         switch key {
-        case "transcriptionProvider", "appleSpeechLocale", "appleSpeechInstalled":
-            refreshSpeechLanguage()
-        default: break
-        }
-        switch key {
         case "showIdleIndicator":
-            // Re-apply only when resting — setPill maps idleDot ⇄ hidden by the
-            // setting; never touch an active session's pill.
-            if hud.model.state == .idleDot || hud.model.state == .hidden {
-                setPill(.idleDot)
-            }
+            refreshRestingPill()
         case "hotkeyKey", "doubleTapLock":
             applyHotkeySettings()
             // The menu-bar status line names the key; the derivation keeps an
@@ -510,97 +534,52 @@ final class DictationController {
             if !SettingsStore().learnFromEdits {
                 learning.stop() // off means no re-read, not even the one already scheduled
             }
-        case "accessibility", "microphone", "tryIt":
-            // Granted mid-onboarding (or the wizard reached Try It): wake the
-            // engine so the Try-It screen works. The mic case matters when
-            // Accessibility was already granted — that screen's poll never
-            // fires then, and nothing else would start the key.
-            if !engineActive || !shortcutAuthorized { activateEngine() }
-            else { refreshStatus() }
-        case "apiKey", "microsoftResourceReady", "transcriptionProvider", "parakeetVariant", "ggufModel",
-             "tinyASRSelection", "tinyASRPackInstalled", "tinyASRPackRemoved":
-            if key?.hasPrefix("tinyASR") == true && SettingsStore().selectedProvider != .tinyASR { return }
-            // Save and delete keep `hasKey` current before they post this. A
-            // service switch asks the same question of the other service's key.
+        case "accessibility", "microphone":
+            // The grant may have changed since this notification was posted.
+            recheckPermissions()
+        default:
+            react(to: services.settingChanged(key, account: account, problem: &keyProblem))
+        }
+    }
+
+    /// `ServiceMonitor` decides; this only carries it out.
+    private func react(to reaction: ServiceMonitor.Reaction) {
+        if reaction.prewarmsLocalModels {
             // Parakeet and GGUF load as soon as chosen (or release when another
             // service is picked), so the first dictation is not the slow one.
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
             TinyASRRuntime.prewarmIfSelected()
-            if SettingsStore().hasTranscriptionKey {
-                // A new key is the fix an auth / model-access icon asked for.
-                // If it is no better, the next dictation raises it again.
-                keyProblem = nil
-                // Covers the "I'll add it later" onboarding path, where the
-                // engine was never started: a key or local model arriving in
-                // Settings must bring the whole app to life, not just flip a badge.
-                // engine.start() is reentrant; hud.show() is idempotent.
-                activateEngine()
-                // Fires only on a SUCCESSFUL save. Dictations parked behind a
-                // rejected key or missing model retry now — that is the promise
-                // the queue made.
-                // Local downloads also publish "apiKey". They cannot lift a
-                // cloud account hold, nor can a save for another service.
-                let selected = SettingsStore().selectedProvider
-                let replaced = account != nil && selected?.keychainAccount?.rawValue == account
-                let trigger: RetryQueue.DrainTrigger = replaced || (key == "microsoftResourceReady" && selected == .microsoft)
-                    ? .apiKeyChanged : .transcriptionConfigChanged
-                Task {
-                    guard SettingsStore().selectedProvider == selected else { return }
-                    await retryQueue?.drain(trigger: trigger)
-                }
-            } else {
-                // Through the one writer, never around it: painting the gap
-                // directly left refreshStatus's cache believing "Ready" was
-                // still on screen, so saving a key again was deduped and the
-                // menu stayed on "Add your Gemini API key" for good.
-                refreshStatus()
-            }
-        case "appleSpeechLocale", "appleSpeechInstalled":
-            if keyProblem == .modelAccess {
-                keyProblem = nil
-            }
-            if SettingsStore().hasTranscriptionKey {
-                activateEngine()
-            } else {
-                refreshStatus()
-            }
-            Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
-        case "microsoftResource":
+        }
+        guard reaction.concernsService else { return }
+        if serviceReady, onboardingWindow == nil {
+            // Covers the "I'll add it later" onboarding path, where the
+            // engine was never started: a key or local model arriving in
+            // Settings must bring the whole app to life, not just flip a badge.
+            // While setup is open its own screens decide when the key starts.
+            activateEngine()
+        } else {
+            // Through the one writer, never around it: painting the gap
+            // directly left refreshStatus's cache believing "Ready" was
+            // still on screen, so saving a key again was deduped and the
+            // menu stayed on "Add your Gemini API key" for good.
             refreshStatus()
-        case "endpointOverride", "transcribeModelOverride",
-             _ where key?.hasPrefix("modelOverride.") == true:
-            // The only thing that can rescue rows that failed "model": the user
-            // changed the model, endpoint or transport. (Advanced commits these
-            // on Return/Apply, never per keystroke.)
-            // That is the fix a model-access icon pointed at — same rule as a
-            // new key clearing an auth one. A config that is still wrong
-            // raises it again on the next dictation or drain.
-            if keyProblem == .modelAccess {
-                keyProblem = nil
-                refreshStatus()
-            }
-            Task { await retryQueue?.drain(trigger: .transcriptionConfigChanged) }
-        default:
-            break
+        }
+        // Dictations parked behind a rejected key or missing model retry
+        // now — that is the promise the queue made.
+        guard let trigger = reaction.drain else { return }
+        let fixed = SettingsStore.chosenProvider()
+        Task {
+            guard SettingsStore.chosenProvider() == fixed else { return }
+            await retryQueue?.drain(trigger: trigger)
         }
     }
 
     // MARK: - History, recovery, retry queue
 
     private func startHistoryServices() {
-        guard let historyStore else {
-            Log.history.error("HistoryStore unavailable — history features disabled")
-            return
-        }
-        coordinator.onSessionDiscard = { id in
-            historyStore.delete(id: id.uuidString, removeFolder: false)
-        }
-        coordinator.onSessionUpdate = { meta, folder in
-            historyStore.upsert(meta: meta, folder: folder)
-            // "Never keep audio": purge the moment a transcript exists (audit #2).
-            // Same helper the retry drain and crash recovery use.
-            RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder)
+        coordinator.onSessionUpdate = { [historyStore] meta, folder in
+            HistoryStore.indexAndPurge(meta: meta, folder: folder, store: historyStore)
         }
         coordinator.onWordsMissing = { [weak self] why in
             // Queued, never shown now: the state is already terminal but the
@@ -614,12 +593,30 @@ final class DictationController {
             pendingWarnings.append(message)
         }
 
-        let scanner = RecoveryScanner(store: historyStore, transcription: transcriptionService)
+        // The data folder already has an exclusive owner. Reclaim stale
+        // encodes even when the History index cannot open.
+        Task.detached(priority: .utility) { [historyStore] in
+            if historyStore == nil { HistoryStore.finishDiscardCleanup() }
+            RetentionPolicy().purgeExpiredAudio(cleanOrphans: true)
+        }
+        guard let historyStore else {
+            Log.history.error("HistoryStore unavailable — history features disabled")
+            return
+        }
+        coordinator.onSessionDiscard = { id in
+            historyStore.delete(id: id.uuidString, removeFolder: false)
+        }
+        let scanner = RecoveryScanner(
+            store: historyStore, transcription: transcriptionService, currentProvider: SettingsStore.chosenProvider
+        )
+        scanner.canStartRequest = { [weak self] in self?.coordinator.canStartWork == true }
         scanner.onRecovered = { [weak self] message in
             self?.showBackgroundNotice(message, for: 4.0, sound: .success)
         }
 
-        let queue = RetryQueue(store: historyStore, transcription: transcriptionService)
+        let queue = RetryQueue(
+            store: historyStore, transcription: transcriptionService, currentProvider: SettingsStore.chosenProvider
+        )
         queue.activeSessionFolder = { [weak self] in self?.coordinator.activeSessionFolder }
         queue.onDrained = { [weak self] count in
             let message = count == 1
@@ -627,41 +624,39 @@ final class DictationController {
                 : "\(count) queued dictations are ready — they're in History"
             self?.showBackgroundNotice(message, for: 4.0, sound: .success)
         }
-        queue.onTranscriptionSucceeded = { [weak self] in
-            // A drained or retried row came back with words: whatever the
-            // attention icon was holding against the key or model is fixed.
-            guard let self, self.keyProblem != nil else { return }
-            self.keyProblem = nil
+        queue.onServiceReply = { [weak self] request, reply in
+            guard let self, self.recordServiceReply(reply, for: request) else { return }
             self.refreshStatus()
         }
-        queue.onDrainBlocked = { [weak self] error in
+        scanner.onServiceReply = queue.onServiceReply
+        queue.mayRetryAutomatically = { [weak self] provider in
+            guard let self else { return false }
+            return self.services.permitsAutomaticRetry(for: provider, held: self.keyProblem)
+        }
+        queue.onDrainBlocked = { [weak self] request, error in
+            guard let self, self.services.isCurrent(request) else { return }
+            let name = request.provider.displayName
             let message: String
             switch error {
             case .openRouterLimit(let budget, _):
                 message = budget.guidance + ", then retry in History."
             case .accountAction:
-                message = "Check your account access or credit balance, then retry in History."
+                message = "Check your \(name) account access or credit balance, then retry in History."
             case .auth:
-                message = "Queued dictations are waiting — fix your API key in Settings → Transcription"
+                message = "Check your \(name) API key in Settings → Transcription."
             case .modelUnavailable:
-                message = "Queued dictations can't reach the transcription model — check Settings → \(SettingsStore().transcriptionProvider == .gemini ? "Advanced" : "Transcription")"
+                message = MenuBarStatus.modelRefusedLine(for: request.provider)
             default:
-                message = "Daily quota reached — queued dictations will retry tomorrow"
+                message = "Daily quota reached for \(name). Try again after it resets."
             }
-            self?.showBackgroundNotice(message, for: 5.0, sound: nil)
+            self.showBackgroundNotice(message, for: 5.0, sound: nil, request: request)
         }
         retryQueue = queue
         coordinator.retryQueue = queue
 
-        // Both walk EVERY recording folder and read every meta.json. On the main
-        // actor that grows without bound as history grows — and the hotkey is
-        // already armed, so a key press would queue behind it.
         Task {
             await scanner.scanAndRecover()
-            queue.start()
-            Task.detached(priority: .utility) {
-                RetentionPolicy().purgeExpiredAudio()
-            }
+            await queue.start(excluding: scanner.deferredProvider)
         }
     }
 
@@ -683,28 +678,34 @@ final class DictationController {
             mainWindow = MainWindowController(
                 store: historyStore,
                 onRetry: { [weak self] record in
-                    guard let selection = DictationContext.manualRetrySelection() else {
+                    guard let selection = DictationContext.chosenRetrySelection() else {
                         self?.showNotice("Choose a service in Settings → Transcription", for: 4.0, sound: nil)
                         return
                     }
                     Task { @MainActor [weak self] in
                         guard let self, let queue = self.retryQueue else { return }
-                        if let notice = Self.retryNotice(for: await queue.retrySingle(record, selection: selection)) {
+                        let outcome = await queue.retrySingle(record, selection: selection)
+                        if let notice = Self.retryNotice(for: outcome, provider: selection.provider) {
                             self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
                         }
                     }
                 },
                 onCorrect: { [weak self] record, original, text in
-                    guard let self else { return false }
-                    guard self.historyStore?.updateTranscript(of: record, to: text) == true else {
-                        self.showNotice("Couldn't save that fix — the original text is unchanged", for: 3.0, sound: nil)
-                        return false
+                    guard let self, let store = self.historyStore else { return .unavailable }
+                    let result = store.saveCorrection(of: record, to: text)
+                    switch result {
+                    case .saved:
+                        if original != text, let learned = self.learning.learnFromFix(original: original, corrected: text) {
+                            self.showLearned(learned)
+                        }
+                    case .conflict, .unchanged:
+                        break
+                    case .unavailable, .writeFailed:
+                        self.showNotice("Couldn't save that fix. Your draft is still open.", for: 3.0, sound: nil)
                     }
-                    if let learned = self.learning.learnFromFix(original: original, corrected: text) {
-                        self.showLearned(learned)
-                    }
-                    return true
+                    return result
                 },
+                activeSessionFolder: { [weak self] in self?.coordinator.activeSessionFolder },
                 onDeleteAllHistory: { [weak self] in
                     guard let self else { return }
                     let active = self.coordinator.activeSessionFolder
@@ -724,18 +725,26 @@ final class DictationController {
         mainWindow?.show(section: section)
     }
 
-    private static func retryNotice(for outcome: RetryQueue.RetryOutcome) -> (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)? {
+    private static func retryNotice(
+        for outcome: RetryQueue.RetryOutcome, provider: SettingsStore.TranscriptionProvider?
+    ) -> (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)? {
+        let withService = provider.map { " with \($0.displayName)" } ?? ""
         switch outcome {
-        case .recovered: return ("Transcribed again — the new text is in History", 3.0, .success)
-        case .recoveredPartly: return ("Transcribed again — some words may still be missing", 4.0, nil)
-        case .waitingForOriginalService: return ("Retry failed. The original service and retry settings are unchanged.", 5.0, nil)
+        case .recovered: return ("Transcribed again\(withService) — the new text is in History", 3.0, .success)
+        case .recoveredPartly: return ("Transcribed again\(withService) — some words may still be missing", 4.0, nil)
+        case .waitingForOriginalService: return ("Retry\(withService) failed. The original service and retry settings are unchanged.", 5.0, nil)
+        case .manualRetryRequired:
+            let source = provider.map { "\($0.displayName) · " } ?? ""
+            return (source + "Retry failed. Try again in History.", 4.0, nil)
+        case .detailsUnavailable: return ("Recording details unavailable. Try again in History.", 4.0, nil)
         case .queuedForNetwork: return ("Still offline — will retry automatically when you're back", 4.0, nil)
         case .offline: return ("You're offline — try again when you're back. Your text is unchanged", 4.0, nil)
         case .busy: return ("Already retrying your queued dictations…", 2.5, nil)
+        case .localBusy: return ("Local model busy — try again in History", 4.0, nil)
         case .inFlight: return ("Still finishing this one — try again in a moment", 2.5, nil)
-        case .failed: return ("Retry didn't work — the row has the details", 3.0, nil)
+        case .failed: return ("Retry\(withService) didn't work — the row has the details", 3.0, nil)
         case .saveFailed: return ("Couldn't save the retry. Recording kept in History.", 3.0, nil)
-        case .failedKeptText: return ("Retry didn't work — your original text is unchanged", 3.0, nil)
+        case .failedKeptText: return ("Retry\(withService) didn't work — your original text is unchanged", 3.0, nil)
         case .keptCorrection: return ("Kept your fix — the retry finished after you edited it", 3.0, nil)
         case .audioGone(let hasText):
             return (hasText
@@ -795,8 +804,10 @@ final class DictationController {
     }
 
     func pasteLastTranscript() {
+        guard coordinator.canStartWork else { return }
+        let generation = coordinator.deliveryGeneration
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, generation == coordinator.deliveryGeneration else { return }
             let result = await coordinator.pasteLast(in: Self.frontmostContext())
             // A recording may have started while the paste was waiting. Keep Stop visible.
             guard coordinator.state.isAtRest else { return }
@@ -824,10 +835,21 @@ final class DictationController {
 
     private func bind() {
         coordinator.onFirstAudio = { [weak self] in self?.microphoneIsHearing() }
+        coordinator.onInserted = { [weak self] text in
+            let app = NSWorkspace.shared.frontmostApplication
+            self?.learning.didInsert(text, targetPID: app?.processIdentifier, bundleID: app?.bundleIdentifier)
+        }
+        coordinator.onServiceReply = { [weak self] request, reply in
+            _ = self?.recordServiceReply(reply, for: request)
+        }
+        // Published emits during willSet. Capture the provider before
+        // receive(on:) delays display and the session retires (Apple
+        // Combine Published and receive(on:options:), 2026-12-31).
         coordinator.$state
+            .map { [weak coordinator] in ($0, coordinator?.activeProvider) }
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
-                self?.transition(to: state)
+            .sink { [weak self] state, provider in
+                self?.transition(to: state, provider: provider)
             }
             .store(in: &cancellables)
 
@@ -887,20 +909,16 @@ final class DictationController {
         correctionHoldUntil = ContinuousClock.now
     }
 
-    private func transition(to state: DictationState) {
+    private func transition(to state: DictationState, provider: SettingsStore.TranscriptionProvider? = nil) {
         defer { previousState = state }
+        // The launch replay can trail a notice from recovery or History.
+        if state == .idle, !pillIsResting {
+            refreshStatus(for: state)
+            return
+        }
         dismissTask?.cancel()
 
-        // Key/permission problems persist beyond the toast — the menu bar icon
-        // carries the attention state until resolved (audit L12).
-        switch state {
-        case .failed(let failure) where failure == .auth || failure == .modelAccess:
-            keyProblem = failure
-        case .done(.inserted), .done(.copiedToClipboard), .done(.awaitingChip), .done(.heldForSecureField):
-            keyProblem = nil // the key demonstrably works
-        default:
-            break
-        }
+        if state.isTerminal { resumeSetupAtRest() }
         refreshStatus(for: state)
         if state.isTerminal { warmEngines.prewarmNext() }
 
@@ -930,7 +948,7 @@ final class DictationController {
             ParakeetModel.prewarmIfSelected()
             TranscribeNative.prewarmIfSelected()
             TinyASRRuntime.prewarmIfSelected()
-            waitingForMicrophone = FirstBufferWatchdog.cueWaitsForAudio()
+            waitingForMicrophone = coordinator.cueWaitsForAudio
             if !waitingForMicrophone { earcons.play(.start) }
             hud.repositionToActiveScreen()
             setPill(listeningPill(locked: false))
@@ -954,10 +972,6 @@ final class DictationController {
 
         case .done(let outcome):
             clearSlowTimer()
-            if outcome == .inserted, let text = coordinator.lastResult {
-                let app = NSWorkspace.shared.frontmostApplication
-                learning.didInsert(text, targetPID: app?.processIdentifier, bundleID: app?.bundleIdentifier)
-            }
             // A new recording can cancel the success animation. Never put
             // delivery instructions behind that cancellable delay.
             let remaining = ContinuousClock.now.duration(to: correctionHoldUntil)
@@ -988,7 +1002,7 @@ final class DictationController {
             clearSlowTimer()
             stopElapsedTimer()
             earcons.play(.error)
-            showError(Self.copy(for: failure))
+            showError(Self.copy(for: failure, provider: provider))
         }
     }
 
@@ -996,8 +1010,7 @@ final class DictationController {
         switch outcome {
         case .inserted:
             earcons.play(.success)
-            let words = coordinator.lastResult.map { $0.split(separator: " ").count }
-            setPill(.success(words: words))
+            setPill(.success(words: coordinator.insertedWordCount))
             dismissAfter(0.7)
         case .copiedToClipboard:
             earcons.play(.success)
@@ -1016,9 +1029,9 @@ final class DictationController {
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
                 showNotice("Microphone access is off — re-enable it in System Settings → Privacy & Security", for: 5.0, sound: nil)
                 refreshStatus() // attention icon + the menu's "Open Microphone Settings…"
+            } else if coordinator.lastSilenceReason == .disputed {
+                showNotice("Couldn’t confirm speech — retry the recording in History", for: 4.0, sound: nil)
             } else if coordinator.lastSilenceReason == .tooNoisy {
-                // A loud room with nothing above it. The recording is kept, so say
-                // where it went — this is the one no-speech case with a Retry.
                 showNotice("Too noisy to make out speech — saved to History", for: 4.0, sound: nil)
             } else if consecutiveSilentSessions >= 2 {
                 // Twice in a row is a muted/zero-volume mic, not a quiet user.
@@ -1038,16 +1051,22 @@ final class DictationController {
 
     // MARK: - Pill helpers
 
+    private func refreshRestingPill() {
+        if pillIsResting { setPill(.idleDot) }
+    }
+
     private func setPill(_ state: PillState) {
         // "Only while dictating" preference: the resting dot becomes nothing.
         if case .notice(let message, _) = state, coordinator.state == .recording(locked: true) {
             // Coaching and headset startup can overlap a hands-free session.
             hud.model.state = .notice(message, locked: true)
-        } else if case .idleDot = state, !SettingsStore().showIdleIndicator {
+        } else if case .idleDot = state,
+                  !HotkeySessionSync.showsIdleDot(shortcutActive: engineActive, enabled: SettingsStore().showIdleIndicator) {
             hud.model.state = .hidden
         } else {
             hud.model.state = state
         }
+        hud.setVisible(hud.model.state != .hidden)
         if case .processing = state {} else {
             hud.model.slow = false
         }
@@ -1056,7 +1075,7 @@ final class DictationController {
     // Keep one of each missing-words warning in arrival order. A background
     // completion or another quick dictation must not erase the first warning.
     private var pendingWarnings: [String] = []
-    private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
+    private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?, request: ServiceRequest?)?
     private var pendingLearned: EditLearningCoordinator.Learned?
     /// The batch targeted by Undo on the visible toast.
     private var shownLearned: EditLearningCoordinator.Learned?
@@ -1069,12 +1088,12 @@ final class DictationController {
         let key = "shouldAnnounceSmartRestored"
         guard UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.removeObject(forKey: key)
-        // Queued so bind()'s initial .idle replay drains it rather than stomping it.
-        pendingNotice = ("Smart transcription is back on — the model does the formatting itself now.", 5.0, nil)
+        showBackgroundNotice("Smart transcription is back on — the model does the formatting itself now.", for: 5.0, sound: nil)
     }
 
-    private func showBackgroundNotice(_ message: String, for seconds: TimeInterval, sound: EarconPlayer.Earcon?) {
-        pendingNotice = (message, seconds, sound)
+    private func showBackgroundNotice(_ message: String, for seconds: TimeInterval, sound: EarconPlayer.Earcon?,
+                                      request: ServiceRequest? = nil) {
+        pendingNotice = (message, seconds, sound, request)
         drainDeferredPill()
     }
 
@@ -1095,6 +1114,7 @@ final class DictationController {
             dismissAfter(JotMotion.Dwell.learnedToast)
         } else if let notice = pendingNotice {
             pendingNotice = nil
+            if let request = notice.request, !services.isCurrent(request) { return }
             showNotice(notice.message, for: notice.seconds, sound: notice.sound)
         }
     }
@@ -1212,29 +1232,30 @@ final class DictationController {
 
     // MARK: - Copy
 
-    private static func copy(for failure: DictationFailure) -> String {
+    private static func copy(for failure: DictationFailure, provider: SettingsStore.TranscriptionProvider?) -> String {
         let settings = SettingsStore()
-        let name = settings.transcriptionProvider.displayName
+        let provider = provider ?? settings.transcriptionProvider
+        let name = provider.displayName
         switch failure {
         case .network: return "Couldn't reach \(name) — saved to History"
         case .localModel: return "\(name) couldn't transcribe that — saved to History"
         case .auth:
-            return !settings.hasTranscriptionKey
+            return !settings.isProviderReady(provider)
                 ? "Add your \(name) API key in Settings — recording saved to History"
-                : "API key isn't working — saved to History"
-        case .modelAccess: return "\(MenuBarStatus.modelRefusedLine). Saved to History"
+                : "Your \(name) API key isn't working — saved to History"
+        case .modelAccess: return "\(MenuBarStatus.modelRefusedLine(for: provider)). Saved to History"
         case .badRequest: return "\(name) rejected the request — saved to History"
         case .rateLimited: return "Rate limited — recording saved to History"
         case .noMicrophone: return "No microphone found — connect one to dictate"
         case .quotaExhausted:
-            return settings.transcriptionProvider == .gemini
+            return provider == .gemini
                 ? "Check Gemini billing, account access and quota — saved to History"
                 : "Out of quota or credit on your \(name) key — saved to History"
         case .timeout: return "Timed out — saved to History"
         case .validation:
             // A local model has one fixed set of languages and answers anything
             // else with nothing. Retrying it says the same thing again.
-            return settings.transcriptionProvider.isOnDevice
+            return provider.isOnDevice
                 ? "\(name) found no words — it may not know this language. Saved to History"
                 : "Couldn't transcribe — saved to History"
         case .safetyBlocked: return "The API declined this one — saved to History"

@@ -46,6 +46,10 @@ public enum SetupGap: Equatable, Sendable {
                 return "Choose a service in Settings → Transcription"
             }
             switch provider {
+            case .openRouter where provider.modelProblem != nil && KeychainStore.hasKey(.openRouter):
+                return "Choose another \(provider.displayName) model in Settings → Transcription"
+            case .microsoft where KeychainStore.hasKey(.microsoft):
+                return "Check your Azure resource in Settings → Transcription"
             case .parakeet:
                 return "Download the \(provider.displayName) model in Settings → Transcription"
             case .appleSpeech:
@@ -74,6 +78,9 @@ public enum SetupGap: Equatable, Sendable {
             switch provider {
             case .appleSpeech: return "Choose a Language…"
             case let local where local.isOnDevice: return "Download Model…"
+            case .openRouter where provider.modelProblem != nil && KeychainStore.hasKey(.openRouter):
+                return "Choose a Model…"
+            case .microsoft where KeychainStore.hasKey(.microsoft): return "Check Azure Resource…"
             default: return "Add API Key…"
             }
         }
@@ -118,8 +125,9 @@ public struct MenuBarStatus: Equatable, Sendable {
     /// `.modelAccess`, said without guessing which setting caused it.
     /// Gemini's model and endpoint overrides are in Advanced; every other
     /// service's model and region live in Transcription.
-    public static var modelRefusedLine: String {
-        let provider = SettingsStore().transcriptionProvider
+    public static var modelRefusedLine: String { modelRefusedLine(for: SettingsStore().transcriptionProvider) }
+
+    public static func modelRefusedLine(for provider: SettingsStore.TranscriptionProvider) -> String {
         let page = provider == .gemini ? "Advanced" : "Transcription"
         return "\(provider.displayName) refused the transcription model — check Settings → \(page)"
     }
@@ -144,14 +152,14 @@ public struct MenuBarStatus: Equatable, Sendable {
         case .finalizing, .transcribing, .inserting:
             return MenuBarStatus(icon: .processing, line: "Transcribing…", canStop: false, gap: gap)
         case .idle, .done, .cancelled, .failed:
-            if let gap {
-                return MenuBarStatus(icon: gap == .accessibilitySomeApps ? .idle : .attention, line: gap.message, canStop: false, gap: gap)
+            if let gap, gap != .accessibilitySomeApps {
+                return MenuBarStatus(icon: .attention, line: gap.message, canStop: false, gap: gap)
             }
             switch keyProblem {
             case .auth:
                 return MenuBarStatus(
                     icon: .attention, line: "API key isn't working — check Settings → Transcription",
-                    canStop: false, gap: nil
+                    canStop: false, gap: gap
                 )
             case .modelAccess:
                 // Not "your key": the 403/404 behind this is as often the
@@ -159,11 +167,11 @@ public struct MenuBarStatus: Equatable, Sendable {
                 // itself — all of which live in Advanced.
                 return MenuBarStatus(
                     icon: .attention, line: Self.modelRefusedLine,
-                    canStop: false, gap: nil
+                    canStop: false, gap: gap
                 )
             default:
                 return MenuBarStatus(
-                    icon: .idle, line: "Ready — hold \(keyName) to dictate", canStop: false, gap: nil
+                    icon: .idle, line: gap?.message ?? "Ready — hold \(keyName) to dictate", canStop: false, gap: gap
                 )
             }
         }

@@ -157,7 +157,18 @@ final class RepasteVerificationTests: RetryFixture {
             try Data(repeating: 1, count: 32_000).write(to: FileLayout.audioCAF(in: folder))
             insert.during = {
                 switch action {
-                case "insideEdit": XCTAssertTrue(db.updateTranscript(of: original, to: "fix"))
+                case "insideEdit":
+                    // The key-down snapshot predates the answer shown in
+                    // History. Only the displayed version may be corrected.
+                    guard case .conflict(let current) = db.saveCorrection(of: original, to: "fix"),
+                          let shown = db.records().first(where: { $0.id == original.id }) else {
+                        return XCTFail("Expected a visible answer and a stale key-down snapshot: \(line)")
+                    }
+                    XCTAssertTrue(current.sameTranscript(as: shown), line)
+                    XCTAssertEqual(shown.displayText, "clean", line)
+                    XCTAssertEqual(shown.rawTranscript, "raw", line)
+                    XCTAssertEqual(shown.isPartial, partial, line)
+                    XCTAssertTrue(db.updateTranscript(of: shown, to: "fix"), line)
                 case "insideDelete": XCTAssertTrue(db.delete(id: original.id, removeFolder: true))
                 case "insideClear":
                     XCTAssertTrue(db.deleteAll(removeFolders: true, sparing: c.activeSessionFolder))
@@ -197,6 +208,12 @@ final class RepasteVerificationTests: RetryFixture {
             db.reindex()
             if action != "next" {
                 XCTAssertEqual(try db.record(id: original.id)?.displayText ?? "-", fields[3], line)
+            }
+            if action == "insideEdit" {
+                let corrected = try XCTUnwrap(db.record(id: original.id))
+                XCTAssertEqual(corrected.rawTranscript, "raw", line)
+                XCTAssertEqual(corrected.isPartial, partial, line)
+                XCTAssertNotNil(corrected.correctionID, line)
             }
             let chosen = c.lastResult ?? "-"
             let sent = try XCTUnwrap(calls.first { $0[0] == chosen && $0[1] == "inserted" })

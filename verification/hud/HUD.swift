@@ -42,7 +42,6 @@ final class EditLearningCoordinator {
     private var dictionary: EditLearningCoordinator { self }
     private var evidence: EditLearningCoordinator { self }
     func dictationWillBegin() {}
-    func didInsert(_ text: String, targetPID: pid_t?, bundleID: String?) {}
     var stored: [DictionaryEntry] = []
     func entries() -> [DictionaryEntry] { stored }
     func undoLearned(id: UUID, evidence: EditLearningCoordinator) -> Bool { removed.insert(id).inserted }
@@ -85,10 +84,18 @@ final class HUD {
     var model = PillModel()
     private var hud: HUD { self }
     private var coordinator: HUD { self }
-    private var queue: HUD { self }
+    private final class Queue {
+        var onDrained: ((Int) -> Void)?
+        var onDrainBlocked: ((ServiceRequest, TranscriptionError) -> Void)?
+        var onServiceReply: ((ServiceRequest, ServiceReply) -> Void)?
+        var mayRetryAutomatically: (SettingsStore.Provider) -> Bool = { _ in true }
+    }
+    private let queue = Queue()
     enum Missing { case modelStoppedEarly, microphoneDroppedOut }
     var onWordsMissing: ((Missing) -> Void)?
-    var onDrained: ((Int) -> Void)?
+    var onDrained: ((Int) -> Void)? { queue.onDrained }
+    var onServiceReply: ((ServiceRequest, ServiceReply) -> Void)?
+    let services = ServiceMonitor()
     private var warmEngines: HUD { self }
     var previousState = DictationState.idle
     var state = DictationState.idle
@@ -98,20 +105,28 @@ final class HUD {
     var keyProblem: DictationFailure?
     var pendingLearned: Learned?, shownLearned: Learned?
     var pendingWarnings: [String] = []
-    var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
-    var lastResult: String? = "two words"
+    var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?, request: ServiceRequest?)?
+    var insertedWordCount: Int? = 2
     var consecutiveSilentSessions = 0
     var queuedForSleep = false
     var lastSilenceReason = SilenceReason.noSpeech
     var sessionStartedAt: ContinuousClock.Instant?
     var correctionHoldUntil = Clock.instant
     var elapsedTask: Alarm?, dismissTask: Alarm?, slowTask: Alarm?, correctionDeferral: Alarm?
+    struct Backoff {}
+    var shortcutBackoff = Backoff()
+    var engineActive = true
+    var engine: HUD { self }
+    func stop() { engineActive = false }
+    var panelVisible = false
+    func setVisible(_ visible: Bool) { panelVisible = visible }
     func repositionToActiveScreen() {}
     var lastGap: SetupGap?
     var lastMenuBarStatus: MenuBarStatus?
     var onMenuBarStatus: ((MenuBarStatus) -> Void)?
     func currentSetupGap() -> SetupGap? { lastGap }
     func watchPermissionsIfNeeded() {}
+    func resumeSetupAtRest() {}
     func prewarmNext() {}
     func startHandsFree() { handle(.hotkeyBegin); handle(.engineStarted); handle(.lockIn) }
     func handle(_ event: DictationEvent) {
@@ -381,6 +396,7 @@ final class HUD {
             precondition(pair.count == 7)
             let p = HUD()
             p.bind()
+            p.transition(to: .idle)
             var matches = true
             for (index, event) in pair[0].enumerated() {
                 if index == pair[0].count - 1 { matches = p.matches(pair[1], pair[2], pair[3]) }
@@ -432,12 +448,74 @@ final class HUD {
         check("state and controls on model edges", lost, of: count)
     }
 
+    static func feedbackWithoutShortcut() {
+        var missed = 0, count = 0
+        for enabled in [false, true] {
+            let p = HUD()
+            p.engineActive = false
+            p.idleEnabled = enabled
+            p.bind()
+            func expect(_ frame: PillState) {
+                if p.model.state != frame || p.panelVisible != (frame != .hidden) { missed += 1 }
+                count += 1
+            }
+            expect(.hidden)
+            p.transition(to: .idle)
+            expect(.hidden)
+            if let notice = retryNotice(for: .saveFailed, provider: .gemini) {
+                p.showNotice(notice.message, for: notice.seconds, sound: notice.sound)
+                expect(.notice(notice.message))
+                p.dismissTask?.fire()
+                expect(.hidden)
+            } else { missed += 1 }
+            p.showError("Failed")
+            expect(.error("Failed"))
+            p.dismissTask?.fire()
+            expect(.hidden)
+            p.send("L")
+            expect(.learned(term: "Example", more: 0))
+            _ = p.draw()
+            if Observed.undo == nil { missed += 1 }
+            p.dismissTask?.fire()
+            expect(.hidden)
+            p.showBackgroundNotice("Recovered", for: 3, sound: nil)
+            expect(.notice("Recovered"))
+            p.transition(to: .idle)
+            expect(.notice("Recovered"))
+            p.engineActive = true
+            p.refreshStatus()
+            expect(.notice("Recovered"))
+            p.lastGap = .microphone
+            p.refreshStatus()
+            expect(.notice("Recovered"))
+            p.idleEnabled.toggle()
+            p.refreshRestingPill()
+            expect(.notice("Recovered"))
+            p.dismissTask?.fire()
+            expect(.hidden)
+            p.engineActive = true
+            p.lastGap = nil
+            p.idleEnabled = enabled
+            p.refreshStatus()
+            expect(enabled ? .idleDot : .hidden)
+            p.startHandsFree()
+            p.showNotice("Device changed", for: 3, sound: nil)
+            expect(.notice("Device changed", locked: true))
+            _ = p.draw()
+            if Observed.stop == nil { missed += 1 }
+            Observed.stop?()
+            expect(.processing)
+        }
+        check("feedback without shortcut, later Stop", missed, of: count)
+    }
+
     static func main() {
         if CommandLine.arguments.contains("--notices") {
             notices()
             if failures > 0 { exit(1) }
             return
         }
+        feedbackWithoutShortcut()
         receipts()
         edges()
         Placement.check()

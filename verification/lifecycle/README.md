@@ -6,8 +6,8 @@ Run Swift suites serially. The Dictionary fixtures share the test host’s
 preferences. All audio, network replies, key events and sleep notifications
 are scripted. Clipboard tests use fake or private pasteboards.
 
-The [checker](check_lean.py) builds fresh modules, audits 76 named theorems
-and reduces 2,904 distinct concrete equalities. These extend the 193
+The [checker](check_lean.py) builds fresh modules, audits 84 named theorems
+and reduces 2,948 distinct concrete equalities. These extend the 207
 [session](../session/README.md), [pill](../hud/README.md),
 [dictation](../dictation/README.md) and [reliability](../reliability/README.md)
 theorems. Multiple Swift cases can correspond to the same abstract execution.
@@ -18,8 +18,8 @@ The model, event translation and replay assumptions matter more than the count.
 | Module | Theorems | What the checks cover |
 | --- | ---: | --- |
 | [Gesture](Gesture.lean) | 12 | Start and lock boundaries, early modifier chords, Escape, stale end and reset notices, and timer ownership over arbitrary input histories. The same press can arm multiple timers. An old callback cannot expire a later window. |
-| [Interruption](Interruption.lean) | 10 | Once sleep or termination interrupts capture or finalization, later stop, wake, retry and answer events cannot lead to foreground insertion. The stop callback commutes with an early wake for a sleep-interrupted session. Recovered rows remain settled. |
-| [Clipboard](Clipboard.lean) | 13 | Revision ownership, filtered snapshots, rapid overlapping pastes and delayed failures. A superseded failure cannot copy over a newer paste. A restore cannot reintroduce a concealed item. |
+| [Interruption](Interruption.lean) | 15 | Once sleep or termination interrupts capture, finalization or transcription, later stop, wake, retry and answer events cannot lead to foreground insertion. The stop callback commutes with an early wake for a sleep-interrupted session. Recovered rows remain settled. |
+| [Clipboard](Clipboard.lean) | 16 | Marker and revision ownership, filtered snapshots, rapid overlapping pastes and delayed failures. A superseded failure cannot copy over a newer paste. A restore cannot reintroduce a concealed item. |
 | [Continuation](Continuation.lean) | 10 | The inline wait needs positive time remaining on wake. Continuations spend a single monotonic budget, preserve opaque tokens and retain earlier words through later failures. Cancellation can discard partial words. |
 | [Hints](Hints.lean) | 12 | Vocabulary and language fallback order, distinct request profiles, suppression only after a Dictionary attempt and a successful bare request, and the per-stage attempt bound. Authentication failures, unsupported media and daily quota do not advance to another hint profile. |
 | [Turn](Turn.lean) | 14 | Preview erasure, authoritative final order, SMART replacement and clear, independent end-send and reply completion, failure precedence and ordered packet delivery. Includes an explicit late-final counterexample. |
@@ -39,9 +39,14 @@ uses 160 sequences of sleep, wake, release and termination while a stop
 callback is pending. It checks stop counts, local audio, History-only
 delivery, repeated wakes and refusal of new recording during shutdown.
 The [sleep probe](../sleep/README.md) separately checks observer wiring
-and held and locked recording. A real suspended OS, a request already in
-progress when sleep arrives and an insertion already underway are outside
-the interruption theorem.
+and held and locked recording. The [additional replays](../../macos/JotCore/Tests/JotCoreTests/SleepVerificationTests.swift)
+gate a reply, an Accessibility result and a clipboard promise. A reply
+after an interruption becomes a History-only result. A pending desktop
+step needs current permission and a known field cannot change or disappear.
+A refusal restores the original clipboard immediately only while the
+revision and marker match. An already posted keystroke, the exact OS
+sleep boundary and a target change that the OS never reports are outside
+these checks.
 
 [ClipboardVerificationTests](../../macos/JotCore/Tests/JotCoreTests/ClipboardVerificationTests.swift)
 replay 232 serial traces, 48 overlapping orders and 16 failed-post

@@ -7,14 +7,14 @@ The [findings and evidence](README.md) give the bounds of each check.
 
 ## Application targets
 
-The working tree reviewed on 2026-12-30 contains 300 Swift, C# and XAML
+The working tree reviewed on 2026-12-31 contains 306 Swift, C# and XAML
 source files across the following roots. The counts include local changes
 and exclude tests, generated output, package manifests and build scripts.
 They measure the inventory only. Recount after adding or removing sources.
 
 | Source root | Files | Boundary of current execution |
 | --- | ---: | --- |
-| [Mac core](../macos/JotCore/Sources) | 101 | XCTest in the shipping Swift package, including scripted dictations, temporary History stores and exclusive open across data-folder migration |
+| [Mac core](../macos/JotCore/Sources) | 107 | XCTest in the shipping Swift package, including scripted dictations, temporary History stores and exclusive open across data-folder migration |
 | [Mac app](../macos/App/Sources) | 26 | Debug build, [Dictionary actions and session receipts](dictation/README.md), [preference bindings and login approval](preferences/README.md), [Paste Last and Copy](repaste/README.md), isolated updater, [setup and Finder reopen](startup/README.md), optional shortcut wiring and [launch probes](ownership/README.md), compiled [sleep observer task](sleep/README.md), [History labels](history/README.md), [detail sheet save state](deletion/README.md), [offscreen playback controls and silent decoders](playback/README.md), [pill decisions](presentation/README.md) and [offscreen SwiftUI rendering](hud/README.md). OS permissions, displays and device events are simulated. |
 | [Windows Core](../windows/src/WhisperJot.Core) | 107 | .NET 10 tests on macOS, including a simulated UI dispatcher, temporary History stores, [request destinations and split uploads](transcription/README.md), [local text cleanup](text/README.md) and [separate folder-lock processes](ownership/README.md) |
 | [Windows platform](../windows/src/WhisperJot.Platform.Windows) | 24 | Portable build. The [live settings subscriber and Credential Manager read failure handler](preferences/README.md), [startup and recovery loop](reopen/README.md), [packet pump](mixing/README.md#windows-packet-flags), [capture](capture/README.md), [workstation](sleep/README.md), [runtime](runtime/README.md) and [typing and clipboard](typing/README.md) probes compile selected production methods without COM, native hooks, model loading or keyboard output. |
@@ -32,6 +32,31 @@ checks Installer’s selection, destination, upgrade mode, identity and version
 guards, quit request, platform requirements, payload signature and ticket.
 These run separately from the whole-app suite. Real installation, quitting
 a running copy and granting permissions on each supported OS remain manual.
+
+## Mac 0.4 additions
+
+The [release audit](../docs/design/macos-0.4/README.md) ties the
+findings to the affected surfaces. Six more Core sources own History
+actions, credential saves, service readiness, practice sessions, local
+decoder scheduling and Parakeet window coverage.
+
+- [Setup and shortcut ownership](startup/README.md) covers late grants,
+  meter closure, accepted practice IDs and stale attempts. [HUD probes](hud/README.md)
+  check inactive notices, scoped permissions and a persistent diagnosis.
+  [Selection checks](selection/README.md) cover key/resource ordering,
+  inactive providers, delayed replies and authentication repair.
+- [Transcription checks](transcription/README.md) cover saved Azure
+  resources, interrupted authorization, model identity, redacted errors
+  and media refusals. [Local loading](runtime/README.md), [foreground
+  priority](turn/README.md), [decoder coverage](watchdog/README.md) and
+  [detector readiness](speech/README.md) cover off-network inference.
+- [Screen terms](screen/README.md) include decorated and quoted assignments
+  and checks of serialized hints. [Learning evidence](evidence/README.md)
+  covers repeated observations. [Sleep and delivery](sleep/README.md)
+  include already issued requests and delayed desktop actions.
+- [Delivery recovery](durability/README.md), [confirmation and correction](deletion/README.md)
+  and [retention](preferences/README.md) cover refused writes, process
+  exits, migration, stale selections and orphaned uploads.
 
 ## Obligations by user action
 

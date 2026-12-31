@@ -20,6 +20,10 @@ def method(text, name):
 def pane():
     source = (MAC / "App/Sources/Windows/HistoryWindow.swift").read_text()
     meta = (MAC / "JotCore/Sources/HistoryStore/SessionMeta.swift").read_text()
+    store = (MAC / "JotCore/Sources/HistoryStore/HistoryStore.swift").read_text()
+    actions = (MAC / "JotCore/Sources/HistoryStore/HistoryActions.swift").read_text()
+    attention = actions.split("extension DictationRecord {", 1)[1].split("    func belongs(", 1)[0]
+    codes, = [line for line in store.splitlines() if "static let transientErrorCodes =" in line]
     status = meta[meta.index("    public enum Status:"):].split("\n    }", 1)[0] + "\n    }"
     guards = re.findall(r'if (.+) \{\n +Button\("Retry"\) \{\n +onRetry\(record\)', source)
     if len(guards) != 1:
@@ -30,10 +34,14 @@ def pane():
         raise ValueError("review Retry availability in the context menu and detail sheet")
     if "HistoryPane.statusDisplayName(record)" not in source or "Text(Self.attentionTitle(record))" not in source:
         raise ValueError("review the History status bindings")
-    methods = ["needsAttention", "retriesItself", "waitingTitle", "attentionTitle",
+    if "records.filter(\\.needsAttention)" not in source:
+        raise ValueError("review the Core attention selection")
+    methods = ["retriesItself", "waitingTitle", "attentionTitle",
                "statusDisplayName", "plainStatusName"]
     return ((HERE / "HistoryProbe.swift").read_text()
             .replace("/* status */", status)
+            .replace("/* attention predicate */", attention)
+            .replace("/* codes */", codes)
             .replace("/* methods */", "\n".join(method(source, name) for name in methods))
             .replace("/* attention guard */", guards[0])
             .replace("/* timeline guard */", retry[0][0])

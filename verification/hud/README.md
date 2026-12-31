@@ -76,6 +76,16 @@ nine named theorems. Only Lean's standard `propext`, `Classical.choice`
 and `Quot.sound` are permitted. A missing theorem, unexpected axiom or
 failed equality fails the check. No Mathlib or generated project is needed.
 
+## Mac feedback without shortcut access
+
+The [offscreen replay](HUD.swift) also substitutes a panel visibility
+spy for AppKit. With both idle-dot settings it checks an inactive launch,
+a failed History save, an error, a learned term with Undo, a background
+recovery notice, late launch replay, permission loss, an idle preference
+change, dismissal and a later hands-free Stop. The 34 state and visibility checks run the
+controller's actual display decisions. They do not prove that the window
+server orders the panel correctly on a user's screen.
+
 ## Mac warning order
 
 A warning about a partial transcript or a microphone gap must reach the

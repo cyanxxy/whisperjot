@@ -1,7 +1,7 @@
 import Session
 
 /- One admitted capture, nonempty speech and a working metadata store.
-   Sleep and quit may race the stop callback. A drain stands for one
+   Sleep and quit may race stop or a dispatched recognition. A drain stands for one
    eligible, serialized History retry, with the provider check already made. -/
 namespace Interruption
 
@@ -25,6 +25,7 @@ def step (s : State) : Action → State
   | .sleep =>
     match s.stage with
     | .capture | .stopping => {s with stage := .stopping, sleeping := true, interrupted := true}
+    | .transcribing => {s with sleeping := true, interrupted := true}
     | _ => {s with sleeping := true}
   | .wake => {s with sleeping := false, stage := if s.stage = .held then .queued else s.stage}
   | .quit => {s with quitting := true, stage := if s.stage = .capture then .stopping else s.stage}
@@ -38,10 +39,12 @@ def step (s : State) : Action → State
     | .capture | .stopping | .transcribing => {s with stage := .cancelled}
     | _ => s
   | .drain ok => if s.stage = .queued && ok then {s with stage := .recovered} else s
-  | .answer => if s.stage = .transcribing then {s with stage := .inserted} else s
+  | .answer =>
+    if s.stage ≠ .transcribing then s
+    else {s with stage := if s.interrupted || s.quitting then .recovered else .inserted}
 
 def safe (s : State) : Prop :=
-  s.stage ≠ .transcribing ∧ s.stage ≠ .inserted ∧ (s.interrupted ∨ s.quitting ∨ s.stage = .cancelled)
+  s.stage ≠ .inserted ∧ (s.interrupted ∨ s.quitting ∨ s.stage = .cancelled)
 
 theorem interruptionStep (s : State) (a : Action) (before : safe s) : safe (step s a) := by
   cases a <;> simp only [safe, step] at * <;> grind
@@ -65,6 +68,60 @@ theorem quitProtects (s : State) (xs : List Action)
     safe ((Action.quit :: xs).foldl step s) := by
   apply historyOnly (step s .quit) xs
   rcases active with h | h <;> simp [safe, step, h]
+
+theorem inFlightProtected (s : State) (xs : List Action) (pending : s.stage = .transcribing) :
+    safe ((Action.sleep :: xs).foldl step s) ∧ safe ((Action.quit :: xs).foldl step s) := by
+  constructor
+  · apply historyOnly (step s .sleep) xs
+    simp [safe, step, pending]
+  · apply historyOnly (step s .quit) xs
+    simp [safe, step, pending]
+
+theorem keepReply (s : State) (pending : s.stage = .transcribing) :
+    (step s .answer).stage = .recovered ↔ s.interrupted ∨ s.quitting := by
+  simp [step, pending]; grind
+
+/- A write may have landed during a wait. Each remaining action checks
+   the original target and the current grant. A restorative write returns
+   the user's old data and never introduces new transcript content. -/
+inductive Operation where
+  | paste | copy | unread | submit | restore
+  deriving DecidableEq
+
+structure Target where
+  initialApp : Option Nat
+  initialField : Option Nat
+  currentApp : Option Nat
+  currentField : Option Nat
+  secure : Bool
+  revoked : Bool
+  confirmed : Bool
+  optedIn : Bool
+  sameMarker : Bool
+  sameRevision : Bool
+
+def unchanged (t : Target) : Bool :=
+  t.currentApp == t.initialApp && (t.initialField.isNone || t.currentField == t.initialField)
+
+def permitted (t : Target) (op : Operation) : Bool :=
+  match op with
+  | .restore => t.sameRevision && t.sameMarker
+  | _ => !t.revoked && !t.secure && unchanged t &&
+         (op != .submit || (t.confirmed && t.optedIn && t.initialApp.isSome))
+
+theorem revokedCannotWrite (t : Target) (op : Operation) (allowed : permitted t op)
+    (blocked : t.revoked ∨ t.secure ∨ unchanged t = false) :
+    op = .restore ∧ t.sameRevision ∧ t.sameMarker := by
+  cases op <;> simp [permitted] at * <;> grind
+
+theorem lostFieldBlocks (t : Target) (before : t.initialField.isSome)
+    (lost : t.currentField = none) : unchanged t = false := by
+  cases h : t.initialField <;> simp_all [unchanged]
+
+theorem submitRequiresEvidence (t : Target) (allowed : permitted t .submit) :
+    t.confirmed ∧ t.optedIn ∧ t.currentApp = t.initialApp ∧ t.initialApp.isSome := by
+  simp [permitted, unchanged] at allowed
+  grind
 
 theorem stopOnce (s : State) (xs : List Action) (left : s.stage ≠ .capture) :
     (xs.foldl step s).stage ≠ .capture := by

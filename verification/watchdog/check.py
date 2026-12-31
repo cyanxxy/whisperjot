@@ -122,4 +122,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Run beside the restart limits, so `scripts/verify.sh` covers them too.
+    import decoding
+    import opening
+    raise SystemExit(main() or opening.main() or decoding.main())

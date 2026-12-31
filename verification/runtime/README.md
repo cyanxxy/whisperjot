@@ -8,6 +8,67 @@ detector is active.
 The checks use temporary files, scripted model outputs and simulated
 devices. They do not load a model or change the machine's GPU settings.
 
+## Mac 0.4 offline loading
+
+The [loader probe](offline.py) compiles the shipping ASR and CTC loader
+functions, the live boosting branch and the Silero construction and
+explicit download calls against [stand-ins](Offline.swift). It links
+neither FluidAudio nor Core ML. A simulated repair records an attempted
+fetch. The program opens no socket, reads no credentials and changes no
+registry settings. Each automatic action has an explicit download control.
+
+The 62 actions cover v3, Ultra, CTC and Silero with good, missing,
+partial or damaged bundles and absent programs or weights.
+The additional cases cover unexpected CTC
+heads in both ASR variants, missing and corrupt tokenizers, and
+cancellation in either ASR loader or live boosting. Seven mutations must
+fail. Each ASR or CTC loader is replaced separately with a recovery
+loader, each of the three layout checks is bypassed, an unchecked head is admitted,
+and a failed tokenizer is allowed to abort live setup.
+
+[Native tests](../../macos/JotCore/Tests/JotCoreTests/ParakeetOfflineVerificationTests.swift)
+use the pinned library's layout and tokenizer checks in temporary
+folders, preserve damaged files and verify plain batch fallback. One
+scripted recording reaches the production ASR loader through a test
+engine, then the coordinator and a reopened History database. A missing
+model leaves a playable recording and no insertion. The [speech tests](../speech/README.md)
+check the Silero availability gate against actual temporary files and
+count loader calls. They include a truncated MIL program, repeated and
+missing references, empty files, directory and parent references and a
+nested partial download.
+
+These are API and decision checks. They assume stable files between
+validation and opening and cannot certify arbitrary damaged Core ML
+bundles. On 2026-12-31 the installed v3 also loaded and transcribed both
+generated utterances in the opt-in end-to-end test.
+
+## Checking prepared models
+
+The [opt-in test](../../macos/JotCore/Tests/JotCoreTests/ParakeetSeamProbeTests.swift)
+reads a complete FluidAudio Models directory. It does not install or
+repair any model. Prepare the following four subdirectories with
+the compiled model bundles, vocabulary and tokenizer files.
+
+| Directory | Model or revision tested on 2026-12-31 |
+| --- | --- |
+| `parakeet-tdt-0.6b-v3` | Installed [Parakeet v3](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) |
+| `parakeet-ultra` | [Parakeet Ultra 95eaa59](https://huggingface.co/FluidInference/parakeet-ultra-coreml/tree/95eaa59a39d4394f047a4dc5cce480388a60d1b6) |
+| `parakeet-ctc-110m-coreml` | [Word spotter accdafd](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml/tree/accdafd8cf8a2ff1cabe3c11e54416b405d409aa) |
+| `silero-vad` | [Silero v6.2.1 b419383](https://huggingface.co/FluidInference/silero-vad-coreml/tree/b419383c55c110e2c9271fa6ee0ea83d03c70d96) |
+
+```bash
+JOT_OFFLINE_MODELS=/path/to/Models ./macos/scripts/test.sh \
+  --filter ParakeetSeamProbeTests/testPreparedModelsRecognizeSpeechAndRejectSilenceOffline
+```
+
+In an isolated run with IP networking denied, both variants returned
+the expected words with and without boosting. Silero distinguished the
+synthetic sentence from silence across four alternating and repeated
+inputs. The probe allows time for first-use Core ML compilation. The
+separate deterministic tests exercise the normal 1.5-second limit.
+This tests local loading and one short utterance. It cannot measure
+the overall accuracy of word spotting or speech detection.
+
 ## History can name the wrong model on Windows
 
 1. Select model A and retry a recording from History.
@@ -90,7 +151,9 @@ earlier and current results and track reads, opens and frees.
 | [Windows decode and cancellation](RuntimeTests.cs) | 44 status and text combinations, eight language and GPU recovery cases, and eight schedules combining cancellation with a queued prewarm or unload. Pending work waited for the active piece and cancelled runs skipped later pieces. |
 
 [Device.swift](Device.swift) substitutes integer session identities for
-pointers and scripts native load, run and result access. The actor is
+pointers and scripts native load, run and result access. The probe omits
+the unused static turn scheduler. [LocalTurnTests](../../macos/JotCore/Tests/JotCoreTests/LocalTurnTests.swift)
+check admission separately. The actor is
 fresh for each trace. [Devices.cs](Devices.cs) replaces native registration,
 open, inference, speech detection, release and device enumeration with
 managed records. The Windows probe preserves the semaphore, timer,
@@ -115,7 +178,7 @@ The Mac actor probe and Mac identity tests should pass.
 python3 verification/runtime/check.py
 python3 verification/runtime/mac.py
 python3 verification/runtime/windows.py
-./macos/scripts/test.sh --filter ModelIdentityVerificationTests
+./macos/scripts/test.sh --filter 'ModelIdentityVerificationTests|ParakeetOfflineVerificationTests'
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
   --filter-class '*ModelIdentityVerificationTests' --minimum-expected-tests 1)
 ```

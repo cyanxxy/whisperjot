@@ -135,6 +135,55 @@ number to a replacement. A move of the original directory preserves it.
 The probe also checks resumption, deferral and the menu action wiring.
 It does not drive real permission dialogs, Installer or SwiftUI.
 
+## Mac shortcut, microphone and practice ownership
+
+[The setup model](bounds.py) runs as part of `python3 verification/startup/probe.py`.
+It explores orders at the boundaries where a callback can arrive late.
+
+- **12,096 tap schedules.** Two starts can succeed, fail or time out.
+  Stop precedes the second start. The first generation has one queued
+  intent, timer and session notice, each delivered before or after Stop.
+  A late worker, old input and a completion that ends the new press are
+  three negative controls. [Swift](../../macos/JotCore/Tests/JotCoreTests/ShortcutStartupTests.swift)
+  injects the worker and wait boundary, checks a retired worker cannot
+  attach a source and drives the real router across restart on all four
+  modifiers, with both double-tap settings.
+- **600 meter schedules.** Two results, a possible restart while draining,
+  a device change, Stop and a request to dictate check exclusive ownership.
+  Controls release on failure alone, release before close, let a retired
+  completion release its replacement or reopen on a device notification
+  after success. [MicrophoneCheckTests](../../macos/JotCore/Tests/JotCoreTests/MicrophoneCheckTests.swift)
+  gate an actual scripted graph's synchronous stop after the seventh
+  qualifying buffer.
+- **75,600 practice schedules.** Two eligible starts, a receipt from
+  before entry, another app's start, two delayed receipts, two field
+  edits, Try Again and the first hint are interleaved. The
+  [Swift driver](PracticeProbe.swift) compiles the shipping
+  [attempt tracker](../../macos/JotCore/Sources/Support/PracticeAttempt.swift)
+  and the view's result and hint decisions. It checks the selected
+  receipt and pending hint after every event. The five controls admit
+  an old attempt, compare a truncated date, adopt an earlier receipt,
+  follow another app or fire the old hint for a new attempt.
+
+The [setup probe](SetupProbe.swift) also replays the controller's checks
+and the setup watch with simulated grants and an inert tap. Repeated
+slow starts use a 5, 15, then 60 second retry delay. A controlled clock
+checks the deadline boundaries. The menu picker keeps a finished sound
+check closed both at rest and during a recording. The
+[end-to-end tests](../../macos/JotCore/Tests/JotCoreTests/SetupStartupVerificationTests.swift)
+cover 144 access and tap combinations, then drive a successful level
+check, revoked queued input, a late grant, a fresh hold or hands-free
+start and a gated recognition through real capture, CAF and History.
+Practice follows the UUID across a same-second start, another second
+and a backwards wall-clock change. A later-dated unrelated entry stays
+first in the timeline.
+
+The tap and meter models check abstract orders. Their Swift tests cover
+representative schedules. Practice replays every generated schedule with
+fake receipt rows and a manually fired hint. None installs a system tap,
+posts input, records a real microphone or changes permissions. A signed
+app on a physical Mac is still needed for those checks.
+
 ## Windows settings concurrency
 
 The [live settings probes](../preferences/README.md) extend the successful

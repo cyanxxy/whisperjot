@@ -26,6 +26,12 @@ checks cover four delivery routes, partial and complete results, changes
 during insertion, cancellation and another recording. Windows still has
 a Core-only snapshot.
 
+The eight Mac edits during insertion first submit the obsolete key-down
+snapshot and require a conflict. They then take the row that History
+actually displays, save the correction and finish the insertion. The
+rebuilt row must keep its raw transcript, partial status and correction
+revision. Paste Last must choose the corrected words on every route.
+
 ## History Copy on Mac
 
 Both Copy controls use the shared paste inserter and report a refusal

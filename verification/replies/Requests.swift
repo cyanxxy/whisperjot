@@ -24,9 +24,12 @@ final class Destination: Sendable {
     init(_ code: Int, _ response: Data) { self.code = code; self.response = response }
 
     func post(_ url: URL, multipart: Multipart, deadline: TimeInterval, label: String,
+              isAuthorized: @escaping @Sendable () -> Bool = { true },
+              modelGuidance: String? = nil,
               waitsOnce: (Int, Data) -> Bool = { _, _ in false },
               error: (Int, Data) -> TranscriptionError) async throws -> Data {
         precondition(url.scheme == "https" && deadline > 0 && !label.isEmpty)
+        precondition(isAuthorized())
         posts.withLock { $0.append(multipart.finished()) }
         if code != 200 { throw error(code, response) }
         return response

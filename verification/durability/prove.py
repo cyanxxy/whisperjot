@@ -128,28 +128,43 @@ def delivery_cuts():
 
 def relaunch():
     # One session. An interruption may have words despite a 'recorded'
-    # status. The file supersedes any SQLite revision on reindex.
+    # status. File words win. An empty file may be repaired only from
+    # an index entry for that exact ID and folder.
     disk, index = Ints("file_words index_words")
     exists, audio, partial, never, pending, matches = Bools(
         "exists audio partial never interrupted same_provider")
     legal = And(disk >= -1, index >= -1, Implies(Not(exists), And(disk == -1, Not(audio))),
                 Implies(And(exists, Or(disk < 0, partial)), audio))
-    words = If(exists, disk, -1)
+    same_id, same_folder, writable = Bools("same_id same_folder writable")
+    repair = And(exists, pending, disk < 0, index >= 0, same_id, same_folder)
+    words = If(exists, If(repair, index, disk), -1)
     interrupted = And(exists, pending)
     send = And(interrupted, words < 0, audio, matches)
     # Assume a successful recovery request and persistence. A partial
     # recovery reply has the same retention constraint as a live partial.
     after = If(send, 0, words)
-    purge = And(interrupted, after >= 0, never, Not(partial))
+    durable = If(And(repair, Not(writable)), disk, after)
+    purge = And(interrupted, durable >= 0, never, Not(partial))
     remains = And(audio, Not(purge))
     verify("no automatic request for a durable transcript, deletion or a service change",
            And(legal, Or(disk >= 0, Not(exists), Not(matches))), Not(send))
     verify("reindex and recovery preserve any file revision despite a stale index",
            And(legal, disk >= 0, index != disk), after == disk)
+    verify("an index-only answer cannot be automatically requested again",
+           And(legal, repair), And(Not(send), after == index))
+    verify("repair checks the identity of both the folder and the session",
+           And(legal, disk < 0, Or(Not(same_id), Not(same_folder))), words == -1)
+    verify("a refused repair keeps the indexed words and the recording",
+           And(legal, repair, Not(writable)), And(after == index, remains, durable == -1))
+    second = If(durable >= 0, durable, If(repair, after, -1))
+    verify("a second reconciliation preserves the original indexed answer",
+           And(legal, repair), second == index)
+    verify("a blind file-to-index replacement can resend an indexed transcript",
+           And(legal, repair, matches, audio), Not(And(interrupted, disk < 0)), negative=True)
     verify("every surviving session has audio or complete words after recovery",
            And(legal, exists), Or(remains, And(after >= 0, Not(partial))))
     verify("a switched service leaves interrupted audio available for manual retry",
-           And(legal, interrupted, disk < 0, Not(matches)), And(remains, after < 0))
+           And(legal, interrupted, words < 0, Not(matches)), And(remains, after < 0))
     verify("using a stale index can resend a saved transcript",
            And(legal, interrupted, disk >= 0, matches, audio), Not(index < 0), negative=True)
     verify("purging on any raw words loses the only copy of missing speech",
@@ -157,7 +172,23 @@ def relaunch():
            And(audio, Not(And(never, after >= 0))), negative=True)
 
 
+def leftovers():
+    current, regular, owned, master, due, startup, backup, success = Bools(
+        "current regular owned master due startup backup success")
+    remove = And(owned, regular, Not(current), Or(due, And(Not(master), startup, backup)))
+    counted = And(remove, success)
+    verify("an active encode, unrelated name or nonregular path is protected",
+           Or(current, Not(owned), Not(regular)), Not(counted))
+    verify("a lone derivative waits until the master would expire",
+           And(Not(master), Not(due), Not(backup)), Not(remove))
+    verify("forgetting UUID derivatives can leave a completed upload behind",
+           And(owned, regular, Not(master), Not(current), due, success), Not(counted), negative=True)
+    verify("counting attempts as successful deletions can misreport a refused removal",
+           And(remove, Not(success)), remove == counted, negative=True)
+
+
 if __name__ == "__main__":
+    leftovers()
     exit_boundary()
     partial_write()
     read_loop()

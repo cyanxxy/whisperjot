@@ -36,7 +36,8 @@ structure Result where
   units : Nat
 
 def stronger (old : Words) (answer : Result) : Bool :=
-  !answer.incomplete || old.raw.isNone || (old.incomplete && answer.units > old.units)
+  !answer.incomplete || (old.raw.isNone && old.clean.isNone) ||
+    (old.raw.isSome && old.incomplete && answer.units > old.units)
 
 def start (s : State) : State :=
   if !s.existsOnDisk then {s with receipt := .deleted}
@@ -51,7 +52,7 @@ def edit (text : Nat) (s : State) : State :=
 def verdict (s : State) (old : Words) (reply : Option Result) (writable : Bool) : Receipt :=
   if !s.existsOnDisk then .deleted
   else match reply with
-  | none => if old.raw.isSome then .kept else .failed
+  | none => if old.raw.isSome || old.clean.isSome then .kept else .failed
   | some answer =>
     if s.words.revision != old.revision || s.words.clean != old.clean then .correction
     else if !stronger old answer then .kept
@@ -82,6 +83,11 @@ theorem partialImproves (old : Words) (a : Result) (prior : old.raw.isSome)
     (short : a.incomplete) :
     stronger old a ↔ old.incomplete ∧ old.units < a.units := by
   cases h : old.raw <;> simp_all [stronger]
+
+theorem legacyWords (old : Words) (a : Result) (rawAbsent : old.raw = none)
+    (clean : old.clean.isSome) (short : a.incomplete) :
+    stronger old a = false := by
+  cases h : old.clean <;> simp_all [stronger]
 
 theorem noCommit (days : Int) (s : State) (old : Words) (a : Result) (w : Bool)
     (begun : s.snapshot = some old)

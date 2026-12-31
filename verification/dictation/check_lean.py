@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 THEOREMS = {
     "Dictionary": "protectedSuffix userPriority firstExplicit casingFallback bestEmpty longest "
                   "firstTie singlePass sufficient",
-    "Delivery": "wholeAudio fallback independent clearedSafe speechRequired submitExactly callbackGate "
+    "Delivery": "wholeAudio fallback independent clearedSafe speechRequired disputedKept discardRequiresNoConflict submitExactly callbackGate "
                 "monotone eraseRetired restartIsolates opportunityStep grantBound oneGrantPerSession cancelRevokes",
     "Vocabulary": "termLimit starsFirst allocation countBound protectedTerms byteLimit orderedPrefix maximal stableStars",
     "Batch": "resendExactly noResend usableResult resendError emptyEvidence requests discardExactly "
@@ -94,6 +94,8 @@ def delivery(examples):
         live, reply = streams[stream], replies[answer]
         examples.add(f"example : Delivery.useBatch {live} = {boolean(fallback)} := rfl")
         examples.add(f"example : Delivery.resolve {live} {replies[batch]} = {reply} := rfl")
+        storage = "manual" if stream == "noise" else "discard" if answer == "silence" else "ordinary"
+        examples.add(f"example : Delivery.storage {live} {replies[batch]} = .{storage} := rfl")
         for gap in ["none", "route", "opening", "middle"]:
             damaged = gap in ("opening", "middle")
             words = answer in ("complete", "partial", "live")
@@ -219,7 +221,7 @@ def menu(examples, state, receipt, problem):
             icon, line = "listening", f".listen {boolean(receipt == 'locked')}"
         elif receipt == "processing":
             icon, line = "processing", ".processing"
-        elif gap:
+        elif gap and (gap != "accessibilitySomeApps" or problem == "clear"):
             icon = "idle" if gap == "accessibilitySomeApps" else "attention"
             line = f".setupGap .{gap}"
         else:
@@ -227,7 +229,7 @@ def menu(examples, state, receipt, problem):
             line = f".diagnosis .{problem}"
         gap_expr = f"(some .{gap})" if gap else "none"
         examples.add(f"example : Menu.display {constructor(state)} {gap_expr} .{problem}"
-                     f" = ⟨.{icon}, {line}, {boolean(stop)}⟩ := rfl")
+                     f" = ⟨.{icon}, {line}, {boolean(stop)}, {gap_expr}⟩ := rfl")
 
 
 def feedback(examples):

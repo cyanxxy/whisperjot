@@ -6,17 +6,22 @@ struct DictationRecord {
     let status: String
     let errorCode: String?
     let rawTranscript: String?
+    var cleanedTranscript: String?
     let audio: Bool
     let provider: String?
     var requestedModel: String?
     var retryNotBefore: Date?
+    var changedEndpoint = false
     func matchesSelection(_ service: SettingsStore.TranscriptionProvider) -> Bool {
-        (provider == nil || provider == service.rawValue) && requestedModel == nil
+        (provider == nil || provider == service.rawValue) && requestedModel == nil && !changedEndpoint
     }
     var folderURL: Self { self }
     var displayText: String { rawTranscript ?? "" }
     var isPartial: Bool { rawTranscript != nil && errorCode == "partial" }
+    /* attention predicate */
 }
+
+enum HistoryStore { /* codes */ }
 
 struct SessionMeta {
     /* status */
@@ -29,7 +34,7 @@ struct SettingsStore {
         var displayName: String { self == .gemini ? "Gemini" : "OpenAI" }
     }
     let revision = 0
-    var selectedProvider: TranscriptionProvider? { .gemini }
+    static func chosenProvider() -> TranscriptionProvider? { .gemini }
     func isProviderReady(_ provider: TranscriptionProvider) -> Bool { provider != .tinyASR }
 }
 
@@ -44,7 +49,7 @@ struct HistoryPane {
     /* methods */
 
     private func describe(_ record: DictationRecord) {
-        let attention = Self.needsAttention(record)
+        let attention = record.needsAttention
         let retry = attention ? (/* attention guard */) : (/* timeline guard */)
         let title = attention ? Self.attentionTitle(record) : "timeline"
         let detail = Self.statusDisplayName(record)
@@ -64,6 +69,12 @@ struct HistoryPane {
         let account = DictationRecord(status: "failed", errorCode: "account_action", rawTranscript: nil,
                                       audio: true, provider: "gemini")
         precondition(Self.attentionTitle(account).contains("account access"))
+        for code in ["auth", "quota", "retry_after", "timeout", "network", "rate_limit", "model"] {
+            let mismatch = DictationRecord(status: "failed", errorCode: code, rawTranscript: nil,
+                                            audio: true, provider: "gemini", changedEndpoint: true)
+            precondition(Self.attentionTitle(mismatch).contains("Waiting for original endpoint"))
+            precondition(Self.statusDisplayName(mismatch) == Self.attentionTitle(mismatch))
+        }
         for status in ["inserted", "copiedToClipboard", "awaitingChip", "heldSecure", "recovered", "failed"] {
             for audio in [false, true] {
                 pane.describe(DictationRecord(status: status, errorCode: nil, rawTranscript: status == "failed" ? nil : "old",

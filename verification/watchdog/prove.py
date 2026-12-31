@@ -68,6 +68,25 @@ def progress():
            early, rank(False, 0, new_stalls, new_changes) < score, negative=True)
 
 
+def coverage():
+    frames, width, missed, emitted = Ints("frames width missed emitted")
+    valid = And(frames > 0, width > 0)
+    centers = 1 + (frames - 1) / width
+    verify("a short tail consumes one final center at any positive chunk width", valid,
+           And((centers - 1) * width < frames, frames <= centers * width))
+    # Each successful window has exactly one emission, each failed one
+    # has none. This assumption is checked at the pinned source boundary.
+    counts = And(valid, missed >= 0, missed <= centers, emitted == centers - missed)
+    verify("all successful updates drained exactly covers all centers",
+           counts, (emitted == centers) == (missed == 0))
+    verify("nonempty output after a skipped center can lose words",
+           And(counts, emitted > 0), missed == 0, negative=True)
+    job, other, samples, other_samples = Ints("job other length other_length")
+    verify("a failure keyed by length can disable boosting on an unrelated clip",
+           And(job != other, samples > 0, other_samples > 0), samples != other_samples, negative=True)
+
+
 if __name__ == "__main__":
     ownership()
     progress()
+    coverage()

@@ -39,7 +39,8 @@ struct InsertionCoordinator {
 final class Menu {
     var coordinator: Menu { self }
     let insertion = InsertionCoordinator()
-    let isTerminating = false
+    var canStartWork = true
+    var deliveryGeneration = 0
     struct State { var isAtRest = true }
     let state = State()
     /* manual */
@@ -53,6 +54,16 @@ final class Menu {
     /* paste */
 
     static func main() async {
+        for alreadyAsleep in [false, true] {
+            let menu = Menu()
+            menu.lastResult = "private"
+            menu.canStartWork = !alreadyAsleep
+            menu.pasteLastTranscript()
+            if !alreadyAsleep { menu.deliveryGeneration += 1 }
+            menu.canStartWork = true
+            await menu.task?.value
+            precondition(InsertionCoordinator.calls.isEmpty)
+        }
         for word: String? in [nil, "clean", "fix", "retry", "new"] {
             for outcome in Outcome.allCases {
                 let menu = Menu()

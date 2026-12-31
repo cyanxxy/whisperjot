@@ -6,6 +6,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from . import bounds
+else:
+    import bounds
+
 HERE = Path(__file__).resolve().parent
 MAC = HERE.parents[1] / "macos"
 SUPPORT = MAC / "JotCore/Sources/Support"
@@ -78,6 +83,31 @@ def check_updater(tmp, core):
     print("PASS updater: source configuration, 15 bundle/choice combinations and 60 reminder transitions", flush=True)
 
 
+def practice_source(screen, controller):
+    # Compile the actual receipt lookup and display decision, substituting
+    # only a fixture row and an explicit firing of the delayed hint.
+    status = (MAC / "JotCore/Sources/HistoryStore/SessionMeta.swift").read_text()
+    start = status.index("    public enum Status:")
+    status = status[start:status.index("\n    }", start) + 6]
+    for part in ["try historyStore?.record(id: id)", "coordinator.onSessionBegan = { [weak attempt]",
+                 "self.coordinator.onSessionBegan = nil", "attempt?.started(id: id, target: target)"]:
+        if controller.count(part) != 1:
+            raise ValueError(f"review practice lifetime: {part}")
+    for part in [".onAppear { attempt.reset() }", ".onDisappear { attempt.leave() }",
+                 ".task(id: attempt.pendingHint)", ".onChange(of: text) { _, _ in checkAttempt() }",
+                 ".gtHistoryDidChange", "guard let id = attempt.pendingHint"]:
+        if screen.count(part) != 1:
+            raise ValueError(f"review practice binding: {part}")
+    types = screen[screen.index("    private enum Practice:"):screen.index("    let onNext:", screen.index("struct TryItScreen:"))]
+    start = screen.index("    private func checkAttempt()")
+    update = screen[start:screen.index("\n    }", start) + 6]
+    start = screen.index("        guard !Task.isCancelled, attempt.stillUnplaced(id)")
+    hint = "    private func reportIfStillUnplaced(_ id: UUID) {\n" + screen[start:screen.index("\n    }", start) + 6]
+    driver = (HERE / "PracticeProbe.swift").read_text()
+    return ((SUPPORT / "PracticeAttempt.swift").read_text() + "\n" + driver.replace("/* statuses */", status)
+            .replace("/* practice types */", types).replace("/* update */", update).replace("/* hint */", hint))
+
+
 def check_setup(tmp, core):
     controller = (APP / "DictationController.swift").read_text()
     delegate = (APP / "AppDelegate.swift").read_text()
@@ -86,6 +116,13 @@ def check_setup(tmp, core):
             or 'onRunSetup: { [weak controller] in controller?.presentOnboarding(resuming: false) }' not in delegate
             or 'presentOnboarding(at: resuming ? OnboardingPolicy.savedStep() : .welcome)' not in controller):
         raise ValueError("review the manual setup action")
+    for part in ["guard self.engine.accepts(event) else { continue }",
+                 "if state.isTerminal { resumeSetupAtRest() }",
+                 "self?.checkSetupShortcut(from: step, retry: retry)"]:
+        if controller.count(part) != 1:
+            raise ValueError(f"review shortcut lifetime: {part}")
+    if controller.index("self.engine.accepts(event)") > controller.index("self.coordinator.handle(intent, press: press)"):
+        raise ValueError("the tap generation must be checked before processing queued input")
     start = controller.index("        let newInstallation = OnboardingPolicy.recordInstallation(")
     launch = controller[start:controller.index("        if FnUsageAdvisor.karabinerIsPresent()", start)]
     launch = launch.replace("        #endif", "").replace(
@@ -97,12 +134,41 @@ def check_setup(tmp, core):
     start = delegate.index("    func applicationShouldHandleReopen(")
     reopen += delegate[start:delegate.index("\n    }", start) + 6].replace("_ sender: NSApplication", "_ sender: Void")
     probe = (HERE / "SetupProbe.swift").read_text().replace("/* launch */", launch).replace("/* reopen */", reopen)
+    start = controller.index("    private func recheckPermissions(")
+    checks = controller[start:controller.index("    /// The menu's setup item:", start)]
+    checks = "\n".join(line for line in checks.splitlines() if "Log.hotkey." not in line)
+    probe = probe.replace("/* permission checks */", checks)
+    def method(name):
+        start = controller.index(f"func {name}(")
+        return controller[start:controller.index("\n    }", start) + 6]
+    activation = method("activateEngine")
+    activation = "\n".join(line for line in activation.splitlines() if "Log.hotkey." not in line)
+    activation = activation.replace("Task { @MainActor in PasteInserter.warmKeyboardLayout() }", "")
+    if "PasteInserter" in activation or "Task {" in activation:
+        raise ValueError("review shortcut activation side effects")
+    admission = "shortcutBackoff.permitsStart(canPost: AccessibilityTrust.canPostEvents)"
+    if activation.count(admission) != 1 or activation.count("shortcutBackoff.timedOut()") != 1:
+        raise ValueError("review shortcut backoff clock")
+    activation = activation.replace(admission, admission[:-1] + ", now: clock)")
+    activation = activation.replace("shortcutBackoff.timedOut()", "shortcutBackoff.timedOut(at: clock)")
+    probe = probe.replace("/* activate */", activation).replace("/* microphone menu */", method("selectMicrophone"))
+    screen = (APP / "Windows/OnboardingPractice.swift").read_text()
+    window = (APP / "Windows/OnboardingWindow.swift").read_text()
+    for part in ["layout.currentStep = next.current", "watch.run(dictationKeyLive: dictationKeyLive, screen: screen)",
+                 "watch.refresh(dictationKeyLive: dictationKeyLive, screen: screen)"]:
+        if window.count(part) != 1:
+            raise ValueError(f"review shortcut setup binding: {part}")
+    start = screen.index("    func refresh(dictationKeyLive:")
+    refresh = screen[start:screen.index("\n    }", start) + 6]
+    probe = probe.replace("/* refresh */", refresh)
     policy = (SUPPORT / "OnboardingPolicy.swift").read_text()
+    probe += "\n" + practice_source(screen, controller)
     source = tmp / "Setup.swift"
     source.write_text("import JotCore\n" + policy + "\n" + probe)
     binary = tmp / "Setup"
     compile_swift("-default-isolation", "MainActor", "-I", tmp, source, core, "-o", binary)
-    subprocess.run([binary, tmp], cwd=tmp, check=True)
+    cases = bounds.run(tmp)
+    subprocess.run([binary, tmp, cases], cwd=tmp, check=True, timeout=60)
 
 
 def check_migration(tmp, core):

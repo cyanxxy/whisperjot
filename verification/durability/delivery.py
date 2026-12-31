@@ -21,6 +21,7 @@ class Snapshot:
     index: Optional[str]
     text: Optional[str]
     audio: bool
+    indexText: Optional[str] = None
 
 
 def cuts(purge):
@@ -42,11 +43,16 @@ def cuts(purge):
     # raw words from SQLite while retaining the file's previous status.
     yield "rescued", replace(recording, text="fixed")
     yield "rescuedReceipt", Snapshot("inserted", "inserted", "fixed", not purge)
+    yield "indexOnly", replace(recording, index="transcribing", indexText="clean")
+    yield "indexOnlyReceipt", replace(recording, index="inserted", indexText="clean")
 
 
 def recover(before, switched, purge):
     if before.status not in ("recorded", "transcribing"):
         return before, 0
+    if before.indexText is not None:
+        final = before.index if before.index in RECEIPTS else "recovered"
+        return Snapshot(final, final, before.indexText, not purge), 0
     if not before.text and switched:
         return Snapshot("queuedForRetry", "queuedForRetry", None, True), 0
     return Snapshot("recovered", "recovered", before.text or "retry", not purge), int(not before.text)
@@ -72,19 +78,25 @@ def main():
 
     # Recheck the controller order if its History subscription changes.
     controller = (PACKAGE.parent / "App/Sources/DictationController.swift").read_text()
-    start = "coordinator.onSessionUpdate = { meta, folder in"
+    start = "coordinator.onSessionUpdate = { [historyStore] meta, folder in"
     if controller.count(start) != 1:
         raise ValueError("review History subscription")
     callback = controller.split(start)[1].split("\n        }")[0]
     statements = [line.strip() for line in callback.splitlines() if line.strip() and not line.strip().startswith("//")]
-    if statements != ["historyStore.upsert(meta: meta, folder: folder)",
-                      "RetentionPolicy.purgeAudioIfNeverKeep(meta: meta, folder: folder)"]:
+    helper = (PACKAGE / "Sources/HistoryStore/RetentionPolicy.swift").read_text().split(
+        "public static func indexAndPurge(")[1].split("\n    }")[0]
+    if (statements != ["HistoryStore.indexAndPurge(meta: meta, folder: folder, store: historyStore)"]
+            or helper.index("store?.upsert(") > helper.index("RetentionPolicy.purgeAudioIfNeverKeep(")):
         raise ValueError("review History callback and delivery cut positions")
+    startup = controller.split("private func startHistoryServices() {")[1].split("guard let historyStore else")[0]
+    if (start not in startup or "RetentionPolicy().purgeExpiredAudio(cleanOrphans: true)" not in startup
+            or "if historyStore == nil { HistoryStore.finishDiscardCleanup() }" not in startup):
+        raise ValueError("retention must still run if the index cannot open")
 
     with tempfile.TemporaryDirectory(prefix="jot-delivery-") as directory:
         root = fixture(Path(directory))
         scripts = list(cases())
-        if len(scripts) != 96:
+        if len(scripts) != 112:
             raise ValueError("review delivery coverage")
         for i, script in enumerate(scripts):
             target = fixture(root / str(i))

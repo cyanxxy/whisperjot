@@ -13,6 +13,9 @@ export JOT_RELIABILITY_PROOFS="$traces/reliability.json"
 python3 -m verification.reliability.check_lean "$JOT_RELIABILITY_PROOFS"
 export JOT_LIFECYCLE_CASES="$traces/lifecycle"
 python3 -m verification.lifecycle.check_lean "$JOT_LIFECYCLE_CASES"
+export JOT_SELECTION_CASES="$traces/selection.json"
+python3 -m verification.selection.check_lean "$JOT_SELECTION_CASES"
+python3 -m verification.turn.check
 python3 -m verification.hud.mac
 python3 -m verification.dictation.editor
 python3 -m verification.timing.mac
@@ -42,6 +45,9 @@ suites+='|TranscriptionTargetTests|ProviderContractVerificationTests|OpenRouterP
 suites+='|TinyASREngineTests|TinyASRInstallerTests'
 suites+='|ModelIdentityVerificationTests|DownloadVerificationTests|DownloadOwnershipVerificationTests'
 suites+='|MicrophoneCheckTests|AudioInputDevicesTests'
+suites+='|ServiceSelectionTests|ServiceMonitorTests|CredentialSaveTests|HistoryProtectionVerificationTests'
+suites+='|SetupStartupVerificationTests|LocalTurn|OpeningAudioTests|ParakeetCoverageTests'
+suites+='|ParakeetOfflineVerificationTests|EndToEndDictationTests|SpeechGateTests'
 suites+='|WatchdogVerificationTests|CaptureVerificationTests|TranscriptVerificationTests|EncodingVerificationTests|EvidenceVerificationTests'
 export JOT_HISTORY_RULES JOT_PASTE_COMMANDS JOT_PASTE_CASES JOT_SEARCH_CASES JOT_SCREEN_CASES
 JOT_HISTORY_RULES="$(python3 verification/history/mac.py)"
@@ -72,3 +78,4 @@ JOT_NOTICE_CASES="$(python3 verification/learning.py notices)"
 export JOT_SPEECH_CASES
 JOT_SPEECH_CASES="$(python3 verification/speech/cases.py)"
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter "$suites"
+python3 verification/watchdog/decoding.py --source

@@ -79,6 +79,20 @@ after an interrupted request, and the exact instant a server allows retry.
 `./scripts/verify-dictation.sh` includes the provider suites and replays
 the larger generated sets for the Mac. Run the two commands sequentially.
 
+The [Mac 0.4 destination checks](../../docs/design/macos-0.4/azure.md)
+compare saved choices with the [shared Azure fixture](../../shared/vectors/microsoft-destinations.json).
+Swift and C# both replay case, whitespace, invalid and missing resources,
+legacy rows and changed targets. A scripted microphone and an intercepted
+endpoint exercise a switch before Live setup, a switch before batch
+fallback and an offline recording across relaunch. Separate checks use
+the actual multipart adapters with both language and Dictionary hints.
+
+[authorization.py](authorization.py) uses symbolic target identities and
+credential generations. Nine properties check admission, ownership and
+the nested hint retry limit. Six deliberate faults must yield witnesses.
+These proofs assume that the intercepted request is what the client
+hands to the transport. They do not model vendor-side routing.
+
 ## TinyASR on Apple silicon
 
 The [probe](tinyasr.c) uses the [runtime and model pins](../../docs/design/transcription/telegram.md).

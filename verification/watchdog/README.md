@@ -80,6 +80,68 @@ include [stuck-input restarts](../mixing/README.md#channels-and-repeated-silence
 failed device calls, process suspension, delayed teardown or races between
 two sessions.
 
+## Speech lost before the first saved frame
+
+The engine reports that the first-buffer watchdog restarted the microphone
+with nothing saved. The coordinator treats that as a lost opening only when
+the user was told to speak at key-down. The decision about the cue is taken
+once, before `.warming` is published, and the app plays the cue from it.
+
+[opening.py](opening.py) explores one recording from key-down to its result,
+with up to five route changes, two first-buffer restarts, the first sound,
+key-up and a transport that can change at any point. In all 540 finished
+recordings among 1,104 states, a warning appears exactly when a watchdog
+restart happened with no saved frame after an immediate cue. Three controls
+must fail: relying on a positive gap, treating every marker at zero as loss,
+and asking for the transport at the restart.
+
+The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/OpeningAudioTests.swift)
+replay all 83 orders of at most five route changes and two silent starts on
+the production engine, each ending in sound. They then drive whole
+dictations and check the notice, Return and the saved samples. Each scripted
+graph answers inside `start()`, so machine load cannot change an outcome.
+They do not show how often a real microphone starts silent, or whether
+anybody spoke during the lost interval. The flag is not saved, so a
+recording recovered after a crash does not carry the warning. It is never
+followed by Return.
+
+## Text from overlapping decoder windows
+
+[decoding.py](decoding.py) checks 2,712 histories over one to four
+recorded units, three chunk widths, short feeds, conversion failures,
+independently failed windows and cancellation. The observer computes the
+set of recorded samples actually covered by successful centers. Five
+controls illustrate why byte count or window count alone is insufficient.
+The [symbolic check](prove.py) proves the ceiling relation for arbitrary
+positive frame and chunk counts. It assumes one update per successful
+window and none for a skipped one.
+
+Both verification commands run `python3 verification/watchdog/decoding.py --source`
+after SwiftPM has resolved dependencies. The check compares the exact
+FluidAudio 0.18.5 converter and window manager with the reviewed source
+and checks the Float32 fast path in the Swift adapter. Recheck those
+sources and run the [seam probe](../../macos/JotCore/Tests/JotCoreTests/ParakeetSeamProbeTests.swift)
+before moving the dependency pin.
+
+The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/ParakeetCoverageTests.swift)
+exercise 452 feed and window combinations plus late cancellation, duplicate
+updates, stalled work, long recordings, and single fallback through the
+coordinator. With v3 installed, run the speech comparison separately.
+
+```bash
+JOT_E2E=1 ./macos/scripts/test.sh --filter ParakeetSeamProbeTests
+```
+
+On 2026-12-31 a token-update subscriber changed one of 66 generated clips.
+The new single-consumer transcription stream matched the original
+unsupervised decoder on all 66. Real v3 also accepted 20 lengths from one
+sample through 352,001 frames, with speech and with silence. Live used six
+clips crossing one and two window boundaries. The boundary cases used
+test doubles for boosting. A [separate probe](../runtime/README.md#checking-prepared-models)
+ran a short sentence on both ASR variants with the real CTC model.
+These checks cover decoder
+completeness. They cannot establish recognition accuracy.
+
 ## Binding the decisions to Swift
 
 The Swift suite calls the production [lifecycle rules](../../macos/JotCore/Sources/AudioEngine/CaptureLifecycle.swift).
@@ -125,12 +187,15 @@ and caused the silent microphone to start four times instead of three.
 
 ## Reproduction
 
-Run `./scripts/verify.sh`, or run the commands below from the root.
+Run `./scripts/verify.sh`, or run the commands below from the root. The first
+one also runs `opening.py` and `decoding.py`.
 The timing tests require `JOT_VERIFY=1`.
 
 ```bash
 python3 verification/watchdog/check.py
 python3 verification/watchdog/pool.py
+./macos/scripts/test.sh --filter 'OpeningAudioTests|ParakeetCoverageTests'
+JOT_E2E=1 ./macos/scripts/test.sh --filter ParakeetSeamProbeTests
 uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 \
   python -m verification.watchdog.prove
 JOT_VERIFY=1 ./macos/scripts/test.sh --filter WatchdogVerificationTests

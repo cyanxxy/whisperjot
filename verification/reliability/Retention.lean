@@ -99,4 +99,32 @@ theorem cancelledSafe (days : Int) (vs : List Visit) (id : Nat)
   obtain ⟨absent, spoken⟩ := cancelled v mem same
   simp [due, lastCopy days v.row absent spoken] at purge
 
+-- File kinds come from the regular-file and exact-name checks. Only
+-- completed deletions count. The current run's encoder owns its own file.
+inductive Artifact where
+  | master | legacy | orphan | active | unrelated
+  deriving DecidableEq
+
+def cleanup (kind : Artifact) (regular eligible startup backup success : Bool) : Bool :=
+  regular && success && match kind with
+  | .master => eligible
+  | .legacy | .orphan => eligible || (startup && backup)
+  | .active | .unrelated => false
+
+theorem countedOnlyAfterRemoval (kind : Artifact) (r e s b ok : Bool)
+    (removed : cleanup kind r e s b ok) :
+    r ∧ ok ∧ kind ≠ .active ∧ kind ≠ .unrelated ∧ (e ∨ (s ∧ b)) := by
+  cases kind <;> simp_all [cleanup] <;> grind
+
+theorem neverRemoveOnlyCopy (kind : Artifact) (r s ok : Bool) :
+    cleanup kind r false s false ok = false := by cases kind <;> simp [cleanup]
+
+theorem masterPolicyIndependent (r e s b ok : Bool) :
+    cleanup .master r e s b ok = (r && ok && e) := by simp [cleanup]
+
+theorem previousUploads (e s b : Bool) :
+    cleanup .legacy true e s b true = cleanup .orphan true e s b true ∧
+    (cleanup .orphan true e s b true ↔ e ∨ (s ∧ b)) := by
+  simp [cleanup]
+
 end Retention

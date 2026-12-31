@@ -54,6 +54,70 @@ def edits():
            Not(purge), negative=True)
 
 
+def discard():
+    # One discarded recording and one relaunch. A truncated permit alone
+    # looks like an interrupted Esc and is retained for manual recovery.
+    move, marker, revoke = Bools("move marker revoke")
+    pending = And(Not(move), Not(marker))
+    send = And(pending, Not(revoke))
+    verify("any successful protection prevents recovery of discarded audio",
+           Or(move, marker, revoke), Not(send))
+    verify("a moved or marked discard never appears as a long cancellation",
+           Or(move, marker), Not(pending))
+    verify("simultaneously refused move, marker and revocation admit recovery",
+           And(Not(move), Not(marker), Not(revoke)), Not(send), negative=True)
+
+    # An arbitrary ID from the union of the initial and current rows.
+    selected, exists, file_ok, index_ok, id_ok, folder_ok, live, moved = Bools(
+        "confirmed exists file_unchanged index_unchanged id_match folder_match active moved")
+    file_words, index_words = Bools("file_words index_words")
+    eligible = And(exists, id_ok, folder_ok, Not(live), file_ok, index_ok, Not(file_words), Not(index_words))
+    deleted = And(selected, eligible, moved)
+    verify("discarded rows belong to both the confirmed and current selection",
+           deleted, And(selected, eligible))
+    verify("a transcript in either store prevents bulk discard",
+           Or(file_words, index_words), Not(deleted))
+    verify("a selection computed on confirmation can include a new arrival",
+           And(Not(selected), eligible, moved), Not(And(eligible, moved)), negative=True)
+    verify("checking only frozen IDs can destroy a newly recovered recording",
+           And(selected, moved, exists, file_words), Not(And(selected, moved)), negative=True)
+
+
+def launch_cleanup():
+    # One previous crash cut. A moved folder must have an owned UUID name.
+    # The other route requires a readable discard marker and a successful move.
+    in_removed, uuid, marked, moved, safe, erased, indexed = Bools(
+        "in_removed uuid marked moved real_directory erased index_open")
+    identifiable = If(in_removed, uuid, And(marked, moved))
+    recovery_scan = And(indexed, safe, identifiable, erased)
+    maintenance = And(Not(indexed), safe, identifiable, erased)
+    cleaned = Or(recovery_scan, maintenance)
+    verify("an absent index cannot prevent cleanup of a known discard",
+           And(Not(indexed), safe, identifiable, erased), cleaned)
+    verify("a redirected removal directory never grants deletion",
+           Not(safe), Not(cleaned))
+    verify("unmarked recordings survive cleanup regardless of index availability",
+           And(Not(in_removed), Not(marked)), Not(cleaned))
+    verify("relying on a recovery scan alone can retain a moved discard",
+           And(in_removed, uuid, safe, erased, Not(indexed)), recovery_scan == cleaned, negative=True)
+    verify("following a redirected directory can erase a matching name",
+           And(in_removed, uuid, Not(safe), erased), And(identifiable, erased) == cleaned, negative=True)
+
+
+def confirmation():
+    shown, first, current = Ints("shown first_reply second_reply")
+    raw_match, revision_match, same_id, readable, writable = Bools(
+        "raw_match revision_match same_id readable writable")
+    allowed = And(same_id, readable, writable, raw_match, revision_match)
+    commit = And(allowed, current == first)
+    verify("a confirmed replacement must still match when saving",
+           And(commit, first != shown), And(current == first, raw_match, revision_match))
+    verify("a second reply invalidates confirmation of the first",
+           And(allowed, first != shown, current != first), Not(commit))
+    verify("trusting a prior conflict answer can overwrite a second reply",
+           And(allowed, first != shown, current != first), Not(allowed), negative=True)
+
+
 def editor():
     # The Windows dialog observes the record at open, checks it when the
     # user presses Save and then schedules a separate write.
@@ -80,5 +144,8 @@ def editor():
 
 if __name__ == "__main__":
     deletion()
+    discard()
+    launch_cleanup()
+    confirmation()
     edits()
     editor()

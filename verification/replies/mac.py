@@ -1,6 +1,7 @@
 """Run Swift engine request builders against a buffered transport double."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -25,8 +26,13 @@ def source():
             raise ValueError(f"review response dispatch: {name}")
         stop = methods.rindex("\n    }")
         methods = methods[:stop + 6]
+        fields = re.findall(r"^    private (var selected\w+: (?:String|UUID)\?)$", engine, re.M)
+        if len(fields) != (3 if name == "Microsoft" else 1):
+            raise ValueError(f"review per-request fields: {name}")
+        stored = "\n".join("    " + field for field in fields)
         bodies.append(f"""struct Buffered{name}: TranscriptionEngine {{
     let http: Destination
+{stored}
     func clean() -> Bool {{ true }}
     func resource() -> String {{ "fixture" }}
 {methods}

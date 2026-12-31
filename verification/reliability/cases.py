@@ -129,6 +129,8 @@ NOTICES = (
     ("recoveredPartly", "incomplete", "words may still be missing", 4),
     ("queuedForNetwork", "automatic", "retry automatically", 4),
     ("waitingForOriginalService", "switchBack", "original service", 5),
+    ("manualRetryRequired", "manualOnly", "Try again in History", 4),
+    ("detailsUnavailable", "unavailable", "Recording details unavailable", 4),
     ("offline", "offline", "text is unchanged", 4),
     ("blocked", None, None, 0), ("deleted", None, None, 0),
     ("failed", "failed", "row has the details", 3),
@@ -138,5 +140,6 @@ NOTICES = (
     ("audioGone true", "onlyText", "your text is unchanged", 4),
     ("audioGone false", "noRecording", "check the recording in History", 4),
     ("busy", "busy", "Already retrying", 2.5),
+    ("localBusy", "localBusy", "Local model busy", 4),
     ("inFlight", "inFlight", "Still finishing", 2.5),
 )

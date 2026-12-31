@@ -1,9 +1,8 @@
 # Sleep, lock and late dictation results
 
-A user can close a laptop during dictation and return to a different
-window. Both apps have paths that can still place the transcript in the
-window that is active after wake. The Mac can also request Return if the
-same process remains in front and automatic submission is enabled.
+Closing a laptop while a transcript is pending can leave a different
+window focused after wake. The Mac [interruption rule](../../docs/design/macos-0.4/delivery.md)
+follows an accepted dictation through capture, recognition and delivery.
 
 These tests use synthetic audio, private temporary folders, scripted
 services and keyboard, clipboard and insertion spies. They do not put the
@@ -22,8 +21,14 @@ called just once. An offline reply leaves the recording queued.
 [The observer probe](mac.py) compiles both main-queue callbacks and
 checks the sleep and wake calls. The [Swift tests](../../macos/JotCore/Tests/JotCoreTests/SleepVerificationTests.swift)
 exercise their effects. A separate test delivers sleep during an
-existing stop followed by wake before the stop completes. Physical
-suspension, active insertion and actual network scheduling remain open.
+existing stop followed by wake before the stop completes. Later tests pause an active Live or batch reply, a fallback, a
+manual paste or a promised clipboard read. They also replace a folder's
+metadata during delivery. They verify words and partial status in History,
+refusal of stale edits, the previous clipboard, the insertion count and
+the absence of Return. New work and automatic drains pause while asleep.
+A wake can resume pending work but never restores a previous session's
+permission to type. Physical suspension, actual network timing and the
+effect of a posted keystroke remain open.
 
 ## Original Mac reproduction
 

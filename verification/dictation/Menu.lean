@@ -42,16 +42,25 @@ structure Status where
   icon : Icon
   line : Line
   canStop : Bool
+  gap : Option Gap
 
 def display (s : State) (gap : Option Gap) (p : Problem) : Status :=
   match s with
-  | .warming => ⟨.listening, .listen false, true⟩
-  | .recording locked => ⟨.listening, .listen locked, true⟩
-  | .finalizing | .transcribing | .inserting => ⟨.processing, .processing, false⟩
+  | .warming => ⟨.listening, .listen false, true, gap⟩
+  | .recording locked => ⟨.listening, .listen locked, true, gap⟩
+  | .finalizing | .transcribing | .inserting => ⟨.processing, .processing, false, gap⟩
   | _ =>
     match gap with
-    | some g => ⟨if g = .accessibilitySomeApps then .idle else .attention, .setupGap g, false⟩
-    | none => ⟨match p with | .clear => .idle | _ => .attention, .diagnosis p, false⟩
+    | some g =>
+      let limited := g = .accessibilitySomeApps
+      let line := match p with
+        | .clear => Line.setupGap g
+        | _ => if limited then .diagnosis p else .setupGap g
+      let icon := match p with
+        | .clear => if limited then Icon.idle else .attention
+        | _ => Icon.attention
+      ⟨icon, line, false, gap⟩
+    | none => ⟨match p with | .clear => .idle | _ => .attention, .diagnosis p, false, gap⟩
 
 /-- Stop is offered exactly when the reducer would accept the command. -/
 theorem stopExactly (s : State) (g : Option Gap) (p : Problem) :
@@ -61,12 +70,16 @@ theorem stopExactly (s : State) (g : Option Gap) (p : Problem) :
 theorem pillAgreement (s : State) (g : Option Gap) (p : Problem) :
     ((display s g p).line = .processing ↔ present s = .processing) ∧
     (∀ locked, (display s g p).line = .listen locked ↔ present s = .listening locked) := by
-  cases s <;> cases g <;> simp [display, present] <;> split <;> simp_all
+  cases s <;> cases g <;> cases p <;> simp [display, present] <;> split <;> simp_all <;> split <;> simp_all
 
-theorem gapPriority (s : State) (g : Gap) (p : Problem) (rest : s = .idle ∨ terminal s) :
-    (display s (some g) p).line = .setupGap g ∧
-    ((display s (some g) p).icon = .attention ↔ g ≠ .accessibilitySomeApps) := by
-  cases s <;> simp_all [terminal, display] <;> split <;> simp_all
+/-- A scoped grant owns an action even when a service diagnosis owns the line. -/
+theorem gapPriority (s : State) (g : Gap) (p : Problem) :
+    (display s (some g) p).gap = some g ∧
+    ((s = .idle ∨ terminal s) →
+      ((display s (some g) p).line = .setupGap g ↔ g ≠ .accessibilitySomeApps ∨ p = .clear) ∧
+      ((display s (some g) p).line = .diagnosis p ↔ g = .accessibilitySomeApps ∧ p ≠ .clear) ∧
+      ((display s (some g) p).icon = .attention ↔ g ≠ .accessibilitySomeApps ∨ p ≠ .clear)) := by
+  cases s <;> cases g <;> cases p <;> simp [terminal, display]
 
 -- Capture ownership in HotkeySessionSync is independent of the menu.
 def capturing : State → Bool

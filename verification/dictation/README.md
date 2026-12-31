@@ -5,12 +5,11 @@ Run `./scripts/verify-dictation.sh` from the repository root with the
 Run Swift suites one at a time. Dictionary tests save and restore the
 test host's preferences. The editor uses a separate temporary suite.
 
-The runner checks the existing [session](../session/README.md) and
-[pill](../hud/README.md) proofs, then 57 dictation theorems. Together the
-three checks audit 81 Lean theorems. The [reliability checks](../reliability/README.md)
-add 112 and the [lifecycle checks](../lifecycle/README.md) add 76, bringing
-the Mac command to 269. The dictation
-[checker](check_lean.py) also checks 1,869 distinct concrete equalities
+The runner checks 15 [session](../session/README.md), 9 [pill](../hud/README.md),
+59 dictation, 130 [reliability](../reliability/README.md),
+84 [lifecycle](../lifecycle/README.md) and 33 [service selection](../selection/README.md)
+theorems. Together the six groups audit 330 Lean theorems. The dictation
+[checker](check_lean.py) also checks 1,953 distinct concrete equalities
 by reduction. Multiple Swift cases can share an equality, for instance
 when two sources have the same priority. The [Lean runner](../lean_check.py)
 rejects warnings and audits each named theorem for unexpected axioms.
@@ -75,7 +74,9 @@ budget covers vocabulary strings only. JSON and audio have separate limits.
 accepted language to bypass batch for ordinary live answers. `fallback`
 and `independent` separate batch selection from authoritative live
 decisions. An explicit SMART clear leads to validation failure. A speech
-veto leads to silence. `callbackGate` and `submitExactly` require a current
+veto prevents delivery. When the veto contradicts a plausible Live answer,
+`disputedKept` preserves the audio for manual Retry. The rejected words
+never become the transcript. `callbackGate` and `submitExactly` require a current
 reply during transcription for insertion, and complete text with intact
 capture for automatic Return permission.
 
@@ -148,7 +149,9 @@ key or model diagnosis across unrelated failures, cancellations, queued
 recordings and silence between settings changes.
 
 [Menu.lean](Menu.lean) proves when the lazy key lookup can run, when setup
-is complete and when a limited grant can be displayed. `stopExactly` checks
+is complete and when a limited grant can be displayed. At rest an
+unresolved key or model error overrides a limited grant's information
+line. The action for editing that grant survives. `stopExactly` checks
 menu availability against the reducer's actual finalize transition.
 `pillAgreement` connects listening and processing to the pill, and
 `staleNotification` protects a newer recording's hotkey state. Swift

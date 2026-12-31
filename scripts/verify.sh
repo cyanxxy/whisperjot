@@ -21,6 +21,7 @@ python3 verification/ownership/windows.py || result=1
 python3 verification/capture/check.py || result=1
 python3 verification/watchdog/check.py || result=1
 python3 verification/watchdog/pool.py || result=1
+python3 -m verification.turn.check || result=1
 python3 verification/capture/probe.py || result=1
 python3 -m verification.reopen.probe || result=1
 python3 verification/reopen/check.py || result=1
@@ -83,6 +84,7 @@ fi
 "${prover[@]}" -m verification.encoding.prove || result=1
 "${prover[@]}" -m verification.continuation.prove || result=1
 "${prover[@]}" -m verification.hints.prove || result=1
+"${prover[@]}" -m verification.transcription.authorization || result=1
 "${prover[@]}" -m verification.screen.prove || result=1
 "${prover[@]}" -m verification.portability.prove || result=1
 "${prover[@]}" -m verification.deletion.prove || result=1
@@ -120,6 +122,8 @@ export JOT_RELIABILITY_PROOFS="$traces/reliability.json"
 python3 -m verification.reliability.check_lean "$JOT_RELIABILITY_PROOFS" || result=1
 export JOT_LIFECYCLE_CASES="$traces/lifecycle"
 python3 -m verification.lifecycle.check_lean "$JOT_LIFECYCLE_CASES" || result=1
+export JOT_SELECTION_CASES="$traces/selection.json"
+python3 -m verification.selection.check_lean "$JOT_SELECTION_CASES" || result=1
 # Export on Windows first. The Swift suite imports those files and writes
 # its own, which the final Windows suite imports in the other direction.
 export JOT_CSV_DIR="$traces"
@@ -148,6 +152,7 @@ python3 verification/hotkeys.py > "$JOT_HOTKEY_CASES" || result=1
 # a stale binary cannot stand in for the current capture implementation.
 if env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
     swift build --build-tests --package-path macos/JotCore; then
+    python3 verification/watchdog/decoding.py --source || result=1
     python3 -m verification.replies.mac || result=1
     python3 -m verification.durability.processes mac || result=1
     python3 -m verification.durability.delivery || result=1
@@ -167,13 +172,15 @@ swift_filter+='|GGUFDownloaderTests|GGUFHeaderTests|ModelDownloadsTests'
 swift_filter+='|AudioLimitsTests|MetaTranscriptionTests|TranscriptionEngineTests|InteractionContinuationTests|TranscriptionConfigTests'
 swift_filter+='|GeminiVocabularyFallbackTests|EmptyTranscriptSecondChanceTests|SpokenLanguagesTests|ScreenVocabularyTests'
 swift_filter+='|MicrophoneCheckTests|AudioInputDevicesTests'
+swift_filter+='|ServiceSelectionTests|ServiceMonitorTests|CredentialSaveTests|TranscriptionTargetTests'
+swift_filter+='|LocalTurn|OpeningAudioTests|ParakeetCoverageTests|EndToEndDictationTests'
 swift_filter+='|TimeoutPolicyTests|AudioMeteringTests|CaptureLifecycleTests|WarmGraphCheckTests|FirstBufferWatchdogTests'
 python3 verification/hotkeys.py --mac > "$traces/mac-keys" || result=1
 JOT_HOTKEY_CASES="$traces/mac-keys" JOT_VERIFY=1 ./macos/scripts/test.sh --filter "$swift_filter" || result=1
 (
     cd windows
     "$dotnet" test --project tests/WhisperJot.Core.Tests --explicit on \
-        --filter-class '*VerificationTests' '*DictationStateMachineTests' '*HistoryVectorTests' \
+        --filter-class '*VerificationTests' '*DictationStateMachineTests' '*HistoryVectorTests' '*DestinationTests' \
         '*TranscriptionVectorTests' '*WaitingRecordingsTests' '*FlacEncoderTests' '*PcmFileWriterTests' \
         '*ClipboardPasterTests' '*RestoreRaceTests' '*EditLearningCoordinatorTests' '*LearningVectorTests' \
         '*LearnedNoticeTests' '*DictionaryStoreTests' '*HotkeyProcessorTests' '*HotkeyRouterTests' \

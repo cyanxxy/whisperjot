@@ -60,6 +60,30 @@ theorem clearedSafe (batch : Reply) :
 theorem speechRequired (batch : Reply) :
     step .transcribing (event (resolve (.final true false) batch)) = some (.done .silent) := rfl
 
+/- A silence verdict answers the delivery question. A conflicting
+   recognizer result changes only the decision to keep the recording. -/
+inductive Recording where
+  | ordinary | discard | manual
+  deriving DecidableEq
+
+def storage (live : Live) (batch : Reply) : Recording :=
+  match live, resolve live batch with
+  | .final true false, .silent => .manual
+  | _, .silent => .discard
+  | _, _ => .ordinary
+
+theorem disputedKept (batch : Reply) :
+    storage (.final true false) batch = .manual ∧
+    useBatch (.final true false) = false := ⟨rfl, rfl⟩
+
+theorem discardRequiresNoConflict (live : Live) (batch : Reply)
+    (discarded : storage live batch = .discard) :
+    useBatch live ∧ resolve live batch = .silent := by
+  cases live with
+  | final plausible speech =>
+    cases plausible <;> cases speech <;> cases batch <;> simp [storage, useBatch, resolve] at *
+  | _ => cases batch <;> simp [storage, useBatch, resolve] at *
+
 inductive Warning where
   | model | mic
   deriving DecidableEq

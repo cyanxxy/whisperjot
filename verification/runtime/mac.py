@@ -1,7 +1,8 @@
-"""Compile the JOT_GGUF actor and LongClip against a scripted device."""
+"""Compile the Mac model loaders and GGUF runtime against scripted devices."""
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +18,9 @@ def replace_span(code, first, last, substitute=""):
 def isolate():
     source = (GGUF / "GGUFEngine.swift").read_text()
     actor = source[source.index("actor GGUFRuntime {"):source.index("extension Array where Element == String")]
+    # Decoding and prewarming take a turn before entering this actor.
+    # Run the device below that boundary. LocalTurnTests exercise admission.
+    actor = actor.replace("    static let turn = LocalTurn()", "")
     actor = actor.replace("    private init() {}", "    private var device = Device()")
     actor = replace_span(actor, "        var params = transcribe_run_params()", "        switch status {",
                          "        let status = device.run(session)\n")
@@ -38,6 +42,7 @@ def isolate():
 
 
 if __name__ == "__main__":
+    subprocess.run([sys.executable, HERE / "offline.py"], check=True)
     with tempfile.TemporaryDirectory(prefix="jot-runtime-") as name:
         path = Path(name) / "Runtime.swift"
         path.write_text(isolate())

@@ -17,9 +17,16 @@ def method(text, name):
 
 
 def notice_bindings(app):
-    missing = app[app.index("        coordinator.onWordsMissing = "):app.index("        let scanner = RecoveryScanner")]
-    drain = app[app.index("        queue.onDrained = "):app.index("        queue.onTranscriptionSucceeded = ")]
-    return missing + drain
+    # Extract the callbacks themselves. Nearby startup code can schedule
+    # disk maintenance, which must never run inside this UI replay.
+    def callback(name):
+        marker = f"        {name} = "
+        if app.count(marker) != 1:
+            raise ValueError(f"review announcement callback: {name}")
+        start = app.index(marker)
+        return app[start:app.index("\n        }", start) + len("\n        }")] + "\n"
+
+    return callback("coordinator.onWordsMissing") + callback("queue.onDrained")
 
 
 def source():

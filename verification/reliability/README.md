@@ -6,9 +6,9 @@ with the [Mac toolchain](../../AGENTS.md), Python 3.9+ and
 a time. The command uses temporary recordings, scripted responses and
 offscreen controls. No API key, microphone or .NET SDK is needed.
 
-[check_lean.py](check_lean.py) compiles fresh modules, checks 112 named
-theorems for unexpected axioms and reduces 3,098 distinct concrete
-equalities in the kernel. These extend the existing 81 theorems across
+[check_lean.py](check_lean.py) compiles fresh modules, checks 130 named
+theorems for unexpected axioms and reduces 3,297 distinct concrete
+equalities in the kernel. These extend the theorems across
 [session](../session/README.md), [pill](../hud/README.md) and
 [dictation](../dictation/README.md). The numbers count declarations and
 examples. They do not measure the percentage of Swift code proved correct.
@@ -18,15 +18,15 @@ examples. They do not measure the percentage of Swift code proved correct.
 | Model | Theorems | Scope |
 | --- | ---: | --- |
 | [Recovery](Recovery.lean) | 14 | An ordered scan sends at most one recording. Live and revoked rows do not consume the slot. The first eligible interruption consumes it even when its transcript is stored or the provider differs. Missing provider IDs use the legacy rule. |
-| [Drain](Drain.lean) | 14 | Trigger priority, duplicate elimination, account and configuration walls, selected service, identity, quota day and reconnect eligibility. A budget accepts at most five charged failures. The 24-hour limit excludes equality. |
-| [Retention](Retention.lean) | 11 | Immediate removal requires matching row identity and raw and cleaned words on disk. A partial on either side prevents immediate purge. A sweep following preferences stops on an eligible row if the setting changed. |
-| [Revision](Revision.lean) | 12 | A returned partial may replace stored words only when the old result was partial and shorter in UTF-16. Any nonempty sequence of saved edits supersedes an earlier manual retry, even after reverting the wording. Deleted rows stay deleted. |
+| [Drain](Drain.lean) | 20 | Trigger priority, duplicate elimination, account and configuration walls, selected service, identity, quota day and reconnect eligibility. A stalled model repair stays with the same provider until a full pass. A budget accepts at most five charged failures. The 24-hour limit excludes equality. |
+| [Retention](Retention.lean) | 15 | Immediate removal requires matching row identity and raw and cleaned words on disk. A partial on either side prevents immediate purge. The cleanup decision protects active encodes and unrelated files, and counts only successful removals. |
+| [Revision](Revision.lean) | 13 | A returned partial may replace stored words only when the old result was partial and shorter in UTF-16. Older cleaned-only transcripts survive partial replies. Any nonempty sequence of saved edits supersedes an earlier manual retry, even after reverting the wording. Deleted rows stay deleted. |
 | [Stream](Stream.lean) | 12 | The ring keeps the longest recent suffix that fits. Every appended byte is accounted for across eviction, draining, successful sends and failure. Matching the entire disk length implies the same ordered packets, including when a new batch arrives during a send. |
 | [Insertion](Insertion.lean) | 12 | Secure input, clipboard use, destination receipts and Return eligibility. A Return needs direct insertion or an observed paste read, the original app, no known field change, an enabled setting and no final secure input. The batch proof also requires accepted complete words from the current session. |
 | [Learning](Learning.lean) | 16 | Two spelling keys share a refusal. The exact 30-day boundary still counts. An explicit fix can clear one key without losing the other. Undo checks the notice snapshot, removes only automatic entries and preserves later user changes. |
 | [Notices](Notices.lean) | 7 | Repeated entry IDs preserve first position and receive the latest payload. Merging preserves uniqueness, headline and the fields to undo. Creation takes precedence over later field changes. |
-| [Correction](Correction.lean) | 7 | A rejected correction leaves the editor and draft intact. Only successful changes reach learning. A later successful attempt publishes the correction and a subsequent row refresh supersedes the local display. |
-| [Retry feedback](RetryUI.lean) | 7 | The success cue requires a complete saved result. A partial gets a warning. A failed manual upload to another service cannot promise an automatic retry there. |
+| [Correction](Correction.lean) | 13 | A rejected correction leaves the editor and draft intact. The saved version must match the one displayed or explicitly confirmed. A second replacement invalidates confirmation. Keeping the original words over a changed answer writes them back without teaching the Dictionary. |
+| [Retry feedback](RetryUI.lean) | 8 | The success cue requires a complete saved result. A partial gets a warning. Neither a one-time request nor an unsuccessful provider switch can grant a new background permission. |
 
 ## Comparing Lean and Swift
 
@@ -40,6 +40,10 @@ covers the following combinations.
 - **256 drain decisions** cross four triggers, eight queue or failure
   categories and eight conditions, including 86,399 versus 86,400 seconds
   and four versus five previous attempts.
+  Separate [queue tests](../../macos/JotCore/Tests/JotCoreTests/RetryQueueTests.swift)
+  cover pending and active model repairs across two stalled admissions,
+  a switch of provider, an empty pass, a blocked service, a fresh refusal
+  and a credential change intended for a different service.
 - **168 retention cases** vary the policy, transcript, partial flag, silent
   status and seven forms of agreement or disagreement with the file.
   Swift checks both CAF and FLAC paths.
@@ -53,7 +57,7 @@ for triage, retry dispositions, trigger order and retention. It replays
 [324 sweep and reindex orders](../reconciliation/cases.py), [60 retry and
 edit schedules](../deletion/cases.py), [150 evidence traces and 1,681
 notice pairs](../learning.py), 160 insertion checkpoint combinations,
-[15 retry outcomes](../hud/Receipts.swift) and the [History save callback](../deletion/mac.py).
+[18 retry outcomes](../hud/Receipts.swift) and the [History save callback](../deletion/mac.py).
 Some distinct Swift inputs share one abstract example. The History probe
 checks trimming in Swift. Lean checks the corresponding trimmed inputs. An immutable temporary metadata file separately reproduces a refused
 write in the real store.

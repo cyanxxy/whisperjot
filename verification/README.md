@@ -5,7 +5,7 @@ the evidence for each user action and the remaining work.
 
 Run `./scripts/verify-dictation.sh` for the [Mac dictation proofs](dictation/README.md),
 [reliability checks](reliability/README.md) and [lifecycle checks](lifecycle/README.md).
-It checks 269 Lean theorems and replays the modeled decisions against Swift,
+It checks 330 Lean theorems, including the [service selection checks](selection/README.md), and replays the modeled decisions against Swift,
 including History, live audio, insertion, learning and offscreen UI. It
 requires no .NET or Z3. The [late-input regression](lifecycle/README.md#the-remaining-live-ordering-risk)
 runs in the regular suite and the Mac replays.
@@ -81,21 +81,21 @@ Fifteen risks depend on external behavior. A Mac clock change can
 Both clients can accept an answer if the sender
 [returns despite cancellation](timing/README.md#conditional-risks).
 A delayed playback callback
-can [clear a later Mac player](playback/README.md#conditional-risk-from-a-delayed-completion)
-if its predecessor’s identifier is reused. Adjusting the Mac
+could [clear a later Mac player](playback/README.md#playback-failure-and-callback-lifetime)
+if its predecessor’s identifier was reused. Adjusting the Mac
 wall clock could [change the displayed recording duration](hud/README.md#mac-recording-clock) before the timer fix.
 On Windows,
 a delayed capture worker can [open the microphone after cancellation](reopen/README.md#conditional-risks-at-the-stop-deadline).
 A packet delayed beyond stop can [lose the tail without a warning](reopen/README.md#conditional-risks-at-the-stop-deadline).
 A Mac microphone
-callback arriving during startup can [restart a working graph](watchdog/README.md#conditional-risk-from-an-early-callback)
-if no second buffer arrives before the first deadline. A refused Windows write
+callback arriving during startup could [restart a working graph](watchdog/README.md#first-buffer-ownership)
+if no second buffer arrived before the first deadline. A refused Windows write
 that leaves a byte prefix can [shift later audio](durability/README.md#conditional-risk-from-partial-writes).
 An interrupted repeat
 import can [hide an installed model](models/README.md#conditional-risk-during-an-interrupted-manifest-rewrite)
-if only a prefix of its replacement manifest reaches disk. Two Mac launches can
-[both defer](ownership/README.md#conditional-mac-risk-during-simultaneous-launch)
-if both processes become visible before either leaves. Both apps can
+if only a prefix of its replacement manifest reaches disk. Two Mac launches could
+[both defer](ownership/README.md#mac-ownership-during-simultaneous-launch)
+if both processes became visible before either left. Both apps can
 [retry a daily quota error](hints/README.md#conditional-risk-from-a-daily-quota-with-a-short-wait)
 if a short delay accompanies it. The Mac can
 [insert a prefix](#what-if-the-final-transcript-arrives-late) if Gemini
@@ -127,6 +127,21 @@ These checks cannot establish behavior on a real Windows desktop or rule
 out another app changing focus or clipboard contents between the final OS
 check and key delivery. Cancellation recovery assumes at least one of the
 metadata write and the independent permission update can succeed.
+
+## Mac 0.4
+
+The [issue list and acceptance criteria](../docs/design/macos-0.4/README.md)
+connect 30 findings to their specs. The [scope map](SCOPE.md) distinguishes
+finite traces, proofs, scripted application behavior and real-device checks.
+
+| Area | Added evidence |
+| --- | --- |
+| [Service ownership](selection/README.md) | 33 Lean theorems, 960 competing saves, 4,632 correction traces and 144 service replies. The full command also checks [upload authorization](transcription/README.md#mac-implementation-checks) with Z3. |
+| [Delivery](sleep/README.md) | Live and batch replies across sleep, wake or quit. Refused paste, field changes, concurrent clipboard writes, replacement folders and delayed Return. |
+| [History](durability/README.md) | 112 process exits, two scans per cut and a launch drain. [Stale drafts, selections](deletion/README.md) and [cleanup](preferences/README.md) include refused writes. |
+| [Local inference](watchdog/README.md#text-from-overlapping-decoder-windows) | Window receipts and generated speech at decoder boundaries, [model loading without downloads](runtime/README.md), [foreground priority](turn/README.md) and [speech detector deadlines](speech/README.md). |
+| [Setup and controls](startup/README.md) | Startup ownership, permission changes and practice identities, plus [feedback while a shortcut is disabled](hud/README.md). |
+| [Hints](screen/README.md) and [learning](evidence/README.md) | Structured and decorated labels before extraction, including serialized requests. Distinct visits to the same spelling in one insertion count once. |
 
 ## macOS priority fixes
 
@@ -412,9 +427,9 @@ are small enough to visit every edge without imposing a maximum trace length.
 
 | Relation | Claim and limits |
 | --- | --- |
-| [Mac lifecycle](lifecycle/README.md) | 76 Lean theorems and 2,904 concrete examples cover timer ownership, repeated sleep and wake, clipboard restoration, hint fallback, continuation budgets and live finalization. The weaker server ordering still admits a prefix. |
-| [Mac reliability](reliability/README.md) | 112 Lean theorems cover interruption recovery, routing, retry budgets and edits, audio retention, packet ordering, insertion, learning, Undo and History feedback. The kernel checks 3,098 concrete examples. |
-| [Mac dictation](dictation/README.md) | 57 Lean theorems cover Dictionary priority and vocabulary limits, live and batch decisions, second attempts, recording retention, per-session submission, menu controls and persistent key problems. Native replays include all 28 session states, all 14 failure reasons and the Dictionary editor. |
+| [Mac lifecycle](lifecycle/README.md) | 84 Lean theorems and 2,948 concrete examples cover timer ownership, repeated sleep and wake, clipboard restoration, hint fallback, continuation budgets and live finalization. The weaker server ordering still admits a prefix. |
+| [Mac reliability](reliability/README.md) | 130 Lean theorems cover interruption recovery, routing, retry budgets and edits, audio retention, packet ordering, insertion, learning, Undo and History feedback. The kernel checks 3,297 concrete examples. |
+| [Mac dictation](dictation/README.md) | 59 Lean theorems cover Dictionary priority and vocabulary limits, live and batch decisions, second attempts, recording retention, per-session submission, menu controls and persistent key problems. Native replays include all 28 session states, all 14 failure reasons and the Dictionary editor. |
 | [Session](session/README.md) | Fifteen Lean theorems cover the session reducer and its connection to the recording pill. All 28 named states are reachable. Across 43 events per state, only a new begin restarts a terminal session. Cancellation through transcription prevents late completion from reviving that session. Recording failure goes through finalization. Insertion requires a ready transcript. Secure blocking has a distinct terminal result. Accepted events strictly increase rank within a session. Ignored events can repeat forever. |
 | [Windows microphone recovery](reopen/README.md#model-and-symbolic-checks) | A model checks 1,052 callback and command orders. Ten Z3 checks cover retry budgets, notification ordering, stalling and channel closure. |
 | [Recording display and controls](hud/README.md#evidence-and-bounds) | A 29-state model checks 145 Mac transitions. Twenty-nine symbolic checks cover processing, timing, placement, smoothing and Undo. A separate [105-state warning model](hud/README.md#mac-warning-order) checks 499 edges with six symbolic obligations for accounting and progress. [Nine Lean theorems](hud/README.md#lean-proofs) cover Stop, slow feedback and warning order. Lean checks both models against the definitions used in the proofs. |
@@ -693,7 +708,7 @@ operations, or the failed writes in the cancellation finding above.
 | [Instance and folder handoff](ownership/README.md) | Real .NET workers replay 132 lock transitions and nine late replies. Compiled probes check 300 Windows activation schedules and 300 Mac URL pairs with platform substitutes. |
 | [GGUF files and picker](models/README.md) | Both cores check 42 headers and 92 cuts. The Mac replays 63 model settings transitions. Windows checks 36 supported imports, cancellation, re-import, manifest failures, picker labels and removal. |
 | [Learning stores](evidence/README.md) | Each core checks 160 near-capacity batches and 15 persisted age cases. Both exercise 201 distinct refusals. The Windows privacy probe covers 28 deletion schedules. |
-| [Process-exit recovery](durability/README.md) | Each platform recovers 20 interrupted recordings and four closed controls in another process. The Mac also checks 41 open-file prefixes and [96 exits during transcription, insertion and History updates](durability/README.md#mac-delivery-and-relaunch). Windows simulates 12 partial write outcomes and compares the decoded batch input. |
+| [Process-exit recovery](durability/README.md) | Each platform recovers 20 interrupted recordings and four closed controls in another process. The Mac also checks 41 open-file prefixes and [112 exits during transcription, insertion and History updates](durability/README.md#mac-delivery-and-relaunch). Windows simulates 12 partial write outcomes and compares the decoded batch input. |
 | [Paste Last and History Copy](repaste/README.md) | Both cores check 96 last-result histories and 252 literal searches. The Mac adds 480 delivery cases. The Windows page checks Copy and 16 debounce schedules. |
 
 ## Whole-app coverage still open

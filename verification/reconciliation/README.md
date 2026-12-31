@@ -4,6 +4,15 @@ The original failures below occurred when the app salvaged a recording
 under a second ID. Both implementations now reuse the indexed ID and
 preserve existing words while making the salvaged row manual-only.
 
+The [Mac 0.4 tests](../../macos/JotCore/Tests/JotCoreTests/HistoryProtectionVerificationTests.swift)
+also take the next step. A user requests an on-device Retry of a
+salvaged recording and it fails. In 0.3.5 all four subsequent automatic
+triggers could dispatch it after a switch to the cloud. The new check
+reopens the store, runs recovery and all four triggers, and counts only
+the user’s request. A second explicit attempt succeeds. Another 45 cases
+cross five manual-only decisions with nine failure classes and check
+the saved metadata, retained recording and absence of queue notices.
+
 The tests use temporary SQLite databases, real session directories,
 synthetic audio and local transcription doubles. The Mac fixture uses
 a 12-second CAF and Windows uses 16-bit mono PCM. A request here means

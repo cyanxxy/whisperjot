@@ -25,17 +25,20 @@ enum JotMotion {
 @MainActor
 final class Pill {
     enum Missing { case modelStoppedEarly, microphoneDroppedOut }
-    enum Silence { case noSpeech, tooNoisy }
+    enum Silence { case noSpeech, tooNoisy, disputed }
     enum Frame {
         case success(words: Int?), notice(String), learned(term: String, more: Int)
     }
     struct Learned { let headline: String; let entries: [String] }
+    private struct ServiceRequest {}
+    private var services: Pill { self }
+    private func isCurrent(_ request: ServiceRequest) -> Bool { true }
     private var coordinator: Pill { self }
     private var queue: Pill { self }
     private var onWordsMissing: ((Missing) -> Void)?
     private var onDrained: ((Int) -> Void)?
     private var earcons = EarconPlayer()
-    private var lastResult: String? = "two words"
+    private var insertedWordCount: Int? = 2
     private var queuedForSleep = false
     private var lastSilenceReason = Silence.noSpeech
     private var state: Pill { self }
@@ -44,7 +47,7 @@ final class Pill {
     private var pillIsResting = true
     private var correctionHoldUntil = ContinuousClock.now
     private var pendingWarnings: [String] = []
-    private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?)?
+    private var pendingNotice: (message: String, seconds: TimeInterval, sound: EarconPlayer.Earcon?, request: ServiceRequest?)?
     private var pendingLearned: Learned?
     private var shownLearned: Learned?
     private var displayed = [String]()
@@ -71,6 +74,11 @@ final class Pill {
 
     static func main() {
         SystemProbe.check()
+        let disputed = Pill()
+        disputed.lastSilenceReason = .disputed
+        disputed.handleOutcome(.silent)
+        precondition(disputed.displayed.first?.contains("retry") == true
+                     && disputed.displayed.first?.contains("History") == true && disputed.earcons.cues.isEmpty)
         for (name, outcome) in [("copied", DictationOutcome.copiedToClipboard), ("inserted", .inserted),
                                 ("secure", .heldForSecureField), ("queued", .queuedForRetry)] {
             let probe = Pill()

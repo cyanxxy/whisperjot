@@ -145,6 +145,18 @@ def keys(examples):
 
 
 def boards(examples):
+    for own_marker, own_revision in product((False, True), repeat=2):
+        revision = 7 if own_revision else 6
+        marker = 2 if own_marker else 3
+        after = ".user 0" if own_marker and own_revision else ".transcript 2"
+        examples.add("example : (Clipboard.refuse ⟨7, .transcript 2, some ⟨7, .user 0⟩⟩ "
+                     f"{revision} {marker}).value = {after} := rfl")
+    for size in range(4):
+        for suffix in product((".sleep", ".wake", ".quit"), repeat=size):
+            final = "recovered" if ".sleep" in suffix or ".quit" in suffix else "inserted"
+            events = ", ".join([".release", ".closed", *suffix, ".answer"])
+            examples.add(f"example : let xs : List Interruption.Action := [{events}]; "
+                         f"(xs.foldl Interruption.step {{}}).stage = .{final} := rfl")
     inputs = dict(A=".paste 2", B=".paste 3", X=".user 0", Y=".user 1", a=".user 2", K=".copy 4")
     inputs.update({"-": ".clear", "R": ".restore", "1": ".posted", "2": ".posted"})
     visible = dict(inputs, A=".transcript 2", B=".transcript 3")

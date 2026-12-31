@@ -3,7 +3,37 @@
 A successful deletion should keep the row gone. A correction saved after
 Retry started should remain the user's version. Both cores kept deleted
 rows out of History in the tested schedules. The checks found four
-problems with corrections, conflict handling and what users see.
+problems with corrections, conflict handling and what users see. The
+original reproductions follow the current Mac checks below.
+
+## Mac 0.4 replay
+
+The [History fixture](../../macos/JotCore/Tests/JotCoreTests/HistoryProtectionVerificationTests.swift)
+starts Retry, holds back the pane refresh and confirms Discard All after
+one row recovered and another arrived. Only the original unchanged
+failure is removed. A second matrix changes the index and file separately.
+It covers 16 outcomes, including a different folder, unreadable metadata
+and a retry counter change that leaves the displayed selection intact.
+Startup and silence discards exercise a refused move, a second refused
+write and a new session that fails while the previous stop is pending.
+
+The [sheet probe](mac.py) compiles the save, cancel and conflict actions
+with the production [editor](../../macos/JotCore/Sources/HistoryStore/HistoryActions.swift).
+A correction saved before refresh sees the current transcript. A second
+replacement requires another confirmation. A draft equal to the latest
+answer neither rewrites the row nor teaches the Dictionary. Explicitly
+keeping the original words over a changed answer restores them without
+learning. At each action the probe checks the conditions that hide
+Done and Delete and block interactive dismissal during an edit.
+The [same replay](Sheet.swift) compiles the main window's navigation
+handler. An attached sheet stays on its original pane across eight
+section and minimization combinations. Closing the sheet permits the
+next navigation request. An isolated SwiftUI window on macOS 27.3.1
+also reproduced removal of the sheet on a pane switch and preserved
+the sheet with the guard enabled.
+The native tests also check the v2 index upgrade,
+raw-only changes, immediate second edits and restored spellings through
+real files and SQLite. These schedules use explicit refresh events.
 
 ## A retry replaces a deliberate return to the original wording
 
@@ -21,7 +51,7 @@ compare the final cleaned text to the value at request start. Restoring
 the original value hides both accepted saves from this comparison. The
 Windows correction lock serializes the check and write, but the value
 still looks unchanged. The reference model tracks accepted saves by
-revision. Neither app currently stores that revision.
+revision. The Mac now stores it. The original Windows result still applies.
 
 [The schedule generator](cases.py) places a start S and reply R among
 zero, one or two ordered edits A and B. Ten orders, three replies and
@@ -111,10 +141,13 @@ folder moves and database cleanup, without terminating the OS process.
 index transaction and one deletion, with 30 restart cuts. The folder
 move can occur while the transaction holds the writer. Letting deletion
 take the writer between the folder check and the upsert produces a ghost
-row in one order. [The Z3 checks](prove.py) cover 13 obligations for
+row in one order. [The Z3 checks](prove.py) cover 22 obligations for
 folder membership, callback publication, the distinction between changed
 text and newer saves, purge eligibility, confirmation and displayed
-state. Six negative controls require concrete witnesses.
+state. Twelve negative controls require concrete witnesses, including stale
+bulk selections, an intervening replacement and three refused safeguards
+after a discard. They also cover missing-index cleanup and a linked
+removal directory.
 
 The model assumes atomic folder moves, a single canonical folder for each
 row, readable metadata, successful index operations and no reuse of session
@@ -142,7 +175,7 @@ uv run --no-project --python "$(command -v python3)" --with z3-solver==4.16.0.0 
   python -m verification.deletion.prove
 export JOT_EDIT_CASES="$(python3 verification/deletion/cases.py)"
 export JOT_FIX_DISPLAY="$(python3 verification/deletion/mac.py)"
-JOT_VERIFY=1 ./macos/scripts/test.sh --filter DeletionVerificationTests
+JOT_VERIFY=1 ./macos/scripts/test.sh --filter 'DeletionVerificationTests|HistoryProtectionVerificationTests'
 (cd windows && dotnet test --project tests/WhisperJot.Core.Tests --explicit on \
   --filter-class '*DeletionVerificationTests' --minimum-expected-tests 4)
 python3 verification/history/windows.py

@@ -104,9 +104,9 @@ can retain after a failing write. No disk was filled or faulted.
 The [delivery driver](delivery.py) extends the process checks from capture
 through the point where History records an insertion outcome. It covers
 [F14, F25 and F28](../../docs/design/product-reliability.md) for a single
-interrupted session. Each of 12 exit points runs with complete or partial
+interrupted session. Each of 14 exit points runs with complete or partial
 words, Never or Forever retention, and the original or a different service
-selected at relaunch. That gives 96 separate worker exits.
+selected at relaunch. That gives 112 separate worker exits.
 
 | Exit point | Expected on relaunch |
 | --- | --- |
@@ -115,6 +115,7 @@ selected at relaunch. That gives 96 separate worker exits.
 | The user corrects or deletes the row inside the insertion call | Keep the correction and original raw words, or leave both the folder and index empty after deletion. |
 | Insertion returns one of four outcomes | Preserve the specific receipt for insertion, clipboard fallback, changed focus or secure input. |
 | After a refused first write and successful edit, the process exits just before or after the insertion receipt | Keep the corrected words and their partial flag. A partial response still needs its recording even under Never. |
+| The file stays read-only and no edit occurs. Exit during insertion or after its receipt. | Repair the matching file from SQLite. An unfinished insertion becomes a History recovery, and a completed insertion keeps its receipt. No new request is allowed. |
 
 The [Swift worker](../../macos/JotCore/Tests/JotCoreTests/DeliveryExitWorker.swift)
 uses the production coordinator, capture engine and SQLite store. It checks
@@ -122,7 +123,7 @@ one second of synthetic samples at the batch boundary. A scripted inserter
 stands in for OS input. The driver checks the order of the app's History
 callback against [DictationController](../../macos/App/Sources/DictationController.swift).
 The worker supplies the retention setting explicitly. The fault cases make
-only the temporary session folder read-only until insertion begins. Run
+only the temporary session folder read-only until insertion or relaunch. Run
 as a regular user so the refusal takes effect.
 
 A fresh reader checks the file, SQLite row and remaining audio before any
@@ -146,6 +147,15 @@ Removing the marker copy in a disposable build broke the store check and
 both partial exit points under Never with the same provider. Their two
 complete controls passed.
 
+The [History protection tests](../../macos/JotCore/Tests/JotCoreTests/HistoryProtectionVerificationTests.swift)
+also refuse the repair itself. SQLite must keep the original words,
+the scanner must skip the request and a subsequent writable scan must
+restore the partial marker and raw words. Separate fixtures exercise all
+four completed receipts, a different UUID or folder and a newer schema.
+They retain the only usable audio through refused or incomplete cleanup.
+A [playable FLAC control](../../macos/JotCore/Tests/JotCoreTests/EncodingVerificationTests.swift)
+decodes the orphaned upload sample by sample before recovery.
+
 ## Formal scope and controls
 
 [Eleven Z3 checks](prove.py) cover the visible frame count at exit, byte
@@ -158,21 +168,22 @@ OS-visible data survives process termination. The checks do not prove
 power-loss durability, behavior under device removal, recovery after
 arbitrary crashes, real network delivery or recognition accuracy.
 
-The [Mac delivery obligations](prove.py) add eleven Z3 checks and six negative
-controls. An integer revision counts successful edits, including edits
+The [Mac delivery and cleanup obligations](prove.py) bring the module to
+29 Z3 checks and 13 negative controls. An integer revision counts successful edits, including edits
 that restore earlier wording. The induction step considers an accepted
 or refused correction. A receipt rereads the latest committed revision.
 The foreground model places an exit on either side of ordered file,
 index, correction, receipt and purge steps. It allows both transcript
 writes to fail. The recovery step assumes readable metadata, one previous
 session, a successful recovery save and an intact recording whenever
-words are missing. The controls break flag selection, edit precedence,
-purge authorization and the choice of file versus index for recovery.
+words are missing. A separate branch allows refusal of the file repair.
+The controls break flag selection, edit precedence, purge authorization,
+the choice of file versus index, upload selection and removal accounting.
 
 The Mac delivery checks assume atomic metadata replacement, a matching row identity,
 serialized edits, a stable retention choice and successful eligible file
 removal. They exclude interruptions inside SQLite or filesystem operations,
-an exit before an index-only answer can be corrected, parallel writers,
+parallel writers,
 AppKit termination timing and real paste or Return delivery.
 
 In a disposable copy, forwarding the Mac packet before writing it broke

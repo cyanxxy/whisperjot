@@ -11,13 +11,15 @@ namespace RetryUI
 -- communicates. A block has a separate account notice. Deletion is quiet.
 inductive Outcome where
   | recovered | recoveredPartly | queuedForNetwork | waitingForOriginalService
+  | manualRetryRequired | detailsUnavailable
   | offline | blocked | failed | failedKeptText | saveFailed | keptCorrection
-  | audioGone (hasText : Bool) | deleted | busy | inFlight
+  | audioGone (hasText : Bool) | deleted | busy | localBusy | inFlight
   deriving DecidableEq
 
 inductive Message where
   | saved | incomplete | automatic | switchBack | offline | failed | original
-  | unsaved | correction | onlyText | noRecording | busy | inFlight
+  | manualOnly | unavailable
+  | unsaved | correction | onlyText | noRecording | busy | localBusy | inFlight
   deriving DecidableEq
 
 def notice : Outcome → Option Message × Bool
@@ -25,6 +27,8 @@ def notice : Outcome → Option Message × Bool
   | .recoveredPartly => (some .incomplete, false)
   | .queuedForNetwork => (some .automatic, false)
   | .waitingForOriginalService => (some .switchBack, false)
+  | .manualRetryRequired => (some .manualOnly, false)
+  | .detailsUnavailable => (some .unavailable, false)
   | .offline => (some .offline, false)
   | .blocked | .deleted => (none, false)
   | .failed => (some .failed, false)
@@ -34,6 +38,7 @@ def notice : Outcome → Option Message × Bool
   | .audioGone true => (some .onlyText, false)
   | .audioGone false => (some .noRecording, false)
   | .busy => (some .busy, false)
+  | .localBusy => (some .localBusy, false)
   | .inFlight => (some .inFlight, false)
 
 def reported (r : Revision.Receipt) : Option Message × Bool :=
@@ -75,19 +80,31 @@ theorem fixBeforeSuccess (s : Revision.State) (old : Revision.Words) (a : Revisi
 
 -- Manual Retry may use a different service once. If it goes offline
 -- the automatically queued recording retains its original destination.
-def parked (words write : Bool) (saved : Option Nat) (chosen : Nat) : Outcome :=
-  if words then .offline
-  else if !write then .saveFailed
-  else if Recovery.matchesProvider saved chosen then .queuedForNetwork
-  else .waitingForOriginalService
+def parked (manual words write : Bool) (saved : Option Nat) (chosen : Nat) : Outcome :=
+  if manual then .manualRetryRequired
+  else if words then .offline
+  else if !(Recovery.matchesProvider saved chosen) then .waitingForOriginalService
+  else if write then .queuedForNetwork else .saveFailed
 
-theorem promiseExactly (words write : Bool) (saved : Option Nat) (chosen : Nat) :
-    (notice (parked words write saved chosen)).1 = some .automatic ↔
-      words = false ∧ write ∧ Recovery.matchesProvider saved chosen := by
+theorem promiseExactly (manual words write : Bool) (saved : Option Nat) (chosen : Nat) :
+    (notice (parked manual words write saved chosen)).1 = some .automatic ↔
+      manual = false ∧ words = false ∧ write ∧ Recovery.matchesProvider saved chosen := by
   unfold parked; split <;> simp_all [notice] <;> split <;> simp_all <;> grind
 
 theorem switchBack (original chosen : Nat) (different : original ≠ chosen) :
-    notice (parked false true (some original) chosen) = (some .switchBack, false) := by
+    notice (parked false false true (some original) chosen) = (some .switchBack, false) := by
   simp [parked, Recovery.matchesProvider, different, notice]
+
+-- Each automatic drain consults the durable permission before dispatch.
+-- A refused one-time request leaves a manual row in exactly that state.
+def attempt (saved : Option Nat) (allow : Bool) : List Nat → List Nat
+  | [] => []
+  | p :: ps =>
+    if allow && Recovery.matchesProvider saved p then [p] else attempt saved allow ps
+
+theorem failedOneTime (original : Option Nat) (service : Nat) (words write : Bool) (triggers : List Nat) :
+    let response := parked true words write original service
+    attempt original (response == .queuedForNetwork) triggers = [] := by
+  induction triggers <;> simp_all [attempt, parked]
 
 end RetryUI

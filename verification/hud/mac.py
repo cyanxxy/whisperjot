@@ -32,15 +32,16 @@ def block(s, marker):
 
 def controller():
     app = (APP / "DictationController.swift").read_text()
-    decisions = ["refreshStatus", "transition", "handleOutcome", "setPill", "clearCorrection",
+    decisions = ["refreshStatus", "refreshRestingPill", "recordServiceReply", "transition", "handleOutcome", "setPill", "clearCorrection",
                  "microphoneIsHearing", "listeningPill", "restingPill", "showNotice", "showError",
                  "showLearned", "showBackgroundNotice", "drainDeferredPill", "undoLearned", "dismissAfter",
                  "startElapsedTimer", "stopElapsedTimer", "armSlowTimer", "clearSlowTimer"]
     s = "\n".join(method(app, name) for name in decisions)
     s += "\n" + block(app, "    private static func copy(for failure:")
     s += "\n" + block(app, "    private static func retryNotice(")
-    binding = "if let notice = Self.retryNotice(for: await queue.retrySingle(record, selection: selection)) {"
-    if app.count(binding) != 1 or app.count("guard let selection = DictationContext.manualRetrySelection()") != 1:
+    binding = "if let notice = Self.retryNotice(for: outcome, provider: selection.provider) {"
+    if (app.count(binding) != 1 or app.count("guard let selection = DictationContext.chosenRetrySelection()") != 1
+            or app.count("let outcome = await queue.retrySingle(record, selection: selection)") != 1):
         raise ValueError("review manual retry binding")
     call = app.split(binding)[1].split("\n", 2)[1].strip()
     if call != "self.showNotice(notice.message, for: notice.seconds, sound: notice.sound)":
@@ -53,6 +54,13 @@ def controller():
         if sum("hud.model." + key in line for line in actions) != 1:
             raise ValueError("review HUD button wiring")
     s += "\n    func bind() {\n" + "\n".join(actions) + "\n" + notice_bindings(app) + "\n    }"
+    if app.count(".map { [weak coordinator] in ($0, coordinator?.activeProvider) }") != 1:
+        raise ValueError("the event must carry its own provider through delayed HUD delivery")
+    callbacks = []
+    for key in ["queue.onServiceReply", "queue.mayRetryAutomatically", "coordinator.onServiceReply", "queue.onDrainBlocked"]:
+        start = app.index(f"        {key} = ")
+        callbacks.append(app[start:app.index("\n        }", start) + len("\n        }")])
+    s += "\n    func bindServiceResults() {\n" + "\n".join(callbacks) + "\n    }"
     hint = next(line for line in app.splitlines() if "self?.showNotice(hint, for:" in line)
     s += "\n    func coach(_ hint: String) { " + hint.strip().replace("self?.", "self.") + " }"
     # Drive the two publisher decisions without subscribing to real speech.
@@ -71,9 +79,10 @@ def controller():
         raise ValueError("review session clock reads")
     s = s.replace("ContinuousClock.now", "Clock.instant")
     s = s.replace("Date()", "Clock.now")
-    s = once(s, "FirstBufferWatchdog.cueWaitsForAudio()", "headset")
+    s = once(s, "coordinator.cueWaitsForAudio", "headset")
     s = once(s, "SettingsStore().showIdleIndicator", "idleEnabled")
-    s = once(s, "NSWorkspace.shared.frontmostApplication", "nil as NSRunningApplication?")
+    if any(token in s for token in ("NSWorkspace.shared.frontmostApplication", "RetentionPolicy", "activateEngine()")):
+        raise ValueError("the HUD replay must not access the current foreground app, retention or event tap")
     return s
 
 
@@ -137,6 +146,11 @@ def receipts():
         permissions.append(f"(.{access}, {boolean(active)}, {boolean(mic)}, {boolean(key)}, {expected}, {int(read)})")
     driver = once((HERE / "Receipts.swift").read_text(), "/* cases */", ",\n".join(cases))
     driver = once(driver, "/* permissions */", ",\n".join(permissions))
+    service = (CORE / "Settings/ServiceMonitor.swift").read_text()
+    types = service[service.index("public struct ServiceRequest:"):service.index("/// Follows the chosen service:")]
+    results = [block(service, "    public func " + name + "(") for name in ["record", "visibleProblem", "isCurrent", "permitsAutomaticRetry"]]
+    driver = once(driver, "/* service types */", types)
+    driver = once(driver, "/* service results */", "@discardableResult\n" + "\n".join(results))
     retry = (CORE / "HistoryStore/RetryQueue.swift").read_text()
     driver = once(driver, "/* outcomes */", block(retry, "    public enum RetryOutcome:"))
     notices = []
@@ -172,7 +186,7 @@ def observation(frame):
 
 def run(tmp):
     files = [APP / "DesignSystem/DesignTokens.swift", APP / "DesignSystem/MotionTokens.swift",
-             CORE / "SessionCoordinator/MenuBarStatus.swift",
+             CORE / "SessionCoordinator/MenuBarStatus.swift", CORE / "HotkeyEngine/HotkeySessionSync.swift",
              CORE / "SessionCoordinator/DictationStateMachine.swift", CORE / "TranscriptionClient/TimeoutPolicy.swift",
              CORE / "Support/BoundedResult.swift", CORE / "AudioEngine/LevelSmoother.swift", CORE / "FormattingPipeline/TranscriptDiff.swift"]
     for name in ["PillModel", "WaveformView", "GeminiSweep", "CorrectionView"]:

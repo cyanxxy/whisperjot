@@ -118,12 +118,33 @@ def corrections(examples):
     # The Swift action also checks whitespace trimming before this decision.
     for ok, refreshed, draft in product((False, True), (False, True), (None, 0, 1, 2)):
         current = int(refreshed)
-        write = draft not in (None, 0, current)
+        write = draft not in (None, current)
         fixed = draft if write and ok else current
         value = "none" if draft is None else f"some {draft}"
         examples.add(f"example : let result := Correction.save ⟨{current}, none, 0, {value}, true⟩ {flag(ok)}; "
                      f"(Correction.shown result.view, result.view.editing, result.write, result.learn) = "
-                     f"({fixed}, {flag(write and not ok)}, {flag(write)}, {flag(write and ok)}) := rfl")
+                     f"({fixed}, {flag(write and not ok)}, {flag(write)}, {flag(write and ok and draft != 0)}) := rfl")
+    # One row in the same folder. A raw-only change or an intervening
+    # revision can invalidate an edit even after the visible spelling returns.
+    versions = ["⟨1, 1, some 0, 0, 0⟩", "⟨1, 1, some 0, 1, 0⟩", "⟨1, 1, some 1, 1, 0⟩",
+                "⟨1, 1, some 0, 0, 2⟩"]
+    for shown, live, confirmed, writable in product(range(2), range(4), (False, True), (False, True)):
+        confirm = f"some {versions[shown]}" if confirmed else "none"
+        editor = f"⟨{versions[0]}, {versions[shown]}, 2, {confirm}⟩"
+        store = f"⟨{versions[live]}, true, {flag(writable)}⟩"
+        saved = shown == live and bool(shown) == confirmed and writable
+        credit = "some (0, 2)" if saved else "none"
+        examples.add(f"example : Correction.learning {store} {editor} = {credit} := rfl")
+
+
+def files(examples):
+    for kind in ("master", "legacy", "orphan", "active", "unrelated"):
+        for mask in range(32):
+            bits = [(mask & (1 << i)) != 0 for i in range(5)]
+            regular, due, startup, backup, success = bits
+            owned = kind == "master" and due or kind in ("legacy", "orphan") and (due or startup and backup)
+            args = " ".join(map(flag, bits))
+            examples.add(f"example : Retention.cleanup .{kind} {args} = {flag(regular and success and owned)} := rfl")
 
 
 def insertion(examples):
@@ -146,7 +167,7 @@ def insertion(examples):
 
 def main(path):
     examples = set()
-    for generate in (history, revisions, evidence, corrections, insertion):
+    for generate in (history, revisions, evidence, corrections, files, insertion):
         generate(examples)
     native = {f.__name__: list(f(examples)) for f in (cases.recovery, cases.drain, cases.retention, cases.streams)}
     imports = [ROOT / "session/Session.lean", ROOT / "dictation/Delivery.lean", ROOT / "dictation/Batch.lean"]

@@ -110,6 +110,49 @@ theorem noRedirect (t u : Trigger) (p q : Nat) (r : Row) (d e : Bool)
   rw [sendExactly] at a b
   apply Recovery.providerIsolation <;> grind
 
+-- A stalled local runtime can prevent a model-repair pass from reaching
+-- a row. Deferral affects only the model code. The actual trigger still
+-- governs connection generations and quotas.
+def forRow (t : Trigger) (full owed : Bool) : Status → Trigger
+  | .failed .model => if full && owed then .transcriptionConfigChanged else t
+  | _ => t
+
+def afterPass (owed : Nat → Bool) (provider : Nat) (t : Trigger)
+    (full stalled pending : Bool) (p : Nat) : Bool :=
+  if p != provider then owed p
+  else (owed p && (!full || stalled)) ||
+    (stalled && (pending || (full && failedCode t .model)))
+
+theorem repairDoesNotTravel (owed : Nat → Bool) (a b : Nat) (t : Trigger)
+    (full stalled pending : Bool) (different : a ≠ b) :
+    afterPass owed a t full stalled pending b = owed b := by
+  simp [afterPass, Ne.symm different]
+
+theorem catchUpKeepsRepair (owed : Nat → Bool) (p : Nat) (t : Trigger)
+    (stalled pending : Bool) (s : Status) (waiting : owed p) :
+    forRow t false (owed p) s = t ∧ afterPass owed p t false stalled pending p := by
+  simp [afterPass, waiting]
+  cases s <;> simp [forRow] <;> split <;> simp_all
+
+theorem nextPassOnly (owed : Nat → Bool) (p : Nat) (t : Trigger) (pending : Bool) :
+    afterPass owed p t true false pending p = false := by simp [afterPass]
+
+theorem stallKeepsRepair (owed : Nat → Bool) (p : Nat) (t : Trigger) (pending : Bool) :
+    afterPass owed p t true true pending p ↔ owed p ∨ pending ∨ failedCode t .model := by
+  simp [afterPass]
+
+theorem repairAppliesOnlyToModel (t : Trigger) (full owed : Bool) (s : Status)
+    (other : s ≠ .failed .model) : forRow t full owed s = t := by
+  unfold forRow
+  split <;> simp_all
+
+theorem repairedSend (t : Trigger) (day : Bool) (p : Nat) (r : Row)
+    (model : r.status = .failed .model) :
+    decideRow (forRow t true true r.status) day p r = .send ↔
+      r.sameID ∧ r.attempts < 5 ∧ r.words = false ∧ r.audio ∧
+      Recovery.matchesProvider r.saved p ∧ r.age < 86400 := by
+  simp [sendExactly, model, forRow, selected, failedCode]
+
 inductive Error where
   | offline | network | timeout | localModel | rateLimitedTransient | auth | rateLimitedDaily
   | accountAction | retryManually | modelUnavailable | badRequest | safetyBlocked | emptyTranscript | untranscribedSpeech

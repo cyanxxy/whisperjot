@@ -42,6 +42,14 @@ replays the same four inputs through the diff and accumulator only.
 It does not establish that Windows currently runs a field watcher.
 The separate explicit History-fix policy may accept a name immediately.
 
+The [Mac watcher replay](../../macos/JotCore/Tests/JotCoreTests/LearningVerificationTests.swift)
+also holds the timed read open while a follow-up is requested. It tries
+all 32 combinations of two original casing orders and four edit masks
+per read. The first corrected occurrence can change between reads.
+The pending count and notices must agree with the union of evidence keys,
+including on the next insertion. A separate sequential replay turns
+learned casing off before the second read and checks it stays off.
+
 ## Windows can forget a removal on reopen
 
 Let the Dictionary write succeed but block the sibling temporary file
@@ -109,11 +117,12 @@ refreshing an existing refusal at four positions, allowing one word,
 allowing all words without clearing pending evidence, and resetting
 the evidence store.
 
-[Fifteen Z3 checks](prove.py) cover expiry, the number of pending and
+[Seventeen Z3 checks](prove.py) cover expiry, the number of pending and
 discarded keys, stable rank, refusal retention, folded duplicate credit
-and successful resets. Six controls require counterexamples for an early
-cutoff, premature eviction, a permanent-refusal claim under a bounded
-list, mixed-case credit, a lost deferred reset and a refused write before
+across a batch and both reads, and successful resets. Seven controls
+require counterexamples for an early cutoff, premature eviction, a
+permanent-refusal claim under a bounded list, mixed-case credit in a
+batch or between reads, a lost deferred reset and a refused write before
 shutdown. The arithmetic assumes monotone time and mathematical integer
 counts. The batch proof assumes distinct incoming evidence keys. The
 casing test separately checks that assumption.

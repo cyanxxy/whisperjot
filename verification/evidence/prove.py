@@ -82,6 +82,23 @@ def identity():
     verify("distinct raw casings can cross the folded threshold in one diff",
            And(same, first != second), before + unique < 2, negative=True)
 
+    # Mac watcher. The diff picks the leftmost edited occurrence in each
+    # read. Both occurrences share one evidence key, but have different case.
+    left, right, later_left, later_right, declined = Bools("left right later_left later_right declined")
+    timed = If(left, 1, If(right, 2, 0))
+    later = If(later_left, 1, If(later_right, 2, 0))
+    observed = Or(left, right, later_left, later_right)
+    first_credit = If(timed != 0, 1, 0)
+    total = first_credit + If(And(later != 0, timed == 0), 1, 0)
+    allowed = If(declined, 0, total)
+    verify("two reads contribute the union of their spelling keys", before == 0,
+           allowed == If(And(observed, Not(declined)), 1, 0))
+    verify("another insertion promotes exactly when the first supplied evidence",
+           Not(declined), (allowed + 1 >= 2) == observed)
+    raw = first_credit + If(And(later != 0, timed != later), 1, 0)
+    verify("raw watcher identity promotes when the first corrected occurrence changes",
+           And(Not(left), right, later_left, later_right), raw < 2, negative=True)
+
 
 def reset():
     old, readable, writable, replay, confirm = Bools("old readable writable later_change confirm")

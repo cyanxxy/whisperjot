@@ -81,6 +81,166 @@ final class ScreenVocabularyTests: XCTestCase {
         XCTAssertTrue(found.contains("EditLearningCoordinator"))
     }
 
+    func testCredentialGrammarKeepsOnlySafeHints() {
+        let secret = "FixtureSecretWord"
+        let safe = "SafeControl"
+        func check(_ input: String, key: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+            let expected = Set([safe] + [key].compactMap { $0 })
+            let ranked = ScreenVocabulary.rankedCandidates(in: input)
+            XCTAssertEqual(Set(ranked), expected, input, file: file, line: line)
+            XCTAssertEqual(Set(terms(input)), expected, input, file: file, line: line)
+        }
+
+        for key in ["API_KEY", "AccessToken", "PassWord", "ClientSecret"] {
+            for separator in [":", "="] {
+                for before in ["", " "] {
+                    for after in ["", " "] {
+                        for quote in ["", "'", "\""] {
+                            let value = quote.isEmpty ? secret : "\(quote)FirstPiece \(secret)\(quote)"
+                            check("\(key)\(before)\(separator)\(after)\(value)\n\(safe)",
+                                  key: separator == "=" ? key : nil)
+                        }
+                    }
+                }
+            }
+        }
+        for text in [
+            #"{"token":"FixtureSecretWord"}"#, #"tail", "token":"FixtureSecretWord""#,
+            #"don't let the user's "token":"FixtureSecretWord""#,
+            #"{"token":"first\"FixtureSecretWord","app":"SafeControl","secret":"OtherSecret"}"#,
+            #"curl -H "Authorization: Bearer FixtureSecretWord""#,
+            #"'Bearer' FixtureSecretWord"#, #"Authorization: "Basic" FixtureSecretWord"#,
+            #"curl -d "{\"token\":\"FixtureSecretWord SecondPiece\"}""#,
+            "Authorization:Bearer \(secret)", "Authorization:\nBasic\t\(secret)",
+            "X-Api-Key\t:\t\(secret)", "Bearer\n\(secret)", "password:\r\n'\(secret) SecondPiece'",
+            "password: '\(secret) SecondPiece", #"password: "" "#, "token: ''",
+            "https://api.example.com/?token=\(secret)", "host.com/?password=\(secret)",
+            "\(secret)@example.org",
+        ] {
+            check("\(text)\n\(safe)")
+        }
+        for text in ["API_KEY=", "API_KEY = ", "API_KEY = \"\"", "API_KEY= ''"] {
+            check("\(text)\n\(safe)", key: "API_KEY")
+        }
+        check(#"{"token":"FirstPiece","app":"SafeControl","password":"FixtureSecretWord"}"#)
+        check(#"curl -d "{\"token\":\"FirstPiece\\\" SecondPiece\",\"app\":\"SafeControl\"}""#)
+        let prefix = "\(safe) API_KEY = \""
+        let clipped = String(repeating: " ", count: 6_000 - prefix.utf16.count - 10) + prefix + "FixtureSec"
+        XCTAssertEqual(clipped.utf16.count, 6_000)
+        check(clipped, key: "API_KEY")
+    }
+
+    func testDecoratedAndTypedCredentialLabelsCannotExposeTheirValues() {
+        var fields = [
+            "**Password**: FixtureSecretWord", "`API_KEY`: FixtureSecretWord",
+            "[token]: FixtureSecretWord", "(Secret): FixtureSecretWord",
+            #"os.environ["API_KEY"]="FixtureSecretWord""#, #"tokens["github"]="FixtureSecretWord""#,
+            #"tokens [ "github" ] = "FixtureSecretWord SecondPiece""#,
+            "TOKEN+=FixtureSecretWord", "token := \"FixtureSecretWord\"",
+            "'password' => 'FixtureSecretWord SecondPiece'", "token == 'FixtureSecretWord'",
+            "let apiToken: String = \"FixtureSecretWord\"", "apiToken:String=\"FixtureSecretWord\"",
+            "token : String?= 'FixtureSecretWord SecondPiece'", "token : = 'FixtureSecretWord'",
+            "**Password:** FixtureSecretWord", "Password: `FixtureSecretWord SecondPiece`",
+            #"os.environ[ "API_KEY" ] = "FixtureSecretWord""#,
+        ]
+        let labels = ["**Password**", "API_KEY", "[token]", #"os.environ[ "API_KEY" ]"#,
+                      #"tokens["github"]"#, "tokenList[0][1]"]
+        for label in labels {
+            for operation in ["=", " += ", ":=", "=>", " == ", ": String? = ", ":String="] {
+                for value in ["FixtureSecretWord", "'FixtureSecretWord SecondPiece'", "\"FixtureSecretWord SecondPiece\""] {
+                    fields.append(label + operation + value)
+                }
+            }
+        }
+        for field in fields {
+            let input = "LeadingControl\n\(field)\nSafeControl"
+            for hints in [ScreenVocabulary.rankedCandidates(in: input), terms(input)] {
+                XCTAssertTrue(hints.contains("LeadingControl") && hints.contains("SafeControl"), field)
+                XCTAssertTrue(Set(hints).isDisjoint(with: ["FixtureSecretWord", "SecondPiece"]), field)
+            }
+        }
+    }
+
+    func testCompoundTypesAndQuotedLabelsStopAtTheirOwnValue() {
+        func check(_ input: String, line: UInt = #line) {
+            let expected: Set<String> = ["LeadingControl", "SafeControl"]
+            XCTAssertEqual(Set(ScreenVocabulary.rankedCandidates(in: input)), expected, input, line: line)
+            XCTAssertEqual(Set(terms(input)), expected, input, line: line)
+        }
+        let types = [
+            "string | null", "str | None", "Union[str, None]", "any Secret",
+            "Secure & Sendable", "Dictionary<String, Optional<Token>>", "Map[str, Union[Token, None]]",
+            "[String: Optional<Token>]", "(String, Int) -> Secret",
+        ]
+        for value in ["AcmeStaging", "'AcmeStaging SecondPiece'", "\"AcmeStaging SecondPiece\""] {
+            for type in types {
+                for separator in ["=", " = "] {
+                    check("LeadingControl; let apiToken: \(type)\(separator)\(value); SafeControl")
+                }
+            }
+            for quote in ["\"", "'", "`"] {
+                for separator in [" ", ", ", ",", " , "] {
+                    check("LeadingControl console.log(\(quote)token:\(quote)\(separator)\(value), \"SafeControl\")")
+                }
+            }
+        }
+        check(#"LeadingControl "api_key:" "AcmeStaging" SafeControl"#)
+        check(#"LeadingControl console.log("token:", "AcmeStaging", "SafeControl")"#)
+        check("LeadingControl password: AcmeStaging app=SafeControl")
+        check("LeadingControl password: AcmeStaging\napp=SafeControl")
+        check("LeadingControl token: AcmeSecret project=SafeControl")
+        check("LeadingControl Authorization: Bearer AcmeSecret other=SafeControl")
+        check(#"LeadingControl console.log("token:"); SafeControl"#)
+        for boundary in [")", "}", "]", ";", "\n"] {
+            check("LeadingControl \"token:\"\(boundary) SafeControl")
+        }
+        check(#"{app:"LeadingControl",token:"AcmeStaging",safe:"SafeControl"}"#)
+        for value in ["null", "true", "42", "\"\"", "\" LeadingSpace SecretPiece\"", "\"AcmeStaging\""] {
+            check(#"{"app":"LeadingControl","token":\#(value),"next":"SafeControl"}"#)
+        }
+        check(#"{"app":"LeadingControl","token":"AcmeStaging","next":"id=SafeControl"}"#)
+        check(#"{"app":"LeadingControl","token:":"AcmeStaging","next":"SafeControl"}"#)
+        check(#"curl -d "{\"app\":\"LeadingControl\",\"token:\":\"AcmeStaging\",\"next\":\"SafeControl\"}""#)
+        check(#"{"app":"LeadingControl","next":"SafeControl"}"#)
+    }
+
+    func testWholeQuotedLabelsAndWrappedArgumentsKeepTheirNeighbors() {
+        var count = 0
+        func check(_ input: String, line: UInt = #line) {
+            count += 1
+            let safe = Set(["LeadingControl", "SafeControl"])
+            let scrubbed = ScreenVocabulary.scrubbed(input)
+            XCTAssertFalse(scrubbed.contains("AcmeStaging") || scrubbed.contains("SecondPiece"), input, line: line)
+            XCTAssertEqual(Set(ScreenVocabulary.rankedCandidates(in: input)), safe, input, line: line)
+            XCTAssertEqual(Set(terms(input)), safe, input, line: line)
+        }
+        for key in ["token", "API key", "access token", "secret value"] {
+            for quote in ["\"", "'", "`", "\\\""] {
+                for gap in ["", " ", "\t"] {
+                    let name = quote + key + ":" + gap + quote
+                    for separator in [",", ", ", ",\n  ", ":", " : ", ":\r\n\t"] {
+                        for value in ["AcmeStaging", quote + "AcmeStaging SecondPiece" + quote] {
+                            let after = quote + "SafeControl" + quote
+                            let field = name + separator + value
+                            if separator.contains(":") {
+                                check("LeadingControl {" + field + "," + quote + "app" + quote + ":" + after + "}")
+                            } else {
+                                check("LeadingControl console.log(" + field + "," + after + ")")
+                            }
+                        }
+                    }
+                    check("LeadingControl " + name + "\nSafeControl")
+                    check("LeadingControl " + name + "); SafeControl")
+                    check("LeadingControl " + name + " " + quote + "AcmeStaging" + quote + " SafeControl")
+                    check("LeadingControl {" + quote + key + quote + ":" + quote + "AcmeStaging" + quote + ",\"app\":\"SafeControl\"}")
+                }
+            }
+        }
+        XCTAssertEqual(count, 768)
+        check(#""LeadingControl" token:"AcmeStaging SecondPiece" SafeControl"#)
+        check(#"LeadingControl "  API key: ", "AcmeStaging SecondPiece", "SafeControl""#)
+    }
+
     func testRankedCandidatesMatchesTermsWithoutLexicon() {
         let candidates = ScreenVocabulary.rankedCandidates(in: "Alpha Bravo Bravo", excluding: ["alpha"])
         XCTAssertEqual(candidates, ["Bravo"])

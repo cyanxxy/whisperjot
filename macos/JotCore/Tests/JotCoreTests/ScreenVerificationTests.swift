@@ -27,6 +27,81 @@ final class ScreenVerificationTests: RetryFixture {
 
     private enum WaitFailure: Error { case deadline }
 
+    func testScreenHintsThroughLiveSetupBatchFallbackInsertionAndHistory() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["dictionaryEntries", "useScreenContext", "spokenLanguages", "endpointOverride"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) }
+            ScriptedReplies.load([])
+        }
+        for key in keys { defaults.removeObject(forKey: key) }
+        XCTAssertFalse(SettingsStore().useScreenContext)
+        SettingsStore().setUseScreenContext(true)
+        let dictionary = DictionaryStore()
+        XCTAssertTrue(dictionary.add(term: "KnownTerm"))
+        let excerpt = """
+        SafeControl "token": "FixtureSecretWord SecondPiece"
+        **Password**: DecoratedCredential
+        let apiToken: String = "TypedCredential"
+        const apiKey: string | null = "UnionCredential"
+        console.log("token:", "QuotedCredential")
+        print("API key: ",
+          "WrappedCredential")
+        {"access token: ":
+          "NewlineCredential"}
+        """
+        let samples = (0..<14_400).map { Int16(($0 * 47) % 12_000 - 6_000) } + [Int16](repeating: 0, count: 1600)
+        let microphone = ScriptedMicrophones([.speaking(samples)])
+        let inserter = DictationCoordinatorTests.FakeInserter()
+        let live = LiveFallbackTests.ScriptedLive(outcome: nil)
+        var fetch: (@Sendable () async -> [String])?
+        let reply = #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Words."}]}]}"#
+        ScriptedReplies.load([(200, [:], reply), (400, [:], "{}")])
+        let client = GeminiClient(apiKey: { "fixture" }, protocolClasses: [ScriptedReplies.self])
+        let coordinator = DictationCoordinator(
+            audioFactory: { AudioCaptureEngine(makeGraph: { microphone.next() }) },
+            transcription: GeminiTranscriptionService(client: client), insertion: inserter,
+            noiseHandlingEnabled: { false }, currentProvider: { .gemini }, secureInputActive: { false },
+            makeLiveSession: { _, terms in fetch = terms; return live },
+            screenTerms: { _ in ScreenVocabulary.terms(in: excerpt, learner: EditLearner()) }
+        )
+        let history = try XCTUnwrap(store)
+        coordinator.onSessionUpdate = { history.upsert(meta: $0, folder: $1) }
+        XCTAssertTrue(coordinator.handle(.begin))
+        let folder = try XCTUnwrap(coordinator.activeSessionFolder)
+        try await waitFor { microphone.finished && fetch != nil }
+        let hints = await fetch?() ?? []
+        let expected = ["KnownTerm", "SafeControl"]
+        XCTAssertEqual(dictionary.sanitizedVocabulary(adding: hints), expected)
+        let setup = LiveSetup(customVocabulary: dictionary.geminiVocabulary(adding: hints))
+        let frame = try JSONSerialization.jsonObject(with: LiveProtocol.setupFrame(setup)) as? [String: Any]
+        let root = frame?["setup"] as? [String: Any]
+        let liveConfig = root?["inputAudioTranscription"] as? [String: Any]
+        XCTAssertEqual(liveConfig?["customVocabulary"] as? [String], expected)
+        coordinator.handle(.finalize)
+        try await waitFor { coordinator.state.isTerminal }
+        XCTAssertEqual(coordinator.state, .done(.inserted))
+        XCTAssertEqual(inserter.insertedText, "Words.")
+        XCTAssertEqual(ScriptedReplies.served, 1)
+        let body = try XCTUnwrap(ScriptedReplies.bodies.first)
+        let request = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+        let generation = request?["generation_config"] as? [String: Any]
+        let batchConfig = generation?["transcription_config"] as? [String: Any]
+        XCTAssertEqual(batchConfig?["custom_vocabulary"] as? [String], expected)
+        history.reindex()
+        let row = try XCTUnwrap(history.records().first)
+        XCTAssertEqual(row.displayText, "Words.")
+        for data in [try Data(contentsOf: FileLayout.metaJSON(in: folder)), try JSONEncoder().encode(row)] {
+            let saved = String(decoding: data, as: UTF8.self)
+            for term in ["SafeControl", "FixtureSecretWord", "SecondPiece", "DecoratedCredential", "TypedCredential",
+                         "UnionCredential", "QuotedCredential", "WrappedCredential", "NewlineCredential"] {
+                XCTAssertFalse(saved.contains(term))
+            }
+        }
+        await coordinator.prepareForTermination()
+    }
+
     func testEveryThreeSessionSchedule() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["JOT_VERIFY"] == "1")
         let schedules = try XCTUnwrap(ProcessInfo.processInfo.environment["JOT_SCREEN_CASES"]).split(separator: " ")

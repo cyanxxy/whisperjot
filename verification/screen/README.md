@@ -7,6 +7,42 @@ collector to the coordinator. The [Windows composition root](../../windows/src/W
 currently leaves the optional reader unset. Windows checks exercise the
 Core callback with a test reader.
 
+## Labeled credentials on Mac
+
+The [vocabulary tests](../../macos/JotCore/Tests/JotCoreTests/ScreenVocabularyTests.swift)
+combine four names, two separators, four spacing patterns and three
+value styles. All 96 cases require a surviving safe identifier. A second
+matrix combines six decorated or indexed labels with seven assignment
+forms and three value styles (126 cases). Another 54 cases cover nine
+compound type annotations with two operator spacings and three value
+styles. The 36 logging cases vary the label quote, argument separator
+and value.
+
+A separate 768-case matrix varies four labels, including `API key` and
+`secret value`, four quote styles and three amounts of padding. Each
+combination has 12 explicit comma or colon cases and four controls.
+An explicit separator can wrap the argument to the next line. A bare
+quoted label ends at the newline. Every case checks the scrubbed text,
+ranked candidates, final hints and both neighboring identifiers.
+The prior last-word matcher exposed a synthetic value in 472 of these
+cases, swallowed a safe neighbor in 48 others and retained a label
+fragment in 72 more.
+
+Separate fixtures cover JSON, escaped quotes, clipped values,
+wrapped headers, empty fields and addresses. The [scripted dictation](../../macos/JotCore/Tests/JotCoreTests/ScreenVerificationTests.swift)
+checks the generic vocabulary merge, a serialized Gemini setup and the
+actual intercepted batch fallback. It also checks the cursor result,
+metadata and rebuilt History. On 0.3.5 the second word of a quoted
+credential reached all three vocabularies.
+
+The symbolic check starts from a recognized field with labeled token
+boundaries. It checks which side owns a quote, which labels may wrap,
+the position of an assignment relative to the next top-level boundary
+and the extent of the skipped value. The Swift fixtures separately
+check recognition, including balanced types and independent neighboring
+fields. A value whose label is entirely
+outside the excerpt can still resemble an ordinary identifier.
+
 ## Combined title and field budget
 
 [ScreenTextReader.read](../../macos/JotCore/Sources/Learning/ScreenTextReader.swift)
@@ -86,15 +122,20 @@ Reducing the candidate cap from 200 to 199 broke the Swift boundary check.
 
 ## Symbolic checks and limits
 
-[The Z3 checks](prove.py) cover 20 obligations for range bounds, the
+[The Z3 checks](prove.py) cover 30 obligations for redaction, range bounds, the
 ranking order, loop progress and term caps, reservation, byte accounting
 and preservation of session ownership on callback delivery. These assume
 valid UTF-16 offsets, representable arithmetic, a distinct last position
 per folded spelling and serialized delivery with fresh session IDs.
 The slot model allows either 100 or 1,000 terms, with at most 30 distinct
-extras. It proves the slot guarantee before truncation. Five negative
-controls check title overflow, frequency-only ranking, resetting the
-allowance every chunk, displacing starred terms and stale delivery.
+extras. It proves the slot guarantee before truncation. Fourteen redaction
+controls expose ignored spacing, compact JSON, quoted words, missing
+closing quotes, a misread shell escape, partial or overlong type scans,
+mistaken label or value quotes, consuming an adjacent field, missed
+multiword or padded labels, and missing or excessive line wrapping.
+Five further controls check
+title overflow, frequency-only ranking, resetting the allowance every
+chunk, displacing starred terms and stale delivery.
 
 These checks do not establish native Accessibility behavior, arbitrary
 Unicode tokenization, real spell-checker decisions, timing on a busy UI

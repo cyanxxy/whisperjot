@@ -283,6 +283,113 @@ private final class OverlappingReader: EditReading {
 }
 
 extension LearningVerificationTests {
+    private func replayReads(
+        _ before: String, _ first: String, _ second: String, evidence: LearningStore,
+        afterFirstNotice: ((DictionaryEntry) -> Void)? = nil
+    ) async throws -> [String] {
+        let reader = OverlappingReader([first, second])
+        let watcher = EditLearningCoordinator(
+            reader: reader, evidence: evidence,
+            timing: .init(captureAttempts: [0], check: 0, followUpWindow: 300), isEnabled: { true }
+        )
+        defer { reader.resume(); watcher.stop() }
+        var notices: [String] = []
+        watcher.onLearned = { result in
+            notices.append(result.headline)
+            if notices.count == 1, let entry = result.entries.first { afterFirstNotice?(entry) }
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        func wait(_ ready: () -> Bool) async throws {
+            while !ready() {
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("No progress with reads \(first), \(second)")
+                    throw CancellationError()
+                }
+                await Task.yield()
+            }
+        }
+        watcher.didInsert(before, targetPID: 1, bundleID: nil)
+        try await wait { reader.reads == 1 }
+        if afterFirstNotice != nil {
+            reader.resume()
+            try await wait { !notices.isEmpty }
+        }
+        watcher.dictationWillBegin()
+        try await wait { reader.checkingFocus }
+        reader.resume()
+        try await wait { !watcher.isWatching }
+        XCTAssertEqual(reader.reads, 2)
+        XCTAssertFalse(reader.overlap)
+        return notices
+    }
+
+    func testWatcherCreditsFoldedKeysOnceAcrossBothReads() async throws {
+        let suite = "watch-folded-\(UUID().uuidString)"
+        let original = UserDefaults.standard.object(forKey: "dictionaryEntries")
+        defer {
+            UserDefaults.standard.set(original, forKey: "dictionaryEntries")
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let evidence = LearningStore(defaults: defaults)
+        let dictionary = DictionaryStore()
+        for (left, right) in [("mansur", "Mansur"), ("Mansur", "mansur")] {
+            func field(_ edits: Int) -> String {
+                "call \(edits & 1 == 0 ? left : "Mansour") then \(edits & 2 == 0 ? right : "Mansour") tomorrow"
+            }
+            for first in 0..<4 {
+                for second in 0..<4 {
+                    evidence.reset()
+                    dictionary.save([])
+                    let observed = try await replayReads(field(0), field(first), field(second), evidence: evidence)
+                    let prior = first | second != 0
+                    XCTAssertEqual(evidence.load().pending.map(\.count), prior ? [1] : [])
+                    XCTAssertTrue(dictionary.entries().isEmpty)
+                    XCTAssertTrue(observed.isEmpty)
+                    let notices = try await replayReads(field(0), field(3), field(3), evidence: evidence)
+                    XCTAssertEqual(notices, prior ? ["Mansour"] : [])
+                    XCTAssertEqual(dictionary.entries().map(\.term), notices)
+                    XCTAssertEqual(evidence.load().pending.map(\.count), prior ? [] : [1])
+                }
+            }
+            dictionary.save([])
+            evidence.decline(term: "Mansour")
+            let notices = try await replayReads(field(0), field(2), field(3), evidence: evidence)
+            XCTAssertTrue(evidence.load().pending.isEmpty)
+            XCTAssertTrue(dictionary.entries().isEmpty)
+            XCTAssertTrue(notices.isEmpty)
+        }
+        let notices = try await replayReads(
+            "use kubernetes and KUBERNETES today", "use kubernetes and Kubernetes today",
+            "use Kubernetes and Kubernetes today", evidence: evidence
+        ) { dictionary.toggleCasing(id: $0.id) }
+        XCTAssertEqual(notices, ["Kubernetes"])
+        XCTAssertEqual(dictionary.entries().first?.enforcesCasing, false)
+    }
+
+    func testWatcherIdentityKeepsExistingEvidenceAndExplicitFixes() throws {
+        let suite = "watch-reopen-\(UUID().uuidString)"
+        let original = UserDefaults.standard.object(forKey: "dictionaryEntries")
+        defer {
+            UserDefaults.standard.set(original, forKey: "dictionaryEntries")
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let old = #"{"pending":[{"correction":{"wrong":"mansur","right":"Mansour","kind":"spelling"},"count":1,"lastSeen":0}],"declined":["blocked"]}"#
+        defaults.set(Data(old.utf8), forKey: "learningEvidence")
+        let evidence = LearningStore(defaults: defaults)
+        let loaded = evidence.load()
+        XCTAssertEqual(loaded.pending.map(\.count), [1])
+        XCTAssertTrue(loaded.isDeclined("Blocked"))
+        evidence.save(loaded)
+        XCTAssertEqual(LearningStore(defaults: defaults).load(), loaded)
+        DictionaryStore().save([])
+        let watcher = EditLearningCoordinator(reader: OverlappingReader([]), evidence: evidence, isEnabled: { true })
+        let fixed = watcher.learnFromFix(original: "call Mansur tomorrow", corrected: "call Mansour tomorrow")
+        XCTAssertEqual(fixed?.headline, "Mansour")
+        XCTAssertTrue(evidence.load().pending.isEmpty)
+    }
+
     func testOneInsertionCountsOnceAcrossOverlappingChecks() async throws {
         let suite = "watch-\(UUID().uuidString)"
         let original = UserDefaults.standard.object(forKey: "dictionaryEntries")
@@ -301,31 +408,8 @@ extension LearningVerificationTests {
             for second in 0..<4 {
                 evidence.reset()
                 dictionary.save([])
-                let reader = OverlappingReader([field(first), field(second)])
-                let watcher = EditLearningCoordinator(
-                    reader: reader, evidence: evidence, dictionary: dictionary,
-                    timing: .init(captureAttempts: [0], check: 0, followUpWindow: 300), isEnabled: { true }
-                )
-                defer { reader.resume(); watcher.stop() }
-                let deadline = Date().addingTimeInterval(3)
-                func wait(_ ready: () -> Bool) async throws {
-                    while !ready() {
-                        guard Date() < deadline else {
-                            XCTFail("No progress with reads \(first), \(second)")
-                            throw CancellationError()
-                        }
-                        await Task.yield()
-                    }
-                }
-                watcher.didInsert(field(0), targetPID: 1, bundleID: nil)
-                try await wait { reader.reads == 1 }
-                watcher.dictationWillBegin()
-                try await wait { reader.checkingFocus }
-                reader.resume()
-                try await wait { !watcher.isWatching }
+                _ = try await replayReads(field(0), field(first), field(second), evidence: evidence)
                 let flags = first | second
-                XCTAssertFalse(reader.overlap)
-                XCTAssertEqual(reader.reads, 2)
                 XCTAssertEqual(dictionary.entries().map(\.term), flags & 2 == 0 ? [] : ["Kubernetes"])
                 XCTAssertEqual(evidence.load().pending.map(\.correction.right), flags & 1 == 0 ? [] : ["Mansour"])
             }

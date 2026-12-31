@@ -106,8 +106,9 @@ public final class EditLearningCoordinator {
 
     private struct Pending {
         var observation: InsertionObservation
-        /// Corrections this insertion already contributed as evidence.
-        var credited: Set<LearnedCorrection> = []
+        /// The first corrected occurrence can change between reads. Count
+        /// both by the same folded identity as the evidence store.
+        var credited: Set<String> = []
         var timedCheckDone = false
     }
 
@@ -316,9 +317,9 @@ public final class EditLearningCoordinator {
             window: window.text,
             windowIsClipped: window.isClipped
         )
-        let fresh = found.filter { !latest.credited.contains($0) }
+        let fresh = found.filter { !latest.credited.contains($0.evidenceKey) }
         if !final, pending?.observation.id == id {
-            pending?.credited.formUnion(fresh)
+            pending?.credited.formUnion(fresh.map(\.evidenceKey))
         }
         let learned = store(evidence.record(fresh))
         Log.learning.info("edit check: \(found.count) correction(s), learned \(learned.entries.count)")

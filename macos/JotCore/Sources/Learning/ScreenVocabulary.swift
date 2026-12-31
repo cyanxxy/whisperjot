@@ -23,9 +23,8 @@ import Foundation
 /// Pure: the AX read is ScreenTextReader's, the lexicon is the learner's. The text
 /// itself is dropped here; only the terms leave this function.
 ///
-/// The bias is toward sending little. Everything that could be a secret or
-/// personal data — anything with digits past a short length, URLs, emails —
-/// is dropped before ranking, and ordinary words are never hints.
+/// Recognizable credentials, links and addresses are filtered before
+/// ranking. A clipped excerpt may lack the label that identifies a secret.
 public enum ScreenVocabulary {
     /// Per dictation. Each hint costs request bytes (and on some services,
     /// money), and past a few dozen they stop helping.
@@ -206,43 +205,201 @@ public enum ScreenVocabulary {
         return Double(lowerLetters) / Double(lowerRuns) < 2.5
     }
 
-    /// URLs, bare domains, email addresses, and values of secret-looking
-    /// assignments/headers never become hints, nor their pieces.
+    /// Remove labeled values before tokenization can split them into
+    /// plausible hints. Only an actual field opens a quoted value. The
+    /// visible range can start mid-quote or contain ordinary apostrophes.
     static func scrubbed(_ text: String) -> String {
-        let chunks = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        var kept: [String] = []
-        var skipNext = false
-        for chunk in chunks {
-            if skipNext {
-                // "Authorization: Bearer <token>" has a scheme word between
-                // the header name and the secret value; keep skipping past it.
-                let lowered = chunk.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "\"'([<"))
-                skipNext = lowered == "bearer" || lowered == "basic"
+        var rest = text[...]
+        var kept = ""
+        while !rest.isEmpty {
+            let name = rest.prefix(while: nameCharacter)
+            guard !name.isEmpty else {
+                if let tail = afterQuotedField(rest, in: text) {
+                    rest = tail
+                    kept.append(" ")
+                } else {
+                    kept.append(rest.removeFirst())
+                }
                 continue
             }
-            if chunk.contains("://") || chunk.contains("@")
-                || chunk.lowercased().hasPrefix("www.")
-                || looksLikeBareDomain(chunk) {
+            rest = rest[name.endIndex...]
+            let afterName = rest.drop(while: closesLabel)
+            if namesSecret(String(name)), let field = credentialField(rest) {
+                if field.keepName { kept += name }
+                rest = field.tail
+                kept.append(" ")
+            } else if isAuthScheme(name), afterName.first?.isWhitespace == true {
+                rest = afterName
+                discardValue(from: &rest, acrossLines: true)
+                kept.append(" ")
+            } else {
+                kept += name
+            }
+        }
+        return kept.split(whereSeparator: \.isWhitespace).map(String.init).filter {
+            !$0.contains("://") && !$0.contains("@") && !$0.lowercased().hasPrefix("www.") && !looksLikeBareDomain($0)
+        }.joined(separator: " ")
+    }
+
+    private static func closesLabel(_ character: Character) -> Bool {
+        "\"'\\`*])}".contains(character)
+    }
+
+    private static func horizontal(_ c: Character) -> Bool { c.isWhitespace && !c.isNewline }
+
+    private static func nameCharacter(_ c: Character) -> Bool { c.isLetter || c.isNumber || "_.-".contains(c) }
+
+    /// Read a whole label from its opener, including spaces in "API key: ".
+    /// An unmatched quote consumes nothing. Only an explicit argument
+    /// separator allows a closed label to own a value on the next line.
+    private static func afterQuotedField(_ input: Substring, in text: String) -> Substring? {
+        let delimiter = input.prefix(input.hasPrefix("\\\"") ? 2 : 1)
+        guard let quote = delimiter.last, isQuote(quote) else { return nil }
+        let body = input[delimiter.endIndex...]
+        // A previous value's closing quote must not consume the next
+        // label, even in a space-delimited list of fields.
+        if body.first?.isWhitespace == true, let prior = text[..<input.startIndex].last, nameCharacter(prior) {
+            return nil
+        }
+        let name = body.prefix { nameCharacter($0) || horizontal($0) || $0 == "*" }
+        guard namesSecret(String(name)) else { return nil }
+        var tail = body[name.endIndex...]
+        let colonInside = tail.first == ":"
+        if colonInside { tail = tail.dropFirst().drop(while: horizontal) }
+        guard tail.hasPrefix(delimiter) else { return nil }
+        tail = tail.dropFirst(delimiter.count).drop(while: horizontal)
+        if !colonInside {
+            return tail.first == ":" ? credentialField(tail)?.tail : nil
+        }
+        let separated = tail.first == "," || tail.first == ":"
+        if separated { tail = tail.dropFirst().drop(while: \.isWhitespace) }
+        if let next = tail.first, !next.isNewline, !")}];".contains(next) {
+            discardValue(from: &tail, acrossLines: false, argument: separated)
+        }
+        return tail
+    }
+
+    /// A secret can be named by the container or by the subscript.
+    /// Only look ahead on this line. Never consume a type annotation or
+    /// part of a compound operator as though it were the entire value.
+    private static func credentialField(_ suffix: Substring) -> (tail: Substring, keepName: Bool)? {
+        var marker = suffix.drop { closesLabel($0) || horizontal($0) }
+        while marker.first == "[" {
+            let label = marker.prefix { $0 != "]" && !$0.isNewline }
+            guard marker[label.endIndex...].first == "]" else { return nil }
+            marker = marker[label.endIndex...].drop { closesLabel($0) || horizontal($0) }
+        }
+        let colon = marker.first == ":"
+        if colon {
+            var value = marker.dropFirst()
+            // In Markdown the colon can be inside or outside the emphasis.
+            let unwrapped = value.drop { "*])}".contains($0) }
+            if unwrapped.first?.isWhitespace == true { value = unwrapped }
+            guard let assignment = typedAssignment(in: value) else {
+                discardValue(from: &value, acrossLines: true)
+                return (value, false)
+            }
+            marker = assignment
+        } else if marker.first == "+" || marker.first == "!" {
+            marker = marker.dropFirst()
+        }
+        guard marker.first == "=" else { return nil }
+        var value = marker.drop { $0 == "=" || $0 == ">" }
+        discardValue(from: &value, acrossLines: false)
+        return (value, !colon)
+    }
+
+    /// Look for an assignment after a type, without crossing into the
+    /// next field in a header such as "token: secret project=SafeName".
+    private static func typedAssignment(in input: Substring) -> Substring? {
+        var rest = input
+        var closing: [Character] = []
+        var expectsName = true
+        while let c = rest.first, !c.isNewline {
+            if c.isLetter || c == "_" {
+                guard expectsName || !closing.isEmpty else { return nil }
+                let word = rest.prefix { $0.isLetter || $0.isNumber || "_.".contains($0) }
+                guard !isAuthScheme(word) else { return nil }
+                expectsName = ["any", "some", "readonly", "inout", "const"].contains(String(word))
+                rest = rest[word.endIndex...]
                 continue
             }
-            // Secret header or keyword followed by its value ("Bearer xyz",
-            // "Authorization: ...", "password: ...").
-            if introducesSecretValue(chunk) {
-                skipNext = true
+            if rest.hasPrefix("->") {
+                expectsName = true
+                rest = rest.dropFirst(2)
                 continue
             }
-            // KEY=VALUE: keep the key name (e.g. GEMINI_API_KEY) when it names
-            // a secret, and drop the value completely — even if it has no digits.
-            if let eq = chunk.firstIndex(of: "=") {
-                let key = String(chunk[..<eq])
-                if namesSecret(key) {
-                    if !key.isEmpty { kept.append(key) }
-                    continue
+            switch c {
+            case "=": return closing.isEmpty ? rest : nil
+            case "|", "&": expectsName = true
+            case "(": closing.append(")")
+            case "[": closing.append("]")
+            case "<": closing.append(">")
+            case ")", "]", ">":
+                guard closing.popLast() == c else { return nil }
+                expectsName = false
+            case ",", ":": guard !closing.isEmpty else { return nil }
+            case "?", "!": break
+            default: guard c.isWhitespace else { return nil }
+            }
+            rest = rest.dropFirst()
+        }
+        return nil
+    }
+
+    // Swift Character.isNewline includes CRLF and Unicode line separators
+    // (Apple reference, 2026-12-31). A blank .env assignment ends here,
+    // while a wrapped Authorization header still owns the next value.
+    private static func discardValue(from rest: inout Substring, acrossLines: Bool, argument: Bool = false) {
+        rest = rest.drop { $0.isWhitespace && (acrossLines || !$0.isNewline) }
+        while let first = rest.first, !first.isNewline {
+            let value = takeValue(from: &rest, argument: argument)
+            guard isAuthScheme(value), rest.first?.isWhitespace == true else { return }
+            rest = rest.drop(while: \.isWhitespace)
+        }
+    }
+
+    private static func isQuote(_ c: Character) -> Bool { "\"'`".contains(c) }
+
+    private static func takeValue(from rest: inout Substring, argument: Bool) -> Substring {
+        let escaped = rest.hasPrefix("\\\"")
+        if escaped { rest = rest.dropFirst() }
+        guard let quote = rest.first, isQuote(quote) else {
+            let value = rest.prefix { !$0.isWhitespace && !(argument && $0 == ",") }
+            // A compact object may have no space after a JSON literal.
+            if let comma = value.firstIndex(of: ",") {
+                let literal = value[..<comma]
+                let next = value[comma...].dropFirst()
+                if next.first == "\"" || next.hasPrefix("\\\""),
+                   ["true", "false", "null"].contains(String(literal)) || Double(literal)?.isFinite == true {
+                    rest = rest[comma...]
+                    return literal
                 }
             }
-            kept.append(chunk)
+            rest = rest[value.endIndex...]
+            return value
         }
-        return kept.joined(separator: " ")
+        rest = rest.dropFirst()
+        let start = rest
+        var slashes = 0
+        while let next = rest.first, !next.isNewline {
+            // Inside a shell-quoted JSON argument each backslash is doubled
+            // and the delimiter itself carries one more. An embedded quote
+            // has three preceding slashes where a closing quote has one.
+            if next == quote, escaped ? slashes % 4 == 1 : slashes % 2 == 0 {
+                let value = start[..<rest.startIndex]
+                rest = rest.dropFirst()
+                return escaped ? value.dropLast() : value
+            }
+            slashes = next == "\\" ? slashes + 1 : 0
+            rest = rest.dropFirst()
+        }
+        return ""
+    }
+
+    private static func isAuthScheme(_ word: Substring) -> Bool {
+        let lower = word.lowercased()
+        return lower == "bearer" || lower == "basic"
     }
 
     private static let secretNameParts: [String] = [
@@ -253,16 +410,6 @@ public enum ScreenVocabulary {
     private static func namesSecret(_ key: String) -> Bool {
         let lowered = key.lowercased()
         return secretNameParts.contains { lowered.contains($0) }
-    }
-
-    private static func introducesSecretValue(_ chunk: String) -> Bool {
-        let lowered = chunk.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "\"'([<"))
-        if lowered == "bearer" || lowered == "basic" { return true }
-        if lowered.hasSuffix(":") {
-            let name = String(lowered.dropLast())
-            return namesSecret(name)
-        }
-        return false
     }
 
     private static let webTLDs: Set<String> = [

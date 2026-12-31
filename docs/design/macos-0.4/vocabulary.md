@@ -45,6 +45,13 @@ both the live and batch request. The same path accepts
   `]` or `;`. Preserve the next identifier in `console.log("token:"); SafeTerm`.
   Consume exactly one value for quoted or unquoted object keys, including
   `{"token:":"AcmeSecret","app":"SafeTerm"}`. Keep the safe property.
+- An apostrophe inside a word or the end of a previous value cannot
+  open a quoted label. In `user's token: 'FirstPiece SecondPiece'` and
+  `note="done " token:"FirstPiece SecondPiece"`, protect every word
+  through the matching quote or the end of the line. A complete preceding
+  value still permits a separate padded label such as `" API key: "`.
+  Check adjacent values, clipped quotes, punctuation and ordinary prose
+  through hint selection and the serialized requests.
 - A bare header ending in `:` or a scheme alone protects the next value
   across line breaks, including the title separator. A bare `=` ends
   at the newline. Explicit `""` or `''` consumes no following token.

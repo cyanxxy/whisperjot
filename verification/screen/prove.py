@@ -212,6 +212,45 @@ def credential_prefix():
            And(syntax, closes, Not(stop), Not(explicit)), start == argument, negative=True)
 
 
+def adjacent_values():
+    # A possible opener touches a word, follows punctuation, or has
+    # whitespace on both sides. Count only matching, unescaped delimiters
+    # on this line. Pairs before the field must not affect ownership.
+    pairs, marks, first, last = Ints("pairs marks first_piece last_piece")
+    inside_word = Bool("inside_word")
+    spaced, structural, padded = Bool("spaced"), Bool("structural"), Bool("padded")
+    valid = And(pairs >= 0, marks >= 0, marks < 6000, first > 0, first < last, last <= 6000,
+                Not(And(spaced, structural)))
+    opener = And(Not(inside_word), Or(Not(padded), And(Or(spaced, structural), marks % 2 == 0)))
+    # Mistaking the opener of a multiword credential for the end of a
+    # label would leave all but the first word of the value unprotected.
+    consumed = If(opener, first, last)
+    previous = And(valid, padded, Or(Not(Or(spaced, structural)), marks == 2 * pairs + 1))
+    verify("an apostrophe inside a word cannot split the next value",
+           And(valid, inside_word), consumed == last)
+    verify("a previous closing quote cannot split a multiword value",
+           previous, consumed == last)
+    verify("complete earlier values preserve a following padded label",
+           And(valid, Not(inside_word), padded, Or(spaced, structural), marks == 2 * pairs), opener)
+    verify("accepting a contraction as a label can expose later words",
+           And(valid, inside_word, Not(padded)), first == consumed, negative=True)
+    verify("ignoring previous delimiters loses the rest of a quoted value",
+           And(previous, spaced, Not(inside_word)), first == consumed, negative=True)
+    verify("punctuation inside the previous value cannot unconditionally start a label",
+           And(previous, structural, Not(inside_word)), first == consumed, negative=True)
+    verify("rejecting every padded label after a previous quote loses a real argument",
+           And(valid, Not(inside_word), padded, spaced, pairs > 0, marks == 2 * pairs),
+           (marks == 0) == opener, negative=True)
+    earlier, fresh = Ints("earlier_marks new_marks")
+    reset = Bool("line_changed")
+    counts = And(earlier >= 0, fresh >= 0, earlier + fresh <= 6000)
+    incremental = (If(reset, 0, earlier % 2) + fresh) % 2
+    verify("one cursor per delimiter agrees with rescanning the current line",
+           counts, incremental == (If(reset, 0, earlier) + fresh) % 2)
+    verify("carrying an unmatched delimiter across a line can suppress a real label",
+           And(counts, reset), incremental == (earlier + fresh) % 2, negative=True)
+
+
 if __name__ == "__main__":
     reader()
     ranking()
@@ -220,3 +259,4 @@ if __name__ == "__main__":
     sessions()
     redaction()
     credential_prefix()
+    adjacent_values()

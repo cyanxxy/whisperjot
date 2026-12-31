@@ -50,6 +50,10 @@ final class ScreenVerificationTests: RetryFixture {
           "WrappedCredential")
         {"access token: ":
           "NewlineCredential"}
+        user's token: 'ApostropheValue HiddenTail'
+        note="done " password:"PaddedValue LastPiece"
+        v2's token: ' NumberedValue ExtraPiece'
+        memo="ok:" token:";PunctuationValue FinalPiece"
         """
         let samples = (0..<14_400).map { Int16(($0 * 47) % 12_000 - 6_000) } + [Int16](repeating: 0, count: 1600)
         let microphone = ScriptedMicrophones([.speaking(samples)])
@@ -95,7 +99,9 @@ final class ScreenVerificationTests: RetryFixture {
         for data in [try Data(contentsOf: FileLayout.metaJSON(in: folder)), try JSONEncoder().encode(row)] {
             let saved = String(decoding: data, as: UTF8.self)
             for term in ["SafeControl", "FixtureSecretWord", "SecondPiece", "DecoratedCredential", "TypedCredential",
-                         "UnionCredential", "QuotedCredential", "WrappedCredential", "NewlineCredential"] {
+                         "UnionCredential", "QuotedCredential", "WrappedCredential", "NewlineCredential",
+                         "ApostropheValue", "HiddenTail", "PaddedValue", "LastPiece",
+                         "NumberedValue", "ExtraPiece", "PunctuationValue", "FinalPiece"] {
                 XCTAssertFalse(saved.contains(term))
             }
         }

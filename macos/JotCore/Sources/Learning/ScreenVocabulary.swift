@@ -211,10 +211,11 @@ public enum ScreenVocabulary {
     static func scrubbed(_ text: String) -> String {
         var rest = text[...]
         var kept = ""
+        var quotes = QuotePositions()
         while !rest.isEmpty {
             let name = rest.prefix(while: nameCharacter)
             guard !name.isEmpty else {
-                if let tail = afterQuotedField(rest, in: text) {
+                if let tail = afterQuotedField(rest, in: text, quotes: &quotes) {
                     rest = tail
                     kept.append(" ")
                 } else {
@@ -249,34 +250,75 @@ public enum ScreenVocabulary {
 
     private static func nameCharacter(_ c: Character) -> Bool { c.isLetter || c.isNumber || "_.-".contains(c) }
 
+    // At most four delimiters. Keep the cursor local to this excerpt so
+    // repeated labels do not each have to rescan a 6,000-unit line.
+    private typealias QuotePositions = [Substring: (next: String.Index, open: Bool)]
+
     /// Read a whole label from its opener, including spaces in "API key: ".
     /// An unmatched quote consumes nothing. Only an explicit argument
     /// separator allows a closed label to own a value on the next line.
-    private static func afterQuotedField(_ input: Substring, in text: String) -> Substring? {
+    private static func afterQuotedField(_ input: Substring, in text: String, quotes: inout QuotePositions) -> Substring? {
         let delimiter = input.prefix(input.hasPrefix("\\\"") ? 2 : 1)
         guard let quote = delimiter.last, isQuote(quote) else { return nil }
         let body = input[delimiter.endIndex...]
-        // A previous value's closing quote must not consume the next
-        // label, even in a space-delimited list of fields.
-        if body.first?.isWhitespace == true, let prior = text[..<input.startIndex].last, nameCharacter(prior) {
-            return nil
-        }
+        let before = text[..<input.startIndex]
+        // The apostrophe in "user's token" cannot start a label.
+        if isApostrophe(quote, between: before.last, and: body.first) { return nil }
         let name = body.prefix { nameCharacter($0) || horizontal($0) || $0 == "*" }
         guard namesSecret(String(name)) else { return nil }
         var tail = body[name.endIndex...]
         let colonInside = tail.first == ":"
         if colonInside { tail = tail.dropFirst().drop(while: horizontal) }
         guard tail.hasPrefix(delimiter) else { return nil }
-        tail = tail.dropFirst(delimiter.count).drop(while: horizontal)
+        if body.first?.isWhitespace == true, !canOpenPaddedLabel(delimiter, after: before, quotes: &quotes) { return nil }
+        let afterQuote = tail.dropFirst(delimiter.count)
+        tail = afterQuote.drop(while: horizontal)
         if !colonInside {
             return tail.first == ":" ? credentialField(tail)?.tail : nil
         }
         let separated = tail.first == "," || tail.first == ":"
         if separated { tail = tail.dropFirst().drop(while: \.isWhitespace) }
         if let next = tail.first, !next.isNewline, !")}];".contains(next) {
+            // Bare arguments need a separator or a gap. With neither,
+            // leave the opening quote of the value to credentialField.
+            if !separated, !isQuote(next), !tail.hasPrefix("\\\""), afterQuote.startIndex == tail.startIndex {
+                return nil
+            }
             discardValue(from: &tail, acrossLines: false, argument: separated)
         }
         return tail
+    }
+
+    /// In note="done " token:"several words" the middle quotes belong
+    /// to two values. Look back only for a padded label, on this line.
+    /// Never skip the contents of an ordinary string or an unmatched quote.
+    private static func canOpenPaddedLabel(
+        _ delimiter: Substring, after prefix: Substring, quotes: inout QuotePositions
+    ) -> Bool {
+        guard let prior = prefix.last, !prior.isNewline else { return true }
+        guard horizontal(prior) || "([{,:=".contains(prior) else { return false }
+        // Punctuation can be part of the previous value too. Pair earlier
+        // delimiters on this line without counting apostrophes inside words.
+        let (start, wasOpen) = quotes[delimiter] ?? (prefix.startIndex, false)
+        var open = wasOpen
+        var slashes = 0
+        for i in prefix[start...].indices {
+            let c = prefix[i]
+            if c.isNewline {
+                open = false
+            } else if c == delimiter.last {
+                let apostrophe = isApostrophe(c, between: prefix[..<i].last, and: prefix[prefix.index(after: i)...].first)
+                if !apostrophe, isDelimiter(after: slashes, escaped: delimiter.count == 2) { open.toggle() }
+            }
+            slashes = c == "\\" ? slashes + 1 : 0
+        }
+        quotes[delimiter] = (prefix.endIndex, open)
+        return !open
+    }
+
+    private static func isApostrophe(_ c: Character, between left: Character?, and right: Character?) -> Bool {
+        guard c == "'", let left, let right else { return false }
+        return (left.isLetter || left.isNumber) && (right.isLetter || right.isNumber)
     }
 
     /// A secret can be named by the container or by the subscript.
@@ -361,6 +403,12 @@ public enum ScreenVocabulary {
 
     private static func isQuote(_ c: Character) -> Bool { "\"'`".contains(c) }
 
+    // Shell-quoted JSON doubles the backslashes and adds one for the
+    // delimiter. Three slashes introduce an embedded quote, one ends it.
+    private static func isDelimiter(after slashes: Int, escaped: Bool) -> Bool {
+        escaped ? slashes % 4 == 1 : slashes % 2 == 0
+    }
+
     private static func takeValue(from rest: inout Substring, argument: Bool) -> Substring {
         let escaped = rest.hasPrefix("\\\"")
         if escaped { rest = rest.dropFirst() }
@@ -383,10 +431,7 @@ public enum ScreenVocabulary {
         let start = rest
         var slashes = 0
         while let next = rest.first, !next.isNewline {
-            // Inside a shell-quoted JSON argument each backslash is doubled
-            // and the delimiter itself carries one more. An embedded quote
-            // has three preceding slashes where a closing quote has one.
-            if next == quote, escaped ? slashes % 4 == 1 : slashes % 2 == 0 {
+            if next == quote, isDelimiter(after: slashes, escaped: escaped) {
                 let value = start[..<rest.startIndex]
                 rest = rest.dropFirst()
                 return escaped ? value.dropLast() : value

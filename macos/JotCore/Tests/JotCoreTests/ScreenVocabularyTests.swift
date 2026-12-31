@@ -241,6 +241,66 @@ final class ScreenVocabularyTests: XCTestCase {
         check(#"LeadingControl "  API key: ", "AcmeStaging SecondPiece", "SafeControl""#)
     }
 
+    func testAnApostropheOrPreviousValueCannotSplitAQuotedCredential() {
+        let hidden = Set(["AcmeStaging", "SecondPiece", "FinalWord"])
+        let safe = Set(["LeadingControl", "SafeControl"])
+        var count = 0
+        func check(_ input: String) {
+            count += 1
+            let scrubbed = ScreenVocabulary.scrubbed(input)
+            XCTAssertFalse(hidden.contains(where: scrubbed.contains), input)
+            for hints in [ScreenVocabulary.rankedCandidates(in: input), terms(input)] {
+                XCTAssertTrue(hidden.isDisjoint(with: hints), input)
+                XCTAssertTrue(safe.isSubset(of: hints), input)
+            }
+        }
+        for quote in ["\"", "'", "`", "\\\""] {
+            let values = ["point-of-sale", "old!", "v1/", "Accept: */*", "done ", "done\t", "?", " ", "saved_", "foo.", "",
+                          "value(", "value[", "value{", "value,", "value:", "value="]
+            let prefixes = ["user's", "don't share", "isn't a", "OAuth2's"] + values.map { "note=" + quote + $0 + quote }
+            let spaces = ["", " ", "\t"]
+            let punctuation = [",", ":", ")", "}", "]", ";", "=", "$", " *", " ,", " :"]
+            for prefix in prefixes {
+                let before = "LeadingControl " + prefix + " "
+                for gap in spaces {
+                    for label in ["token", "access_token", "auth", "password"] {
+                        let field = before + label + ":" + gap + quote
+                        let argument = before + quote + gap + label + ": " + quote + ", " + quote
+                        for inside in spaces + punctuation {
+                            let start = field + inside + "AcmeStaging SecondPiece FinalWord"
+                            check(start + quote + " SafeControl")
+                            check(start + "\nSafeControl")
+                        }
+                        for inside in spaces {
+                            check(argument + inside + "AcmeStaging SecondPiece FinalWord" + quote + " SafeControl")
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(count, 31_248)
+        for mark in "([{,:=" {
+            check("LeadingControl console.log(\"value\(mark)\",\" API key: \",\"AcmeStaging SecondPiece\",\"SafeControl\")")
+            check("LeadingControl note=\"value\(mark)\" token:\"'AcmeStaging' SecondPiece\" SafeControl")
+        }
+    }
+
+    func testPaddedLabelPositionsAreIndependentAndResetAtLineBoundaries() {
+        let quotes = ["\"", "'", "`", "\\\""]
+        let row = quotes.map { q in
+            q + " API key: " + q + ", " + q + "AcmeStaging SecondPiece" + q
+        }.joined(separator: " ")
+        for lineBreak in ["\n", "\r\n", "\u{2028}"] {
+            let prefix = quotes.joined(separator: " ") + lineBreak
+            let body = String(repeating: row + " ", count: 18)
+            let input = "LeadingControl " + body + prefix + body + "SafeControl"
+            XCTAssertLessThanOrEqual(input.utf16.count, 6_000)
+            let safe = Set(["LeadingControl", "SafeControl"])
+            XCTAssertEqual(Set(ScreenVocabulary.rankedCandidates(in: input)), safe)
+            XCTAssertEqual(Set(terms(input)), safe)
+        }
+    }
+
     func testRankedCandidatesMatchesTermsWithoutLexicon() {
         let candidates = ScreenVocabulary.rankedCandidates(in: "Alpha Bravo Bravo", excluding: ["alpha"])
         XCTAssertEqual(candidates, ["Bravo"])

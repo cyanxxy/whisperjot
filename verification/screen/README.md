@@ -28,6 +28,21 @@ The prior last-word matcher exposed a synthetic value in 472 of these
 cases, swallowed a safe neighbor in 48 others and retained a label
 fragment in 72 more.
 
+An additional 31,248 cases distinguish a contraction or the end of a
+previous value from a new quoted label. They cross 21 prefixes,
+four delimiters, three gaps and four names. Each combination checks
+fourteen first characters or padding patterns for a complete and a
+clipped credential plus three separately quoted arguments. The first
+4,032-case reproduction exposed a second or third word in 2,520 cases.
+The corrected reader protects every word and keeps both safe neighbors.
+Twelve further controls put structural punctuation on either side of a
+quote. Delimiter pairing applies to punctuation and to whitespace alike.
+The scanner remembers the last position and parity of each delimiter
+only while reading the excerpt. A dense fixture mixes all four styles
+and checks LF, CRLF and Unicode line boundaries. A separate comparison
+against rescanning from the start of the line gave identical results
+for 12,000 generated excerpts.
+
 Separate fixtures cover JSON, escaped quotes, clipped values,
 wrapped headers, empty fields and addresses. The [scripted dictation](../../macos/JotCore/Tests/JotCoreTests/ScreenVerificationTests.swift)
 checks the generic vocabulary merge, a serialized Gemini setup and the
@@ -122,17 +137,18 @@ Reducing the candidate cap from 200 to 199 broke the Swift boundary check.
 
 ## Symbolic checks and limits
 
-[The Z3 checks](prove.py) cover 30 obligations for redaction, range bounds, the
+[The Z3 checks](prove.py) cover 34 obligations for redaction, range bounds, the
 ranking order, loop progress and term caps, reservation, byte accounting
 and preservation of session ownership on callback delivery. These assume
 valid UTF-16 offsets, representable arithmetic, a distinct last position
 per folded spelling and serialized delivery with fresh session IDs.
 The slot model allows either 100 or 1,000 terms, with at most 30 distinct
-extras. It proves the slot guarantee before truncation. Fourteen redaction
+extras. It proves the slot guarantee before truncation. Nineteen redaction
 controls expose ignored spacing, compact JSON, quoted words, missing
 closing quotes, a misread shell escape, partial or overlong type scans,
 mistaken label or value quotes, consuming an adjacent field, missed
-multiword or padded labels, and missing or excessive line wrapping.
+multiword or padded labels, missing or excessive line wrapping, and
+misreading a contraction or an earlier value as part of a field name.
 Five further controls check
 title overflow, frequency-only ranking, resetting the allowance every
 chunk, displacing starred terms and stale delivery.

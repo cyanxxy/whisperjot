@@ -46,6 +46,14 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     /// Whether words may be missing from the transcript.
     public var isPartial: Bool { rawTranscript != nil && errorCode == Self.partialTranscriptCode }
 
+    // A compatible reader can display newer metadata but writing it back
+    // with an older schema would erase fields this build does not know.
+    var supportsUpdates: Bool { (schemaVersion ?? 1) <= Self.currentSchemaVersion }
+
+    var isInFlight: Bool { status == .recording || status == .recorded || status == .transcribing }
+
+    var isDiscarded: Bool { supportsUpdates && status == .silent && errorCode == "discarded" }
+
     /// Whether a background retry may send this recording to `current`. The
     /// audio was meant for one service: switching to another, or from one that
     /// runs on this Mac, does not hand it the recordings still waiting.
@@ -55,6 +63,11 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         if let requestedRevision, requestedRevision != context.requestedRevision { return false }
         if let endpointID, endpointID != context.endpointID { return false }
         return true
+    }
+
+    var requiresManualRetry: Bool {
+        status == .cancelled || errorCode == RecoveryTriage.recoveredCode ||
+            errorCode == "meta_unreadable" || errorCode == "manual_retry" || errorCode == "no_speech"
     }
 
     mutating func bind(to context: DictationContext) {

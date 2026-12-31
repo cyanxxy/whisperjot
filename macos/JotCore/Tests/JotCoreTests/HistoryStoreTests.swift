@@ -114,10 +114,19 @@ final class HistoryStoreTests: XCTestCase {
                     meta.errorCode = disk ? SessionMeta.partialTranscriptCode : nil
                     XCTAssertTrue(meta.write(to: folder))
                 }
-                var row = DictationRecord(meta: meta, folder: folder)
-                row.rawTranscript = "indexed"
-                row.errorCode = indexedPartial ? SessionMeta.partialTranscriptCode : nil
-                XCTAssertTrue(store.updateTranscript(of: row, to: "fixed"))
+                var indexed = meta
+                indexed.rawTranscript = "indexed"
+                indexed.errorCode = indexedPartial ? SessionMeta.partialTranscriptCode : nil
+                store.upsert(meta: indexed, folder: folder)
+                let row = try XCTUnwrap(store.record(id: meta.id.uuidString))
+                if disk != nil {
+                    guard case .conflict(let latest) = store.saveCorrection(of: row, to: "fixed") else {
+                        return XCTFail("Changing the file transcript must invalidate a stale edit")
+                    }
+                    XCTAssertTrue(store.updateTranscript(of: latest, to: "fixed"))
+                } else {
+                    XCTAssertTrue(store.updateTranscript(of: row, to: "fixed"))
+                }
                 let saved = try XCTUnwrap(SessionMeta.read(from: folder))
                 XCTAssertEqual(saved.rawTranscript, disk == nil ? "indexed" : "saved")
                 XCTAssertEqual(saved.cleanedTranscript, "fixed")

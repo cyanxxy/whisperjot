@@ -29,6 +29,7 @@ public struct DictationRecord: Codable, Equatable, Identifiable, FetchableRecord
     public var durationSeconds: Double?
     public var rawTranscript: String?
     public var cleanedTranscript: String?
+    var correctionID: UUID?
     public var errorCode: String?
     public var errorMessage: String?
     public var pipelineSeconds: Double?
@@ -54,6 +55,7 @@ public struct DictationRecord: Codable, Equatable, Identifiable, FetchableRecord
         self.durationSeconds = meta.audioDurationSeconds
         self.rawTranscript = meta.rawTranscript
         self.cleanedTranscript = meta.cleanedTranscript
+        self.correctionID = meta.correctionID
         self.errorCode = meta.errorCode
         // The folder keeps a stable budget source. The UI only sees local
         // instructions, never a provider's response or an internal identifier.
@@ -156,57 +158,98 @@ public final class HistoryStore: @unchecked Sendable {
                 t.add(column: "errorMessage", .text)
             }
         }
+        // GRDB 7.12.1 UUID coding and DatabaseMigrator, checked 2026-12-31.
+        // Restoring an old spelling is still a new correction.
+        migrator.registerMigration("v3-correctionID") { db in
+            try db.alter(table: DictationRecord.databaseTableName) { t in
+                t.add(column: "correctionID", .blob)
+            }
+        }
         try migrator.migrate(queue)
     }
 
     // MARK: - Writes
 
-    /// Writes meta.json and indexes it — unless the session folder is gone.
-    /// Background paths (retry drain, crash recovery) finish long after they
-    /// started; if the user deleted the row meanwhile, meta.write fails on the
-    /// missing folder but upsert would re-insert it as a ghost row with no
-    /// audio and no meta behind it.
+    /// Retry and recovery update existing sessions. Recheck ownership inside
+    /// the same writer as corrections, bulk discard and startup reconciliation.
     @discardableResult
     public func persist(meta: SessionMeta, folder: URL) -> Bool {
-        guard FileManager.default.fileExists(atPath: folder.path) else {
-            Log.history.info("HistoryStore: \(meta.id, privacy: .public) was deleted mid-flight — not re-indexing it")
-            return false
-        }
-        // Reindex reads the file. Never publish an update only SQLite knows about.
-        guard meta.write(to: folder) else { return false }
-        upsert(meta: meta, folder: folder)
-        return true
-    }
-
-    /// The user's own correction of a transcript. meta.json is the source of
-    /// truth (reindex rebuilds from it), so the fix goes there first. The raw
-    /// transcript is kept as the model produced it.
-    @discardableResult
-    public func updateTranscript(of record: DictationRecord, to text: String) -> Bool {
-        guard var meta = SessionMeta.read(from: record.folderURL) else {
-            Log.history.error("HistoryStore: no meta for \(record.id, privacy: .public) — correction not saved")
-            return false
-        }
-        // When only SQLite has the first transcript, take its completeness
-        // flag too. Otherwise Never can purge the missing words after a fix.
-        if meta.rawTranscript == nil {
-            meta.rawTranscript = record.rawTranscript
-            if record.isPartial { meta.errorCode = SessionMeta.partialTranscriptCode }
-        }
-        meta.cleanedTranscript = text
-        meta.correctionID = UUID()
-        guard meta.write(to: record.folderURL) else { return false }
-        upsert(meta: meta, folder: record.folderURL)
-        return true
-    }
-
-    public func upsert(meta: SessionMeta, folder: URL) {
         let record = DictationRecord(meta: meta, folder: folder)
+        var durable = false
         do {
             try queue.write { db in
+                guard let current = try Self.currentMeta(for: record, db: db),
+                      current.correctionID == meta.correctionID,
+                      !current.containsWords || meta.containsWords,
+                      meta.write(to: folder) else { return }
+                durable = true
                 try record.save(db)
             }
-            Self.notifyChanged()
+            if durable { Self.notifyChanged() }
+        } catch {
+            Log.history.error("HistoryStore: could not index the background result: \(error)")
+        }
+        return durable
+    }
+
+    /// Recheck the version the user saw inside the same serialized writer
+    /// that saves the correction. GRDB 7.12.1 DatabaseWriter.write, 2026-12-31.
+    public func saveCorrection(of expected: DictationRecord, to text: String) -> HistoryCorrection {
+        var durable: DictationRecord?
+        do {
+            let result = try queue.write { db -> HistoryCorrection in
+                guard var meta = try Self.currentMeta(for: expected, db: db), meta.containsWords else {
+                    return .unavailable
+                }
+                let folder = expected.folderURL
+                let latest = DictationRecord(meta: meta, folder: folder)
+                guard latest.sameTranscript(as: expected) else { return .conflict(latest) }
+                guard text != latest.displayText else { return .unchanged(latest) }
+                meta.cleanedTranscript = text
+                meta.correctionID = UUID()
+                guard meta.write(to: folder) else { return .writeFailed }
+                let updated = DictationRecord(meta: meta, folder: folder)
+                durable = updated
+                try updated.save(db)
+                return .saved(updated)
+            }
+            if case .saved = result { Self.notifyChanged() }
+            return result
+        } catch {
+            Log.history.error("HistoryStore: correction index failed: \(error)")
+            // A refused index commit cannot undo a successful file replacement.
+            if let durable { return .saved(durable) }
+            return .unavailable
+        }
+    }
+
+    @discardableResult
+    public func updateTranscript(of record: DictationRecord, to text: String) -> Bool {
+        switch saveCorrection(of: record, to: text) {
+        case .saved, .unchanged: return true
+        case .conflict, .unavailable, .writeFailed: return false
+        }
+    }
+
+    public func upsert(meta: SessionMeta, folder: URL, checkFolder: Bool = false) {
+        let record = DictationRecord(meta: meta, folder: folder)
+        do {
+            let indexed = try queue.write { db in
+                if checkFolder {
+                    guard FileManager.default.fileExists(atPath: folder.path) else { return false }
+                    // A refused first write may leave no readable file. Preserve
+                    // the words in SQLite unless we know ownership has changed.
+                    switch SessionMeta.readOrFail(from: folder) {
+                    case .success(let file):
+                        guard file.id == meta.id, file.supportsUpdates else { return false }
+                    case .failure(.unrecognized): return false
+                    case .failure: break
+                    }
+                }
+                try record.save(db)
+                return true
+            }
+            if indexed { Self.notifyChanged() }
         } catch {
             Log.history.error("HistoryStore: upsert failed: \(error)")
         }
@@ -225,6 +268,38 @@ public final class HistoryStore: @unchecked Sendable {
             Log.history.error("HistoryStore: delete failed: \(error)")
             return false
         }
+    }
+
+    /// Each move must still match both copies of the row in the original
+    /// confirmation. New arrivals are never part of this selection.
+    public func discardAttention(_ selection: [DictationRecord], sparing active: URL?) -> HistoryDiscard {
+        enum Outcome { case deleted, skipped, failed }
+        var report = HistoryDiscard()
+        for row in selection {
+            do {
+                let outcome = try queue.write { db -> Outcome in
+                    guard row.needsAttention, active.map({ !row.belongs(to: $0) }) ?? true,
+                          let current = try DictationRecord.fetchOne(db, key: row.id),
+                          row.sameAttentionRow(as: current),
+                          let meta = SessionMeta.read(from: row.folderURL), meta.supportsUpdates,
+                          row.sameAttentionRow(as: DictationRecord(meta: meta, folder: row.folderURL))
+                    else { return .skipped }
+                    guard Self.removeFolder(row.folderURL) else { return .failed }
+                    try DictationRecord.deleteOne(db, key: row.id)
+                    return .deleted
+                }
+                switch outcome {
+                case .deleted: report.deleted += 1
+                case .skipped: report.skipped += 1
+                case .failed: report.failed += 1
+                }
+            } catch {
+                Log.history.error("HistoryStore: discard failed: \(error)")
+                report.failed += 1
+            }
+        }
+        if report.deleted > 0 { Self.notifyChanged() }
+        return report
     }
 
     @discardableResult
@@ -271,10 +346,39 @@ public final class HistoryStore: @unchecked Sendable {
         return removed
     }
 
+    /// A discard can be interrupted before recursive deletion finishes.
+    /// Move first. A blocked move must never leave an ordinary crash candidate.
+    static func discard(_ meta: SessionMeta, in folder: URL) {
+        if let current = SessionMeta.read(from: folder),
+           current.id != meta.id || !current.supportsUpdates { return }
+        guard !removeFolder(folder) else { return }
+        var marker = meta
+        marker.status = .silent
+        marker.errorCode = "discarded"
+        if !marker.write(to: folder) {
+            SessionMeta.setRecoveryPermit(false, in: folder)
+        }
+    }
+
     private static func removedRoot(beside recordings: URL) -> URL {
         recordings.deletingLastPathComponent().appendingPathComponent("removed", isDirectory: true)
     }
 
+    // Foundation attributesOfItem(atPath:), checked 2026-12-31. The last
+    // component must be a directory we can use directly, never a link.
+    private static func isRemovalDirectory(_ url: URL) -> Bool {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return attributes[.type] as? FileAttributeType == .typeDirectory
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return false
+        } catch {
+            Log.history.error("HistoryStore: cannot inspect the removal directory: \(error)")
+            return false
+        }
+    }
+
+    // Foundation moveItem(at:to:) and removeItem(at:), checked 2026-12-31.
     // A rename takes the entire session out of recovery before the SQL commit.
     // If killed during recursive removal, launch finishes outside the scan root.
     private static func removeFolder(_ folder: URL) -> Bool {
@@ -283,6 +387,10 @@ public final class HistoryStore: @unchecked Sendable {
         let destination = removed.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try files.createDirectory(at: removed, withIntermediateDirectories: true)
+            guard isRemovalDirectory(removed) else {
+                Log.history.error("HistoryStore: refusing a redirected removal directory")
+                return false
+            }
             try files.moveItem(at: folder, to: destination)
         } catch {
             if (error as? CocoaError)?.code == .fileNoSuchFile { return true }
@@ -302,14 +410,36 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     public func reindex(recordingsRoot: URL = FileLayout.recordingsRoot) {
-        for folder in FileLayout.sessionFolders(in: Self.removedRoot(beside: recordingsRoot))
-        where UUID(uuidString: folder.lastPathComponent) != nil {
-            Self.eraseRemoved(folder)
-        }
-        reindex(folders: FileLayout.sessionFolders(in: recordingsRoot))
+        _ = reindexForRecovery(recordingsRoot: recordingsRoot)
     }
 
-    func reindex(folders: some Sequence<URL>) {
+    private static func cleanRemoved(beside recordings: URL) {
+        let removed = removedRoot(beside: recordings)
+        guard isRemovalDirectory(removed) else { return }
+        for folder in FileLayout.sessionFolders(in: removed)
+        where UUID(uuidString: folder.lastPathComponent) != nil && isRemovalDirectory(folder) {
+            eraseRemoved(folder)
+        }
+    }
+
+    /// Without an index there is no recovery scan. Finish only positively
+    /// identified discards, leaving ambiguous cancellations for manual Retry.
+    public static func finishDiscardCleanup(recordingsRoot: URL = FileLayout.recordingsRoot) {
+        cleanRemoved(beside: recordingsRoot)
+        for folder in FileLayout.sessionFolders(in: recordingsRoot)
+        where SessionMeta.read(from: folder)?.isDiscarded == true {
+            _ = removeFolder(folder)
+        }
+    }
+
+    func reindexForRecovery(recordingsRoot: URL = FileLayout.recordingsRoot) -> [URL] {
+        Self.cleanRemoved(beside: recordingsRoot)
+        return reindex(folders: FileLayout.sessionFolders(in: recordingsRoot))
+    }
+
+    @discardableResult
+    func reindex(folders: some Sequence<URL>) -> [URL] {
+        var repairedReceipts: [URL] = []
         do {
             // GRDB 7.12.1 DatabaseWriter.write (checked 2026-12-25) serializes
             // the read with the save. Yield the writer between folders so a
@@ -318,8 +448,29 @@ public final class HistoryStore: @unchecked Sendable {
                 try queue.write { db in
                     switch SessionMeta.readOrFail(from: folder) {
                     case .success(let meta):
-                        // A pending stop in this run still owns the keep/discard decision.
-                        if meta.runID == SessionMeta.currentRunID && meta.errorCode == "cancel_pending" { return }
+                        if meta.isDiscarded {
+                            _ = Self.removeFolder(folder)
+                            if let old = try DictationRecord.fetchOne(db, key: meta.id.uuidString), old.belongs(to: folder) {
+                                try DictationRecord.deleteOne(db, key: old.id)
+                            }
+                            return
+                        }
+                        // The coordinator owns both copies until the current delivery settles.
+                        if meta.runID == SessionMeta.currentRunID && (meta.isInFlight || meta.errorCode == "cancel_pending") {
+                            return
+                        }
+                        if !meta.containsWords,
+                           let indexed = try DictationRecord.fetchOne(db, key: meta.id.uuidString),
+                           indexed.containsWords {
+                            // Never replace the only copy of a transcript with an
+                            // empty file, even if the second repair is refused too.
+                            guard meta.isInFlight, meta.supportsUpdates, indexed.belongs(to: folder) else { return }
+                            let repaired = meta.restoringWords(from: indexed)
+                            guard repaired.write(to: folder) else { return }
+                            try DictationRecord(meta: repaired, folder: folder).save(db)
+                            if !repaired.isInFlight { repairedReceipts.append(folder) }
+                            return
+                        }
                         try DictationRecord(meta: meta, folder: folder).save(db)
                     case .failure(let reason):
                         try salvage(folder: folder, reason: reason, db: db)?.save(db)
@@ -331,6 +482,7 @@ public final class HistoryStore: @unchecked Sendable {
         } catch {
             Log.history.error("HistoryStore: reindex failed: \(error)")
         }
+        return repairedReceipts
     }
 
     // DatabaseQueue also serializes reads. Bound the time a hotkey waits
@@ -419,6 +571,25 @@ public final class HistoryStore: @unchecked Sendable {
     /// when the index can't be read, which is not the same answer as gone.
     public func record(id: String) throws -> DictationRecord? {
         try queue.read { db in try DictationRecord.fetchOne(db, key: id) }
+    }
+
+    /// Retry callbacks can outlive a folder or a correction. Read both
+    /// copies again before committing to the row a request started from.
+    func currentMeta(for record: DictationRecord) -> SessionMeta? {
+        do {
+            return try queue.read { db in try Self.currentMeta(for: record, db: db) }
+        } catch {
+            Log.history.error("HistoryStore: cannot read the current recording: \(error)")
+            return nil
+        }
+    }
+
+    private static func currentMeta(for record: DictationRecord, db: Database) throws -> SessionMeta? {
+        guard let indexed = try DictationRecord.fetchOne(db, key: record.id),
+              indexed.belongs(to: record.folderURL),
+              let file = SessionMeta.read(from: record.folderURL),
+              file.id.uuidString == record.id, file.supportsUpdates else { return nil }
+        return file.restoringWords(from: indexed)
     }
 
     public func records(matching query: String? = nil, limit: Int = 500) -> [DictationRecord] {

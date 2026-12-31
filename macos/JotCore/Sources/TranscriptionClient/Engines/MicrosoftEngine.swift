@@ -32,6 +32,25 @@ public enum Microsoft {
     public static var model: String { SettingsStore().modelOverride(for: .microsoft) ?? defaultModel }
     public static let defaultStreamingDeployment = "MAI-Transcribe-2-Streaming"
     static let apiVersion = "2025-10-15"
+
+    // Microsoft Learn, MAI-Transcribe and Realtime API, 2026-12-31.
+    // Batch and live use different suffixes for the same resource name.
+    static func resourceIdentity(_ input: String) -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Full Unicode uppercasing can turn a malformed name into a
+        // different, valid host label, for example ß into SS.
+        return name.utf8.allSatisfy { $0 < 128 } ? name.uppercased() : name
+    }
+
+    static func sameResource(_ resource: String, _ current: String) -> Bool {
+        resourceIdentity(resource) == resourceIdentity(current)
+    }
+
+    static func isCurrent(resource: String, version: UUID?,
+                          current: String = SettingsStore().microsoftResource) -> Bool {
+        sameResource(resource, current) && version == KeychainStore.credentialVersion(for: .microsoft)
+    }
+
     /// Where MAI-Transcribe is served for batch, per the Learn regions table
     /// as of 2026-12-27.
     public static let batchRegions = [
@@ -64,7 +83,7 @@ public enum Microsoft {
     /// of smart mode, so it follows the Smart transcription switch. Profanity
     /// is asked for unmasked: the service masks by default, and a dictation
     /// must be what was said. `locales` is omitted for automatic detection.
-    static func definition(keywords: [String], clean: Bool) -> [String: Any] {
+    static func definition(keywords: [String], clean: Bool, model: String = Microsoft.model) -> [String: Any] {
         var definition: [String: Any] = [
             "enhancedMode": [
                 "enabled": true,
@@ -125,36 +144,56 @@ public struct MicrosoftEngine: TranscriptionEngine {
     private let http: EngineHTTP
     private let resource: @Sendable () -> String
     private let clean: @Sendable () -> Bool
+    private var selectedResource: String?
+    private var selectedVersion: UUID?
+    private var selectedModel: String?
 
     public init(
         apiKey: @escaping @Sendable () -> String?,
         resource: @escaping @Sendable () -> String,
-        clean: @escaping @Sendable () -> Bool
+        clean: @escaping @Sendable () -> Bool,
+        protocolClasses: [AnyClass]? = nil
     ) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["Ocp-Apim-Subscription-Key": $0] } ?? [:] })
+        self.http = EngineHTTP(.microsoft, apiKey: apiKey, protocolClasses: protocolClasses)
         self.resource = resource
         self.clean = clean
     }
 
-    public var modelID: String { Microsoft.model }
+    public var modelID: String { selectedModel ?? Microsoft.model }
+
+    public func forRequest(context: DictationContext) -> Self {
+        var request = self
+        request.selectedResource = context.microsoftResource ?? resource().trimmingCharacters(in: .whitespacesAndNewlines)
+        request.selectedVersion = context.credentialVersion ?? KeychainStore.credentialVersion(for: .microsoft)
+        request.selectedModel = context.batchModel ?? modelID
+        return request
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
-        let name = resource()
+        let name = selectedResource ?? resource().trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = selectedVersion ?? KeychainStore.credentialVersion(for: .microsoft)
+        let authorized: @Sendable () -> Bool = {
+            Microsoft.isCurrent(resource: name, version: version, current: resource())
+        }
         if let problem = Microsoft.resourceNameProblem(name) {
             // A missing resource is a setup problem, not a bad request: the
             // queue keeps the recording until Settings changes.
-            throw TranscriptionError.modelUnavailable(model: Microsoft.model, detail: problem)
+            throw TranscriptionError.modelUnavailable(model: modelID, detail: problem)
         }
+        guard Microsoft.sameResource(name, resource()) else { throw TranscriptionError.retryManually }
         let flac = try AudioUpload.flac(from: cafURL)
         let definition = try JSONSerialization.data(
-            withJSONObject: Microsoft.definition(keywords: keywords, clean: clean()), options: [.sortedKeys]
+            withJSONObject: Microsoft.definition(keywords: keywords, clean: clean(), model: modelID), options: [.sortedKeys]
         )
         var form = Multipart()
         form.field("definition", String(decoding: definition, as: UTF8.self), contentType: "application/json")
         form.file("audio", filename: "audio.flac", contentType: "audio/flac", data: flac)
+        guard Microsoft.sameResource(name, resource()) else { throw TranscriptionError.retryManually }
         let data = try await http.post(
             Microsoft.transcribeURL(resource: name), multipart: form, deadline: deadline,
-            label: modelID, error: Microsoft.httpError
+            label: modelID, isAuthorized: authorized,
+            modelGuidance: "MAI-Transcribe runs in \(Microsoft.batchRegions.joined(separator: ", ")).",
+            error: Microsoft.httpError
         )
         return try Microsoft.extractText(from: data)
     }
@@ -163,11 +202,9 @@ public struct MicrosoftEngine: TranscriptionEngine {
     /// It cannot tell whether the resource's region serves MAI — the first
     /// dictation does, as a model error naming the regions that do.
     public func validateKey() async -> GeminiClient.KeyCheck {
-        if let problem = Microsoft.resourceNameProblem(resource()) { return .rejected(problem) }
-        return await http.validateKey(
-            Microsoft.localesURL(resource: resource()),
-            errorMessage: { Microsoft.errorInfo(from: $0).message }
-        )
+        let name = resource().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = Microsoft.resourceNameProblem(name) { return .rejected(problem) }
+        return await http.validateKey(Microsoft.localesURL(resource: name))
     }
 }
 

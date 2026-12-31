@@ -128,10 +128,12 @@ public enum TranscribeNative {
         }
         guard let artifact = settings.ggufModel, GGUFCatalog.isInstalled(artifact) else { return }
         Task.detached(priority: .userInitiated) {
-            do {
-                try await GGUFRuntime.shared.prewarm(artifact)
-            } catch {
-                Log.transcription.error("\(artifact.id, privacy: .public) prewarm failed: \(String(describing: error), privacy: .public)")
+            await GGUFRuntime.turn.warmUp {
+                do {
+                    try await GGUFRuntime.shared.prewarm(artifact)
+                } catch {
+                    Log.transcription.error("\(artifact.id, privacy: .public) prewarm failed: \(String(describing: error), privacy: .public)")
+                }
             }
         }
     }

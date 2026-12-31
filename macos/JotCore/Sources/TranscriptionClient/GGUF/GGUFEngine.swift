@@ -41,6 +41,8 @@ public struct GGUFEngine: TranscriptionEngine {
     static let minimumTermLength = 2
 
     private let artifact: @Sendable () -> GGUFCatalog.Artifact?
+    /// Whose request this is: a saved recording gives way to a dictation.
+    var context: DictationContext?
 
     public init(artifact: @escaping @Sendable () -> GGUFCatalog.Artifact? = { SettingsStore().ggufModel }) {
         self.artifact = artifact
@@ -81,10 +83,9 @@ public struct GGUFEngine: TranscriptionEngine {
         }
         let samples = try Self.samples(of: cafURL)
         guard !samples.isEmpty else { throw TranscriptionError.emptyTranscript }
-        let until = ContinuousClock.now + .seconds(deadline)
-        let result = try await LocalEngine.run(
-            errorPrefix: "gguf", artifactLabel: artifact.id, deadline: deadline
-        ) {
+        let result = try await GGUFRuntime.turn.transcript(
+            of: cafURL, context: context, errorPrefix: "gguf", artifactLabel: artifact.id, deadline: deadline
+        ) { until in
             let raw = try await GGUFRuntime.shared.transcribe(
                 samples: samples, artifact: artifact, vocabulary: keywords, until: until
             )
@@ -141,6 +142,8 @@ enum CaptureSamples {
 /// resident because a setting changed mid-dictation.
 actor GGUFRuntime {
     static let shared = GGUFRuntime()
+    /// Who may decode or prewarm next.
+    static let turn = LocalTurn()
 
     private init() {}
 
@@ -166,6 +169,8 @@ actor GGUFRuntime {
     func transcribe(
         samples: [Float], artifact: GGUFCatalog.Artifact, vocabulary: [String], until deadline: ContinuousClock.Instant
     ) async throws -> LongClip.Run {
+        // A load cannot be interrupted, and it frees the model already here.
+        try Task.checkCancellation()
         _ = try loaded(artifact)
         // Stamped on the way out as well as in: a long clip must not look
         // idle the moment it finishes.
@@ -194,7 +199,9 @@ actor GGUFRuntime {
         } catch Failure.backend(let why) {
             // The library documents this one as recoverable in-process: free
             // the session and model, reload on the CPU, retry. Slow beats
-            // losing the words.
+            // losing the words. Not for a request nobody is waiting for: the
+            // CPU load would hold up whoever is next.
+            try Task.checkCancellation()
             Log.transcription.error(
                 "\(artifact.id, privacy: .public) failed on the GPU (\(why, privacy: .public)) — reloading on the CPU"
             )

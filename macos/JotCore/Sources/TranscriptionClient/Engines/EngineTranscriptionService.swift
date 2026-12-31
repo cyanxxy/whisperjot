@@ -74,8 +74,22 @@ extension OpenRouterEngine {
 extension TinyASREngine {
     public func forRequest(context: DictationContext) -> Self {
         guard context.provider == .tinyASR else { return self }
-        return Self(selection: context.tinyASRSelection)
+        var bound = Self(selection: context.tinyASRSelection)
+        bound.context = context
+        return bound
     }
+    public var handlesRequestRetries: Bool { true }
+}
+
+extension GGUFEngine {
+    public func forRequest(context: DictationContext) -> Self {
+        var bound = forRequest()
+        bound.context = context
+        return bound
+    }
+    /// One run per request. After a run that never answered, a second would
+    /// only queue behind it. A failed GPU already falls back to the CPU inside
+    /// the first.
     public var handlesRequestRetries: Bool { true }
 }
 

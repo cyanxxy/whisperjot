@@ -148,7 +148,10 @@ public sealed record TranscriptionSelection
     internal string? EndpointId => Provider switch
     {
         TranscriptionProvider.Gemini => Fingerprint(Policy.Gemini.Endpoint.AbsoluteUri),
-        TranscriptionProvider.Microsoft => Fingerprint(MicrosoftResource.ToUpperInvariant()),
+        // Match the Mac's host-label rule even for malformed preferences.
+        // System.Text.Ascii.IsValid(ReadOnlySpan<char>), Microsoft Learn, 2026-12-31.
+        TranscriptionProvider.Microsoft => Fingerprint(
+            Ascii.IsValid(MicrosoftResource) ? MicrosoftResource.ToUpperInvariant() : MicrosoftResource),
         _ => null,
     };
 

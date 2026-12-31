@@ -35,7 +35,7 @@ public enum Grok {
     /// `filler_words` follows Smart transcription: off (the API's default)
     /// drops "uh"/"um". `language` is added from Settings when there is one
     /// language (`SpokenLanguages.hintFields`).
-    static func formFields(keywords: [String], clean: Bool) -> [(name: String, value: String)] {
+    static func formFields(keywords: [String], clean: Bool, model: String = Grok.model) -> [(name: String, value: String)] {
         [("model", model), ("filler_words", clean ? "false" : "true")] + keyterms(keywords).map { ("keyterm", $0) }
     }
 
@@ -63,19 +63,27 @@ public struct GrokEngine: TranscriptionEngine {
     private let http: EngineHTTP
     private let clean: @Sendable () -> Bool
 
-    public init(apiKey: @escaping @Sendable () -> String?, clean: @escaping @Sendable () -> Bool) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] })
+    public init(apiKey: @escaping @Sendable () -> String?, clean: @escaping @Sendable () -> Bool,
+                protocolClasses: [AnyClass]? = nil) {
+        self.http = EngineHTTP(.bearer, apiKey: apiKey, protocolClasses: protocolClasses)
         self.clean = clean
     }
 
-    public var modelID: String { Grok.model }
+    private var selectedModel: String?
+    public var modelID: String { selectedModel ?? Grok.model }
+
+    public func forRequest(context: DictationContext) -> Self {
+        var request = self
+        request.selectedModel = context.batchModel ?? modelID
+        return request
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
         let hints = SettingsStore().spokenLanguages.hintFields(for: .xai)
         let data = try await SpokenLanguages.sending(hints, none: []) { hints in
             let form = Multipart(
-                fields: Grok.formFields(keywords: keywords, clean: clean()) + hints,
+                fields: Grok.formFields(keywords: keywords, clean: clean(), model: modelID) + hints,
                 filename: "audio.flac", contentType: "audio/flac", data: flac
             )
             return try await http.post(
@@ -112,10 +120,10 @@ public struct GrokEngine: TranscriptionEngine {
 public struct GrokLiveDialect: LiveDialect {
     public init() {}
 
-    public static func url(keywords: [String], clean: Bool) -> URL {
+    public static func url(keywords: [String], clean: Bool, model: String = Grok.model) -> URL {
         var components = URLComponents(string: "wss://api.x.ai/v1/stt")!
         components.queryItems = [
-            URLQueryItem(name: "model", value: Grok.model),
+            URLQueryItem(name: "model", value: model),
             URLQueryItem(name: "sample_rate", value: "16000"),
             URLQueryItem(name: "encoding", value: "pcm"),
             URLQueryItem(name: "interim_results", value: "true"),

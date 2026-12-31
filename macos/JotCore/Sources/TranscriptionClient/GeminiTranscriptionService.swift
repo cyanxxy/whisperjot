@@ -34,6 +34,7 @@ public struct GeminiTranscriptionService: TranscriptionServicing {
     func transcribe(parts: [Data], durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
         guard !parts.isEmpty else { throw TranscriptionError.emptyTranscript }
         let config = context.geminiConfig ?? settings.geminiConfig
+        guard config.endpoint == settings.geminiConfig.endpoint else { throw TranscriptionError.retryManually }
         let isAuthorized: @Sendable () -> Bool = { context.geminiStillAuthorized }
 
         // Read once per dictation: a toggle flipped mid-flight must not change

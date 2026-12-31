@@ -18,6 +18,8 @@ import Foundation
 /// while the file is being decoded.
 public struct TinyASREngine: TranscriptionEngine {
     public let selection: TinyASRSelection?
+    /// Whose request this is: a saved recording gives way to a dictation.
+    var context: DictationContext?
 
     public init(selection: TinyASRSelection?) {
         self.selection = selection
@@ -37,11 +39,14 @@ public struct TinyASREngine: TranscriptionEngine {
                 model: modelID, detail: "Check the TinyASR language and download in Settings → Transcription"
             )
         }
-        // Leave headroom for the last blocking call to return a partial
-        // result before the hard deadline cancels the entire operation.
-        let until = ContinuousClock.now + .seconds(deadline) - .seconds(min(1, deadline / 4))
-        let result = try await LocalEngine.run(errorPrefix: "tinyasr", artifactLabel: modelID, deadline: deadline) {
-            try await TinyASRRuntime.shared.transcribe(cafURL: cafURL, selection: selection, until: until)
+        let result = try await TinyASRRuntime.turn.transcript(
+            of: cafURL, context: context, errorPrefix: "tinyasr", artifactLabel: modelID, deadline: deadline
+        ) { until in
+            // Leave headroom for the last blocking call to return a partial
+            // result before the hard deadline cancels the entire operation.
+            try await TinyASRRuntime.shared.transcribe(
+                cafURL: cafURL, selection: selection, until: until - .seconds(min(1, deadline / 4))
+            )
         }
         try Task.checkCancellation()
         guard !result.text.isEmpty else { throw TranscriptionError.emptyTranscript }

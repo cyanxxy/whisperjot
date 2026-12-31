@@ -314,6 +314,12 @@ public struct SettingsStore: Sendable {
             }
         }
 
+        /// Why the model saved for this service can't be used, or nil. Only an
+        /// OpenRouter pin is kept unusable instead of falling back.
+        public var modelProblem: String? {
+            self == .openRouter ? SettingsStore.modelOverrideProblem(OpenRouter.model, for: self) : nil
+        }
+
         /// Whether the Smart transcription switch does anything here: the
         /// service has its own filler-removing mode.
         public var supportsSmart: Bool {
@@ -326,29 +332,66 @@ public struct SettingsStore: Sendable {
 
     // Older versions interpret an unknown provider as Gemini. A deliberately
     // unresolvable local model keeps a downgrade offline.
-    private static var usesTinyMarker: Bool {
+    private static var usesTinyMarker: Bool { usesTinyMarker(in: defaults) }
+
+    private static func usesTinyMarker(in defaults: UserDefaults) -> Bool {
         defaults.string(forKey: "ggufModel") == TranscriptionProvider.tinyASR.rawValue
     }
 
-    public var selectedProvider: TranscriptionProvider? {
-        let stored = Self.defaults.string(forKey: "transcriptionProvider")
-        if Self.usesTinyMarker {
-            return stored == TranscriptionProvider.gguf.rawValue ? .tinyASR : nil
-        }
-        guard Self.defaults.object(forKey: "transcriptionProvider") != nil else { return .gemini }
-        return stored.flatMap(TranscriptionProvider.init(rawValue:))
+    /// What is saved as the service. A fresh install and a value this build
+    /// cannot use both leave nothing to send audio to, but only the second is
+    /// an error worth showing.
+    public enum ServiceChoice: Equatable, Sendable {
+        case unset
+        case unavailable
+        case chosen(TranscriptionProvider)
     }
 
-    /// Picker fallback only. Capture and background work require selectedProvider.
+    /// `hasLegacyKey`: a Gemini key saved before there was a choice of service
+    /// is that choice. Asked only when nothing is stored, and never answered
+    /// from the secret itself.
+    static func serviceChoice(in defaults: UserDefaults, hasLegacyKey: @autoclosure () -> Bool) -> ServiceChoice {
+        // UserDefaults.object(forKey:) is nil only when the key is absent
+        // (Apple reference, checked 2026-12-31).
+        let isStored = defaults.object(forKey: "transcriptionProvider") != nil
+        let stored = defaults.string(forKey: "transcriptionProvider")
+        if usesTinyMarker(in: defaults) {
+            return stored == TranscriptionProvider.gguf.rawValue ? .chosen(.tinyASR) : .unavailable
+        }
+        if isStored, stored == nil { return .unavailable }
+        return onboardingProvider(stored: stored, hasLegacyKey: hasLegacyKey()).map { .chosen($0) }
+            ?? (isStored ? .unavailable : .unset)
+    }
+
+    public var serviceChoice: ServiceChoice {
+        // A key another build saved can't be read, but someone did choose
+        // Gemini: ask for the key again rather than for a service.
+        Self.serviceChoice(
+            in: Self.defaults, hasLegacyKey: KeychainStore.hasAPIKey || KeychainStore.isSavedKeyUnreadable
+        )
+    }
+
+    /// The picker's reading of the choice: Gemini until something is stored,
+    /// nil for a value this build cannot use. Not permission to send audio;
+    /// that is `chosenProvider()`.
+    public var selectedProvider: TranscriptionProvider? {
+        guard case .chosen(let provider) = Self.serviceChoice(in: Self.defaults, hasLegacyKey: true) else { return nil }
+        return provider
+    }
+
+    /// Picker fallback only. Capture and background work require a real choice.
     public var transcriptionProvider: TranscriptionProvider { selectedProvider ?? .gemini }
 
-    /// The fallback provider is not a user's choice. An existing Gemini
-    /// key can predate the provider preference.
+    /// The service the user really chose. The fallback provider is not a
+    /// user's choice. An existing Gemini key can predate the preference.
     public var onboardingProvider: TranscriptionProvider? {
-        guard let selection = selectedProvider else { return nil }
-        if Self.defaults.object(forKey: "transcriptionProvider") != nil { return selection }
-        return Self.onboardingProvider(stored: nil, hasLegacyKey: KeychainStore.hasAPIKey)
+        guard case .chosen(let provider) = serviceChoice else { return nil }
+        return provider
     }
+
+    /// The one answer the shipping app gives to recording, Retry, recovery and
+    /// the queue. nil means none of them may start.
+    public static func chosenProvider() -> TranscriptionProvider? { SettingsStore().onboardingProvider }
 
     static func onboardingProvider(stored: String?, hasLegacyKey: @autoclosure () -> Bool) -> TranscriptionProvider? {
         if let stored { return TranscriptionProvider(rawValue: stored) }
@@ -373,7 +416,33 @@ public struct SettingsStore: Sendable {
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "transcriptionProvider")
     }
 
-    /// Whether `provider` is configured and ready to transcribe.
+    /// Whether a dictation could be transcribed now. `isProviderReady` alone
+    /// answers for the key or the download, so that a saved key still counts as
+    /// saved while the model pinned beside it cannot be used.
+    public func canTranscribe(
+        with provider: TranscriptionProvider, appleSpeechReady: Bool = AppleSpeech.isAvailable
+    ) -> Bool {
+        provider.modelProblem == nil && isProviderReady(provider, appleSpeechReady: appleSpeechReady)
+    }
+
+    /// What a service is set to use, compared to tell a change from a repeat.
+    func configuration(of provider: TranscriptionProvider) -> String {
+        switch provider {
+        case .gemini:
+            let config = geminiConfig
+            return "\(config.endpoint.absoluteString) \(config.transcribeModel) \(geminiLiveModelOverride ?? LiveSetup.defaultModel)"
+        case .microsoft:
+            return "\(microsoftResource.lowercased()) \(modelOverride(for: provider) ?? "") \(microsoftStreamingDeployment)"
+        case .openRouter: return OpenRouter.model
+        case .parakeet: return parakeetVariant.rawValue
+        case .appleSpeech: return (appleSpeechLocale ?? .current).identifier(.bcp47)
+        case .gguf: return ggufModel?.id ?? ""
+        case .tinyASR: return tinyASRSelection?.modelID ?? ""
+        case .meta, .elevenLabs, .openAI, .xai: return modelOverride(for: provider) ?? ""
+        }
+    }
+
+    /// Whether `provider` has the key or the download it needs.
     /// `appleSpeechReady` defaults to the synchronous hardware availability check;
     /// callers that have already queried asset installation can pass that result.
     public func isProviderReady(
@@ -403,13 +472,16 @@ public struct SettingsStore: Sendable {
 
     /// Azure resource name serving MAI-Transcribe (not a secret; key is in Keychain).
     public var microsoftResource: String { Self.defaults.string(forKey: "microsoftResource") ?? "" }
-    public func setMicrosoftResource(_ name: String) {
+    /// `notify: false` leaves the announcement to a caller still storing the
+    /// key that belongs with this resource (`CredentialSave`).
+    public func setMicrosoftResource(_ name: String, notify: Bool = true) {
         let resource = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard resource != microsoftResource else { return }
         // Azure keys belong to a resource (Microsoft Learn, Authenticate requests,
         // checked 2026-12-27). Correcting a valid but wrong name can fix auth.
         let ready = transcriptionProvider == .microsoft && Microsoft.resourceNameProblem(resource) == nil
         Self.defaults.set(resource, forKey: "microsoftResource")
+        guard notify else { return }
         NotificationCenter.default.post(name: .gtSettingDidChange, object: ready ? "microsoftResourceReady" : "microsoftResource")
     }
 

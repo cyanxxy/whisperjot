@@ -27,6 +27,32 @@ namespace WhisperJot.Core.Tests.Session;
 
 public sealed class DestinationTests
 {
+    private sealed record ResourceDestination(string Original, string Selected, string EndpointId, bool Matches,
+        bool LegacyMatches, bool Valid);
+
+    [Fact]
+    public void Microsoft_resource_binding_matches_the_Mac()
+    {
+        static TranscriptionSelection Select(string name) => TranscriptionSelection.Capture(new SettingsSnapshot
+        {
+            TranscriptionProvider = TranscriptionProvider.Microsoft,
+            MicrosoftResource = name,
+        });
+
+        var row = new SessionMeta { Id = Guid.Empty, StartedAt = DateTimeOffset.UnixEpoch, Status = SessionStatus.Recording };
+        var cases = SharedVectors.Load<ResourceDestination[]>("microsoft-destinations.json");
+        Assert.NotEmpty(cases);
+        foreach (var sample in cases)
+        {
+            var bound = row.Bind(Select(sample.Original));
+            var selection = Select(sample.Selected);
+            Assert.Equal(sample.EndpointId, bound.EndpointId);
+            Assert.Equal(sample.Matches, bound.MayGoTo(selection));
+            Assert.Equal(sample.LegacyMatches, (bound with { EndpointId = null }).MayGoTo(selection));
+            Assert.Equal(sample.Valid, MicrosoftApi.ResourceNameProblem(sample.Selected) is null);
+        }
+    }
+
     [Fact]
     public void Selection_failure_ends_warming_and_allows_the_next_press()
     {

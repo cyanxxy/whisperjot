@@ -99,6 +99,24 @@ final class EncodingVerificationTests: RetryFixture {
         XCTAssertTrue(missing.isEmpty, "\(missing.count) ranges returned no FLAC frames. Lengths=\(Set(missing).sorted())")
     }
 
+    func testRecoveryPurgesPlayableAbandonedFlacWhenTheAnswerIsDurable() async throws {
+        let samples = Speech.samples(seconds: 1)
+        let folder = try makeRow(.recorded, audio: false)
+        let source = FileLayout.audioCAF(in: folder)
+        try FileManager.default.moveItem(at: write(samples), to: source)
+        let orphan = folder.appendingPathComponent("audio.\(UUID().uuidString).flac")
+        _ = try FLACEncoder.encode(cafURL: source, flacURL: orphan)
+        try check(Data(contentsOf: orphan), against: samples[...])
+        let scanner = RecoveryScanner(store: store, transcription: stub, audioRetentionDays: { -1 },
+                                      currentProvider: { .gemini })
+        await scanner.scanAndRecover()
+        XCTAssertEqual(stub.callCount, 1)
+        XCTAssertEqual(meta(folder).status, .recovered)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertFalse(FileLayout.hasAudio(in: folder))
+        XCTAssertEqual(RetentionPolicy(audioRetentionDays: -1).purgeExpiredAudio(cleanOrphans: true), 0)
+    }
+
     func testInterruptedRecordingReachesTheRequestWithAudio() async throws {
         let client = GeminiClient(apiKey: { "fixture" }, protocolClasses: [ScriptedReplies.self])
         let scanner = RecoveryScanner(store: store, transcription: GeminiTranscriptionService(client: client),

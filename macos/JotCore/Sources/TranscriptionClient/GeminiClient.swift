@@ -116,7 +116,7 @@ public final class GeminiClient: Sendable {
     // Resolve the key once per dispatch. A key deleted while an upload was
     // waiting must stop that upload before even the audio leaves this Mac.
     private func headers() -> [String: String]? {
-        guard let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        guard let key = APIKeyText.headerValue(apiKey()) else { return nil }
         return ["x-goog-api-key": key]
     }
 
@@ -187,9 +187,9 @@ public final class GeminiClient: Sendable {
             body: body, contentType: "application/json", deadline: deadline,
             label: "Gemini",
             authorization: { [self] in
-                let headers = self.headers()
-                guard isAuthorized() else { throw TranscriptionError.retryManually }
-                guard let headers else { throw TranscriptionError.auth }
+                let current = isAuthorized()
+                guard let headers = self.headers() else { throw TranscriptionError.auth }
+                guard current, isAuthorized() else { throw TranscriptionError.retryManually }
                 return headers
             },
             waitsOnce: { status, data in status == 429 && classify(status, data) == .rateLimitedTransient },

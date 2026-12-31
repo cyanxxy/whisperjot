@@ -110,26 +110,41 @@ public enum AppleSpeech {
         return await installed(resolved)
     }
 
+    /// macOS finished, and the language is still not one it can transcribe.
+    struct LanguageUnavailable: LocalizedError {
+        var errorDescription: String? { "The language isn't ready yet. Try again in a moment." }
+    }
+
     /// Downloads this locale's assets. Explicit, from Settings — never from
     /// the dictation path, where it would turn one hold into a silent
     /// several-hundred-megabyte download.
     public static func install(_ locale: Locale, progress: (@Sendable (Double) -> Void)? = nil) async throws {
-        guard let request = try await AssetInventory.assetInstallationRequest(
-            supporting: [transcriber(locale)]
-        ) else {
-            // Nothing to install: already here, or this locale needs nothing.
-            await Reservations.shared.reserve(locale)
-            return
-        }
-        let observation = progress.map { report in
-            request.progress.observe(\.fractionCompleted, options: [.initial, .new]) { progress, _ in
-                report(progress.fractionCompleted)
+        try await install(locale, download: {
+            // nil means the assets are already installed (Apple's
+            // assetInstallationRequest(supporting:), checked 2026-12-31).
+            guard let request = try await AssetInventory.assetInstallationRequest(
+                supporting: [transcriber(locale)]
+            ) else { return }
+            let observation = progress.map { report in
+                request.progress.observe(\.fractionCompleted, options: [.initial, .new]) { progress, _ in
+                    report(progress.fractionCompleted)
+                }
             }
-        }
-        defer { observation?.invalidate() }
-        try await request.downloadAndInstall()
-        await Reservations.shared.reserve(locale)
-        Log.transcription.info("Apple Speech installed \(locale.identifier(.bcp47), privacy: .public)")
+            defer { observation?.invalidate() }
+            try await request.downloadAndInstall()
+        }, reserve: { await Reservations.shared.reserve(locale) }, installed: { await isInstalled(locale) })
+    }
+
+    /// Announces the language only once it can be used, whether or not there
+    /// was anything to download: something else on the Mac may have fetched it.
+    static func install(
+        _ locale: Locale, download: @Sendable () async throws -> Void,
+        reserve: @Sendable () async -> Void, installed: @Sendable () async -> Bool
+    ) async throws {
+        try await download()
+        await reserve()
+        guard await installed() else { throw LanguageUnavailable() }
+        Log.transcription.info("Apple Speech has \(locale.identifier(.bcp47), privacy: .public)")
         await MainActor.run {
             NotificationCenter.default.post(name: .gtSettingDidChange, object: "appleSpeechInstalled")
         }
@@ -183,6 +198,14 @@ public struct AppleSpeechEngine: TranscriptionEngine {
 
     public var modelID: String { AppleSpeech.modelID }
     public var answersTheSameTwice: Bool { true }
+    var requestedLocale: Locale { locale() ?? .current }
+
+    public func forRequest(context: DictationContext) -> Self {
+        // Apple's DictationTranscriber takes a resolved locale. Keep the
+        // language requested before setup suspended (reference 2026-12-31).
+        let requested = context.appleSpeechLocale ?? requestedLocale
+        return Self(locale: { requested })
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         guard AppleSpeech.isAvailable else {
@@ -190,7 +213,7 @@ public struct AppleSpeechEngine: TranscriptionEngine {
                 model: modelID, detail: "This Mac has no on-device speech model"
             )
         }
-        guard let resolved = await AppleSpeech.resolvedLocale(for: locale() ?? .current) else {
+        guard let resolved = await AppleSpeech.resolvedLocale(for: requestedLocale) else {
             throw TranscriptionError.modelUnavailable(
                 model: modelID, detail: "Apple Speech has no model for this language"
             )

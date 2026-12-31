@@ -67,7 +67,7 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
     /// when a session actually opens.
     private let makeRequest: @Sendable () throws -> URLRequest
     private let session: URLSession
-    private let gemini: GeminiLiveRedirects?
+    private let authorized: @Sendable () -> Bool
     private var task: URLSessionWebSocketTask?
     /// Final. A transport is one socket for one dictation: once closed, its
     /// session is invalidated and a late `connect` must not open anything.
@@ -80,22 +80,26 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
                             isAuthorized: @escaping @Sendable () -> Bool = { true }) {
         self.init(request: {
             guard let url = Self.liveURL(endpoint: endpoint) else { throw URLError(.badURL) }
-            let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty, key.rangeOfCharacter(from: .newlines) == nil else { throw TranscriptionError.auth }
+            guard let key = APIKeyText.headerValue(apiKey()) else { throw TranscriptionError.auth }
             var request = URLRequest(url: url)
             request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             return request
-        }, gemini: GeminiLiveRedirects(isAuthorized: isAuthorized))
+        }, isAuthorized: isAuthorized, redirects: GeminiLiveRedirects(isAuthorized: isAuthorized))
     }
 
     /// Any other service: its URL and its auth headers, as the dialect needs.
-    public convenience init(request: @escaping @Sendable () throws -> URLRequest) {
-        self.init(request: request, gemini: nil)
+    public convenience init(request: @escaping @Sendable () throws -> URLRequest,
+                            isAuthorized: @escaping @Sendable () -> Bool = { true }) {
+        // URLSessionWebSocketTask uses the task delegate for redirects
+        // during upgrade (Apple, 2026-12-31). A fixed endpoint has no
+        // alternate destination, even if a redirect drops the key.
+        self.init(request: request, isAuthorized: isAuthorized, redirects: RefuseUploadRedirects())
     }
 
-    private init(request: @escaping @Sendable () throws -> URLRequest, gemini: GeminiLiveRedirects?) {
+    private init(request: @escaping @Sendable () throws -> URLRequest,
+                 isAuthorized: @escaping @Sendable () -> Bool, redirects: any URLSessionTaskDelegate) {
         self.makeRequest = request
-        self.gemini = gemini
+        self.authorized = isAuthorized
         let config = URLSessionConfiguration.ephemeral
         // Fail fast rather than parking. `waitsForConnectivity` would leave an
         // offline dictation holding an unresolved connection for its whole
@@ -103,12 +107,12 @@ public final class WebSocketTransport: LiveTransport, @unchecked Sendable {
         // can only run once this admits defeat. Matches GeminiClient.
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 30
-        self.session = URLSession(configuration: config, delegate: gemini, delegateQueue: nil)
+        self.session = URLSession(configuration: config, delegate: redirects, delegateQueue: nil)
     }
 
     /// The credential version and endpoint are cheap to check on every
     /// frame. Only connect reads the key itself.
-    public var isAuthorized: Bool { gemini?.isAuthorized() ?? true }
+    public var isAuthorized: Bool { authorized() }
 
     private func requireAuthorization() throws {
         guard isAuthorized else {

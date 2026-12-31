@@ -44,7 +44,7 @@ public enum OpenAI {
     /// also supports `stream=true` (api/reference .../transcriptions/create,
     /// read 2026-11-05). `temperature` is undocumented for it and left out.
     /// `languages[]` is added from Settings (`SpokenLanguages.hintFields`).
-    static func formFields(keywords: [String]) -> [(name: String, value: String)] {
+    static func formFields(keywords: [String], model: String = OpenAI.model) -> [(name: String, value: String)] {
         [("model", model), ("response_format", "json")] + Self.keywords(keywords).map { ("keywords[]", $0) }
     }
 
@@ -76,11 +76,19 @@ public enum OpenAI {
 public struct OpenAIEngine: TranscriptionEngine {
     private let http: EngineHTTP
 
-    public init(apiKey: @escaping @Sendable () -> String?) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] })
+    public init(apiKey: @escaping @Sendable () -> String?,
+                protocolClasses: [AnyClass]? = nil) {
+        self.http = EngineHTTP(.bearer, apiKey: apiKey, protocolClasses: protocolClasses)
     }
 
-    public var modelID: String { OpenAI.model }
+    private var selectedModel: String?
+    public var modelID: String { selectedModel ?? OpenAI.model }
+
+    public func forRequest(context: DictationContext) -> Self {
+        var request = self
+        request.selectedModel = context.batchModel ?? modelID
+        return request
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         // FLAC, not WAV. The speech-to-text GUIDE omits flac from its format
@@ -94,7 +102,7 @@ public struct OpenAIEngine: TranscriptionEngine {
         let hints = SettingsStore().spokenLanguages.hintFields(for: .openAI)
         let data = try await SpokenLanguages.sending(hints, none: []) { hints in
             let form = Multipart(
-                fields: OpenAI.formFields(keywords: keywords) + hints,
+                fields: OpenAI.formFields(keywords: keywords, model: modelID) + hints,
                 filename: "audio.flac", contentType: "audio/flac", data: flac
             )
             return try await http.post(
@@ -109,8 +117,7 @@ public struct OpenAIEngine: TranscriptionEngine {
     public func validateKey() async -> GeminiClient.KeyCheck {
         await http.validateKey(
             OpenAI.host.appendingPathComponent("v1/models/\(OpenAI.model)"),
-            on404: { _ in "This key can't use \(OpenAI.model)" },
-            errorMessage: { OpenAI.errorInfo(from: $0).message }
+            on404: "This key can't use \(modelID)"
         )
     }
 }

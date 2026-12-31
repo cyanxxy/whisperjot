@@ -45,7 +45,7 @@ public enum ElevenLabs {
     /// `no_verbatim` — no fillers, no false starts — follows Smart
     /// transcription. `language_code` is added from Settings when there is one
     /// language (`SpokenLanguages.hintFields`).
-    static func formFields(keywords: [String], clean: Bool) -> [(name: String, value: String)] {
+    static func formFields(keywords: [String], clean: Bool, model: String = ElevenLabs.model) -> [(name: String, value: String)] {
         [
             ("model_id", model),
             ("tag_audio_events", "false"),
@@ -76,19 +76,27 @@ public struct ElevenLabsEngine: TranscriptionEngine {
     private let http: EngineHTTP
     private let clean: @Sendable () -> Bool
 
-    public init(apiKey: @escaping @Sendable () -> String?, clean: @escaping @Sendable () -> Bool) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["xi-api-key": $0] } ?? [:] })
+    public init(apiKey: @escaping @Sendable () -> String?, clean: @escaping @Sendable () -> Bool,
+                protocolClasses: [AnyClass]? = nil) {
+        self.http = EngineHTTP(.elevenLabs, apiKey: apiKey, protocolClasses: protocolClasses)
         self.clean = clean
     }
 
-    public var modelID: String { ElevenLabs.model }
+    private var selectedModel: String?
+    public var modelID: String { selectedModel ?? ElevenLabs.model }
+
+    public func forRequest(context: DictationContext) -> Self {
+        var request = self
+        request.selectedModel = context.batchModel ?? modelID
+        return request
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let flac = try AudioUpload.flac(from: cafURL)
         let hints = SettingsStore().spokenLanguages.hintFields(for: .elevenLabs)
         let data = try await SpokenLanguages.sending(hints, none: []) { hints in
             let form = Multipart(
-                fields: ElevenLabs.formFields(keywords: keywords, clean: clean()) + hints,
+                fields: ElevenLabs.formFields(keywords: keywords, clean: clean(), model: modelID) + hints,
                 filename: "audio.flac", contentType: "audio/flac", data: flac
             )
             return try await http.post(

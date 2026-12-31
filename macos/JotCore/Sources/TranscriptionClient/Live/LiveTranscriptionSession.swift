@@ -215,9 +215,9 @@ public actor LiveTranscriptionSession {
             if ours { throw LiveError.abandoned }
             // The coordinator logs handshake failures. Never pass along a
             // gateway URL, response body or transport error description.
-            if isGemini, !(error is LiveError), !(error is CancellationError),
+            if !(error is LiveError), !(error is CancellationError),
                (error as? TranscriptionError) != .auth {
-                throw LiveError.refused("Gemini live connection failed")
+                throw LiveError.refused("Live connection failed")
             }
             throw error
         }
@@ -254,7 +254,7 @@ public actor LiveTranscriptionSession {
                 case .setupComplete:
                     didSetup = true
                 case .failed(let why):
-                    throw LiveError.refused(why)
+                    throw LiveError.refused(isGemini ? why : "Live setup refused")
                 default:
                     continue
                 }
@@ -316,7 +316,7 @@ public actor LiveTranscriptionSession {
                     try await transport.send(dialect.audioFrame(chunk))
                     ring.markAccepted(chunk.count)
                 } catch {
-                    recordFailure(isGemini ? "send failed" : "send failed: \(error)")
+                    recordFailure("send failed")
                     return
                 }
             }
@@ -330,7 +330,7 @@ public actor LiveTranscriptionSession {
                 } catch {
                     // A reply may beat the send continuation. Only late receive
                     // errors are harmless once the server has ended its turn.
-                    recordFailure(isGemini ? "activityEnd failed" : "activityEnd failed: \(error)")
+                    recordFailure("activityEnd failed")
                 }
                 return
             }
@@ -391,7 +391,7 @@ public actor LiveTranscriptionSession {
                     case .failed(let why):
                         // A malformed Gemini final during grace disqualifies
                         // even a turn that appeared complete.
-                        if isGemini || !turnEnded { recordFailure(why) }
+                        if isGemini || !turnEnded { recordFailure(isGemini ? why : "Live transcription refused") }
                         return
                     case .setupComplete:
                         continue
@@ -400,7 +400,7 @@ public actor LiveTranscriptionSession {
             } catch {
                 // A disconnect after completion doesn't invalidate the text.
                 if !closed, !turnEnded {
-                    recordFailure(isGemini ? "receive failed" : "receive failed: \(error)")
+                    recordFailure("receive failed")
                 }
                 return
             }

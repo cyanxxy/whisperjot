@@ -41,8 +41,8 @@ public struct MetaConfig: Sendable, Equatable {
 public final class MetaClient: Sendable {
     private let http: EngineHTTP
 
-    public init(apiKey: @escaping @Sendable () -> String?) {
-        self.http = EngineHTTP(auth: { apiKey().map { ["Authorization": "Bearer \($0)"] } ?? [:] })
+    public init(apiKey: @escaping @Sendable () -> String?, protocolClasses: [AnyClass]? = nil) {
+        self.http = EngineHTTP(.bearer, apiKey: apiKey, protocolClasses: protocolClasses)
     }
 
     // MARK: - Calls
@@ -61,7 +61,7 @@ public final class MetaClient: Sendable {
         )
         let data = try await http.post(
             config.endpoint.appendingPathComponent("v1/asr/transcribe"),
-            multipart: form, deadline: deadline, label: "MetaClient",
+            multipart: form, deadline: deadline, label: config.transcribeModel,
             error: { Self.httpError(status: $0, data: $1, model: config.transcribeModel) }
         )
         return try Self.extractTranscript(from: data)
@@ -72,9 +72,7 @@ public final class MetaClient: Sendable {
     public func validateKey(config: MetaConfig) async -> GeminiClient.KeyCheck {
         await http.validateKey(
             config.endpoint.appendingPathComponent("v1/models/\(config.transcribeModel)"),
-            on404: { data in
-                "This key can't use \(config.transcribeModel)" + (Self.errorMessage(from: data).map { " — \($0)" } ?? "")
-            }
+            on404: "This key can't use \(config.transcribeModel)"
         )
     }
 
@@ -148,6 +146,12 @@ public struct MetaEngine: TranscriptionEngine {
     }
 
     public var modelID: String { config().transcribeModel }
+
+    public func forRequest(context: DictationContext) -> Self {
+        let current = config()
+        let selected = MetaConfig(endpoint: current.endpoint, transcribeModel: context.batchModel ?? current.transcribeModel)
+        return Self(client: client, config: selected)
+    }
 
     public func transcribe(cafURL: URL, keywords: [String], deadline: TimeInterval) async throws -> String {
         let wav = try WAVEncoder.encode(cafURL: cafURL)

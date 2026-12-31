@@ -132,6 +132,8 @@ extension TranscriptionServicing {
     func transcribeSaved(
         _ meta: SessionMeta, cafURL: URL, context: DictationContext
     ) async throws -> TranscriptionResult {
+        var context = context
+        context.isSaved = true
         return try await transcribe(
             audioURL: cafURL,
             durationSeconds: meta.audioDurationSeconds
@@ -148,26 +150,56 @@ public struct DictationContext: Equatable, Sendable {
     public var provider: SettingsStore.TranscriptionProvider?
     var geminiConfig: GeminiConfig?
     var credentialVersion: UUID?
+    var serviceRequest: ServiceRequest?
     var openRouterModel: String?
     var tinyASRSelection: TinyASRSelection?
+    // Per-invocation options. Only fields that identify an authorized
+    // destination are copied to the durable SessionMeta.
+    var batchModel: String?
+    var liveModel: String?
+    var microsoftResource: String?
+    var appleSpeechLocale: Locale?
+    var parakeetVariant: ParakeetVariant?
+    var skipParakeetBoost = false
 
     /// One snapshot before any suspension. No credential material leaves the key store.
     mutating func select(_ provider: SettingsStore.TranscriptionProvider) {
         self.provider = provider
+        let settings = SettingsStore()
+        parakeetVariant = provider == .parakeet ? settings.parakeetVariant : nil
+        skipParakeetBoost = false
         credentialVersion = provider.keychainAccount.map { KeychainStore.credentialVersion(for: $0) }
-        geminiConfig = provider == .gemini ? SettingsStore().geminiConfig : nil
+        serviceRequest = ServiceRequest(provider: provider, configuration: settings.configuration(of: provider),
+                                        credentialVersion: credentialVersion)
+        geminiConfig = provider == .gemini ? settings.geminiConfig : nil
         openRouterModel = provider == .openRouter ? OpenRouter.model : nil
-        tinyASRSelection = provider == .tinyASR ? SettingsStore().tinyASRSelection : nil
+        tinyASRSelection = provider == .tinyASR ? settings.tinyASRSelection : nil
+        microsoftResource = provider == .microsoft ? settings.microsoftResource.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        appleSpeechLocale = provider == .appleSpeech ? settings.appleSpeechLocale ?? .current : nil
+        switch provider {
+        case .microsoft, .openAI, .elevenLabs, .xai, .meta:
+            batchModel = settings.modelOverride(for: provider) ?? ProviderServices.defaultModel(for: provider)
+        default: batchModel = nil
+        }
+        liveModel = switch provider {
+        case .gemini: settings.geminiLiveModelOverride ?? LiveSetup.defaultModel
+        case .microsoft: settings.microsoftStreamingDeployment
+        case .xai: batchModel
+        default: nil
+        }
     }
 
     var requestedModel: String? { openRouterModel ?? tinyASRSelection?.modelID }
     var requestedRevision: String? { provider == .tinyASR ? TinyASRCatalog.revision : nil }
 
     /// Compare destinations on recovery without saving the gateway URL or query.
-    /// CryptoKit SHA256.hash(data:), Apple reference checked 2026-12-30.
+    /// CryptoKit SHA256.hash(data:), Apple reference checked 2026-12-31.
+    /// Azure resource names are host labels. Match the Windows uppercase key.
     var endpointID: String? {
-        guard let url = geminiConfig?.endpoint else { return nil }
-        return Data(SHA256.hash(data: Data(url.absoluteString.utf8))).base64EncodedString()
+        guard let value = geminiConfig?.endpoint.absoluteString ?? microsoftResource.map(Microsoft.resourceIdentity) else {
+            return nil
+        }
+        return Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
     }
 
     public static func manualRetrySelection() -> DictationContext? {
@@ -182,6 +214,18 @@ public struct DictationContext: Equatable, Sendable {
         return SettingsStore().geminiConfig.endpoint == geminiConfig.endpoint
             && credentialVersion == KeychainStore.credentialVersion(for: .gemini)
     }
+
+    var authorizationIsCurrent: Bool {
+        switch provider {
+        case .microsoft:
+            guard let microsoftResource else { return false }
+            return Microsoft.isCurrent(resource: microsoftResource, version: credentialVersion)
+        case .openRouter: return credentialVersion == KeychainStore.credentialVersion(for: .openRouter)
+        case .xai: return credentialVersion == KeychainStore.credentialVersion(for: .xai)
+        default: return geminiStillAuthorized
+        }
+    }
+
     public var targetAppBundleID: String?
     public var targetAppName: String?
     public var targetPID: pid_t?
@@ -192,6 +236,9 @@ public struct DictationContext: Equatable, Sendable {
     /// The user pressed Retry on this recording: they say there is speech in
     /// it, so the speech detector does not get to refuse it again.
     public var wasAskedForAgain = false
+    /// Decoding a recording already in History, not one the user is waiting to
+    /// see typed. On this Mac it gives way to a dictation (`LocalTurn`).
+    var isSaved = false
 
     /// Whether an answer could be what the user said (`SpokenLanguages`). A
     /// recording they pressed Retry on is never refused: they will read it.

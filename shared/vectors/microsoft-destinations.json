@@ -1,0 +1,90 @@
+[
+  {
+    "endpointID" : "SBcwY6rgFeB7ONCwkjFhMvWoBEgoGPZy9B+8o1PWtWo=",
+    "legacyMatches" : true,
+    "matches" : true,
+    "original" : "work-a",
+    "selected" : "work-a",
+    "valid" : true
+  },
+  {
+    "endpointID" : "SBcwY6rgFeB7ONCwkjFhMvWoBEgoGPZy9B+8o1PWtWo=",
+    "legacyMatches" : true,
+    "matches" : true,
+    "original" : "work-a",
+    "selected" : " WORK-A\n",
+    "valid" : true
+  },
+  {
+    "endpointID" : "SBcwY6rgFeB7ONCwkjFhMvWoBEgoGPZy9B+8o1PWtWo=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : " Work-A ",
+    "selected" : "personal-b",
+    "valid" : true
+  },
+  {
+    "endpointID" : "SBcwY6rgFeB7ONCwkjFhMvWoBEgoGPZy9B+8o1PWtWo=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : "work-a",
+    "selected" : "",
+    "valid" : false
+  },
+  {
+    "endpointID" : "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+    "legacyMatches" : true,
+    "matches" : true,
+    "original" : "",
+    "selected" : "",
+    "valid" : false
+  },
+  {
+    "endpointID" : "ww7pyQ+Mervg2VnVfQ9eURDOpWRr8feqJULodRda5F8=",
+    "legacyMatches" : true,
+    "matches" : true,
+    "original" : "bad/name",
+    "selected" : "bad/name",
+    "valid" : false
+  },
+  {
+    "endpointID" : "O7onfnvUTsMIFMhtotdobhQnLoxrv/kXpLR1PffTErI=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : "x-",
+    "selected" : "-x",
+    "valid" : false
+  },
+  {
+    "endpointID" : "zTp+kqkRQwcFXkoFg6zWVJ7Du218EOzGzhGuPXaz19s=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : "ß",
+    "selected" : "SS",
+    "valid" : true
+  },
+  {
+    "endpointID" : "4MWTCFOVrSD3EkLPU4+6iJEY1KETSqXhBx1Gp/VmiJw=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : " aß ",
+    "selected" : "ASS",
+    "valid" : true
+  },
+  {
+    "endpointID" : "SplVfkAzw1Od4utlRyAXytX5VX96BiWgnxw/biumnEw=",
+    "legacyMatches" : true,
+    "matches" : false,
+    "original" : "é",
+    "selected" : "É",
+    "valid" : false
+  },
+  {
+    "endpointID" : "X5Mdng3QgsuGIcwjxjg5d3k17pz+xiFX+BE4OvbbuwM=",
+    "legacyMatches" : true,
+    "matches" : true,
+    "original" : "AÉ",
+    "selected" : "AÉ",
+    "valid" : false
+  }
+]

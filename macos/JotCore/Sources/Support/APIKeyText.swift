@@ -41,6 +41,14 @@ public enum APIKeyText {
             : "That has characters no API key has. Copy the key again from where you made it."
     }
 
+    /// Validate again at dispatch. A previously saved credential may
+    /// predate the paste cleanup or have changed outside the app.
+    static func headerValue(_ raw: String?) -> String? {
+        guard let key = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty, key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        return key
+    }
+
     private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
         scalar.properties.generalCategory == .format || scalar.properties.generalCategory == .control
     }

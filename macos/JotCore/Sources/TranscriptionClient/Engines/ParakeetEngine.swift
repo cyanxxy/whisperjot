@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import AVFoundation
 import CoreML
 import FluidAudio
 import Foundation
@@ -75,8 +76,7 @@ public extension Notification.Name {
     static let parakeetReadinessDidChange = Notification.Name("whisperjot.parakeet-readiness")
 }
 
-/// Downloads and presence, per variant, against FluidAudio v0.17.7's source
-/// (not its README, whose samples no longer match the API).
+/// Downloads and presence, per variant, against FluidAudio 0.18.5.
 ///
 /// The one network use is the download (Hugging Face, FluidInference's
 /// Core ML repos), started by the user in Settings. After that, transcription
@@ -117,9 +117,34 @@ public enum ParakeetModel {
         AsrModels.modelsExist(at: directory(variant), version: variant.version)
     }
 
+    // FluidAudio 0.18.5 AsrModels.loadLocal and ModelCache, 2026-12-31.
+    // load(from:) can delete and re-download a damaged cache. Recheck
+    // layout here because Core ML can crash on a missing program or weight.
+    static func loadInstalled(_ variant: ParakeetVariant, from folder: URL) throws -> AsrModels {
+        try Task.checkCancellation()
+        let repair = TranscriptionError.modelUnavailable(
+            model: variant.modelID,
+            detail: "In Settings → Transcription, remove \(variant.displayName) if installed, then download it again."
+        )
+        // modelsExist resolves the variant's folder relative to its parent.
+        // loadLocal also opens a stray CTC head, which the required-file
+        // check excludes. Neither supported variant ships that component.
+        guard folder.lastPathComponent == directory(variant).lastPathComponent,
+              !FileManager.default.fileExists(atPath: folder.appendingPathComponent(ModelNames.ASR.ctcHeadFile).path),
+              AsrModels.modelsExist(at: folder, version: variant.version) else { throw repair }
+        do {
+            return try AsrModels.loadLocal(from: folder, version: variant.version)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw repair
+        }
+    }
+
     /// Downloads (and compiles) a variant. `progress` gets 0…1 on an
-    /// unspecified queue. Posts the same notification as a saved key, so the
-    /// menu bar and the retry queue react to the model arriving like one.
+    /// unspecified queue. The menu bar and the retry queue react to the model
+    /// arriving only when Parakeet is the chosen service.
     public static func download(
         _ variant: ParakeetVariant = selected, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
@@ -128,7 +153,7 @@ public enum ParakeetModel {
         // A fresh download is recorded only once it has loaded and run — see
         // `prewarmIfSelected`. Any receipt from an earlier copy is wrong now.
         LocalModelReceipt.forget(variant: variant.rawValue)
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "parakeetModel")
         prewarmIfSelected()
     }
 
@@ -139,7 +164,7 @@ public enum ParakeetModel {
             await ParakeetRuntime.shared.unload(variant)
             await releaseSessionsIfUnloaded()
         }
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "parakeetModel")
     }
 
     /// Watches for a model nobody is using and gives it back, when the user
@@ -313,35 +338,52 @@ actor ParakeetRuntime {
     /// for any failure inside the boosted one — a dictation must never be
     /// lost to an optional accuracy feature.
     func transcribe(
-        _ cafURL: URL, variant: ParakeetVariant, keywords: [String]
+        _ cafURL: URL, variant: ParakeetVariant, keywords: [String], bypass: Bool = false
     ) async throws -> String {
         guard ParakeetVocabulary.shouldBoost(keywords: keywords) else {
             return try await transcribe(cafURL, variant: variant)
         }
         let models = try await loaded(variant).models
-        do {
+        return try await Self.decode(cafURL, bypass: bypass) { samples in
             let started = ContinuousClock.now
-            let text = try await ParakeetVocabulary.shared.transcribe(
-                cafURL, models: models, keywords: keywords
-            )
+            let text = try await ParakeetVocabulary.shared.transcribe(samples, models: models, keywords: keywords)
             lastRunAt = ContinuousClock.now
             Log.transcription.info(
                 "Parakeet \(variant.rawValue, privacy: .public) with \(keywords.count, privacy: .public) biased terms in \(started.elapsedMilliseconds, privacy: .public) ms"
             )
+            return text
+        } plain: {
+            try await transcribe(cafURL, variant: variant)
+        }
+    }
+
+    /// A failed Live attempt goes straight to the plain decoder. Never
+    /// assign its failure to another recording with the same duration.
+    static func decode(
+        _ cafURL: URL, bypass: Bool = false, isolation: isolated (any Actor)? = #isolation,
+        boosted: ([Float]) async throws -> String, plain: () async throws -> String
+    ) async throws -> String {
+        try Task.checkCancellation()
+        if bypass { return try await plain() }
+        do {
+            var samples: [Float] = []
+            try CaptureSamples.read(cafURL) { samples.append(contentsOf: $0) }
+            let text = try await boosted(samples)
             // The boosted path decodes in sliding windows, a different
             // decoder from the one every other dictation gets. Nothing from
             // it is not yet "no speech": the plain decoder has the last word.
-            guard !text.isEmpty else {
-                Log.transcription.info("vocabulary boosting heard nothing — transcribing without it")
-                return try await transcribe(cafURL, variant: variant)
-            }
-            return text
+            if !text.isEmpty { return text }
+            Log.transcription.info("vocabulary boosting heard nothing — transcribing without it")
         } catch {
+            // Cancelled, or past its deadline: nobody is waiting for the words.
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
             Log.transcription.error(
                 "vocabulary boosting failed (\(error.localizedDescription, privacy: .public)) — transcribing without it"
             )
-            return try await transcribe(cafURL, variant: variant)
         }
+        try Task.checkCancellation()
+        return try await plain()
     }
 
     func transcribe(_ cafURL: URL, variant: ParakeetVariant) async throws -> String {
@@ -399,7 +441,7 @@ actor ParakeetRuntime {
             // Neural Engine only. The GPU encoder option was removed: its
             // Core ML compile wrote a 1.1 GB cache over ~7 minutes at full CPU
             // for an ~8% speedup.
-            let models = try await AsrModels.load(from: ParakeetModel.directory(variant), version: variant.version)
+            let models = try ParakeetModel.loadInstalled(variant, from: ParakeetModel.directory(variant))
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
             Log.transcription.info(
@@ -474,7 +516,14 @@ public struct ParakeetEngine: TranscriptionEngine {
     public init() { pinnedVariant = nil }
     private init(variant: ParakeetVariant) { pinnedVariant = variant }
 
+    private var skipBoosting = false
+
     public func forRequest() -> Self { Self(variant: variant) }
+    public func forRequest(context: DictationContext) -> Self {
+        var request = Self(variant: context.parakeetVariant ?? variant)
+        request.skipBoosting = context.skipParakeetBoost
+        return request
+    }
     public var modelID: String { variant.modelID }
 
     public func requestDeadline(audioDuration: TimeInterval) async -> TimeInterval {
@@ -523,7 +572,7 @@ public struct ParakeetEngine: TranscriptionEngine {
             errorPrefix: "parakeet", artifactLabel: "Parakeet", deadline: deadline
         ) {
             EngineTranscript(text: try await ParakeetRuntime.shared.transcribe(
-                cafURL, variant: variant, keywords: Self.biasTerms
+                cafURL, variant: variant, keywords: Self.biasTerms, bypass: skipBoosting
             ))
         }.text
     }

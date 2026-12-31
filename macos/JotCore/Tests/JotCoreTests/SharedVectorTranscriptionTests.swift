@@ -653,6 +653,43 @@ final class SharedVectorTranscriptionTests: XCTestCase {
         var extractText: [ParseVector]
     }
 
+    private struct ResourceDestination: Codable, Equatable {
+        let original: String
+        let selected: String
+        let endpointID: String
+        let matches: Bool
+        let legacyMatches: Bool
+        let valid: Bool
+    }
+
+    func testMicrosoftDestinationMatchesSwift() throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "microsoftResource")
+        defer { defaults.set(previous, forKey: "microsoftResource") }
+        func select(_ resource: String) -> DictationContext {
+            defaults.set(resource, forKey: "microsoftResource")
+            var context = DictationContext()
+            context.select(.microsoft)
+            return context
+        }
+        let pairs = [("work-a", "work-a"), ("work-a", " WORK-A\n"), (" Work-A ", "personal-b"),
+                     ("work-a", ""), ("", ""), ("bad/name", "bad/name"), ("x-", "-x"),
+                     ("ß", "SS"), (" aß ", "ASS"), ("é", "É"), ("AÉ", "AÉ")]
+        let cases = try pairs.map { original, selected in
+            var row = SessionMeta(id: UUID(), startedAt: .distantPast, status: .recording)
+            row.bind(to: select(original))
+            let current = select(selected)
+            let digest = try XCTUnwrap(row.endpointID)
+            let matches = row.mayGo(to: current)
+            if original.contains("ß") { XCTAssertFalse(matches, "Malformed resource expanded into a valid host") }
+            row.endpointID = nil
+            return ResourceDestination(original: original, selected: selected, endpointID: digest,
+                                       matches: matches, legacyMatches: row.mayGo(to: current),
+                                       valid: Microsoft.resourceNameProblem(selected) == nil)
+        }
+        try SharedVectors.check("microsoft-destinations.json", generated: cases)
+    }
+
     func testMicrosoftVectorMatchesSwift() throws {
         let vector = MicrosoftVector(
             defaultModel: Microsoft.defaultModel,

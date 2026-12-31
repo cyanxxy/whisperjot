@@ -386,8 +386,11 @@ public enum KeychainStore {
     /// user, who has just typed a new one, must not be told to uninstall.
     /// When the read was already refused, the update is not even tried: it
     /// would raise the same dialog a second time.
+    ///
+    /// `notify: false` is for `CredentialSave`, which may still have an Azure
+    /// resource to store beside the key before anyone acts on either.
     @discardableResult
-    public static func saveAPIKey(_ key: String, account: Account = .gemini) -> Bool {
+    public static func saveAPIKey(_ key: String, account: Account = .gemini, notify: Bool = true) -> Bool {
         let refused = isSavedKeyUnreadable(account) || loginItemIsForeign(account)
         for dataProtection in [true, false] {
             let query = baseQuery(account, dataProtection: dataProtection)
@@ -420,7 +423,7 @@ public enum KeychainStore {
                 Log.permissions.info("KeychainStore: \(account.rawValue, privacy: .public) saved (\(dataProtection ? "data-protection" : "login", privacy: .public) keychain)")
                 // One name for every service's key: its observers (the menu
                 // bar, the retry queue) react the same way to either.
-                NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey", userInfo: ["account": account.rawValue])
+                if notify { announceKeyChange(account) }
                 return true
             }
             if status != errSecMissingEntitlement {
@@ -431,6 +434,10 @@ public enum KeychainStore {
             // -34018: unprovisioned build — fall through to the login keychain.
         }
         return false
+    }
+
+    static func announceKeyChange(_ account: Account) {
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey", userInfo: ["account": account.rawValue])
     }
 
     /// SecItemDelete and errSecMissingEntitlement (Apple Security, 2026-12-30).
@@ -457,7 +464,7 @@ public enum KeychainStore {
         }
         withMemory(account) { $0 = Memory(presence: cleared ? false : nil) }
         if notify, changed || !cleared {
-            NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey", userInfo: ["account": account.rawValue])
+            announceKeyChange(account)
         }
         return cleared
     }

@@ -22,6 +22,8 @@ import CTinyASR
 /// and freeing the file, so unload and a second run cannot interleave.
 public actor TinyASRRuntime {
     public static let shared = TinyASRRuntime()
+    /// Who may decode or prewarm next.
+    static let turn = LocalTurn()
 
     public nonisolated static var isAvailable: Bool {
         #if JOT_TINYASR
@@ -35,7 +37,11 @@ public actor TinyASRRuntime {
 
     public nonisolated static func prewarmIfSelected() {
         guard isAvailable else { return }
-        Task.detached(priority: .userInitiated) { await shared.prewarm() }
+        guard SettingsStore().transcriptionProvider == .tinyASR else {
+            Task.detached(priority: .utility) { await shared.unload() }
+            return
+        }
+        Task.detached(priority: .userInitiated) { await turn.warmUp { await shared.prewarm() } }
     }
 
     private func prewarm() {

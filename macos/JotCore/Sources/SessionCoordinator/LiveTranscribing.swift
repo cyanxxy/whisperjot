@@ -47,6 +47,10 @@ public protocol LiveTranscribing: AnyObject, Sendable {
     /// perfectly — so the check is arithmetic, not judgement.
     func finish(deadline: TimeInterval, framesWritten: Int64) async -> TranscriptionResult?
 
+    /// A failed windowed decoder must not get a second pass over the
+    /// same clip through vocabulary boosting. Setup alone uses no audio.
+    var usedWindowedDecoder: Bool { get }
+
     /// Tear down without waiting. Idempotent; called from every path that
     /// abandons a session, including several that run before `begin` finished.
     func abort() async
@@ -55,6 +59,10 @@ public protocol LiveTranscribing: AnyObject, Sendable {
     /// Nothing that arrives here may reach the cursor, History, or `rawTranscript`
     /// — it is a guess the model is still revising.
     var partials: AsyncStream<String> { get }
+}
+
+public extension LiveTranscribing {
+    var usedWindowedDecoder: Bool { false }
 }
 
 /// One-shot stats verdict and byte-reconciliation helper shared by remote

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import AVFoundation
 import FluidAudio
 import Foundation
 
@@ -130,13 +129,13 @@ public actor ParakeetVocabulary {
         )
         progress(1.0)
         Log.transcription.info("Parakeet CTC model downloaded for vocabulary boosting")
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "parakeetVocabulary")
     }
 
     public static func remove() {
         try? FileManager.default.removeItem(at: directory)
         Task { await shared.forget() }
-        NotificationCenter.default.post(name: .gtSettingDidChange, object: "apiKey")
+        NotificationCenter.default.post(name: .gtSettingDidChange, object: "parakeetVocabulary")
     }
 
     func forget() {
@@ -145,45 +144,14 @@ public actor ParakeetVocabulary {
 
     // MARK: - Transcribing
 
-    /// Transcribes `cafURL` on `models`, with `keywords` biasing the decoder.
+    /// Transcribes a whole clip on `models`, with `keywords` biasing the decoder.
     ///
-    /// Throws rather than falling back: the caller
-    /// (`ParakeetRuntime.transcribe`) owns the fallback, so that one place
-    /// decides what happens when an optional accuracy feature fails.
-    func transcribe(_ cafURL: URL, models: AsrModels, keywords: [String]) async throws -> String {
-        // Opened first: a clip that cannot be read (a cancelled dictation's
-        // is already gone) should fail before a session is built for it.
-        let file = try AVAudioFile(forReading: cafURL)
+    /// Throws rather than falling back: `ParakeetRuntime.decode` owns the
+    /// fallback, so that one place decides what happens when an optional
+    /// accuracy feature fails.
+    func transcribe(_ samples: [Float], models: AsrModels, keywords: [String]) async throws -> String {
         let manager = try await session(models: models, terms: Self.usableTerms(from: keywords))
-        try await manager.startStreaming()
-        do {
-            // The whole clip, in order, then finish. This is a batch use of a
-            // pseudo-streaming API: `finish()` drains what is buffered and
-            // returns the complete transcript.
-            //
-            // Each buffer is read and handed over inside the loop, never
-            // collected into an array first: `AVAudioPCMBuffer` is not
-            // Sendable, and a local array of them is one region the compiler
-            // cannot let us send piecemeal. One buffer at a time is sent and
-            // never touched again, which is exactly what region isolation
-            // allows.
-            let format = file.processingFormat
-            while file.framePosition < file.length {
-                let remaining = AVAudioFrameCount(file.length - file.framePosition)
-                guard let buffer = AVAudioPCMBuffer(
-                    pcmFormat: format, frameCapacity: min(Self.framesPerBuffer, remaining)
-                ) else { break }
-                try file.read(into: buffer)
-                guard buffer.frameLength > 0 else { break }
-                await manager.streamAudio(buffer)
-            }
-            return try await manager.finish().trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            // The session's own task waits on its input until that is ended,
-            // and holds the session and the models behind it while it waits.
-            await manager.cancel()
-            throw error
-        }
+        return try await ParakeetWindowedClip(manager).transcribe(samples)
     }
 
     /// A session for one clip, over the models already in memory.
@@ -224,12 +192,18 @@ public actor ParakeetVocabulary {
 
     private func loadedCtcModels() async throws -> CtcModels {
         if let ctcModels { return ctcModels }
-        let loaded = try await CtcModels.load(from: Self.directory, variant: Self.variant)
+        let loaded = try await Self.loadInstalled(from: Self.directory)
         ctcModels = loaded
         return loaded
     }
 
-    /// One second of audio per buffer. FluidAudio converts to 16 kHz mono
-    /// itself, and our captures already are, so this only chunks.
-    static let framesPerBuffer: AVAudioFrameCount = 16_000
+    // FluidAudio 0.18.5 CtcModels.loadDirect, 2026-12-31. Only the
+    // explicit Download action can replace a missing or damaged spotter.
+    static func loadInstalled(from folder: URL) async throws -> CtcModels {
+        try Task.checkCancellation()
+        guard CtcModels.modelsExist(at: folder) else {
+            throw TranscriptionError.localModel("The Parakeet word spotter is incomplete")
+        }
+        return try await CtcModels.loadDirect(from: folder, variant: variant)
+    }
 }

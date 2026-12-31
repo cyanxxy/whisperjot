@@ -201,6 +201,42 @@ final class GGUFEngineProbeTests: XCTestCase {
         FileLayout.overrideRoot = nil
     }
 
+    func testSenseVoiceRestartsTheSavedRecordingAfterDictation() async throws {
+        let artifact = try artifact()
+        try XCTSkipUnless(artifact.id == "sensevoice_small", "compares two deterministic SenseVoice runs")
+        guard let clip = ProcessInfo.processInfo.environment["JOT_LIVE_CLIP"] else {
+            throw XCTSkip("set JOT_LIVE_CLIP=<caf>")
+        }
+        let short = URL(fileURLWithPath: clip)
+        let (long, _) = try Self.repeated(clip, toAtLeast: 45)
+        defer { try? FileManager.default.removeItem(at: long) }
+        let engine = GGUFEngine(artifact: { artifact })
+        do {
+            let reference = try await engine.transcript(cafURL: long, keywords: [], deadline: 120)
+            let command = try await engine.transcript(cafURL: short, keywords: [], deadline: 30)
+            XCTAssertFalse(reference.isPartial || command.isPartial)
+            XCTAssertGreaterThan(reference.text.count, command.text.count)
+            var context = DictationContext()
+            context.select(.gguf)
+            context.wasAskedForAgain = true
+            let result = try await exerciseLocalPriority(
+                on: GGUFRuntime.turn, context: context, saved: long, foreground: short
+            ) { url, until in
+                let samples = try GGUFEngine.samples(of: url)
+                let raw = try await GGUFRuntime.shared.transcribe(
+                    samples: samples, artifact: artifact, vocabulary: [], until: until
+                )
+                return EngineTranscript(text: raw.text, isPartial: raw.stoppedEarly)
+            }
+            XCTAssertEqual(result.foreground, command)
+            XCTAssertEqual(result.resumed, reference)
+        } catch {
+            await GGUFRuntime.shared.unload()
+            throw error
+        }
+        await GGUFRuntime.shared.unload()
+    }
+
     private func artifact() throws -> GGUFCatalog.Artifact {
         guard ProcessInfo.processInfo.environment["JOT_GGUF_PROBE"] == "1" else {
             throw XCTSkip("opt-in: set JOT_GGUF_PROBE=1")

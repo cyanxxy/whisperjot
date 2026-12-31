@@ -51,10 +51,10 @@ let package = Package(
         // NVIDIA Parakeet TDT 0.6B v3 as CoreML on the Neural Engine, for the
         // on-device transcription option. Apache-2.0; no telemetry; its only
         // network use is a model download the user starts in Settings.
-        // Pinned within 0.18.x: on a 0.x package, `from:` would allow 0.19+
-        // breaking changes, and 0.18.5 fixes streaming word drops and adds
-        // CTC download progress.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", "0.18.5"..<"0.19.0"),
+        // The coverage check relies on one transcription update for each
+        // successful center. Review the upstream window loop and repeat the
+        // seam probe before changing this version (verified 2026-12-31).
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.5"),
     ],
     targets: [
         .target(

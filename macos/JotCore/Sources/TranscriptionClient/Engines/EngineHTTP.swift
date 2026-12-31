@@ -20,8 +20,8 @@ public enum AudioUpload {
     /// removed straight away, as on the Gemini path: the CAF is the only audio
     /// artifact that persists.
     public static func flac(from cafURL: URL, frames: Range<Int64>? = nil) throws -> Data {
-        let flacURL = cafURL.deletingLastPathComponent().appendingPathComponent("audio.\(UUID().uuidString).flac")
-        defer { try? FileManager.default.removeItem(at: flacURL) }
+        let flacURL = RetentionPolicy.uploadURL(in: cafURL.deletingLastPathComponent())
+        defer { RetentionPolicy.removeAudioFile(flacURL) }
         let encoded = try FLACEncoder.encode(cafURL: cafURL, flacURL: flacURL, frames: frames)
         Log.transcription.info("FLAC \(encoded.byteCount) bytes in \(Int(encoded.encodeSeconds * 1000))ms")
         return try Data(contentsOf: encoded.url)
@@ -112,20 +112,38 @@ final class RefuseUploadRedirects: NSObject, URLSessionTaskDelegate {
 /// the URL, the auth headers, the body, the status mapping — is passed in.
 public final class EngineHTTP: Sendable {
     private let session: URLSession
-    private let auth: @Sendable () -> [String: String]
+    private let auth: @Sendable () throws -> [String: String]
 
     public convenience init(auth: @escaping @Sendable () -> [String: String]) {
         self.init(auth: auth, protocolClasses: nil)
     }
 
     /// `protocolClasses` lets a test answer the requests itself.
-    init(auth: @escaping @Sendable () -> [String: String], protocolClasses: [AnyClass]?) {
+    init(auth: @escaping @Sendable () throws -> [String: String], protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false // fail fast into the retry/queue path
         config.timeoutIntervalForResource = TimeoutPolicy.resourceCeiling
         if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config, delegate: RefuseUploadRedirects(), delegateQueue: nil)
         self.auth = auth
+    }
+
+    // OpenAI Create transcription, ElevenLabs Create transcript, Meta and
+    // Grok Speech to Text, Microsoft MAI-Transcribe, checked 2026-12-31.
+    enum Credential {
+        case bearer, elevenLabs, microsoft
+    }
+
+    convenience init(_ credential: Credential, apiKey: @escaping @Sendable () -> String?,
+                     protocolClasses: [AnyClass]?) {
+        self.init(auth: {
+            guard let key = APIKeyText.headerValue(apiKey()) else { throw TranscriptionError.auth }
+            switch credential {
+            case .bearer: return ["Authorization": "Bearer \(key)"]
+            case .elevenLabs: return ["xi-api-key": key]
+            case .microsoft: return ["Ocp-Apim-Subscription-Key": key]
+            }
+        }, protocolClasses: protocolClasses)
     }
 
     deinit {
@@ -140,12 +158,33 @@ public final class EngineHTTP: Sendable {
     /// and one resend, within the deadline; any other reply is mapped at once.
     public func post(
         _ url: URL, multipart: Multipart, deadline: TimeInterval, label: String,
+        isAuthorized: @escaping @Sendable () -> Bool = { true },
+        modelGuidance: String? = nil,
         waitsOnce: (Int, Data) -> Bool = { _, _ in false },
         retryDelay: ((HTTPURLResponse, Data) -> TimeInterval?)? = nil,
         error mapError: (Int, Data) -> TranscriptionError
     ) async throws -> Data {
         try await post(url, body: multipart.finished(), contentType: multipart.contentType,
-                       deadline: deadline, label: label, waitsOnce: waitsOnce, retryDelay: retryDelay, error: mapError)
+                       deadline: deadline, label: label, authorization: { [auth] in
+                           let current = isAuthorized()
+                           let headers = try auth()
+                           guard current, isAuthorized() else { throw TranscriptionError.retryManually }
+                           return headers
+                       }, waitsOnce: waitsOnce, retryDelay: retryDelay) { status, data in
+            // Apply the shared classifier before throwing away server prose.
+            // It can repeat an API key, resource name or private screen hint.
+            let error = mapError(status, data)
+            switch error {
+            case .badRequest where status == 413:
+                return AudioLimits.unsupportedMedia("This recording is too large for the selected service.")
+            case .badRequest where status == 415:
+                return AudioLimits.unsupportedMedia("The selected service cannot read this audio format.")
+            case .badRequest: return .badRequest("The service rejected this request (HTTP \(status)).")
+            case .modelUnavailable: return .modelUnavailable(model: label, detail: modelGuidance)
+            case .network: return .network("http_\(status)")
+            default: return error
+            }
+        }
     }
 
     public func post(
@@ -257,7 +296,8 @@ public final class EngineHTTP: Sendable {
     public func get(_ url: URL, timeout: TimeInterval = 10, headers: [String: String]? = nil) async -> (Data, Int)? {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
-        for (header, value) in headers ?? auth() { request.setValue(value, forHTTPHeaderField: header) }
+        guard let resolved = try? headers ?? auth() else { return nil }
+        for (header, value) in resolved { request.setValue(value, forHTTPHeaderField: header) }
         guard let (data, response) = try? await session.data(for: request),
               !Task.isCancelled, let http = response as? HTTPURLResponse,
               !(300...399).contains(http.statusCode) else { return nil }
@@ -272,19 +312,18 @@ public final class EngineHTTP: Sendable {
         headers: [String: String]? = nil,
         acceptedStatuses: Set<Int> = [200],
         on200: ((Data) -> GeminiClient.KeyCheck)? = nil,
-        on404: ((Data) -> String)? = nil,
-        errorMessage: (Data) -> String? = Multipart.errorMessage(from:)
+        on404: String? = nil
     ) async -> GeminiClient.KeyCheck {
-        guard let (data, status) = await get(url, headers: headers) else { return .unreachable }
+        guard let resolved = try? headers ?? auth() else { return .rejected(nil) }
+        guard let (data, status) = await get(url, headers: resolved) else { return .unreachable }
         if status == 200, let on200 { return on200(data) }
         if acceptedStatuses.contains(status) { return .valid }
         switch status {
         case 408, 429, 500...599:
             return .unreachable
-        case 404 where on404 != nil:
-            return .rejected(on404?(data))
+        case 404: return .rejected(on404)
         default:
-            return .rejected(errorMessage(data))
+            return .rejected(nil)
         }
     }
 

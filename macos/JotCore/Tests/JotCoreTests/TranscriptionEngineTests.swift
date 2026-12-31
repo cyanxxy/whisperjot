@@ -662,13 +662,14 @@ final class ScriptedReplies: URLProtocol {
     typealias Reply = (status: Int, headers: [String: String], body: String)
     nonisolated(unsafe) private static var replies: [Reply] = []
     nonisolated(unsafe) private(set) static var served = 0
-    /// Each request's body, as Latin-1: multipart headers around binary audio.
-    nonisolated(unsafe) private(set) static var bodies: [String] = []
+    /// Only scripted requests. Preserve multipart bytes and the destination together.
+    nonisolated(unsafe) private(set) static var exchanges: [(request: URLRequest, body: String)] = []
+    static var bodies: [String] { exchanges.map(\.body) }
 
     static func load(_ scripted: [Reply]) {
         replies = scripted
         served = 0
-        bodies = []
+        exchanges = []
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -681,7 +682,7 @@ final class ScriptedReplies: URLProtocol {
         }
         let reply = Self.replies[Self.served]
         Self.served += 1
-        Self.bodies.append(Self.body(of: request))
+        Self.exchanges.append((request, Self.body(of: request)))
         guard reply.status >= 0 else {
             client?.urlProtocol(self, didFailWithError: URLError(URLError.Code(rawValue: reply.status)))
             return

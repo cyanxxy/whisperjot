@@ -517,7 +517,7 @@ public struct OpenRouterEngine: TranscriptionEngine {
                 let (data, response) = try await http.send(
                     OpenRouterUpload.url, body: body, contentType: form.contentType, deadline: budget,
                     authorization: {
-                        guard let key = apiKey(), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        guard let key = APIKeyText.headerValue(apiKey()) else {
                             throw TranscriptionError.auth
                         }
                         guard KeychainStore.credentialVersion(for: .openRouter) == version else {
@@ -568,13 +568,13 @@ public struct OpenRouterEngine: TranscriptionEngine {
     }
 
     public func validateKey() async -> GeminiClient.KeyCheck {
-        guard let key = apiKey(), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let key = APIKeyText.headerValue(apiKey()) else {
             return .rejected("Enter an OpenRouter API key.")
         }
         return await http.validateKey(
             OpenRouter.host.appendingPathComponent("api/v1/key"),
             headers: ["Authorization": "Bearer \(key)"],
-            on200: OpenRouter.keyCheck, errorMessage: { _ in nil }
+            on200: OpenRouter.keyCheck
         )
     }
 }

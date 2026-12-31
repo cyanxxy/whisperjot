@@ -5,6 +5,8 @@ in 16 kHz frames. The energy inputs summarize the already computed meter
 values. Only an enabled detector returning false is a no-speech verdict.
 """
 
+from itertools import permutations
+
 from z3 import And, Bool, If, Implies, Ints, Not, Or, Reals, Solver, get_version_string, sat
 
 from verification.audio.prove import verify
@@ -19,7 +21,93 @@ def witness(label, condition):
     print(f"WITNESS {label}: {solver.model()}")
 
 
-def check():
+def cold_load():
+    # Two callers (a, b), each with a deadline (A, B) and cancellation
+    # (x, y). The one load ends in success or failure (*). Dispatch here
+    # means permission to continue to the gate, before scanning for speech.
+    def replay(events, success, fault=None):
+        state = "cold"
+        loads = 0
+        pending = set()
+        answers = {}
+        for index, event in enumerate(events):
+            owner = {"A": "a", "x": "a", "B": "b", "y": "b"}.get(event, event)
+            if event in "ab":
+                if state == "cold":
+                    loads += 1
+                    state = "loading"
+                if state == "loading":
+                    pending.add(owner)
+                else:
+                    answers[owner] = (index, state)
+            elif event == "*":
+                if state == "loading":
+                    state = "ready" if success else "failed"
+                    answers.update({name: (index, state) for name in pending})
+                    pending.clear()
+            elif owner in pending:
+                cancelled = event in "xy"
+                if fault == "rewait" and not cancelled:
+                    continue
+                pending.remove(owner)
+                status = "cancelled" if cancelled and fault != "dispatch" else "undecided"
+                answers[owner] = (index, status)
+                if cancelled and fault == "kill":
+                    state = "cold"
+        return loads, answers
+
+    controls = {"rewait", "dispatch", "kill"}
+    count = 0
+    for order in permutations("abABxy*"):
+        t = {name: index for index, name in enumerate(order)}
+        if t["*"] < min(t["a"], t["b"]) or t["a"] > min(t["A"], t["x"]) or t["b"] > min(t["B"], t["y"]):
+            continue
+        for success in [False, True]:
+            # Independent oracle: each waiter settles at the earliest of
+            # cancellation, expiry, or a cache hit after load completion.
+            expected = {}
+            for name, expiry, cancel in [("a", "A", "x"), ("b", "B", "y")]:
+                expected[name] = min((t[cancel], "cancelled"), (t[expiry], "undecided"),
+                                     (max(t[name], t["*"]), "ready" if success else "failed"))
+            if replay(order, success) != (1, expected):
+                raise RuntimeError(f"Incorrect detector settlement {order}, success={success}")
+            for fault in list(controls):
+                if replay(order, success, fault) != (1, expected):
+                    controls.remove(fault)
+            count += 1
+    if controls or count != 960:
+        raise RuntimeError(f"Missing detector counterexamples {controls}")
+    print(f"PASS cold detector: {count} schedules, 3 negative controls")
+
+
+def scan():
+    # At the first non-quiet chunk (or at the last quiet one), all prior
+    # scores are valid and below threshold. A short read invalidates the
+    # entire scan before the first score. Infinities are out of range.
+    expected, read, prior = Ints("expected_samples read_samples prior_chunks")
+    score, = Reals("probability")
+    nan = Bool("nan")
+    bounds = And(0 <= read, read <= expected, prior >= 0,
+                 If(read == 0, prior == 0, prior * 4096 < read))
+    last = (prior + 1) * 4096 >= read
+    complete = And(expected > 0, read == expected)
+    valid = And(Not(nan), score >= 0, score <= 1)
+    hit = And(Not(nan), score >= 0.4)
+    verdict = If(And(complete, valid), If(hit, 1, If(last, -1, 0)), 0)
+    verify("silence requires a complete recording and valid scores through the end", bounds,
+           Implies(verdict == -1, And(complete, last, valid, Not(hit))))
+    verify("only a valid speech probability can end a scan positively", bounds,
+           Implies(verdict == 1, And(complete, valid, hit)))
+    verify("a valid first hit needs no further score", And(bounds, complete, valid, hit), verdict == 1)
+    verify("using a quiet prefix could discard a recording with an unread tail",
+           And(bounds, read > 0, last, valid, Not(hit)), (read > 0) == (verdict == -1), negative=True)
+    verify("an unchecked low score or NaN can look silent",
+           And(bounds, complete, last, Or(nan, score < 0)), Not(hit) == (verdict == -1), negative=True)
+    verify("an unchecked excessive score can look like speech",
+           And(bounds, complete, Not(nan), score > 1), hit == (verdict == 1), negative=True)
+
+
+def historical_batch():
     frames, verdict = Ints("frames verdict")
     enabled, measured, room = Bool("enabled"), Bool("peak_measured"), Bool("room_measured")
     quiet = Bool("peak_below_0_06")
@@ -100,4 +188,6 @@ def check():
 if __name__ == "__main__":
     if get_version_string() != "4.16.0":
         raise RuntimeError("Run scripts/verify.sh with z3-solver 4.16.0.0")
-    check()
+    cold_load()
+    scan()
+    historical_batch()

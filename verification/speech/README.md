@@ -1,5 +1,24 @@
 # Speech detection, second attempts and History
 
+## Mac 0.4 detector readiness
+
+The [bounded model](prove.py) checks 960 orders for two callers, one
+load result, two deadlines and two cancellations. Each caller settles
+at the earliest applicable event. Three mutations expose waiting again
+after timeout, admitting a cancelled caller or cancelling the shared
+load. Three Z3 properties check verdicts at a decisive chunk, assuming
+prior scores were valid and quiet. Controls expose truncated reads
+and unchecked probabilities on either side of the valid range.
+
+The [Swift replays](../../macos/JotCore/Tests/JotCoreTests/SpeechDecisionVerificationTests.swift)
+hold the model load open, exercise live and batch delivery, and truncate
+a synthetic CAF during a real read. [Scan tests](../../macos/JotCore/Tests/JotCoreTests/SpeechGateTests.swift)
+cover invalid model values and cancellation at chunk boundaries.
+No microphone, downloaded model or server is needed. The tests do not
+bound Core ML execution or assess model accuracy.
+
+## Historical batch findings
+
 **Mac update, 2026-12-28.** The 600 ms behavior and Z3 model below
 describe the original findings. The current [Mac Lean proofs and Swift
 replays](../dictation/README.md#second-attempts-and-recording-retention)

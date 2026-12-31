@@ -119,6 +119,38 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    private struct HeldDetector: SpeechDetecting {
+        let started = BoundedResult<Void>()
+        let release = BoundedResult<Void>()
+        func containsSpeech(cafURL: URL) async -> Bool? {
+            await started.resolve(())
+            await release.wait()
+            return nil
+        }
+    }
+
+    func testEscWhileWaitingCannotReachAnUncooperativeService() async {
+        let detector = HeldDetector()
+        let counter = Counter()
+        let service = SpeechGatedTranscriptionService(
+            wrapping: CountingService(counter: counter, text: "late"), detector: detector, enabled: { true }
+        )
+        let request = Task { [audio] in
+            try await service.transcribe(audioURL: audio, durationSeconds: 2, context: DictationContext())
+        }
+        await detector.started.wait()
+        request.cancel()
+        await detector.release.resolve(())
+        do {
+            _ = try await request.value
+            XCTFail("Cancelled detector wait continued into batch")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        let calls = await counter.calls
+        XCTAssertEqual(calls, 0)
+    }
+
     // MARK: - Reading the clip
 
     func testScanStopsAtTheFirstSpeech() async {
@@ -137,8 +169,54 @@ final class SpeechGateTests: XCTestCase {
             read += chunk.count
             return 0.3
         }
-        XCTAssertFalse(scan.foundSpeech)
+        XCTAssertEqual(scan.foundSpeech, false)
         XCTAssertEqual(read, samples.count)
+    }
+
+    func testScanRequiresValidEvidenceThroughTheFirstHitOrEnd() async {
+        func scan(_ values: [Float], expected: Bool?, consumed: Int) async {
+            var next = 0
+            let samples = [Float](repeating: 0, count: VadManager.chunkSize * values.count)
+            let result = await SileroSpeechDetector.scan(samples) { _ in
+                defer { next += 1 }
+                return values[next]
+            }
+            XCTAssertEqual(result.foundSpeech, expected, "\(values)")
+            XCTAssertEqual(next, consumed)
+        }
+        await scan([], expected: nil, consumed: 0)
+        await scan([-0.0, 0.0, 0.39], expected: false, consumed: 3)
+        let invalidScores: [Float] = [
+            .nan, -.infinity, -0.001, -Float.ulpOfOne, -Float.zero.nextUp, .infinity, 1.001, Float(1).nextUp,
+        ]
+        for invalid in invalidScores {
+            for index in 0..<3 {
+                var scores: [Float] = [0.1, 0.1, 0.1]
+                scores[index] = invalid
+                await scan(scores, expected: nil, consumed: index + 1)
+            }
+            await scan([0.4, invalid], expected: true, consumed: 1)
+            await scan([1, invalid], expected: true, consumed: 1)
+            await scan([invalid, 0.9], expected: nil, consumed: 1)
+        }
+    }
+
+    func testCancelAtChunkBoundaryDoesNotReadTheRestOrReturnSilence() async {
+        let started = BoundedResult<Void>(), release = BoundedResult<Void>()
+        let task = Task {
+            let samples = [Float](repeating: 0, count: VadManager.chunkSize * 3)
+            return await SileroSpeechDetector.scan(samples) { _ in
+                await started.resolve(())
+                await release.wait()
+                return 0.1
+            }
+        }
+        await started.wait()
+        task.cancel()
+        await release.resolve(())
+        let scan = await task.value
+        XCTAssertNil(scan.foundSpeech)
+        XCTAssertEqual(scan.chunksRead, 1)
     }
 
     // MARK: - Local model presence (no unsolicited downloads)
@@ -158,22 +236,66 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertTrue(contents.isEmpty, "dictation path must never download Silero VAD")
     }
 
-    func testIsInstalledRequiresCoreMLDataAndNoPartials() throws {
+    func testOnlyCompleteSileroProgramsCanReachTheLoader() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("whisperjot-vad-check-\(UUID().uuidString)", isDirectory: true)
         let bundle = tempDir.appendingPathComponent("silero-vad-unified-256ms-v6.2.1.mlmodelc", isDirectory: true)
-        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let weights = bundle.appendingPathComponent("weights")
+        try FileManager.default.createDirectory(at: weights, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        XCTAssertFalse(SileroSpeechDetector.isInstalled(at: tempDir))
+        func check(_ ready: Bool, line: UInt = #line) async {
+            XCTAssertEqual(SileroSpeechDetector.isInstalled(at: tempDir), ready, line: line)
+            let calls = Counter()
+            let detector = SileroSpeechDetector(modelDirectory: tempDir, read: { _, receive in
+                try [Float(0)].withUnsafeBufferPointer(receive)
+            }, load: { _ in
+                await calls.record()
+                return { _ in .init(foundSpeech: true, chunksRead: 1, loudest: 1) }
+            })
+            let verdict = await detector.containsSpeech(cafURL: audio)
+            let count = await calls.calls
+            XCTAssertEqual(verdict, ready ? true : nil, line: line)
+            XCTAssertEqual(count, ready ? 1 : 0, line: line)
+        }
 
+        await check(false)
         let coremlData = bundle.appendingPathComponent("coremldata.bin")
         try Data([0x01]).write(to: coremlData)
-        XCTAssertTrue(SileroSpeechDetector.isInstalled(at: tempDir))
-
-        let partial = bundle.appendingPathComponent("weights.partial")
+        await check(false)
+        // FluidInference/silero-vad-coreml v6.2.1 model.mil, 2026-12-31.
+        // Only this test's spy sees the synthetic files.
+        let program = bundle.appendingPathComponent("model.mil")
+        let graph = #"program(1.0) { "@model_path/weights/weight.bin" "@model_path/weights/weight.bin" }"#
+        try Data(graph.utf8).write(to: program)
+        await check(false)
+        let file = weights.appendingPathComponent("weight.bin")
+        try Data().write(to: file)
+        await check(false)
+        try Data([1]).write(to: file)
+        await check(true)
+        let second = weights.appendingPathComponent("other.bin")
+        let multiple = "\n " + String(graph.dropLast()) + "\"@model_path/weights/other.bin\" }\n"
+        try Data(multiple.utf8).write(to: program)
+        await check(false)
+        try Data([2]).write(to: second)
+        await check(true)
+        try Data([2]).write(to: tempDir.appendingPathComponent("outside.bin"))
+        for bad in ["", "program(1.0) {}", String(graph.dropLast()),
+                    #"program(1.0) { "@model_path/weights/weight.bin }"#,
+                    #"program(1.0) { "@model_path/../outside.bin" }"#,
+                    #"program(1.0) { "@model_path/weights/" }"#] {
+            try Data(bad.utf8).write(to: program)
+            await check(false)
+        }
+        try Data(graph.utf8).write(to: program)
+        let partial = weights.appendingPathComponent("weight.bin.partial")
         try Data([0x02]).write(to: partial)
-        XCTAssertFalse(SileroSpeechDetector.isInstalled(at: tempDir))
+        await check(false)
+        try FileManager.default.removeItem(at: partial)
+        await check(true)
+        try Data().write(to: coremlData)
+        await check(false)
     }
 
     // MARK: - The queue's view of it

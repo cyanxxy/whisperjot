@@ -80,21 +80,36 @@ public actor SileroSpeechDetector: SpeechDetecting {
         isInstalled(at: directory)
     }
 
-    /// Load-ready check matching FluidAudio's `ModelCache.isCacheComplete`:
-    /// requires the compiled bundle's `coremldata.bin` and rejects a folder
-    /// with leftover `*.partial` files from an interrupted download.
+    // FluidInference/silero-vad-coreml v6.2.1 model.mil and FluidAudio
+    // 0.18.5 ModelCache.missingProgramFile, checked 2026-12-31. The
+    // library's layout check is internal. Core ML can crash on a missing
+    // program or weight before the detector has a chance to fail open.
     static func isInstalled(at directory: URL) -> Bool {
-        let fm = FileManager.default
         let bundle = directory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
-        guard fm.fileExists(atPath: bundle.appendingPathComponent("coremldata.bin").path) else {
-            return false
+        func nonempty(_ path: String) -> Bool {
+            let file = bundle.appendingPathComponent(path).resolvingSymlinksInPath()
+            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            return values?.isRegularFile == true && (values?.fileSize ?? 0) > 0
         }
-        if let enumerator = fm.enumerator(at: bundle, includingPropertiesForKeys: nil) {
-            for case let file as URL in enumerator where file.pathExtension == "partial" {
-                return false
-            }
+        guard nonempty("coremldata.bin"), nonempty("model.mil"),
+              let program = try? String(contentsOf: bundle.appendingPathComponent("model.mil"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              program.hasPrefix("program("), program.last == "}",
+              let files = FileManager.default.enumerator(at: bundle, includingPropertiesForKeys: nil)
+        else { return false }
+        for case let file as URL in files where file.pathExtension == "partial" { return false }
+        var weights = Set<String>()
+        var rest = program[...]
+        while let marker = rest.range(of: "@model_path/") {
+            guard rest[..<marker.lowerBound].last == "\"",
+                  let end = rest[marker.upperBound...].firstIndex(of: "\"") else { return false }
+            let path = rest[marker.upperBound..<end]
+            guard !path.isEmpty, path.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return false }
+            weights.insert(String(path))
+            rest = rest[end...]
         }
-        return true
+        return !weights.isEmpty && weights.allSatisfy(nonempty)
     }
 
     /// User-started download from Settings → Dictation. Fetches Silero VAD
@@ -113,119 +128,139 @@ public actor SileroSpeechDetector: SpeechDetecting {
         NotificationCenter.default.post(name: .gtSettingDidChange, object: "speechGateModel")
     }
 
+    typealias Reader = @Sendable (URL, (UnsafeBufferPointer<Float>) throws -> Void) throws -> Void
+    typealias Analyze = @Sendable ([Float]) async throws -> Scan
+    typealias Load = Task<Analyze?, Never>
+
     private let modelDirectory: URL
-    private var manager: VadManager?
-    private var loading: Task<VadManager, Error>?
+    private let read: Reader
+    private let load: @Sendable (URL) async throws -> Analyze
+    private let wait: @Sendable (Load) async -> Analyze?
+    private var analyze: Analyze?
+    private var loading: Load?
     private var unavailable = false
 
     public init() {
-        self.modelDirectory = Self.directory
+        self.init(modelDirectory: Self.directory)
     }
 
-    /// Test seam: point at a temporary directory so tests can verify offline
-    /// behaviour without touching `~/Library/Application Support`.
-    init(modelDirectory: URL) {
+    init(
+        modelDirectory: URL, read: @escaping Reader = CaptureSamples.read,
+        load: @escaping @Sendable (URL) async throws -> Analyze = SileroSpeechDetector.loadSilero,
+        wait: @escaping @Sendable (Load) async -> Analyze? = { await SileroSpeechDetector.waitForLoad($0) }
+    ) {
         self.modelDirectory = modelDirectory
+        self.read = read
+        self.load = load
+        self.wait = wait
     }
 
     public func containsSpeech(cafURL: URL) async -> Bool? {
-        guard let manager = await ready() else { return nil }
+        guard !Task.isCancelled, let analyze = await ready(), !Task.isCancelled else { return nil }
         do {
-            let samples = try AudioConverter().resampleAudioFile(cafURL)
+            // FluidAudio 0.18.5 AudioConverter tolerates a failed final read
+            // for compressed audio. A quiet PCM prefix cannot justify deleting
+            // the entire recording. Use the strict CAF reader (2026-12-31).
+            var samples: [Float] = []
+            try read(cafURL) { samples.append(contentsOf: $0) }
             guard !samples.isEmpty else { return nil }
             let started = ContinuousClock.now
-            // The streaming call is the public way to run one chunk at a time; it
-            // carries the model's state exactly as `process(_: URL)` does.
-            var state = await manager.makeStreamState()
-            let scan = try await Self.scan(samples) { chunk in
-                let result = try await manager.processStreamingChunk(chunk, state: state)
-                state = result.state
-                return result.probability
-            }
+            let scan = try await analyze(samples)
+            guard !Task.isCancelled, let verdict = scan.foundSpeech else { return nil }
             Log.transcription.info(
-                "speech detector: \(scan.foundSpeech ? "speech" : "no speech", privacy: .public) after \(scan.chunksRead, privacy: .public) chunks in \(started.elapsedMilliseconds, privacy: .public) ms, peak \(scan.loudest, format: .fixed(precision: 2), privacy: .public)"
+                "speech detector: \(verdict ? "speech" : "no speech", privacy: .public) after \(scan.chunksRead, privacy: .public) chunks in \(started.elapsedMilliseconds, privacy: .public) ms, peak \(scan.loudest, format: .fixed(precision: 2), privacy: .public)"
             )
-            return scan.foundSpeech
+            return verdict
+        } catch is CancellationError {
+            return nil
         } catch {
-            // A detector that failed decides nothing.
-            Log.transcription.error("speech detector failed: \(error.localizedDescription, privacy: .public)")
+            Log.transcription.error("speech detector failed: \(error.localizedDescription, privacy: .private)")
             return nil
         }
     }
 
-    struct Scan: Equatable {
-        var foundSpeech = false
+    struct Scan: Equatable, Sendable {
+        var foundSpeech: Bool?
         var chunksRead = 0
         var loudest: Float = 0
     }
 
-    /// Reads until the first chunk with speech in it. One is enough for the
-    /// verdict, and the user is waiting for their words while this runs; only a
-    /// clip with nobody in it has to be read to the end.
+    /// A valid hit suffices. Silence requires a valid score for every chunk.
     static func scan(
         _ samples: [Float], probability: ([Float]) async throws -> Float
     ) async rethrows -> Scan {
         var scan = Scan()
         for start in stride(from: 0, to: samples.count, by: VadManager.chunkSize) {
+            guard !Task.isCancelled else { return scan }
             let chunk = Array(samples[start..<min(start + VadManager.chunkSize, samples.count)])
             let heard = try await probability(chunk)
             scan.chunksRead += 1
+            guard !Task.isCancelled, heard.isFinite, (0...1).contains(heard) else { return scan }
             scan.loudest = max(scan.loudest, heard)
             if heard >= speechProbability {
                 scan.foundSpeech = true
-                break
+                return scan
             }
         }
+        if scan.chunksRead > 0 { scan.foundSpeech = false }
         return scan
     }
 
-    /// How long the first clip after launch waits for the model. Not waiting
-    /// let that clip through unchecked, every launch.
-    private static let loadGrace: TimeInterval = 1.5
+    // The waiter can time out or be cancelled while the unstructured load
+    // continues for other dictations (Swift Task reference, 2026-12-31).
+    static func waitForLoad(_ load: Load, seconds: TimeInterval = 1.5) async -> Analyze? {
+        guard !Task.isCancelled else { return nil }
+        return try? await TimeoutPolicy.withDeadline(seconds: seconds) { await load.value }
+    }
 
     /// Loads the model ahead of the first dictation. Never downloads one.
     public func prepare() {
         startLoading()
     }
 
-    /// The loaded model, or nil when there is none or it is not here in time.
-    private func ready() async -> VadManager? {
+    private func ready() async -> Analyze? {
+        if let analyze { return analyze }
         startLoading()
-        if manager == nil, let loading {
-            _ = try? await TimeoutPolicy.withDeadline(seconds: Self.loadGrace) { try await loading.value }
-            await adopt()
-        }
-        return manager
+        guard let loading else { return nil }
+        return await wait(loading)
     }
 
     private func startLoading() {
-        guard manager == nil, !unavailable, loading == nil, Self.isInstalled(at: modelDirectory) else { return }
+        guard analyze == nil, !unavailable, loading == nil else { return }
         let bundleURL = modelDirectory.appendingPathComponent(ModelNames.VAD.sileroVadFile, isDirectory: true)
-        loading = Task { [config = Self.config] in
-            let started = ContinuousClock.now
-            let mlConfig = MLModelConfiguration()
-            mlConfig.computeUnits = config.computeUnits
-            let model = try await MLModel.load(contentsOf: bundleURL, configuration: mlConfig)
-            let manager = VadManager(config: config, vadModel: model)
-            Log.transcription.info("speech detector loaded in \(started.elapsedMilliseconds, privacy: .public) ms")
-            return manager
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else { return }
+        loading = Task {
+            defer { loading = nil }
+            guard Self.isInstalled(at: modelDirectory) else { return nil }
+            do {
+                let result = try await load(bundleURL)
+                analyze = result
+                return result
+            } catch {
+                // A failed load, unlike a timed-out waiter, stands down for
+                // this process instead of retrying a corrupt bundle each time.
+                unavailable = true
+                Log.transcription.error("speech detector unavailable: \(error.localizedDescription, privacy: .private)")
+                return nil
+            }
         }
-        Task { await adopt() }
     }
 
-    private func adopt() async {
-        guard let loading else { return }
-        do {
-            manager = try await loading.value
-        } catch {
-            // A corrupt bundle on disk must not retry on every dictation;
-            // stand down for this process and let the level gate decide.
-            unavailable = true
-            Log.transcription.error(
-                "speech detector unavailable — level gate only: \(error.localizedDescription, privacy: .public)"
-            )
+    private static func loadSilero(_ url: URL) async throws -> Analyze {
+        let started = ContinuousClock.now
+        let mlConfig = MLModelConfiguration()
+        mlConfig.computeUnits = config.computeUnits
+        let model = try await MLModel.load(contentsOf: url, configuration: mlConfig)
+        let manager = VadManager(config: config, vadModel: model)
+        Log.transcription.info("speech detector loaded in \(started.elapsedMilliseconds, privacy: .public) ms")
+        return { samples in
+            var state = await manager.makeStreamState()
+            return try await Self.scan(samples) { chunk in
+                let result = try await manager.processStreamingChunk(chunk, state: state)
+                state = result.state
+                return result.probability
+            }
         }
-        self.loading = nil
     }
 
     /// The Neural Engine runs this alongside Parakeet; Core ML falls back to
@@ -262,8 +297,10 @@ public struct SpeechGatedTranscriptionService: TranscriptionServicing {
     public func transcribe(
         audioURL: URL, durationSeconds: Double, context: DictationContext
     ) async throws -> TranscriptionResult {
+        try Task.checkCancellation()
         let verdict = enabled() && !context.wasAskedForAgain
             ? await detector.containsSpeech(cafURL: audioURL) : nil
+        try Task.checkCancellation()
         if verdict == false { throw TranscriptionError.noSpeech }
         do {
             return try await wrapped.transcribe(

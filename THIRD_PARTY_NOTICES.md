@@ -89,6 +89,8 @@ Settings or setup, and stored in `~/Library/Application Support/FluidAudio`.
 |---|---|---|
 | [Parakeet TDT 0.6B v3 (Core ML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | NVIDIA `nvidia/parakeet-tdt-0.6b-v3`, converted by FluidInference | CC-BY-4.0 |
 | [Parakeet Ultra (Core ML)](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | Moondream's post-training of Parakeet v3 | CC-BY-4.0 |
+| [Parakeet CTC 110M word spotting (Core ML)](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml) | NVIDIA Parakeet TDT-CTC 110M, converted by FluidInference | CC-BY-4.0 |
+| [Silero VAD v6.2.1 (Core ML)](https://huggingface.co/FluidInference/silero-vad-coreml) | Silero Team, converted by FluidAudio | MIT |
 
 On Windows, models are downloaded the same way (only on Download in Settings)
 into the app's data folder, `Models\GGUF`:

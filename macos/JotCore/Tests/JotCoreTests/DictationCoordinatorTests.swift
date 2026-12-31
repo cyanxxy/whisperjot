@@ -35,6 +35,7 @@ final class DictationCoordinatorTests: XCTestCase {
             var stopDelayNanos: UInt64 = 0
             var started = false
             var stopCount = 0
+            var trailingLevelSubscriptions = 0
             var pcmSink: (@Sendable (Data) -> Void)?
         }
 
@@ -42,8 +43,14 @@ final class DictationCoordinatorTests: XCTestCase {
 
         var onLevel: (@Sendable (Float) -> Void)? {
             get { state.withLock { $0.onLevel } }
-            set { state.withLock { $0.onLevel = newValue } }
+            set {
+                state.withLock {
+                    if $0.started, newValue != nil { $0.trailingLevelSubscriptions += 1 }
+                    $0.onLevel = newValue
+                }
+            }
         }
+        var trailingLevelSubscriptions: Int { state.withLock { $0.trailingLevelSubscriptions } }
         var onDeviceChange: (@Sendable (String) -> Void)? {
             get { state.withLock { $0.onDeviceChange } }
             set { state.withLock { $0.onDeviceChange = newValue } }
@@ -82,6 +89,7 @@ final class DictationCoordinatorTests: XCTestCase {
                 if let error = $0.startError { throw error }
                 $0.pcmSink = pcmSink
                 $0.started = true
+                $0.trailingLevelSubscriptions = 0
             }
         }
         func stop() async -> AudioCaptureResult {
@@ -116,6 +124,45 @@ final class DictationCoordinatorTests: XCTestCase {
             case .failure(let e): throw e
             }
         }
+    }
+
+    /// A fixed yield count can run entirely before the audio worker
+    /// stops. Wait for the same held reply the restart proofs use.
+    private func checkInFlight(_ c: DictationCoordinator, _ service: PendingReplies) async throws {
+        do {
+            try await eventually("the service received the recording") { service.started > 0 }
+        } catch {
+            await service.gates[0].resolve(.complete)
+            throw error
+        }
+        XCTAssertEqual(c.state, .transcribing)
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(service.started, 1)
+        XCTAssertTrue(service.returned.isEmpty)
+        XCTAssertNil(inserter.insertedText)
+    }
+
+    private func answer(_ service: PendingReplies) async throws {
+        await service.gates[0].resolve(.complete)
+        try await eventually("the service answered") { service.returned.contains(0) }
+        XCTAssertEqual(service.started, 1)
+        XCTAssertEqual(capture.stopCount, 1)
+    }
+
+    private func checkDelivery(_ c: DictationCoordinator, _ service: PendingReplies) async throws {
+        try await answer(service)
+        try await eventually("the held answer reached the cursor") { c.state.isTerminal }
+        XCTAssertEqual(c.state, .done(.inserted))
+        XCTAssertEqual(inserter.insertedText, "clean 0")
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(service.started, 1)
+    }
+
+    private func startAndReport(_ level: Float, to c: DictationCoordinator) async throws {
+        XCTAssertTrue(c.handle(.begin))
+        try await eventually("the microphone started") { capture.started && c.state == .recording(locked: false) }
+        capture.onLevel?(level)
+        try await eventually("the coordinator read the level") { c.micLevel == AudioLevelCurve.meter(level) }
     }
 
     final class ContextBox: @unchecked Sendable {
@@ -267,31 +314,30 @@ final class DictationCoordinatorTests: XCTestCase {
 
     /// Releasing the key mid-word must not clip the ending: capture carries
     /// past key-up while speech is still present, then stops once it's quiet.
-    func testStillSpeakingAtKeyUpCarriesCapture() async {
+    func testStillSpeakingAtKeyUpCarriesCapture() async throws {
         let c = makeCoordinator()
-        c.handle(.begin)
-        await pump()
-        capture.onLevel?(0.6) // mid-word at the moment of release
-        await pump()
+        try await startAndReport(0.6, to: c)
         c.handle(.finalize)
-        await pump()
+        try await eventually("the live microphone is carrying speech") {
+            capture.trailingLevelSubscriptions > 0 || capture.stopCount > 0
+        }
+        XCTAssertEqual(capture.trailingLevelSubscriptions, 1)
         XCTAssertEqual(capture.stopCount, 0, "still talking — the mic stays open")
         capture.onLevel?(0.0) // they finish
-        await settle()
+        try await eventually("carried speech was finalized") { c.state.isTerminal }
         XCTAssertEqual(capture.stopCount, 1)
         XCTAssertEqual(c.state, .done(.inserted))
     }
 
     /// The common case pays nothing: a quiet release stops immediately.
-    func testQuietReleaseStopsImmediately() async {
+    func testQuietReleaseStopsImmediately() async throws {
         let c = makeCoordinator()
-        c.handle(.begin)
-        await pump()
-        capture.onLevel?(0.01)
-        await pump()
+        try await startAndReport(0.01, to: c)
         c.handle(.finalize)
-        await pump()
+        try await eventually("quiet capture closed") { !c.needsTerminationGrace }
+        XCTAssertEqual(capture.trailingLevelSubscriptions, 0)
         XCTAssertEqual(capture.stopCount, 1, "already quiet — no carry-over latency")
+        try await eventually("quiet release reached a terminal state") { c.state.isTerminal }
     }
 
     func testHappyPathInserts() async {
@@ -409,23 +455,35 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertNotNil(discarded, "micro-clip artifacts must be discarded")
     }
 
-    func testShortCancelDiscardsButLongCancelKeeps() async {
+    func testShortCancelDiscardsButLongCancelKeeps() async throws {
         let c = makeCoordinator()
         var discarded: UUID?
         c.onSessionDiscard = { discarded = $0 }
         // Short cancel → discard.
         c.handle(.begin)
+        let short = try XCTUnwrap(c.activeSessionFolder)
+        let shortID = try XCTUnwrap(SessionMeta.read(from: short)?.id)
         capture.result = AudioCaptureResult(framesWritten: 16_000, durationSeconds: 1.0)
         c.handle(.cancel)
-        await pump()
-        XCTAssertNotNil(discarded, "1s cancel leaves no trace")
+        XCTAssertEqual(c.state, .cancelled)
+        try await eventually("short cancel finished") { !c.needsTerminationGrace }
+        XCTAssertEqual(discarded, shortID, "1s cancel leaves no trace")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: short.path))
+        XCTAssertEqual(capture.stopCount, 1)
         // Long cancel → kept (recoverable from History).
         discarded = nil
         c.handle(.begin)
+        let long = try XCTUnwrap(c.activeSessionFolder)
         capture.result = AudioCaptureResult(framesWritten: 16_000 * 60, durationSeconds: 60)
         c.handle(.cancel)
-        await pump()
+        XCTAssertEqual(c.state, .cancelled)
+        try await eventually("long cancel finished") { !c.needsTerminationGrace }
         XCTAssertNil(discarded, "a 60s cancelled recording stays recoverable")
+        XCTAssertEqual(capture.stopCount, 2)
+        let saved = try XCTUnwrap(SessionMeta.read(from: long))
+        XCTAssertEqual(saved.status, .cancelled)
+        XCTAssertNil(saved.errorCode, "cancel_pending must have been replaced")
+        XCTAssertEqual(saved.audioDurationSeconds, 60)
     }
 
     func testMicroClipNeverUploads() async {
@@ -540,9 +598,8 @@ final class DictationCoordinatorTests: XCTestCase {
     // using the PERSISTED duration — capture is gone by then, and reading 0
     // destroyed recordings of any length.
 
-    func testEscDuringTranscribingKeepsLongRecording() async {
-        var t = FakeTranscription()
-        t.delayNanos = 2_000_000_000 // still in flight when cancel lands
+    func testEscDuringTranscribingKeepsLongRecording() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         capture.result = AudioCaptureResult(framesWritten: 16_000 * 60, durationSeconds: 60)
         var discarded: UUID?
@@ -552,33 +609,40 @@ final class DictationCoordinatorTests: XCTestCase {
 
         c.handle(.begin)
         c.handle(.finalize)
-        await pump()
-        XCTAssertEqual(c.state, .transcribing)
+        try await checkInFlight(c, t)
+        inserter.during = { XCTFail("cancelled words reached the cursor") }
         c.handle(.cancel)
 
         XCTAssertEqual(c.state, .cancelled)
         XCTAssertNil(discarded, "a 60s recording must survive an in-flight Esc")
         XCTAssertEqual(lastMeta?.status, .cancelled)
         XCTAssertEqual(lastMeta?.audioDurationSeconds, 60)
+        XCTAssertNil(lastMeta?.errorCode)
+        try await answer(t)
+        XCTAssertEqual(c.state, .cancelled)
+        XCTAssertNil(inserter.insertedText)
     }
 
-    func testEscDuringTranscribingStillDiscardsShortRecording() async {
-        var t = FakeTranscription()
-        t.delayNanos = 2_000_000_000
+    func testEscDuringTranscribingStillDiscardsShortRecording() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         capture.result = AudioCaptureResult(framesWritten: 16_000 * 3, durationSeconds: 3)
         var discarded: UUID?
         c.onSessionDiscard = { discarded = $0 }
 
         c.handle(.begin)
+        let folder = try XCTUnwrap(c.activeSessionFolder)
+        let id = try XCTUnwrap(SessionMeta.read(from: folder)?.id)
         c.handle(.finalize)
+        try await checkInFlight(c, t)
+        inserter.during = { XCTFail("discarded words reached the cursor") }
         c.handle(.cancel)
 
         XCTAssertEqual(c.state, .cancelled)
-        // Still finalizing when Esc landed: the keep/discard call waits for the
-        // engine's real duration instead of guessing zero.
-        await waitUntil { discarded != nil }
-        XCTAssertNotNil(discarded, "a 3s deliberate cancel still discards")
+        XCTAssertEqual(discarded, id, "a 3s deliberate cancel still discards")
+        try await answer(t)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(inserter.insertedText)
     }
 
     // Esc during FINALIZING: the engine is still draining, so neither the live
@@ -721,24 +785,20 @@ final class DictationCoordinatorTests: XCTestCase {
     // Production pass 2 P0: a second finalize while in flight must be a pure
     // no-op — it used to stop capture again and clobber meta to failed/no_audio.
 
-    func testSecondFinalizeWhileInFlightIsIgnored() async {
-        var t = FakeTranscription()
-        t.delayNanos = 60_000_000
+    func testSecondFinalizeWhileInFlightIsIgnored() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         var statuses: [SessionMeta.Status] = []
         c.onSessionUpdate = { meta, _ in statuses.append(meta.status) }
 
         c.handle(.begin)
         c.handle(.finalize)
-        await pump()
-        XCTAssertEqual(c.state, .transcribing)
+        try await checkInFlight(c, t)
         c.handle(.finalize) // pill Stop double-click / second jot://stop
         XCTAssertEqual(c.state, .transcribing)
-        await pump()
         XCTAssertEqual(capture.stopCount, 1, "second finalize must not stop capture again")
 
-        await settle()
-        XCTAssertEqual(c.state, .done(.inserted))
+        try await checkDelivery(c, t)
         XCTAssertFalse(statuses.contains(.failed), "no false Failed row from the double stop")
     }
 
@@ -765,25 +825,24 @@ final class DictationCoordinatorTests: XCTestCase {
         XCTAssertEqual(c.state, .cancelled)
     }
 
-    func testAccidentalChordIgnoredWhileInFlight() async {
-        var t = FakeTranscription()
-        t.delayNanos = 60_000_000
+    func testAccidentalChordIgnoredWhileInFlight() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         c.handle(.begin)
         c.handle(.finalize)
         c.handle(.abortAccidental)
-        await pump() // capture teardown (tail drain) completes off the main path
+        try await checkInFlight(c, t)
+        c.handle(.abortAccidental)
         XCTAssertEqual(c.state, .transcribing, "transcript is sacred")
-        await settle()
-        XCTAssertEqual(c.state, .done(.inserted))
+        try await checkDelivery(c, t)
     }
 
-    func testCancelStopsCapture() async {
+    func testCancelStopsCapture() async throws {
         let c = makeCoordinator()
         c.handle(.begin)
         c.handle(.cancel)
         XCTAssertEqual(c.state, .cancelled, "feedback is immediate, teardown is not")
-        await pump()
+        try await eventually("the cancelled capture closed") { !c.needsTerminationGrace }
         XCTAssertEqual(capture.stopCount, 1)
         XCTAssertNil(inserter.insertedText)
     }
@@ -800,20 +859,18 @@ final class DictationCoordinatorTests: XCTestCase {
     // at all: no earcon, no notice, no History row. The user spoke a whole
     // sentence into a dictation that was never recording.
 
-    func testAKeyPressWhileTheLastOneIsStillWorkingSaysSo() async {
-        var t = FakeTranscription()
-        t.delayNanos = 60_000_000
+    func testAKeyPressWhileTheLastOneIsStillWorkingSaysSo() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         c.handle(.begin)
         c.handle(.finalize)
-        await pump()
-        XCTAssertEqual(c.state, .transcribing)
+        try await checkInFlight(c, t)
 
         c.handle(.begin)
 
         XCTAssertEqual(c.state, .transcribing, "the session in flight is untouched")
         XCTAssertEqual(c.coachingHint, "Still transcribing the last one — one moment")
-        await settle()
+        try await checkDelivery(c, t)
     }
 
     // The other half of the same rule: once the last one has ENDED, the next key
@@ -835,18 +892,18 @@ final class DictationCoordinatorTests: XCTestCase {
 
     // Audit #1: a quick tap must never destroy an in-flight session.
 
-    func testTapDuringTranscriptionDoesNotCancelIt() async {
-        var t = FakeTranscription()
-        t.delayNanos = 60_000_000 // 60ms in flight
+    func testTapDuringTranscriptionDoesNotCancelIt() async throws {
+        let t = PendingReplies()
         let c = makeCoordinator(transcription: t)
         c.handle(.begin)
         c.handle(.finalize)
-        // The phantom tap lands while the transcript is in flight:
-        c.handle(.begin)        // ignored (session active)
-        c.handle(.shortTapHint) // must NOT cancel
-        await settle()
-        XCTAssertEqual(c.state, .done(.inserted), "the in-flight transcript is sacred")
-        XCTAssertEqual(inserter.insertedText, "clean")
+        for state in [DictationState.finalizing, .transcribing] {
+            if state == .transcribing { try await checkInFlight(c, t) }
+            c.handle(.begin)
+            c.handle(.shortTapHint)
+            XCTAssertEqual(c.state, state)
+        }
+        try await checkDelivery(c, t)
     }
 
     func testTapStopsUIStartedHandsFree() async {
@@ -996,16 +1053,14 @@ extension DictationCoordinatorTests {
 
     /// The last level before a mic died still reads as speech. Waiting on it
     /// held a finished dictation for the whole cap.
-    func testADeadMicrophoneIsNotWaitedFor() async {
+    func testADeadMicrophoneIsNotWaitedFor() async throws {
         let c = makeCoordinator()
-        c.handle(.begin)
-        await pump()
-        capture.onLevel?(0.9)
-        await pump()
+        try await startAndReport(0.9, to: c)
         capture.onEngineDied?("Mic kept reconnecting")
-        await pump()
+        try await eventually("the dead microphone closed") { !c.needsTerminationGrace }
+        XCTAssertEqual(capture.trailingLevelSubscriptions, 0)
         XCTAssertEqual(capture.stopCount, 1, "nothing more is coming from a dead mic")
-        await settle()
+        try await eventually("microphone failure reached a terminal state") { c.state.isTerminal }
     }
 
     /// Same, for a mic that says nothing about having stopped.

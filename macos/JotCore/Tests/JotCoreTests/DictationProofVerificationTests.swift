@@ -272,7 +272,7 @@ private actor ProofStream: LiveTranscribing {
 // A server may return normally even when its caller has already cancelled.
 // Hold each reply independently so cancellation cannot select the order.
 @MainActor
-private final class PendingReplies: TranscriptionServicing {
+final class PendingReplies: TranscriptionServicing {
     enum Answer: CaseIterable, Sendable { case complete, partial, auth }
     let gates = (0..<3).map { _ in BoundedResult<Answer>() }
     private(set) var started = 0

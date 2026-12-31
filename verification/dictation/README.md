@@ -19,6 +19,37 @@ and [offscreen HUD probe](../hud/mac.py). Native cases check agreement at
 the stated boundaries. The theorems apply to the models. The translation,
 input classifications, compilers and extraction of app methods are trusted.
 
+## Checking the coordinator under optimization
+
+The 0.4 release check exposed 13 assertions in seven tests that sometimes
+inspected the coordinator too early. Eight calls to
+[Task.yield](https://developer.apple.com/documentation/swift/task/yield%28%29)
+can finish before a capture worker returns. A late stop can then read a
+later fixture's duration. These tests must act on the following events.
+
+- Hold the response until the scripted service has actually received
+  the request. While it is held, exercise a second stop, a key press,
+  an accidental chord and Esc. Verify the in-flight state, coaching,
+  exactly one stop and request, no early typing and the intended result.
+  Cancelling must keep the original duration and never insert a late reply.
+- After checking immediate cancel feedback, observe teardown completion
+  before reusing a microphone. Match the short discard to the correct
+  ID and confirm the long cancellation on disk. A missing stop fails.
+- When a live microphone dies during speech, wait for the level and the
+  stop. A trailing level subscription must fail the test even if the
+  microphone eventually stops. A quiet key release must also skip that
+  subscription. A normal release during speech must take it.
+
+Use explicit events or predicates. Time bounds detect a missing event.
+No sleep or fixed yield count should decide the order in these cases.
+Run both debug and optimized tests against the same source. The
+optimized test build uses `-Xswiftc -enable-testing` for `@testable`
+imports. The shipping app is built separately.
+
+All 78 coordinator tests passed three consecutive optimized runs. In
+a disposable copy, forcing trailing capture on every release made the
+quiet and dead-microphone checks fail while the speaking control passed.
+
 ## Dictionary
 
 In [Dictionary.lean](Dictionary.lean) each ranked entry for one folded

@@ -48,6 +48,7 @@ internal sealed class Scenario : IDisposable
     internal bool Started, Created, Disposed;
     internal bool QueueStopping, DrainStarted, Prewarmed, RefuseCredentials;
     internal bool InterruptDrain;
+    internal bool InlineInterrupt;
     internal bool LateTimeout;
     internal bool? Ready;
     internal bool? Accepted;
@@ -227,6 +228,27 @@ namespace WhisperJot.Platform.Windows
             return Task.CompletedTask;
         }
 
+        private async Task InterruptAsync(int presses, CancellationToken cancellationToken)
+        {
+            void Deliver()
+            {
+                for (int i = 0; i < presses; i++) { ProbeConsole.Interrupt(); }
+            }
+
+            if (_run.InlineInterrupt) { Deliver(); }
+            else { await Task.Run(Deliver, CancellationToken.None); }
+
+            // A completed worker can resume inline with the interrupt still
+            // queued. Yield posts this check behind it on the production FIFO
+            // (Microsoft Learn, await and Task.Yield, 2026-12-31).
+            Assert.Same(_owner, SynchronizationContext.Current);
+            await Task.Yield();
+            Assert.Same(_owner, SynchronizationContext.Current);
+            Assert.True(cancellationToken.IsCancellationRequested);
+            Assert.True(_run.QueueStopping);
+            Assert.False(_run.Disposed);
+        }
+
         private async Task DuringRecoveryAsync(CancellationToken cancellationToken)
         {
             Assert.True(_run.Started);
@@ -237,10 +259,7 @@ namespace WhisperJot.Platform.Windows
             {
                 if (action == 'Q')
                 {
-                    await Task.Run(ProbeConsole.Interrupt);
-                    Assert.True(cancellationToken.IsCancellationRequested);
-                    Assert.True(_run.QueueStopping);
-                    Assert.False(_run.Disposed);
+                    await InterruptAsync(1, cancellationToken);
                     if (_run.LateTimeout) { throw new TranscriptionException(TranscriptionErrorKind.Timeout); }
                 }
                 else
@@ -274,14 +293,7 @@ namespace WhisperJot.Platform.Windows
             _run.DrainStarted = true;
             if (_run.InterruptDrain)
             {
-                await Task.Run(() =>
-                {
-                    ProbeConsole.Interrupt();
-                    ProbeConsole.Interrupt();
-                });
-                Assert.True(_run.QueueStopping);
-                Assert.True(cancellationToken.IsCancellationRequested);
-                Assert.False(_run.Disposed);
+                await InterruptAsync(2, cancellationToken);
             }
             await Task.Yield();
         }

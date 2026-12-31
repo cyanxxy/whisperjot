@@ -1,8 +1,8 @@
 # Windows headless dictation
 
 The [command](../../windows/src/WhisperJot.Headless/Program.cs) checks the
-selected service before starting. Ctrl+C during startup recovery remains
-a separate issue.
+selected service before starting. A quit during startup must close
+admission and save an active recording before disposal.
 
 ## A saved key for a different service
 
@@ -25,10 +25,37 @@ service produced 54 mismatches in the 176 cases.
 
 ## Ctrl+C while recovery is running
 
+### Acceptance and deterministic replay
+
+On 2026-12-31 the portable check sometimes read the cancellation
+token before the command's posted Ctrl+C handler ran. Awaiting a worker
+that has already finished can continue synchronously. Posting the signal
+and handling it are separate events.
+
+Run all twelve startup orders, a late timeout, a repeated quit during
+the launch drain and the held and locked recording controls in two
+modes. One dispatches startup interrupts from a pool worker. The other
+delivers the simulated signal inline, so the owner has not pumped the
+posted handler when the signal returns. In both modes require one
+unconditional turn of the production FIFO dispatcher after delivery
+before inspecting the linked token, queue stop and service lifetime.
+Do not wait for a particular flag to become true. A missing handler
+must still fail. Keep the existing PCM, terminal status, request,
+insertion and folder ownership checks. Removing the owner turn must
+fail the inline control without timing assumptions. This change only
+affects the verification fixture.
+
+The [fixture](Fixtures.cs) checks the owner context on both sides of
+the yield. All 18 cases passed on the portable runner. Removing just
+the yield in a disposable copy failed all four inline controls. The
+other 14 cases passed in that run.
+
+### Original failure
+
 [WhisperJotServices.StartAsync](../../windows/src/WhisperJot.Platform.Windows/WhisperJotServices.cs)
-arms the hotkey before awaiting recovery and queue startup. Ctrl+C marks
-the quit task complete, but the command awaits startup before it awaits
-that task. Only service disposal calls
+arms the hotkey before awaiting recovery and queue startup. Originally
+Ctrl+C marked the quit task complete, but the command awaited startup
+before it awaited that task. Service disposal calls
 [BeginTermination](../../windows/src/WhisperJot.Core/Session/DictationCoordinator.cs),
 which closes admission and prevents a newly finalized recording from
 starting transcription.
@@ -97,8 +124,8 @@ Additional checks cover the following cases.
 ## Reproduction and limits
 
 Run the following commands separately from the repository root or use
-`./scripts/verify.sh`. Both headless commands currently exit unsuccessfully
-on the findings above. The separate selection test should pass.
+`./scripts/verify.sh`. The finite model keeps the original violations as
+negative controls. The native replay checks the current implementation.
 
 ```bash
 python3 verification/headless/check.py

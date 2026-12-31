@@ -111,7 +111,7 @@ def run(directory):
                  PLATFORM / "SerialSynchronizationContext.cs", HERE / "Fixtures.cs", HERE / "HeadlessTests.cs"]:
         shutil.copy(item, directory)
     dotnet = shutil.which("dotnet") or Path.home() / ".dotnet/dotnet"
-    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "14"],
+    return subprocess.run([dotnet, "test", "--project", path, "--minimum-expected-tests", "18"],
                           cwd=directory, timeout=120).returncode
 
 

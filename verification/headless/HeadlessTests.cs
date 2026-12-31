@@ -100,15 +100,17 @@ public sealed class HeadlessTests
         }
     }
 
-    [Fact]
-    public void Quit_closes_admission_and_keeps_a_held_recording()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Quit_closes_admission_and_keeps_a_held_recording(bool inlineInterrupt)
     {
         var orders = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "schedules.txt"));
         Assert.Equal(12, orders.Distinct().Count());
         var failures = new List<string>();
         foreach (string order in orders)
         {
-            using var run = new Scenario { Timeline = order };
+            using var run = new Scenario { Timeline = order, InlineInterrupt = inlineInterrupt };
             run.Available.Add(SecretAccount.Gemini);
             Assert.Equal(0, run.Run());
             Assert.Equal(order.IndexOf('Q') > order.IndexOf('S'), run.DrainStarted);
@@ -149,20 +151,24 @@ public sealed class HeadlessTests
             $"After Ctrl+C saved={meta.Status}, requests={run.Requests.Count}, inserted={run.Inserter.InsertedText}");
     }
 
-    [Fact]
-    public void A_late_recovery_timeout_cannot_turn_quit_into_a_crash()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_late_recovery_timeout_cannot_turn_quit_into_a_crash(bool inlineInterrupt)
     {
-        using var run = new Scenario { Timeline = "HQS", LateTimeout = true };
+        using var run = new Scenario { Timeline = "HQS", LateTimeout = true, InlineInterrupt = inlineInterrupt };
         run.Available.Add(SecretAccount.Gemini);
         Assert.Equal(0, run.Run());
         Assert.False(run.DrainStarted);
         CheckSaved(run);
     }
 
-    [Fact]
-    public void Repeated_quit_during_the_launch_drain_keeps_the_recording_and_skips_prewarm()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Repeated_quit_during_the_launch_drain_keeps_the_recording_and_skips_prewarm(bool inlineInterrupt)
     {
-        using var run = new Scenario { Timeline = "HS", InterruptDrain = true };
+        using var run = new Scenario { Timeline = "HS", InterruptDrain = true, InlineInterrupt = inlineInterrupt };
         run.Available.Add(SecretAccount.Gemini);
         Assert.Equal(0, run.Run());
         Assert.True(run.DrainStarted);
@@ -170,12 +176,14 @@ public sealed class HeadlessTests
         CheckSaved(run);
     }
 
-    [Fact]
-    public void Held_or_locked_recording_reaches_disk_before_disposal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Held_or_locked_recording_reaches_disk_before_disposal(bool inlineInterrupt)
     {
         foreach (var timing in new[] { "HSQ", "HLSQ", "HQS" })
         {
-            using var run = new Scenario { Timeline = timing };
+            using var run = new Scenario { Timeline = timing, InlineInterrupt = inlineInterrupt };
             run.Available.Add(SecretAccount.Gemini);
             Assert.Equal(0, run.Run());
             CheckSaved(run);

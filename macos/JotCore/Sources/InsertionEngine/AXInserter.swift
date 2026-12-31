@@ -147,7 +147,9 @@ public enum AXInserter {
         var verdict = verdictNow()
         var check = 0
         while verdict == .notPossible && check < checks {
-            try? await Task.sleep(nanoseconds: step)
+            // A dispatched write may still have landed. Never learn a
+            // false reporter from a read-back cut short by sleep or quit.
+            do { try await Task.sleep(nanoseconds: step) } catch { return verdictNow() }
             verdict = verdictNow()
             check += 1
         }

@@ -63,6 +63,11 @@ final class FakePasteboard: PasteboardStore {
         replaceContents(with: [[.string: Data(string.utf8)]])
     }
 
+    func changeOwnership(marker: Bool, revision: Bool) {
+        if marker { items[0][PasteInserter.sessionMarker] = Data("other".utf8) }
+        if revision { changeCount += 1 }
+    }
+
     var string: String? {
         items.first?[.string].flatMap { String(data: $0, encoding: .utf8) }
     }
@@ -72,6 +77,25 @@ final class FakePasteboard: PasteboardStore {
 
 @MainActor
 final class PasteInserterTests: XCTestCase {
+    func testImmediateRestoreNeedsBothTheMarkerAndRevision() async {
+        for changed in 0..<4 {
+            for promised in [false, true] {
+                let board = FakePasteboard()
+                board.userCopy("original")
+                var allowed = true
+                let paster = PasteInserter(pasteboard: board, restoreDelay: 0, waitsForRead: { promised }) {
+                    board.changeOwnership(marker: changed & 1 != 0, revision: changed & 2 != 0)
+                    allowed = false
+                    return false
+                }
+                let result = await paster.paste("text", canContinue: { allowed })
+                XCTAssertEqual(result, .interrupted)
+                XCTAssertEqual(board.string, changed == 0 ? "original" : "text")
+                XCTAssertNil(paster.restoreTask)
+            }
+        }
+    }
+
     private var board: FakePasteboard!
     private var keystrokes = 0
 
@@ -743,13 +767,74 @@ final class InsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(board.string, "X")
     }
 
-    /// A switch during the AX attempt: the ⌘V goes to the app in front, which
-    /// is where the keys are.
-    func testFrontmostChangeDuringAXStillPastesWhereTheKeysAre() async {
+    func testSwitchWhileCheckingAnAXWriteCannotRepeatItInAnotherApp() async {
+        board.userCopy("original")
         duringAX = { [weak self] in self?.frontmost = 99 }
         let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
-        XCTAssertEqual(outcome, .inserted)
-        XCTAssertEqual(keystrokes, 1)
+        XCTAssertEqual(outcome, .frontmostChanged)
+        XCTAssertEqual(keystrokes, 0)
+        XCTAssertEqual(board.string, "original")
+    }
+
+    func testKnownFieldMustSurviveTheAXAttemptForFallbackAndReturn() async {
+        submits = true
+        board.userCopy("original")
+        for result in [AXInserter.Result.landed, .notPossible] {
+            for lost in [false, true] {
+                axResult = result
+                fields = [AXUIElementCreateApplication(41)]
+                duringAX = { [weak self] in self?.fields = lost ? [] : [AXUIElementCreateApplication(42)] }
+                let outcome = await makeCoordinator().insert("hi", context: context, allowSubmit: true)
+                XCTAssertEqual(outcome, result == .landed ? .inserted : .frontmostChanged)
+                XCTAssertEqual(returns, 0)
+                XCTAssertEqual(keystrokes, 0)
+                XCTAssertEqual(board.string, "original")
+            }
+        }
+    }
+
+    func testRevocationDuringAXStopsFurtherOutputButKeepsAnActualWrite() async {
+        submits = true
+        board.userCopy("original")
+        for result in [AXInserter.Result.landed, .notPossible] {
+            axResult = result
+            duringAX = { withUnsafeCurrentTask { $0?.cancel() } }
+            let task = Task { @MainActor in
+                await makeCoordinator().insert("hi", context: context, allowSubmit: true)
+            }
+            let outcome = await task.value
+            XCTAssertEqual(outcome, result == .landed ? .inserted : .frontmostChanged)
+            XCTAssertEqual(keystrokes, 0)
+            XCTAssertEqual(returns, 0)
+            XCTAssertEqual(board.string, "original")
+        }
+    }
+
+    func testInterruptedPasteCannotWriteAFreshClipboardFallback() async {
+        for posts in [false, true] {
+            for secure in [false, true] {
+                for userCopy in [false, true] {
+                    let board = FakePasteboard()
+                    board.userCopy("original")
+                    var locked = false
+                    let paster = PasteInserter(pasteboard: board, restoreDelay: 0, waitsForRead: { true }) {
+                        if userCopy { board.userCopy("new copy") }
+                        if secure { locked = true } else { withUnsafeCurrentTask { $0?.cancel() } }
+                        return posts
+                    }
+                    let ladder = InsertionCoordinator(paster: paster, axInsert: { _, _ in .notPossible },
+                        isSecureInputActive: { locked }, frontmostApp: { self.context },
+                        canPostKeystrokes: { true })
+                    let task = Task { @MainActor in
+                        await ladder.insert("words", context: context, allowSubmit: true)
+                    }
+                    let outcome = await task.value
+                    XCTAssertNotEqual(outcome, .fellBackToClipboard)
+                    XCTAssertEqual(board.string, userCopy ? "new copy" : "original")
+                    XCTAssertFalse(board.holdsUnreadPromise)
+                }
+            }
+        }
     }
 }
 

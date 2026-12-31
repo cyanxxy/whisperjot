@@ -117,6 +117,7 @@ public struct InsertionCoordinator: TextInserting {
     /// before it is sent.
     @MainActor
     public func insert(_ text: String, context: DictationContext, allowSubmit: Bool) async -> InsertionOutcome {
+        guard !Task.isCancelled else { return .frontmostChanged }
         // Secure input — the transcript stays in History only.
         if isSecureInputActive() {
             Log.insertion.warning("secure input active at insert time — refusing (text in History only)")
@@ -126,6 +127,15 @@ public struct InsertionCoordinator: TextInserting {
         // The target is the app in front now; the session's screen terms ride along.
         var target = context
         let front = frontmostApp()
+        // The AX write itself can suspend for read-back. Taking this first
+        // sample after the wait would authorize Return in a second field.
+        let field = focusedField()
+        func sameTarget() -> Bool {
+            guard !Task.isCancelled, frontmostApp()?.targetPID == front?.targetPID else { return false }
+            guard let field else { return true }
+            guard let current = focusedField() else { return false }
+            return CFEqual(field, current)
+        }
         var mayEndWithReturn = allowSubmit && context.targetPID != nil && front?.targetPID == context.targetPID
         if let front, front.targetPID != context.targetPID {
             Log.insertion.info("frontmost changed since dictation began — inserting into \(front.targetAppName ?? "?", privacy: .private) instead")
@@ -141,7 +151,7 @@ public struct InsertionCoordinator: TextInserting {
         switch await axInsert(text, target) {
         case .landed:
             Log.insertion.info("inserted via AX")
-            if mayEndWithReturn { await submit(in: target, after: submitDelay) }
+            if mayEndWithReturn { await submit(after: submitDelay, sameTarget: sameTarget) }
             return .inserted
         case .secureField:
             // A password field without system secure input — same refusal,
@@ -163,6 +173,7 @@ public struct InsertionCoordinator: TextInserting {
             Log.insertion.warning("secure input came on during AX attempt — refusing (text in History only)")
             return .blockedSecureField
         }
+        guard sameTarget() else { return .frontmostChanged }
 
         // Without Accessibility the system drops our ⌘V without a word, yet the
         // post "succeeds" — that read as inserted, and the clipboard restore
@@ -181,13 +192,13 @@ public struct InsertionCoordinator: TextInserting {
         // floor; the text also stays recoverable in History). With pastes
         // checked the clipboard says more: `.read` is still not proof the app
         // was the reader, but `.unread` is proof that no app was.
-        switch await paster.paste(text) {
+        switch await paster.paste(text, canContinue: { sameTarget() && !isSecureInputActive() }) {
         case .posted:
             Log.insertion.info("⌘V posted (delivery is best-effort)")
             return .inserted
         case .read:
             Log.insertion.info("⌘V posted and the clipboard was read")
-            if mayEndWithReturn { await submit(in: target, after: max(submitDelay, pasteSubmitDelay)) }
+            if mayEndWithReturn { await submit(after: max(submitDelay, pasteSubmitDelay), sameTarget: sameTarget) }
             return .inserted
         case .unread:
             // Already the clipboard floor, and not via `copyOnly`: that would
@@ -198,7 +209,7 @@ public struct InsertionCoordinator: TextInserting {
             // The paster committed the fallback while it still owned this revision.
             return .fellBackToClipboard
         case .interrupted:
-            return .frontmostChanged
+            return isSecureInputActive() ? .blockedSecureField : .frontmostChanged
         }
     }
 
@@ -206,20 +217,11 @@ public struct InsertionCoordinator: TextInserting {
     /// secure input are checked again after the pause: either can change in
     /// it, and this keystroke is the one that cannot be taken back.
     @MainActor
-    private func submit(in target: DictationContext, after delay: Duration) async {
-        guard submits() else { return }
-        let field = focusedField()
-        try? await Task.sleep(for: delay)
-        // Same app, another field: a click into a second conversation, or a
-        // dialog that opened. Only a field known to differ counts.
-        if let field, let current = focusedField(), !CFEqual(field, current) {
-            Log.insertion.info("the cursor moved to another field after the insert — not pressing Return")
-            return
-        }
-        guard frontmostApp()?.targetPID == target.targetPID, !isSecureInputActive() else {
-            Log.insertion.info("the app in front, or secure input, changed after the insert — not pressing Return")
-            return
-        }
+    private func submit(after delay: Duration, sameTarget: @MainActor () -> Bool) async {
+        guard !Task.isCancelled, submits() else { return }
+        // Task.sleep(for:) throws on cancellation (Swift reference, 2026-12-31).
+        do { try await Task.sleep(for: delay) } catch { return }
+        guard sameTarget(), !isSecureInputActive(), submits() else { return }
         if await postReturn() {
             Log.insertion.info("pressed Return after the insert")
         } else {

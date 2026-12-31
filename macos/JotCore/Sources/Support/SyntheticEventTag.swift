@@ -24,8 +24,9 @@ public enum SyntheticEventTag {
 
     /// Posts a tagged synthetic key down/up pair with a 10 ms gap (zero-gap
     /// synthetic keystrokes are dedupe-prone in Chromium).
+    @MainActor
     static func postKeystroke(_ keyCode: CGKeyCode, flags: CGEventFlags) async -> Bool {
-        guard let source = CGEventSource(stateID: .privateState),
+        guard !Task.isCancelled, let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
             return false
@@ -34,6 +35,8 @@ public enum SyntheticEventTag {
             event.flags = flags
             event.setIntegerValueField(.eventSourceUserData, value: magic)
         }
+        // CGEvent.post(tap:), Apple reference, 2026-12-31. Once down is
+        // posted, even cancellation must send the matching key-up.
         down.post(tap: .cghidEventTap)
         try? await Task.sleep(for: .milliseconds(10))
         up.post(tap: .cghidEventTap)

@@ -41,6 +41,33 @@ def restore (s : State) : State :=
     if s.revision = p.revision then ⟨s.revision + 1, p.original, none⟩ else {s with pending := none}
   | _, _ => {s with pending := none}
 
+/- A failed post or unread promise that has lost permission to copy.
+   The marker identifies this operation, independently of the payload.
+   No restore timer has been set yet. -/
+def refuse (s : State) (tag marker : Nat) : State :=
+  if owns s tag && s.value == .transcript marker then restore s else s
+
+theorem refusalReturnsOriginal (s : State) (p : Pending) (marker : Nat)
+    (owner : s.pending = some p) (revision : s.revision = p.revision)
+    (present : s.value = .transcript marker) :
+    (refuse s p.revision marker).value = p.original ∧
+      (refuse s p.revision marker).pending = none := by
+  simp [refuse, owns, owner, revision, present, restore]
+
+theorem refusalPreservesOthers (s : State) (tag marker : Nat)
+    (changed : s.value ≠ .transcript marker ∨ s.revision ≠ tag ∨
+      ∀ p, s.pending = some p → p.revision ≠ tag) :
+    refuse s tag marker = s := by
+  cases h : s.pending <;> simp [refuse, owns, h] at * <;> grind
+
+-- Each row is a witness against a different weakening of refusal.
+theorem refusalControls (id : Nat) :
+    let s : State := ⟨7, .transcript id, some ⟨7, .user 1⟩⟩
+    (refuse s 7 id).value ≠ s.value ∧
+    (refuse s 7 (id+1)).value ≠ (restore s).value ∧
+    (refuse s 6 id).value ≠ (restore s).value := by
+  simp [refuse, owns, restore]
+
 def step (s : State) : Action → State
   | .user id => {s with revision := s.revision + 1, value := .user id}
   | .clear => {s with revision := s.revision + 1, value := .empty}

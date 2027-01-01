@@ -1,6 +1,6 @@
 cask "whisperjot" do
-  version "0.3.0"
-  sha256 "3a2b19ef52b29a3789fa417d06a3080b3b318b13972ec0470a5b0ea3cbaf228a"
+  version "0.4.0"
+  sha256 "fc0831dbf2084919987c437e6cd268b5385ffe7a8f29c5167c07612d97271c82"
 
   url "https://github.com/cyanxxy/whisperjot/releases/download/#{version}/WhisperJot-#{version}-macOS-arm64.zip"
   name "WhisperJot"

@@ -8,7 +8,7 @@
 
 Open-source dictation for Mac and Windows. Run it on your device or use your own cloud API key.
 
-[**Download for Mac · 0.3.0**][dmg] &nbsp; · &nbsp; [**Windows installers · 0.2.0**][windows] &nbsp; · &nbsp; [Release notes][release]
+[**Download for Mac · 0.4.0**][dmg] &nbsp; · &nbsp; [**Windows installers · 0.2.0**][windows] &nbsp; · &nbsp; [Release notes][release]
 
 <img src="docs/images/dictation.svg" width="100%" alt="Smart transcription example. You say “Let’s meet on Thursday… um, actually Friday at two.” WhisperJot types “Let’s meet on Friday at 2.”">
 
@@ -130,11 +130,11 @@ and keeps an existing TinyASR selection local.
 
 [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC BY 4.0) runs on Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio). [Hex](https://github.com/anomalyco/hex) by Kit Langton inspired the shortcut and audio handling. [Handy](https://github.com/cjpais/Handy) by CJ Pais inspired paste verification, optional Return after pasting, and Windows Vulkan handling.
 
-[dmg]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0.dmg
-[pkg]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0.pkg
-[zip]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/WhisperJot-0.3.0-macOS-arm64.zip
-[checksums]: https://github.com/cyanxxy/whisperjot/releases/download/0.3.0/SHA256SUMS.txt
-[release]: https://github.com/cyanxxy/whisperjot/releases/tag/0.3.0
+[dmg]: https://github.com/cyanxxy/whisperjot/releases/download/0.4.0/WhisperJot-0.4.0.dmg
+[pkg]: https://github.com/cyanxxy/whisperjot/releases/download/0.4.0/WhisperJot-0.4.0.pkg
+[zip]: https://github.com/cyanxxy/whisperjot/releases/download/0.4.0/WhisperJot-0.4.0-macOS-arm64.zip
+[checksums]: https://github.com/cyanxxy/whisperjot/releases/download/0.4.0/SHA256SUMS.txt
+[release]: https://github.com/cyanxxy/whisperjot/releases/tag/0.4.0
 [windows]: https://github.com/cyanxxy/whisperjot/releases/tag/0.2.0
 [x64]: https://github.com/cyanxxy/whisperjot/releases/download/0.2.0/WhisperJot-0.2.0-x64-setup.exe
 [arm64]: https://github.com/cyanxxy/whisperjot/releases/download/0.2.0/WhisperJot-0.2.0-arm64-setup.exe
